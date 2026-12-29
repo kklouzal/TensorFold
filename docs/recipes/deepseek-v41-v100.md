@@ -228,14 +228,14 @@ before and after it. The law is the same, and on average no fewer drafts are kep
 row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
 Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
 
-With `1` and `block` the drafter also draws from a slightly different distribution than its own. Any distribution keeps the replies exact, as
+With block verification the drafter also draws from a slightly different distribution than its own. Any distribution keeps the replies exact, as
 long as the scores kept for the verification are those of the distribution the drafts came from; both are changed together, on the GPU:
 
 - **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN`).
 - **Drawn to the copy.** While a round's drafts follow the stream's staged copy (below: copied drafts), the copy's next token gets 4.0
   more in the scores (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
 
-`1` and `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.
+A factor of `1` and a bonus of `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.
 
 #### Where tokens are drawn
 

@@ -9,6 +9,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: sampled replies are about 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
+  the request's temperature and towards text that repeats; block verification accounts for both, so every token still follows the model's
+  distribution. Copied text is found by its last 8 tokens before its last 4. Two runs gave +4.2% (standard error 1.0) and +0.7% (1.3);
+  rewriting +7.5% (1.1) and new text +2.6% (1.3) in the first of them. A seed gives another reply than before.
+  [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
   step reads only the drafts already in the round, so replies follow the target at every number of streams. No gain in speed is shown (+0.4%,
   standard error 0.34). `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
@@ -45,8 +50,6 @@ Newest first within each part.
   as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
-  The drafter draws a little sharper than the request's temperature and towards text that repeats; the verification accounts for
-  both. Copied text is found by its last 8 tokens before its last 4. The effect on speed is not measured yet.
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
   now they keep 8, near the FP8 of DeepSeek's own window, and the long-term cache stays at 4. A request's windows take 2.70 MB

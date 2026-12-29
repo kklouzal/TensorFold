@@ -389,6 +389,11 @@ number of streams, and the streams share them by the drafter's confidence.
   four sessions had only read cached prompts; leaving it out changes nothing.
 * **Choose a frame's rows step by step under rejection sampling** (`85ad87a5`). **In the product**, needed for the law of the replies
   and no slower: sampled tokens/s +0.4% (0.34), eight GPUs at 150 W, 2026-12-26.
+* **Draw drafts sharper (1.07) and towards the staged copy (+4), and find copies by eight equal tokens before four.** **In the product.**
+  Sampled tokens/s +4.2% (one standard error 1.0) and +0.7% (1.3), together +2.9% (0.8): 288 replies a build on 2026-12-29 and an earlier
+  run, whole servers one after the other, eight GPUs at 150 W. Rewriting +7.5% (1.1), new text +2.6% (1.3). Accepted drafts 54.6%, before 52.3%.
+* **Feed the logits behind refused drafts into the next round's drafts.** **Rejected.** -0.66% (0.34) tokens/s in one server by turns, its
+  control -0.87% (0.35); without stretches of repeating text +0.11% (0.25). 2026-12-29.
 * **Copied drafts start behind four equal tokens instead of eight** (`1cd748e5` (a)). **Unproven**: no difference
   in one server, eight GPUs at 150 W, 2026-12-26.
 * **The drafter's head writes FP32 itself, and its pre-mix takes one pass** (`82cf0f38`). **In the product**, with the same bits. The
