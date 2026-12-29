@@ -15,8 +15,8 @@ Newest first within each part.
   nothing is gained or lost. A seed gives another reply than before.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
-  step reads only the drafts already in the round, so replies follow the target at every number of streams. No gain in speed is shown (+0.4%,
-  standard error 0.34). `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
+  step reads only the drafts already in the round, so replies follow the target at every number of streams, as before. Sampled replies are
+  0.55% faster (standard error 0.18) on average at 2, 3, 5, 7 and 8 streams, where a round has a choice. `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` also counts what copied text would have given.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the expert balancer finds one placement that fits all recent work.** It used one fading average of prompts
