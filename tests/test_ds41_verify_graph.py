@@ -103,6 +103,7 @@ def owners(device):
 
     target = Target()
     target.device = device
+    target.shared_stream = torch.cuda.Stream(device) if device == "cuda" or getattr(device, "type", None) == "cuda" else None
 
     class Spec:
         def validate_step(self, owner, step):
