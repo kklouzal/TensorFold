@@ -546,6 +546,9 @@ Newest first within each part.
 
 ### All servers and the API
 
+- **`/v1/responses`: `include: ["reasoning.encrypted_content"]` is accepted.** opencode sends it with every request and got HTTP 400. The
+  reasoning comes as text already, so nothing is added; every other `include` value is still refused. `usage.input_tokens_details` also
+  has `cache_write_tokens`, the prompt tokens that were not read from the prefix cache.
 - **`/v1/messages` answers again on CUDA servers.** Every generation through the Anthropic Messages API returned HTTP 500 since
   2026-11-11: it read a field only Responses replies have. [Messages API](docs/api.md)
 - **Thinking loop guard (`--thinking-loop-guard`, request `thinking_loop_guard`).** Off by default. While a CUDA chat
