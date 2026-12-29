@@ -196,6 +196,10 @@ scores, so both follow the same draw where they agree. The logits of verify rows
 drafted reply can differ from an undrafted one at a near tie ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). A
 background request that yields its lane goes on from the tokens it already sent; nothing is computed again.
 
+Under [rejection sampling](#rejection-sampling-of-drafts) the same holds only if streams draw independently. Requests without a seed get random ones. Do not
+send several requests with one explicit seed at the same time: where two of them stand at the same position they share the drafter's
+noise, and the choice of rows for one can then depend on a draft of the other.
+
 **After ordinary rounds** a stream's draft window starts again at its newest token, because ordinary rounds write no draft rows. The
 window fills as verified rows come in. This changes how good the drafts are, never which tokens are kept.
 
@@ -210,9 +214,10 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 - The drafter draws with noise of its own. A sampled reply therefore depends on how its rounds were cut, and is no longer the undrafted
   reply of the same seed. `same_replies.py` also compares sampled replies: for a change that can alter drafts or how rounds are cut, start
   both servers with the variable at `0`.
-- In a frame with such a stream the number of verify rows is chosen by confidences that follow the last kept token alone, except at one stream where every
-  count holds all of the drafter's drafts. If the choice could read the drafts it decides about, it would favor some of them, and the
-  replies would no longer follow p.
+- The number of verify rows in a menu is chosen from the smallest count upwards. Each step reads only what the drafts already in the
+  frame tell: the confidences up to each stream's first draft left out, and its copied drafts once all five of the drafter's are in.
+  Later drafts count by a confidence that follows the last kept token alone. If the choice could read the drafts it decides about, it
+  would favor some of them, and the replies would no longer follow p.
 - It applies to sampled streams without a top-p or min-p cut, at temperatures from 0.1. Greedy streams, cut streams and
   replies with a grammar (strict tools, JSON schema) keep the keyed rule.
 
@@ -720,8 +725,9 @@ Environment variables, read at startup:
 | Variable | What it does | Limits |
 | --- | --- | --- |
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
-| `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
+| `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. `copies`: while a reply follows text staged behind it, how often a draft leaves that text although it was right, and, behind 16 or more matching tokens, how many of the drafter's five were kept and how many tokens the text itself would have given. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
+| `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
 | `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |

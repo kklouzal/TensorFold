@@ -106,8 +106,11 @@ def staged_frame(anchors, positions, slots, flags):
 
 @pytest.mark.parametrize("flagged", ["all", "one", "none"])
 @pytest.mark.parametrize("lanes,sizes,price", [(2, (8, 12), .26), (3, (8, 14, 16), .24), (5, (16, 24), .32)])
-def test_the_row_count_reads_the_steady_confidences_where_a_lane_is_tested_and_the_rows_the_real_ones(lanes, sizes, price, flagged):
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows
+def test_the_row_count_is_chosen_step_by_step_where_a_lane_is_tested(lanes, sizes, price, flagged):
+    """``tests/test_ds41_row_choice.py`` has the law of this choice, and runs the launch on the CPU."""
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows, stepwise_size
+
+    seen = set()
 
     g = torch.Generator().manual_seed(lanes)
     for _ in range(200):
@@ -122,10 +125,13 @@ def test_the_row_count_reads_the_steady_confidences_where_a_lane_is_tested_and_t
         ds41_round.extension().layout(drafts, real.cuda(), None, staged, 99, sizes, price, -1, frame, qsl, row_of, kept, ran,
                                       None, steady.cuda())
         live = torch.ones(lanes, dtype=torch.bool)
-        size = chosen_size(real if flagged == "none" else steady, live, sizes, price)
+        size = (chosen_size(real, live, sizes, price) if flagged == "none" else
+                stepwise_size(real, steady, torch.tensor(flags) != 0, live, sizes, price))
+        seen.add(size)
         assert ran.tolist() == [i == size for i in range(len(sizes))]
         rows = shared_rows(real, live, sizes[size] - lanes)
         assert (qsl[1:] - qsl[:-1]).tolist() == rows.tolist()
+    assert seen == set(range(len(sizes)))
 
 
 def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
@@ -148,29 +154,31 @@ def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
         print(f"{lanes} lanes, {rows} rows: {begin.elapsed_time(end):.1f} us")
 
 
-def test_one_lanes_copies_never_let_another_lanes_drafts_choose_the_row_count():
-    """Counts that hold every draft of the head still share their rows with copies, which can push another lane's drafts out."""
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_CONFIDENCE, chosen_size
+def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_verified():
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_CONFIDENCE, shared_rows, stepwise_size
 
-    lanes, sizes, price, depth = 2, (12, 24), 0.28, 15
+    lanes, sizes, price, depth = 2, (8, 12, 24), 0.28, 15
     g, seen = torch.Generator().manual_seed(1), set()
-    steady = torch.ones(lanes, HEAD)
     drafts = torch.tensor([[10 * i + j for j in range(HEAD)] for i in range(lanes)])
     copies = torch.full((lanes + 1, 1 + depth), -1, dtype=torch.int64)
     copies[0] = torch.tensor([1, *range(HEAD), *range(50, 50 + depth - HEAD)])      # lane 0 is at position 0
     staged = staged_frame([7] * lanes, [0, 100], [0, 1], [1] * lanes)
-    for _ in range(100):
-        real = 3 * torch.randn(lanes, HEAD, generator=g) + 4
+    live = torch.ones(lanes, dtype=torch.bool)
+    for _ in range(200):
+        real, steady = (3 * torch.randn(lanes, HEAD, generator=g) + 3 for _ in range(2))
         told = extended_real(copies, staged.cpu(), drafts, real, depth, COPY_CONFIDENCE)
-        seen.add(chosen_size(told, torch.ones(lanes, dtype=torch.bool), sizes, price))
         frame = tuple(torch.zeros(sizes[-1], dtype=kind, device="cuda") for kind in
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (depth + 1))
         kept, flags = dev([[0] * depth] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
         ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), COPY_CONFIDENCE), staged, lanes, sizes,
                                       price, -1, frame, qsl, row_of, kept, flags, None, steady.cuda())
-        assert flags.tolist() == [True, False]
-    assert seen == {0, 1}                       # the real confidences would have chosen both
+        size = stepwise_size(told, steady, live, live, sizes, price)
+        assert flags.tolist() == [i == size for i in range(len(sizes))]
+        rows = (qsl[1:] - qsl[:-1]).tolist()
+        assert rows == shared_rows(told, live, sizes[size] - lanes).tolist()
+        seen.add((size, rows[0] > HEAD + 1))
+    assert {(0, False), (1, False), (1, True), (2, True)} <= seen
 
 
 def extended_real(copies, staged, drafts, real, depth, sure):
@@ -369,3 +377,74 @@ def test_equal_sure_tokens_pass_through_a_block():
         n = f.first[i + 1] - f.first[i] - 1
         tokens, broken = ds41_reject.resolve_block(got[i * f.block:i * f.block + n + 1].tolist(), drafts[i].tolist())
         assert tokens == [token] * (n + 1) and not any(broken)
+
+
+def recorded(f, sums, copies=True):
+    """The passive record of frame ``f`` (``ds41_record_reference``), rank after rank, into ``sums`` [WORLD, ...]."""
+    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, TEMPERED
+
+    native, keep = ds41_reject.extension(), ds41_reject.Reject(f.rows, SimpleNamespace(world=WORLD), "cuda")
+    parts = torch.empty(f.rows * native.PARTS * (len(FACTORS) - 1), dtype=torch.float64, device="cuda")
+    rows = (dev(f.token_req.tolist(), torch.int32), dev(f.first.tolist(), torch.int32), dev(f.positions.tolist()),
+            dev([f.seeds.tolist(), [bits(x) for x in f.inverse]]), dev(f.flags.tolist()), dev(f.drafts.tolist()))
+    lanes = (torch.from_numpy(f.confidence).cuda(), dev(f.anchors.tolist()), dev(f.slots.tolist()),
+             dev(f.copies.tolist()) if copies else None)
+    shards = [(torch.from_numpy(f.p[:, r * WIDTH:(r + 1) * WIDTH].copy()).cuda(),
+               torch.from_numpy(f.q[:, r * WIDTH:(r + 1) * WIDTH].copy()).cuda()) for r in range(WORLD)]
+    terms, more = (torch.zeros((WORLD, f.rows, n), dtype=torch.float64, device="cuda") for n in (4, TEMPERED))
+    shared = lambda r: (*shards[r], rows, keep.found, keep.arrived, r * WIDTH, lanes, list(FACTORS), list(BONUSES))
+    for r in range(WORLD):
+        native.terms(*shards[r], rows, keep.found, keep.arrived, r * WIDTH, terms[r])
+        native.tempered(*shared(r), parts, more[r])
+    before = [x.clone() for x in (*rows, *lanes[:3], terms, more, *shards[0])]
+    for r in range(WORLD):
+        native.record(*shared(r), terms, more, sums[r])
+    assert not keep.arrived.any()
+    assert all(torch.equal(a, b) for a, b in zip(before, (*rows, *lanes[:3], terms, more, *shards[0])))
+
+
+@pytest.mark.parametrize("lanes", [1, 2, 4, 8, 16])
+def test_the_record_is_the_reference_summed_over_the_ranks(lanes):
+    from ds41_record_reference import frame, record
+
+    sums = torch.zeros((WORLD, *ds41_reject.RECORD_SHAPE), dtype=torch.float64, device="cuda")
+    want = 0
+    for seed in range(5):
+        f = frame(100 * lanes + seed, lanes, WIDTH * WORLD)
+        if lanes == 8 and seed == 0:
+            f.copies = None
+        recorded(f, sums, f.copies is not None)
+        want = want + record(f)
+    got = sums.sum(0).cpu().numpy()
+    assert ((got != 0) == (want != 0)).all()
+    np.testing.assert_allclose(got, want, rtol=1e-9, atol=1e-12)
+
+
+def test_time_of_the_record_at_a_one_and_a_four_stream_frame():
+    """Two launches; the all-gather between them and the ranks' sums now and then come on top."""
+    from ds41_record_reference import frame
+
+    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
+
+    native = ds41_reject.extension()
+    for lanes in (1, 4, 8):
+        f = frame(5, lanes, WIDTH, whole=True)
+        f.flags[:] = 1
+        keep = ds41_reject.Reject(f.rows, SimpleNamespace(world=1), "cuda")
+        rows = (dev(f.token_req.tolist(), torch.int32), dev(f.first.tolist(), torch.int32), dev(f.positions.tolist()),
+                dev([f.seeds.tolist(), [bits(x) for x in f.inverse]]), dev(f.flags.tolist()), dev(f.drafts.tolist()))
+        shared = (torch.from_numpy(f.p).cuda(), torch.from_numpy(f.q).cuda(), rows, keep.found, keep.arrived, 0,
+                  (torch.from_numpy(f.confidence).cuda(), dev(f.anchors.tolist()), dev(f.slots.tolist()), dev(f.copies.tolist())),
+                  list(FACTORS), list(BONUSES))
+        parts, own = (torch.zeros(n, dtype=torch.float64, device="cuda") for n in (f.rows * native.PARTS * 4, (f.rows, 6)))
+        sums = torch.zeros(RECORD_SHAPE, dtype=torch.float64, device="cuda")
+        native.terms(*shared[:6], keep.terms)
+        begin, end = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+        for n in range(1100):
+            if n == 100:
+                begin.record()
+            native.tempered(*shared, parts, own)
+            native.record(*shared, keep.terms[None], own[None], sums)
+        end.record()
+        torch.cuda.synchronize()
+        print(f"{lanes} lanes, {f.rows} rows: {begin.elapsed_time(end):.1f} us")

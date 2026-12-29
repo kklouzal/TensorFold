@@ -133,6 +133,31 @@ def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, 
     return values.index(max(values))
 
 
+def stepwise_size(confidence: torch.Tensor, steady: torch.Tensor, tested: torch.Tensor, live: torch.Tensor,
+                  sizes: tuple[int, ...], price: float) -> int:
+    """``chosen_size`` for a frame with lanes whose drafts are ``tested`` (bool [lanes]) by rejection. Such a draft may
+    not be verified, or left out, for what it is, or the reply no longer follows the target. So the choice starts at
+    the smallest count and goes on to the next while the drafts that one adds are worth their price, judged by what
+    the drafts verified so far tell. They tell the ``confidence`` of every draft up to the lane's first one that is
+    not verified, and once all of the head's are, its copies. For the head's drafts beyond stand their ``steady``
+    logits (FP32 [lanes, the head's depth]), which no draft moves, and copies beyond have no chance. Every length of a
+    lane is then decided by the drafts before it alone, as is the order of ``shared_rows``. A lane that is not tested
+    is read in full: its tokens are the same whatever is verified, and tell nothing of another lane's.
+
+    A later count is never worth it where the next one is not, since the likeliest drafts come first."""
+    lanes, depth = confidence.shape
+    own, column = steady.shape[1], torch.arange(depth, device=confidence.device)
+    blind = torch.cat((steady, steady.new_full((lanes, depth - own), float("-inf"))), 1)
+    for at, (size, more) in enumerate(zip(sizes, sizes[1:])):
+        verified = shared_rows(confidence, live, size - lanes)[:, None] - 1
+        logits = torch.where(~tested[:, None] | (column <= verified) | (verified >= own), confidence, blind)
+        chance = torch.where(logits == logits, torch.sigmoid(logits), 0.0).cumprod(1) * live[:, None]
+        added = chance.reshape(-1).sort(descending=True).values[size - lanes:more - lanes]
+        if not (added - price).sum().item() > 0:
+            return at
+    return len(sizes) - 1
+
+
 def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
     """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``
     [slots, 1 + COPY_TOKENS]: the position of its first token, the tokens, -1 past them) holds every draft of the head
@@ -222,6 +247,8 @@ class SpecShape:
 
     ``posted`` (rank 0): where a frame posts its drafts.
 
+    ``recorder`` (``ds41_reject.Recorder``, off by default): what else reads the tested rows, behind the frame.
+
     ``rejection``: lanes staged with ``VerifyEntry.reject`` verify the
     head's own drafts by rejection sampling (``ds41_reject``), one by one or
     as one block, instead of by the target's keyed draw. Their replies follow the target's distribution
@@ -229,9 +256,9 @@ class SpecShape:
     needs two things of the frame. The drafts come from noise of their own.
     And whether a draft is verified may not depend on the draft: its rank
     among the frame's drafts does not (its confidence reads only the drafts
-    before it), but a menu's choice by the sampled drafts' confidences would,
-    so the menu of a frame with such a lane reads confidences that follow the
-    anchor alone. A reply with
+    before it), but a menu's choice by all confidences would, so a frame with
+    such a lane chooses count by count and reads only what the drafts
+    verified so far tell (``stepwise_size``). A reply with
     a grammar is never staged so: a draft that starts the grammar would
     choose the rule that decides it (``dspark_serving.rejects``).
     """
@@ -239,7 +266,7 @@ class SpecShape:
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
                  use_prepared_embedding: bool = False, tokens: int | None = None,
                  menu: tuple[tuple[int, ...], float] | None = None, copies: torch.Tensor | None = None,
-                 posted: PostedDrafts | None = None, rejection: bool = False):
+                 posted: PostedDrafts | None = None, rejection: bool = False, recorder=None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in
@@ -299,6 +326,7 @@ class SpecShape:
         self._reject = ds41_reject.Reject(tokens, engine.comm, device) if self.rejection else None
         self._own = (torch.empty(self.packets.shape[1], dtype=torch.float32, device=device)     # this rank's packet
                      if self.rejection else None)
+        self.recorder = recorder if self.rejection and depth >= DRAFT_BLOCK else None
         self.flagged = False        # whether the staged frame has a lane whose drafts are tested
         self._steady = (torch.empty((bucket, min(depth, DRAFT_BLOCK)), dtype=torch.float32, device=device)
                         if self.rejection else None)
@@ -396,9 +424,6 @@ class SpecShape:
         """The drafter's scores of this shape's lanes, which every shape keeps in one buffer."""
         return self.head.scores[:self.bucket * DRAFT_BLOCK]
 
-    def _head_logits(self, value):
-        return self.target._linear(value, self.target.w.head).float()
-
     def _body(self, size: int | None = None, stream=None):
         """The frame. ``size``: the row count to run by its index, whatever the confidences say. ``stream``: the stream
         a captured frame's menu bodies run on (``_menu``)."""
@@ -434,7 +459,7 @@ class SpecShape:
             kept = {}
             if self.rejection:
                 kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW]}
-            drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self._head_logits,
+            drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self.target.head_logits,
                                                   depth=min(self.depth, DRAFT_BLOCK), noise=noise, **kept), size)
         else:
             drafts = self.empty_drafts
@@ -536,6 +561,15 @@ class SpecShape:
                          self._staged[REJECT_ROW], self.kept, self._own, first_id=self.engine.rank * logits.shape[1])
         self.engine.comm.all_gather(self._own, self.packets)
 
+    def _note(self, logits, warm: bool = False) -> None:
+        """With a ``recorder``, behind a flagged frame's ``_exchange`` over the same ``logits``."""
+        step = next(step for step in self.steps if step.ids.shape[0] == logits.shape[0])
+        staged = self._staged
+        self.recorder(self._reject, logits, self._scores(),
+                      (step.token_req, step.qsl, step.positions, staged[5:7], staged[REJECT_ROW], self.kept),
+                      (self.recorder.confidence[:self.bucket], staged[0], staged[2], self.copies),
+                      first_id=self.engine.rank * logits.shape[1], warm=warm)
+
     def mask(self, output: VerifyOutput, masks: torch.Tensor) -> VerifyOutput:
         """Every rank, after this shape's last run ``output``: its packets again, with every token a grammar does not
         allow at -inf, in the frame's logits too. ``masks`` INT32 on the device: [bucket * rows] which mask an output row
@@ -552,9 +586,11 @@ class SpecShape:
 
     def _share(self, drafts, confidence, size: int | None = None) -> torch.Tensor:
         """Continue the head's drafts by the lanes' staged copies (``extended_drafts``), choose this frame's row count
-        (``chosen_size``, or the one at index ``size``) and lay out its rows (``shared_rows``) in the step's tensors; the
-        verified drafts (``kept``)."""
+        (``chosen_size``, ``stepwise_size`` where a lane's drafts are tested, or the one at index ``size``) and lay out its
+        rows (``shared_rows``) in the step's tensors; the verified drafts (``kept``)."""
         staged = self._staged
+        if self.recorder is not None:
+            self.recorder.confidence[:self.bucket].copy_(confidence)
         if staged.is_cuda:
             step = self.step
             ds41_round.extension().layout(
@@ -563,7 +599,7 @@ class SpecShape:
                 (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept,
                 self._flags, None if self.posted is None else (self.posted.host, self.posted.frames), self._steady)
             return self.kept
-        # The host path (CPU tensors), the same rules in torch operations.
+        # The host path (CPU tensors), the same rules in torch operations; no draft is tested here (``rejection``).
         if self.copies is not None:
             drafts, confidence = extended_drafts(self.copies, staged[2], staged[1], drafts, confidence, self.depth)
         live = staged[2] != self.scratch
@@ -618,6 +654,8 @@ class SpecShape:
             output = self._graph_out
         if self.rejection:
             self._exchange(output.local_logits)
+            if self.recorder is not None and self.flagged:
+                self._note(output.local_logits)
         return output
 
     def accept(self, output: VerifyOutput, sampled, picks, rooms, stops, eos, expert_sample: int = 0) -> torch.Tensor:
@@ -700,6 +738,8 @@ class SpecShape:
             if self.rejection:
                 self.flagged = True
                 self._exchange(warm.local_logits)
+                if self.recorder is not None:
+                    self._note(warm.local_logits, warm=True)
                 self.flagged = False
             self._logits = torch.empty((self.tokens, warm.local_logits.shape[1]), dtype=torch.float32,
                                        device=self._staged.device)
@@ -775,7 +815,8 @@ class FixedVerifyOwner:
     rank 0 can compute while the frame runs (``drafts``).
     """
 
-    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = ()):
+    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = (),
+                 recorder=None):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
         if any(not s.depth for s in shapes):
@@ -807,6 +848,7 @@ class FixedVerifyOwner:
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
                              "index classes")
         self.copies = copies
+        self.recorder = recorder                              # the shapes' own (``ds41_reject.Recorder``), for /stats
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
         self.shape = widest
         self.shapes = tuple(sorted((*shapes, *plain), key=lambda s: (s.bucket, s.index_context, s.tokens)))

@@ -51,3 +51,16 @@ def test_equal_hashes_of_other_tokens_and_an_unfinished_index_draft_nothing(monk
     assert source.drafts(3) is None
     with pytest.raises(ValueError, match="positive match length"):
         CopySource(prompt, 8, 0)
+
+
+def test_the_length_of_a_match_is_counted_to_its_first_difference():
+    prompt = [1, 9, 2, 3, 4, 5, 6, 7, 8, 2, 3, 4, 5, 6]
+    source = CopySource(np.array(prompt, np.int32), 8, 3)
+    assert source.matched(16) == 0                      # not indexed yet
+    source.index()
+    assert source.matched(16) == 5 and source.matched(4) == 4 and source.drafts(2) == [7, 8]
+    source.extend([7, 0])
+    assert source.matched(16) == 0
+    whole = CopySource(np.array([4, 5, 6, 4, 5, 6], np.int32), 8, 3)
+    whole.index()
+    assert whole.matched(16) == 3                       # the text begins there
