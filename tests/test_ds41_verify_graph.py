@@ -1369,16 +1369,17 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     assert calls[-2:] == [("verify-and-commit", 3), ("one-prompt-group", 3)]
 
 
+@pytest.mark.parametrize("stored", [False, True])
 @pytest.mark.parametrize(("sampled", "commit_fails"), [(False, False), (True, False), (False, True)])
 def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifying(
-        monkeypatch, sampled, commit_fails):
+        monkeypatch, sampled, commit_fails, stored):
     from threading import Event
 
     from tensorfold.cuda import cohort
     from tensorfold.cuda.streams import Stream
     from tensorfold.engine.exact_sampling import Sampling
     from tensorfold.families.deepseek_v4.cuda.engine import (
-        F_AHEAD, F_COMPACT, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
+        F_AHEAD, F_COMPACT, F_DRAFT_ROWS, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
         LoadAdaptiveDraftDecoder,
     )
     from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
@@ -1411,7 +1412,9 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
     prompt.pos = 0
     decoder.streams, decoder.filling = {0: first}, []
-    owner = SimpleNamespace(head=_RING_HEAD, bucket=1, depth=5, depth_for=lambda n: 5, next_sequence=0,
+    noted, rows_flag = [], F_DRAFT_ROWS if stored else 0
+    head = SimpleNamespace(**vars(_RING_HEAD) | {"note_rows": lambda *args: noted.append(args)})
+    owner = SimpleNamespace(head=head, bucket=1, depth=5, depth_for=lambda n: 5, next_sequence=0,
                             pending=None)
     last = []
 
@@ -1423,11 +1426,11 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         assert owner.pending is None and rows == list(range(len(entries)))
         assert bool(sample) == sampled
         if flags & F_AHEAD:
-            assert flags == F_AHEAD | F_COMPACT and ids == [0, 0]
+            assert flags == F_AHEAD | F_COMPACT | rows_flag and ids == [0, 0]
             ids = last[:]
             calls.append(("ahead", tuple(entries), tuple(ids)))
         else:
-            assert flags == F_COMPACT
+            assert flags == F_COMPACT | rows_flag
             calls.append(("ordinary", tuple(entries), tuple(ids)))
         last[:] = [token + 1 for token in ids]
         return packet(last), None, torch.tensor(last) if sampled else None
@@ -1463,7 +1466,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         calls.append("prompt group")
         return []
 
-    decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2)), _draft_verify=owner, announce=announce,
+    decoder.e = SimpleNamespace(graphs=SimpleNamespace(sizes=(1, 2), tapped=lambda n: stored), _draft_verify=owner, announce=announce,
                                 readback=Readback("cpu"),
                                 step=step, context=64, target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})),
                                 prompt_rows=8192,
@@ -1485,13 +1488,15 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     assert calls == [("commit", 0), ("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
                      ("ahead", ((0, 14, 1), (1, 13, 1)), (12, 31)), "drain",
                      ("emit", 0, (12,)), ("emit", 1, (31,)), "prompt group"]
-    assert first.draft_stale and second.draft_stale and decoder.draft_bypass_rounds == 2
+    assert first.draft_stale == second.draft_stale == (not stored) and decoder.draft_bypass_rounds == 2
+    if stored:                          # both ordinary rounds' rows are in the ring, behind the verified one: no restart
+        assert noted == [(0, 12, 13), (0, 13, 14), (1, 12, 13), (0, 14, 15), (1, 13, 14)]
     second.done = True  # A client-side stop retired its lane after the ahead replay launched.
     calls.clear()
     # The prompt group settles the decided vector first; its failed acknowledgment retires the cohort after the
     # clean vector's token was published.
-    expected = ["drain", ("emit", 0, (13,)), ("window", (0, 15)), ("verify", 1, (0, 15, 13)), ("emit", 0, (14,)),
-                ("commit", 1)]
+    expected = ["drain", ("emit", 0, (13,)), *([] if stored else [("window", (0, 15))]), ("verify", 1, (0, 15, 13)),
+                ("emit", 0, (14,)), ("commit", 1)]
     if commit_fails:
         with pytest.raises(RuntimeError, match="missing all-rank commit acknowledgment"):
             decoder.round()
@@ -2122,6 +2127,7 @@ def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypa
     assert eligible.stats()["dspark_admission"] == ()
     assert "dspark_shadow" not in eligible.stats()
     monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
+    decoder.e = SimpleNamespace(graphs=None)
     decoder._launch([eligible], {})
     assert eligible.draft_seed and eligible.draft_stale
     assert eligible.stats()["dspark_fallback"] == "ordinary_decode"
@@ -2606,8 +2612,53 @@ def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypat
     stream = _cached_resume()
     decoder, _ = _admitting_decoder(False)
     decoder._admitted(stream)
+    decoder.e.graphs = SimpleNamespace(tapped=lambda n: False)
     decoder._launch([stream], {})                         # its tail rows end before the ordinary token
     assert stream.draft_stale and stream.draft_window_from is None
+    # A round that stores its rows starts the window again there; later ones extend it.
+    noted = []
+    decoder.e.graphs, decoder.e._draft_verify.head.note_rows = SimpleNamespace(tapped=lambda n: True), lambda *a: noted.append(a)
+    for stream.fed in (1300, 1301):
+        decoder._launch([stream], {})
+    assert stream.draft_stale and stream.draft_window_from == 1299 and noted == [(1, 1299, 1300), (1, 1300, 1301)]
+
+
+def test_a_stored_ordinary_round_keeps_an_admitted_window():
+    from tensorfold.families.deepseek_v4.cuda import engine
+
+    stream = _cached_resume()                             # partial: its tail was tapped from 1215 on
+    decoder, _ = _admitting_decoder(False)
+    decoder._admitted(stream)
+    decoder.e._draft_verify.head.note_rows = lambda *args: None
+    stream.fed = 1256
+    decoder._stored([stream])
+    assert stream.draft_stale and stream.draft_window_from == 1215
+    decoder.e.graphs = SimpleNamespace(tapped=lambda n: n <= 12)
+    assert decoder._draft_rows([stream]) == engine.F_DRAFT_ROWS and decoder._draft_rows([stream] * 13) == 0
+    stream.draft_seed = False                             # nobody drafts: nothing to store
+    assert decoder._draft_rows([stream]) == 0
+
+
+def test_decode_graphs_store_the_rows_they_replayed():
+    from tensorfold.families.deepseek_v4.cuda.graphs import TAP_STREAMS, DecodeGraphs, buckets
+
+    graphs, stored = DecodeGraphs.__new__(DecodeGraphs), []
+    graphs.sizes, graphs.taps = buckets(32), torch.arange(TAP_STREAMS * 2.0).view(TAP_STREAMS, 2)
+    assert [n for n in range(1, 40) if graphs.tapped(n)] == list(range(1, TAP_STREAMS + 1))
+    staged = torch.tensor([[7, 8, 0], [40, 50, 0], [2, 5, 9]])
+    shape = SimpleNamespace(stage=lambda *a, **k: None, staged=staged, taps=graphs.taps[:3], run=lambda: torch.zeros(1, 3, 3),
+                            local=None, host_compact=[torch.zeros(1, 3, 3)] * 2, host_ids=[torch.zeros(3)] * 2,
+                            next_ids=torch.zeros(3), flip=0)
+    graphs.classes, graphs.shapes, graphs.last = {2: [64], 3: [64]}, {(2, 64): shape}, None
+    graphs.e = SimpleNamespace(rank=0, _draft_verify=SimpleNamespace(head=SimpleNamespace(
+        insert_context=lambda *a: stored.append([t.tolist() for t in a]))))
+    graphs.run([(2, 40, 1), (5, 50, 1)], [7, 8], True, full=False)
+    assert stored == []
+    graphs.run([(2, 40, 1), (5, 50, 1)], [7, 8], True, full=False, draft_rows=True)
+    assert stored == [[[2, 5], [[0.0, 1.0], [2.0, 3.0]], [40, 50]]]     # the live rows only: slots, taps, positions
+    shape.taps = None
+    with pytest.raises(RuntimeError, match="no draft rows"):
+        graphs.run([(2, 40, 1), (5, 50, 1)], [7, 8], True, full=False, draft_rows=True)
 
 
 def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_host_decisions():

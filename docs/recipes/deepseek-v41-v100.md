@@ -200,8 +200,9 @@ Under [rejection sampling](#rejection-sampling-of-drafts) the same holds only if
 send several requests with one explicit seed at the same time: where two of them stand at the same position they share the drafter's
 noise, and the choice of rows for one can then depend on a draft of the other.
 
-**After ordinary rounds** a stream's draft window starts again at its newest token, because ordinary rounds write no draft rows. The
-window fills as verified rows come in. This changes how good the drafts are, never which tokens are kept.
+**Ordinary rounds** of up to 12 streams write the drafter's rows too, so a draft window goes on through them: a long prompt that makes a few
+rounds ordinary does not empty the windows of the streams beside it. After a wider ordinary round, or one that replays no captured graph, a
+stream's window starts again at its newest token and fills as rows come in. This changes how good the drafts are, never which tokens are kept.
 
 #### Rejection sampling of drafts
 
