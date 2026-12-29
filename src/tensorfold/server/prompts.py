@@ -12,8 +12,9 @@ from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
 
 @dataclass
 class RenderedPrompt:
-    tokens: list[int]
+    tokens: list[int] | tuple[int, ...]
     vision: Any = None
+    compact: Any = None         # ``tokens``, then a tuple, as one array('i') (``PreparedRequest.prompt_ids``), or None
 
 
 def has_images(messages):
@@ -169,4 +170,5 @@ def prepare_images(frontend, messages, render, *, context_limit=None, limits: Im
     finally:
         release()
         slot.release()
-    return RenderedPrompt(list(prepared.token_ids), vision=prepared)
+    compact = getattr(prepared, "compact", None)
+    return RenderedPrompt(list(prepared.token_ids) if compact is None else prepared.token_ids, prepared, compact)

@@ -1821,7 +1821,7 @@ class DS41Engine:
             from .vision import PreparedVision
             if self.tower is None:
                 raise ValueError("image input requires the server started with --vision")
-            if type(vision) is not PreparedVision or tuple(prompt) != vision.token_ids:
+            if type(vision) is not PreparedVision or prompt is not vision.token_ids and tuple(prompt) != vision.token_ids:
                 raise ValueError("DeepSeek-V4.1 image prompts must be the vision frontend's prepared prompt")
         values = vocabulary_ids(prompt, self.vocab, prompt_ids)
         if values is None:
@@ -2105,20 +2105,44 @@ class Decoder(PrefixOwner):
         return self.eos if s.stop_eos else ()
 
     # ------------------------------------------------------------------------------------------ admission
+    def prepare_prompt(self, s, values=None):
+        """``PrefixOwner.prepare_prompt``; an image prompt is keyed first (``_image_key``), then hashed and its message
+        points and header found like a text prompt's (the markers are text, below the span ids). On the submitting
+        thread: it reads the request's own prepared image prompt and the engine's vocabulary size, and writes only
+        the stream, which no other thread holds before it is queued."""
+        if s.vision is None:
+            values = super().prepare_prompt(s, values)
+            s.prompt_hash.blocks()              # the index reads it at the admission (``TierIndex``)
+            return values
+        import numpy as np
+
+        from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
+        self._image_key(s)
+        values = np.frombuffer(s.prompt, dtype=np.int32).astype(np.int64)
+        s.prompt_hash = PromptHash(s.prompt, values)
+        s.prompt_hash.blocks()
+        s.message_points = self.points(values) if self.points is not None else []
+        s.header_point = self.rerendered(values) if self.rerendered is not None else None
+        return None
+
+    def _image_key(self, s) -> None:
+        """``s.prompt`` as the prefix cache keys it and the forwards carry it: image spans hold content-derived ids >=
+        vocab (``vision.prefix_ids``), so a kept point covers its images' pixels, not just their token count."""
+        from .vision import prefix_ids
+        s.prompt = s.keyed = prefix_ids(s.vision, self.e.vocab)
+
     def admit(self, s) -> None:
         from tensorfold.cuda.memory_gate import NoRoom
         from tensorfold.engine.penalties import History
         self._check()
         e = self.e
         if s.vision is not None:
-            # Image spans carry content-derived ids >= vocab in the prompt the prefix cache keys on and the forwards
-            # carry (``vision.prefix_ids``), so a kept point covers its images' pixels, not just their token count.
-            from .vision import prefix_ids
             if e.tower is None:
                 raise ValueError("image input requires the server started with --vision")
             if hasattr(s.probabilities, "add_prompt"):
                 raise ValueError("DeepSeek-V4.1 SM70 scores text prompts only")
-            s.prompt = prefix_ids(s.vision, e.vocab)
+            if getattr(s, "keyed", None) is not s.prompt:       # prepare_prompt keys it on the submitting thread
+                self._image_key(s)
             s.encoded = {}                 # frame index -> its span, while a later chunk still needs rows of it
             s.encoding = None              # (frame index, the tower's paused encode)
         if len(s.prompt) + s.count > e.context:
@@ -2718,7 +2742,7 @@ class FixedDraftDecoder(Decoder):
 
             # An image prompt's spans hold cache ids past the vocabulary (``vision.prefix_ids``), which no verify row
             # takes: its own tokens. ``place`` made a text prompt's compact ids unless it keeps no prompt point.
-            ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
+            ids = getattr(s, "prompt_ids", None) if s.vision is None else s.vision.compact or compact(s.vision.token_ids)
             s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH)
             s.copied = None                     # (position, tokens) staged last (``_stage_copies``)
             # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing

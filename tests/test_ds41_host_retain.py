@@ -11,6 +11,7 @@ was spilled; it survives a restart through the image's ``last_use_ms``."""
 from types import SimpleNamespace
 
 import pytest
+from tensorfold.families.deepseek_v4.cuda import prefix
 from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
 
 from tests.test_ds41_prefix_regressions import _bare_tier
@@ -34,6 +35,7 @@ def _retaining(monkeypatch, blocks=8, retain=3600.0):
         e.update(principal=principal, points=[(ids, {})])
         if used is not False:                              # False: no node (never used: unknown)
             index.node(ids).last = clock[0] if used is None else used
+        tier._enter(e)                                     # as a spill does
         return e
     return rig, tier, entry, clock
 
@@ -84,6 +86,21 @@ def test_a_partial_spill_never_displaces_a_retained_entry(monkeypatch):
     assert tier._place(2) is None and keep in tier.entries     # only the retained entry is left: the spill skips
 
 
+def test_a_spill_skipped_after_it_evicted_the_last_entry_leaves_the_older_ones_marks(monkeypatch):
+    """A partial spill evicts the cheap last entry, still finds no room beside the retained conversation and is skipped:
+    the conversation, now the table's last entry, was marked partial with the skipped spill's points, no longer
+    retained and the first to be evicted."""
+    from tests.test_ds41_host_persist import _remembered
+    rig, tier, entry, clock = _retaining(monkeypatch, blocks=4)
+    slot = _remembered(rig, rig.chain(640, 1, base=50_000_000))
+    keep = entry(0, 1.0, above=("its slot", ()))
+    entry(2, 0.0, used=clock[0] - 5000.0)                 # long idle: worth less than the spill
+    monkeypatch.setattr(tier, "_rows_bytes", lambda first, rows: 3 * prefix.BLOCK_BYTES)
+    tier.spill([k for k in rig.owner.kept if k[1] is slot][:1], None)     # its chain's end stays in VRAM
+    assert tier.entries == [keep] and tier.counters["spill_skipped"] == 1 and not tier.counters["spills"]
+    assert keep["whole"] and keep["above"] == ("its slot", ()) and tier._retained(keep, clock[0])
+
+
 def test_off_by_default_keeps_value_order_and_stats(monkeypatch):
     _rig, tier, entry, _clock = _retaining(monkeypatch, blocks=4, retain=0.0)
     a = entry(0, 1.0)
@@ -120,8 +137,6 @@ def test_a_newer_copy_supersedes_only_its_own_conversations_older_copies(monkeyp
     longer = entry(6, 1.0, ids=compact(list(chain) + [1]))   # longer than the new copy: holds it
     equal = entry(8, 1.0, ids=chain[:30000])
     new = entry(10, 1.0, ids=chain)
-    for x in tier.entries:
-        x["superseded"] = tier._superseder_of(x)
     assert old["superseded"] is not None and equal["superseded"] is not None and new["superseded"] is longer
     assert other_principal["superseded"] is None and fork["superseded"] is None and longer["superseded"] is None
     assert [x["hid"] for x in tier.entries if tier._retained(x, clock[0])] == [2, 4, 6]
@@ -133,8 +148,6 @@ def test_an_evicted_newest_copy_unsupersedes_the_copy_it_held(monkeypatch):
     old = entry(0, 1.0, ids=chain[:30000])
     other = entry(2, 1.0, ids=chain[:35000])
     new = entry(4, 1.0, ids=chain)
-    for x in tier.entries:
-        x["superseded"] = tier._superseder_of(x)
     assert old["superseded"] is other and other["superseded"] is new
     tier._drop(new)
     assert old["superseded"] is other and other["superseded"] is None and tier._retained(other, clock[0])

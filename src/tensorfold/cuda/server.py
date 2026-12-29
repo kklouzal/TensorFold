@@ -1165,6 +1165,7 @@ class App:
                 try:
                     return PreparedRequest(rendered.tokens, max_tokens, tools, thinking,
                                            self.sampling_for(body, for_generation=for_generation),
+                                           prompt_ids=rendered.compact if self.compact_prompts else None,
                                            ignore_eos=ignore_eos, stop=stop,
                                            vision=rendered.vision, grammar=compiled, think_budget=budget, calls=calls,
                                            thinking_loop_guard=loop_guard,
@@ -2144,7 +2145,8 @@ class App:
                         constraint = self._grammars().constraint(compiled, spec=spec)
                     extra["constraint"] = constraint
                 if prepared.vision is not None:          # a gate's continuation keeps the images, positions extended
-                    same = list(ids) == list(prepared.vision.token_ids)
+                    media = prepared.vision.token_ids
+                    same = ids is media or list(ids) == list(media)
                     if same:
                         extra["vision"] = prepared.vision
                     elif getattr(self.vision, "is_media_runtime", False) or callable(getattr(self.vision, "continued", None)):
@@ -2666,6 +2668,10 @@ def print_done(request_id: str, prompt: int, cached: int, thinking: bool, out: l
     rate = stats.get("decode_tps") or 0.0
     parts = " ".join(f"{name}={stats[key]:.3f}s" for name, key in DONE_PARTS
                      if isinstance(stats.get(key), (int, float)))
+    if isinstance(image := stats.get("image"), bool):      # what an admission walked (``streams.ADMISSION``)
+        parts += f" image={image}"
+        if (entries := stats.get("host_entries")) is not None:
+            parts += f" host_entries={entries} host_scan={stats['host_scan_s']:.4f}s"
     draft_trace = ""
     if (admission := stats.get("dspark_admission")) is not None:
         eligibility = ",".join(admission) or "eligible"

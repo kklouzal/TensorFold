@@ -36,13 +36,14 @@ from __future__ import annotations
 
 import hashlib
 import math
-import operator
+from array import array
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Sequence
 
 import numpy as np
 
+from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
 from tensorfold.server.errors import CONTEXT_LIMIT
 from tensorfold.vision.images import ImageCache, ImageInput, ImageLimits
 
@@ -203,12 +204,14 @@ def _patch_pixels(image, n_vit_h: int, n_vit_w: int) -> np.ndarray:
 @dataclass(frozen=True, slots=True)
 class PreparedVision:
     """A prompt whose image placeholders are expanded: ``token_ids`` with one span per frame at ``blocks``
-    ((start, end) prompt positions, prompt order); every span position carries IMAGE_TOKEN_ID."""
+    ((start, end) prompt positions, prompt order); every span position carries IMAGE_TOKEN_ID. ``compact``: the same
+    ids as one ``array('i')`` where the maker had it (``PreparedRequest.prompt_ids``), never mutated."""
 
     token_ids: tuple[int, ...]
     frames: tuple[ImageFrame, ...]
     blocks: tuple[tuple[int, int], ...]
     image_hashes: tuple[str, ...] = field(default=())
+    compact: Any = field(default=None, compare=False, repr=False)
 
     def continued(self, tokens: Sequence[int]) -> "PreparedVision":
         """The same media for a prompt that only appends text tokens (a continuation turn)."""
@@ -221,21 +224,21 @@ class PreparedVision:
 def expand_placeholders(prompt_ids: Sequence[int], frames: Sequence[ImageFrame]) -> PreparedVision:
     """image_processor.prepare_vl_inputs: each single IMAGE_TOKEN_ID of the rendered prompt (one per image block,
     prompt order) becomes that frame's span. The rendered prompt must hold exactly one placeholder per frame."""
-    # an encoder's exact-int list is read as it is (C-level passes: no per-token Python loop at long contexts)
-    exact = type(prompt_ids) is list and operator.countOf(map(type, prompt_ids), int) == len(prompt_ids)
-    prompt = prompt_ids if exact else [int(t) for t in prompt_ids]
-    count = prompt.count(IMAGE_TOKEN_ID)
-    if count != len(frames):
-        raise ValueError(f"the prompt has {count} image placeholders for {len(frames)} images")
-    tokens, blocks, at = [], [], 0
-    for frame in frames:
-        placeholder = prompt.index(IMAGE_TOKEN_ID, at)
-        tokens += prompt[at:placeholder]
-        blocks.append((len(tokens), len(tokens) + frame.tokens))
-        tokens += [IMAGE_TOKEN_ID] * frame.tokens
-        at = placeholder + 1
-    tokens += prompt[at:]
-    return PreparedVision(tuple(tokens), tuple(frames), tuple(blocks), tuple(f.content_hash for f in frames))
+    # numpy passes over the encoder's array: no per-token Python work at long contexts
+    ids = np.frombuffer(compact(prompt_ids), dtype=np.int32)
+    at = np.flatnonzero(ids == IMAGE_TOKEN_ID)
+    if len(at) != len(frames):
+        raise ValueError(f"the prompt has {len(at)} image placeholders for {len(frames)} images")
+    pieces, blocks, start, end = [], [], 0, 0            # end: expanded tokens so far
+    for frame, placeholder in zip(frames, at.tolist()):
+        end += placeholder - start
+        pieces += ids[start:placeholder], np.full(frame.tokens, IMAGE_TOKEN_ID, dtype=np.int32)
+        blocks.append((end, end + frame.tokens))
+        start, end = placeholder + 1, end + frame.tokens
+    tokens = array("i", np.concatenate([*pieces, ids[start:]]).tobytes())
+    # (a tuple of a list of ints only is born untracked by the garbage collector; tuple(array) is not)
+    return PreparedVision(tuple(tokens.tolist()), tuple(frames), tuple(blocks), tuple(f.content_hash for f in frames),
+                          tokens)
 
 
 class Frontend:
@@ -281,8 +284,8 @@ class Frontend:
         frame keeps its decoded image (no resize or patchify); the request after it compacts that frame."""
         if self.template is None:
             raise RuntimeError("the DeepSeek-V4.1 vision frontend has no bound prompt encoder (bind_encoder)")
-        tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments)
-        if count == 0 or operator.countOf(tokens, IMAGE_TOKEN_ID) != count:
+        tokens = self.template.encode(self.tokenizer, rendered_prompt, segments=self.segments, compact=True)
+        if count == 0 or np.count_nonzero(np.frombuffer(tokens, dtype=np.int32) == IMAGE_TOKEN_ID) != count:
             raise ValueError("the DeepSeek-V4.1 prompt must hold exactly one image placeholder per image")
         text_tokens = len(tokens) - count
         context = self.context_window if max_prompt_tokens is None else max_prompt_tokens
@@ -307,17 +310,18 @@ class Frontend:
         return prepared.continued(ids)
 
 
-def prefix_ids(prepared: PreparedVision, vocab: int) -> list[int]:
-    """The prompt ids the prompt-prefix cache keys on (and the engine's forwards carry): every image-span position
-    holds an id >= ``vocab`` derived from its frame's content (sha256 of the source pixels and the patch grid), word
-    ``j % 8`` of the digest at span offset ``j``, so two prompts share a prefix only where their images are the same
-    pixels. ``model_ids`` maps them back to IMAGE_TOKEN_ID; ids < ``vocab`` are the prompt's own."""
+def prefix_ids(prepared: PreparedVision, vocab: int) -> array:
+    """The prompt ids the prompt-prefix cache keys on (and the engine's forwards carry), compact (``array('i')``): every
+    image-span position holds an id >= ``vocab`` derived from its frame's content (sha256 of the source pixels and the
+    patch grid), word ``j % 8`` of the digest at span offset ``j``, so two prompts share a prefix only where their
+    images are the same pixels. ``model_ids`` maps them back to IMAGE_TOKEN_ID; ids < ``vocab`` are the prompt's own."""
     room = (1 << 31) - 1 - vocab
-    ids = list(prepared.token_ids)
+    ids = array("i", prepared.token_ids) if prepared.compact is None else prepared.compact[:]
+    values = np.frombuffer(ids, dtype=np.int32)
     for frame, (s, e) in zip(prepared.frames, prepared.blocks):
         digest = hashlib.sha256(f"ds41-image-v1\0{frame.content_hash}\0{frame.n_vit_h}x{frame.n_vit_w}".encode()).digest()
         words = [vocab + int.from_bytes(digest[4 * k:4 * k + 4], "little") % room for k in range(8)]
-        ids[s:e] = (words * -(-(e - s) // 8))[:e - s]
+        values[s:e] = np.resize(np.array(words, dtype=np.int32), e - s)
     return ids
 
 

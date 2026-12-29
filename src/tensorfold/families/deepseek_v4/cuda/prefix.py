@@ -67,7 +67,9 @@ restore, and after each restore. Its speed is unmeasured on this project's V100s
 
 from __future__ import annotations
 
+import time
 from bisect import bisect_right
+from contextlib import contextmanager
 from itertools import chain
 
 import torch
@@ -81,10 +83,10 @@ from tensorfold.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_H
                                                  OP_RESTORE, OP_SNAP)
 from tensorfold.families.qwen4_exp.cuda import prefixes
 from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 from .kernels.kv_pack import I_ROW
 from .target import BLOCK
+from .tier_index import TierIndex
 
 WIDTH = 512
 LANE = "DeepSeek-V4.1 SM70: "   # log prefix (kv_persist)
@@ -287,7 +289,7 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.slots = [Slot(self, i) for i in range(engine.streams + engine.keep_slots)]
         self.free = list(reversed(self.slots))          # prefixes pops from the end
         self.kept: list = []
-        self.prefix_index = PrefixIndex(halflife=engine.prefix_value_halflife)
+        self.prefix_index = TierIndex(halflife=engine.prefix_value_halflife)
         self.prefix_pins = _gemma.pins_for(engine)
         self.keep = kept_points(engine.keep_slots)      # kept points (a prompt: its kept_splits and its end)
         self.depth = 0                                   # no drafter rows past the prompt
@@ -311,8 +313,17 @@ class PrefixOwner(_gemma.PrefixOwner):
 
     def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
         """Gemma's placement; a prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
-        ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``)."""
-        super().place(s, capacity, reuse, publish)
+        ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``).
+        ``s.admission`` (``streams.ADMISSION``, the ``done`` line): held attempts' walks included, as in ``admit_s``."""
+        tier, seen = self.host_tier, {"image": getattr(s, "vision", None) is not None}
+        if tier is not None:
+            before = tier.scan_s - getattr(s, "admission", {}).get("host_scan_s", 0.0)
+        try:
+            super().place(s, capacity, reuse, publish)
+        finally:
+            if tier is not None:
+                seen.update(host_entries=len(tier.entries), host_scan_s=round(tier.scan_s - before, 6))
+            s.admission = seen
         if not reuse:
             s.bounds = self._splits(s)
         s.whole = tuple(s.stops)
@@ -377,8 +388,15 @@ class HostTier(_gemma_host.HostTier):
     (``retain_evictions``), then pinned ones. Only a spill that would itself be retained (``_incoming_retained``:
     whole, long enough, used within the window, held by no entry) reaches past the unretained entries; any other
     spill that finds no room there is skipped (``retain_skipped``). Rank 0's clock decides (``prefix_index.clock``,
-    as pins); nothing is announced."""
+    as pins); nothing is announced.
 
+    Walks. A tier of 48 GiB holds about 3,000 entries, and every admission, kept prompt end and spill runs on the
+    scheduler thread, which the decoding streams wait for. The owner's index therefore holds the entries' points by
+    hash (``tier_index.TierIndex``: ``_enter`` and ``_drop`` tell it), and supersession is looked for among the
+    entries nothing supersedes (``_live``): "holds" is transitive, so where any entry holds a point, one of them does.
+    What is decided, and in which order, is what walking every entry decided (tests/test_ds41_tier_index.py)."""
+
+    indexed = True
     exact_repeat_below_min_gain = True
     export_recent_first = True
 
@@ -391,6 +409,23 @@ class HostTier(_gemma_host.HostTier):
         self._held_back = False                      # this spill's ``_place`` spared retained entries
         self.retain_evictions = 0                    # victims that were retained entries
         self.retain_skipped = 0                      # spills skipped because retained entries were spared
+        self.scan_s = 0.0                            # host seconds of the walks over the entries (``scanning``)
+        self._in_scan = False
+        self._live: dict[int, dict] = {}             # hid -> entry: those without ``superseded``
+        self._under: dict[int, dict] = {}            # hid -> the entries it supersedes, by hid
+
+    @contextmanager
+    def scanning(self):
+        """Scheduler thread: the time a walk over the entries takes adds to ``scan_s``, nested ones once."""
+        if self._in_scan:
+            yield
+            return
+        self._in_scan, began = True, time.perf_counter()
+        try:
+            yield
+        finally:
+            self._in_scan = False
+            self.scan_s += time.perf_counter() - began
 
     def _run(self, k: int) -> int | None:
         """The first block of the lowest run of ``k`` free blocks within one chunk, or None."""
@@ -405,6 +440,11 @@ class HostTier(_gemma_host.HostTier):
         start = self._run(k)
         if start is not None or k > max((blocks for _, blocks in self.arena.spans()), default=0):
             return start
+        with self.scanning():
+            return self._make_room(k)
+
+    def _make_room(self, k: int) -> int | None:
+        """Evict entries until a run of ``k`` blocks is free (``_place``)."""
         # Partial entries go first (pinned ones last among them), then: for a whole spill every other entry; for a
         # partial spill only unpinned whole entries worth less than it (``_value``): its chain's end stays in VRAM,
         # but that end may not serve from here (a reply end or an end resumed without its end), so a long
@@ -412,13 +452,14 @@ class HostTier(_gemma_host.HostTier):
         # displaces a pinned whole entry (an active session's only copy). ``_partial`` reads only VRAM's kept points,
         # which no eviction changes: the classes, like values and pins (``_order``), are read once.
         order = self._order(self._evictable(self.entries))
-        partial = [item for item in order if self._partial(item[0])]
+        kept_ids = {(id(k[1]), id(k[0])) for k in self.owner.kept}
+        partial = [item for item in order if self._partial(item[0], kept_ids)]
         claimed = {id(item[0]) for item in partial}
         rest = [item for item in order if id(item[0]) not in claimed and (
             self._whole or not item[1] and item[2] < self._incoming)]
         if self.retain > 0:
             now = self._now()
-            kept = [item for item in rest if not item[1] and self._retained(item[0], now)]
+            kept = [item for item in rest if not item[1] and self._retained(item[0], now, kept=kept_ids)]
             if kept:
                 # Idle retention (the class docstring): retained entries after every unretained unpinned one, least
                 # recently used first. A spill that would not itself be retained stops before them, and so before
@@ -455,11 +496,11 @@ class HostTier(_gemma_host.HostTier):
             # What the new entry's ``_retained`` will read: its longest point is the longest servable one.
             servable = [k[0] for k in points if self._servable(k)]
             longest = max(servable, key=len) if servable else None
-            self._incoming_retained = (longest is not None and self._whole
-                                       and self._retains(longest, self._use_of(longest), self._now())
-                                       and self._superseder(principal, self.next_id, longest) is None)
-        last = self.entries[-1] if self.entries else None
-        skipped = self.counters["spill_skipped"]
+            with self.scanning():
+                self._incoming_retained = (longest is not None and self._whole
+                                           and self._retains(longest, self._use_of(longest), self._now())
+                                           and self._superseder(principal, self.next_id, longest) is None)
+        spills, skipped = self.counters["spills"], self.counters["spill_skipped"]
         try:
             super().spill(points, principal)
         finally:
@@ -467,27 +508,70 @@ class HostTier(_gemma_host.HostTier):
             held_back, self._held_back, self._incoming_retained = self._held_back, False, False
         if held_back and self.counters["spill_skipped"] > skipped:
             self.retain_skipped += 1
-        # (by identity: a spill that evicted entries leaves their count unchanged, and its entry was left unmarked,
-        # so a partial entry counted as whole)
-        if self.entries and self.entries[-1] is not last:
+        # (by the spills made: one that evicted entries may leave their count unchanged, and one skipped after it evicted
+        # the last entry leaves an older one there, whose marks are its own)
+        if self.counters["spills"] > spills:
             entry = self.entries[-1]
             entry["whole"] = whole
             entry["above"] = (st, above)
-            if self.retain > 0:                      # the newest copy supersedes the older ones it holds
-                top = self._top(entry)
-                for x in self.entries:
-                    if x is not entry and not x.get("superseded") and self._holds(
-                            entry, top, x["principal"], x["hid"], self._top(x)):
-                        x["superseded"] = entry
-                entry["superseded"] = self._superseder_of(entry)
+            with self.scanning():
+                self._enter(entry)
 
-    def _partial(self, entry) -> bool:
+    def _enter(self, entry) -> None:
+        """A new table row: its points are the index's too, and the newest copy supersedes the older ones it holds."""
+        entry["top"] = self._top(entry)
+        entry["held"] = [self.owner.prefix_index.hold(ids, (entry, j)) for j, (ids, _meta) in enumerate(entry["points"])]
+        self._live[entry["hid"]] = entry
+        if self.retain > 0:
+            for x in list(self._live.values()):
+                if x is not entry and self._holds(entry, entry["top"], x["principal"], x["hid"], self._top(x)):
+                    self._supersede(x, entry)
+            self._supersede(entry, self._superseder_of(entry))
+
+    def _supersede(self, x, by) -> None:
+        """Record ``by`` as what supersedes ``x`` (None: nothing does)."""
+        x["superseded"] = by
+        if by is None:
+            self._live[x["hid"]] = x
+        else:
+            self._live.pop(x["hid"], None)
+            self._under.setdefault(by["hid"], {})[x["hid"]] = x
+
+    def _points(self, principal, prompt):
+        """The base's points, but those ``prompt`` cannot extend."""
+        return [point for point in self.owner.prefix_index.held_along(prompt) if point[1][0]["principal"] == principal]
+
+    def _holding(self, keys) -> dict:
+        """The live-conversation entries (not stale) with a point keyed in ``keys``, by identity."""
+        held = self.owner.prefix_index.held
+        return {id(entry): entry for key in keys for _ids, (entry, _j) in held.get(key, {}).values() if not entry["stale"]}
+
+    def _unpinned(self, entries) -> list:
+        pins = getattr(self.owner, "prefix_pins", None)
+        pinned = self._holding(() if pins is None else pins.keys(self.owner))
+        return [x for x in entries if id(x) not in pinned]
+
+    def bytes_holding(self, keys) -> int:
+        blocks, seen = 0, set()
+        for entry in self._holding(keys).values():
+            blocks += entry["blocks"]
+            extent = entry["extent"]
+            while extent is not None and id(extent) not in seen:
+                seen.add(id(extent))
+                blocks += extent["blocks"]
+                extent = extent["parent"]
+        return blocks * BLOCK_BYTES
+
+    def _partial(self, entry, kept=None) -> bool:
         """Whether VRAM still holds the chain end of ``entry``: a partial spill whose longer VRAM points (by identity,
         in their slot) are still kept. Once they are gone (the chain evicted, or its end dropped unspilled: a reply
-        end or demoted end never serves from here) the entry is the conversation's only copy: whole."""
+        end or demoted end never serves from here) the entry is the conversation's only copy: whole. ``kept``: the
+        kept points as (id(slot), id(ids)), from a caller that asks for many entries."""
         if entry.get("whole", True):
             return False
         st, above = entry["above"]
+        if kept is not None:
+            return any((id(st), id(ids)) in kept for ids in above)
         return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
     # ---- idle retention (the class docstring)
@@ -496,15 +580,17 @@ class HostTier(_gemma_host.HostTier):
 
     @staticmethod
     def _top(entry):
-        return max((ids for ids, _meta in entry["points"]), key=len)
+        top = entry.get("top")                       # (/stats may read an entry before ``_enter`` set it)
+        return _gemma_host.HostTier._top(entry) if top is None else top
 
     def _retains(self, top, last: float, now: float) -> bool:
         """Whether a whole, live, unsuperseded entry with longest point ``top`` last used at ``last`` is retained."""
         return self.retain > 0 and len(top) >= self.retain_tokens and now - last < self.retain
 
-    def _retained(self, entry, now: float, *, peek: bool = False) -> bool:
-        """Whether idle retention protects ``entry`` (``peek``: a reading on another thread, ``_last_use``)."""
-        return (self.retain > 0 and not entry["stale"] and not entry.get("superseded") and not self._partial(entry)
+    def _retained(self, entry, now: float, *, peek: bool = False, kept=None) -> bool:
+        """Whether idle retention protects ``entry`` (``peek``: a reading on another thread, ``_last_use``; ``kept``:
+        ``_partial``'s)."""
+        return (self.retain > 0 and not entry["stale"] and not entry.get("superseded") and not self._partial(entry, kept)
                 and self._retains(self._top(entry), self._last_use(entry, peek=peek), now))
 
     @staticmethod
@@ -524,8 +610,8 @@ class HostTier(_gemma_host.HostTier):
         return top[:m] == other
 
     def _superseder(self, principal, hid, other, skip=None):
-        """An entry but ``skip`` that holds ``other`` (``_holds``), or None."""
-        return next((e for e in self.entries
+        """An entry but ``skip`` that nothing supersedes and that holds ``other`` (``_holds``), or None."""
+        return next((e for e in self._live.values()
                      if e is not skip and self._holds(e, self._top(e), principal, hid, other)), None)
 
     def _superseder_of(self, x):
@@ -534,10 +620,16 @@ class HostTier(_gemma_host.HostTier):
 
     def _drop(self, entry) -> None:
         super()._drop(entry)
-        if self.retain > 0:                          # what ``entry`` superseded may be its conversation's newest now
-            for x in self.entries:
-                if x.get("superseded") is entry:
-                    x["superseded"] = self._superseder_of(x)
+        for point in entry.pop("held", ()):
+            self.owner.prefix_index.drop(point)
+        hid, by = entry["hid"], entry.get("superseded")
+        self._live.pop(hid, None)
+        if by is not None:
+            self._under.get(by["hid"], {}).pop(hid, None)
+        # What ``entry`` superseded may be its conversation's newest now: the newest of them first, so that it is
+        # among the live ones when those it holds look for what supersedes them.
+        for x in sorted(self._under.pop(hid, {}).values(), key=lambda x: (len(self._top(x)), x["hid"]), reverse=True):
+            self._supersede(x, self._superseder_of(x))
 
     def record(self) -> dict:
         """The base record, plus the pinned bytes and idle-retention readings. The one-copy tier (``shared``: true)
@@ -573,9 +665,7 @@ class HostTier(_gemma_host.HostTier):
         super().load(meta)
         for entry in self.entries:
             entry["whole"] = True
-        if self.retain > 0:
-            for entry in self.entries:
-                entry["superseded"] = self._superseder_of(entry)
+            self._enter(entry)
 
     def _rows_bytes(self, first: int, rows: int) -> int:
         return extent_bytes(self.owner.e.layout, first, rows)

@@ -3178,15 +3178,17 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, [])] and copying == set()
 
 
-def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids():
+@pytest.mark.parametrize("made", [False, True], ids=["tuple", "compact"])
+def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids(made):
     """The reply repeats the text before an image: the copy runs into the image's span, whose rows the prompt holds as
-    ids past the vocabulary (``vision.prefix_ids``)."""
+    ids past the vocabulary (``vision.prefix_ids``). Admission takes the compact ids the frontend made: it converts nothing."""
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     text, image, sent = list(range(20, 30)), [5] * 4, []
-    lane = Stream([*text, *range(200_000, 200_004), 7], 32, vision=SimpleNamespace(token_ids=(*text, *image, 7)),
-                  out=list(text))
+    own = (*text, *image, 7)
+    vision = SimpleNamespace(token_ids=None if made else own, compact=array.array("i", own) if made else None)
+    lane = Stream([*text, *range(200_000, 200_004), 7], 32, vision=vision, out=list(text))
     lane.slot, lane.forced, lane.head, lane.pos = 0, None, None, 0
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.copied_slots = set()

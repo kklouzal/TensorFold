@@ -23,6 +23,8 @@ One optional owner hook: ``prefix_reach(entry, prompt)`` is how far a resume fro
 host tier's ``MIN_GAIN`` comparison).
 """
 
+from contextlib import nullcontext
+
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.memory_gate import NoRoom
 
@@ -151,7 +153,15 @@ def _host_keys(owner) -> set:
     if host is None:
         return set()
     index = owner.prefix_index
-    return {index.key(point[0]) for entry in host.entries for point in entry["points"]}
+    if getattr(host, "indexed", False):          # its points are known to the index (``tier_index.TierIndex``)
+        return index.held
+    with _scan(host):
+        return {index.key(point[0]) for entry in host.entries for point in entry["points"]}
+
+
+def _scan(host):
+    """The context a walk over ``host``'s entries runs in: a tier that times its walks (``scanning``), or none."""
+    return nullcontext() if getattr(host, "scanning", None) is None else host.scanning()
 
 
 def _idle(owner, busy, *spared, extent=None, where=None):
@@ -247,7 +257,8 @@ def _restore_host(owner, prompt, principal, extent):
     from .prefix_host import MIN_GAIN
 
     host = owner.host_tier
-    found = host.best(prompt, None if principal is _UNSCOPED else principal, owner.prefix_index)
+    with _scan(host):
+        found = host.best(prompt, None if principal is _UNSCOPED else principal, owner.prefix_index)
     if found is None:
         return None
     entry, index = found
@@ -339,8 +350,10 @@ def slot_for(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, exte
 def _tidy(owner) -> None:
     """Forget index keys (and their references to token lists) and nodes no kept or host point holds any more."""
     host = getattr(owner, "host_tier", None)
-    owner.prefix_index.prune([*(k[0] for k in owner.kept),
-                              *(() if host is None else (p[0] for entry in host.entries for p in entry["points"]))])
+    with _scan(host):
+        owner.prefix_index.prune([*(k[0] for k in owner.kept),
+                                  *(() if host is None or getattr(host, "indexed", False)
+                                    else (p[0] for entry in host.entries for p in entry["points"]))])
 
 
 def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent=None):
