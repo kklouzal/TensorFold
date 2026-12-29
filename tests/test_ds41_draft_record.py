@@ -97,10 +97,11 @@ def test_the_switch(monkeypatch):
     monkeypatch.delenv(REJECTION_ENV, raising=False)
     assert record_every() == 0
     monkeypatch.setenv(RECORD_ENV, "8")
+    assert record_every() == 8              # block verification is the default
+    monkeypatch.setenv(REJECTION_ENV, "0")
     with pytest.raises(ValueError, match=REJECTION_ENV):
         record_every()
-    monkeypatch.setenv(REJECTION_ENV, "1")
-    assert record_every() == 8
+    monkeypatch.setenv(REJECTION_ENV, "block")
     monkeypatch.setenv(RECORD_ENV, "often")
     with pytest.raises(ValueError, match="number of frames"):
         record_every()

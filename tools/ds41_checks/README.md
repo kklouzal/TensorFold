@@ -57,6 +57,7 @@ They print numbers and a measure of chance. You judge, with a rule written befor
 | --- | --- | --- | --- | --- | --- |
 | `draft_yield.py` | Does the drafter start well behind a prompt? | server, corpus | 3 to 4 min | tokens a round in the first 64 tokens, for eight prompt lengths. A drop above the printed chance, or a small one at most lengths, points to wrong drafter rows | a wrong target: drafts never change the text |
 | `copy_rate.py` | How often are 480 short odd texts copied exactly? | server | not recorded | gained and lost copies, with the p of a sign test. Use the same `--streams` in both runs | what a difference costs in ordinary text |
+| `tool_calls.py` | How often does an agent's turn not come back as a usable tool call? | server, corpus | not run yet | the failure rate with its 95 % interval, by kind, over 20 conversations of up to 250,000 tokens; `compare` pairs them. 120 tries cannot tell 2 % from 4 % | whether the call was the right one |
 | `prompt_turns.py` | Whose prompt runs when, and what does it cost the others? | server, corpus | 6 to 10 min | times to the first token and gaps, in six situations. One to four repeats each: a ratio inside the range shows nothing | the total cost of a schedule: use `sessions.py` |
 | `fill_grid.py` | What does a new prompt cost the decoding streams, and they it? | server, corpus | 16 to 18 min for 3 or 4 contexts | decode rate, gaps and prompt rate, alone and side by side. Order A B B A; a ratio inside the spread shows nothing | an agent's whole turn |
 | `sessions.py` | How long does the same agent-like work take? | server, corpus | 12 min for 2 contexts, 4 counts of sessions, 4 turns | `wall_s` is the one to judge by | tool calls and thinking: use `tools/agent_replay.py` |
@@ -96,7 +97,7 @@ limits.
 | --- | --- |
 | Anything, on a new image | `smoke.py` |
 | Host code that should not alter any number | `same_replies.py` between the old and the new server |
-| The prompt encoder, the tool-call parser, structured output | `prompt_features.py`, `mixed_widths.py` |
+| The prompt encoder, the tool-call parser, structured output | `prompt_features.py`, `mixed_widths.py`, `tool_calls.py` |
 | Which prompt rows run, prompt kernels, prompt chunks | `prompt_rows.py`, `draft_yield.py`, `forced_decode.py rows` and `run`, `prompt_turns.py` |
 | The prefix cache, saved chats | `prompt_rows.py`, `prompt_features.py`, `prompt_turns.py --parts append` |
 | Scheduling, priorities, admission | `prompt_rows.py`, `mixed_widths.py`, `prompt_turns.py`, `sessions.py`, `fill_grid.py` |

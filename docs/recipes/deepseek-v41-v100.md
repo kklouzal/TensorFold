@@ -187,13 +187,14 @@ or probability output do not draft. The target then verifies the drafts of all s
   foreground stream count toward neither limit.
 - **Fewer funded streams** than twelve cut the table to their number. Rank 0 logs the rows and widths in use.
 
-Drafts do not change what the model says, apart from rounding. Each verify row draws the target's own keyed token with the serial
+Drafts do not change the distribution of what the model says, apart from rounding. This section describes the keyed rule: greedy
+streams and the sampled ones named under [rejection sampling](#rejection-sampling-of-drafts) use it, the other sampled streams use
+that one. Each verify row draws the target's own keyed token with the serial
 sampler's seed, position and token key, and a draft survives only if it equals that draw. So a draft survives with the target's
 probability for it, and the drafter adds no bias. For sampled streams the drafter adds the target's keyed Gumbel noise to its own
 scores, so both follow the same draw where they agree. The logits of verify rows are not bit-identical to those of decode rows, so a
 drafted reply can differ from an undrafted one at a near tie ([reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda)). A
-background request that yields is computed again without drafts and must repeat what it already sent; if it differs, it ends with an
-error instead of a different reply.
+background request that yields its lane goes on from the tokens it already sent; nothing is computed again.
 
 Under [rejection sampling](#rejection-sampling-of-drafts) the same holds only if streams draw independently. Requests without a seed get random ones. Do not
 send several requests with one explicit seed at the same time: where two of them stand at the same position they share the drafter's
@@ -204,13 +205,15 @@ window fills as verified rows come in. This changes how good the drafts are, nev
 
 #### Rejection sampling of drafts
 
-Off by default; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` turns it on. The keyed rule above keeps a draft only if two draws agree.
+On by default as [block verification](https://arxiv.org/abs/2403.10444); `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off.
+The keyed rule above keeps a draft only if two draws agree.
 With rejection sampling a draft *d* is kept with chance min(1, p(*d*) / q(*d*)), where p is the target's distribution and q the
 drafter's; a refused one is replaced by a draw from the positive part of p - q. Every token still follows p exactly, and a draft
 survives as often as any rule for single tokens allows (Leviathan, Kalman and Matias, 2023). What changes:
 
 - The drafter draws with noise of its own. A sampled reply therefore depends on how its rounds were cut, and is no longer the undrafted
-  reply of the same seed. Do not use `same_replies.py` on sampled requests with it.
+  reply of the same seed. `same_replies.py` also compares sampled replies: for a change that can alter drafts or how rounds are cut, start
+  both servers with the variable at `0`.
 - The number of verify rows in a menu is chosen from the smallest count upwards. Each step reads only what the drafts already in the
   frame tell: the confidences up to each stream's first draft left out, and its copied drafts once all five of the drafter's are in.
   Later drafts count by a confidence that follows the last kept token alone. If the choice could read the drafts it decides about, it
@@ -218,10 +221,9 @@ survives as often as any rule for single tokens allows (Leviathan, Kalman and Ma
 - It applies to sampled streams without a top-p or min-p cut, at temperatures from 0.1. Greedy streams, cut streams and
   replies with a grammar (strict tools, JSON schema) keep the keyed rule.
 
-Each frame runs two more launches (`ds41_reject.cu`) and one small all-gather.
+A frame with such a stream runs two more launches (`ds41_reject.cu`) and one small all-gather. Other frames run neither.
 
-`block` instead of `1` verifies the drafter's drafts of a round together
-([block verification](https://arxiv.org/abs/2403.10444), Sun and others): a draft that alone would be refused can stay because of those
+The drafter's drafts of a round are verified together (Sun and others): a draft that alone would be refused can stay because of those
 before and after it. The law is the same, and on average no fewer drafts are kept. Each verified row picks a token or "not here"; the last
 row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
 Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
@@ -429,8 +431,8 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 #### Prompt index scans at long context
 
-A prompt chunk of 128 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
-full scan's selections (a shorter one is not split over the ranks and still scans every visible key). `ds41_pool_scores` gives the full
+A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
+full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
 scan's scores bit for bit on the indexer's FP4 operands.
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
@@ -556,12 +558,13 @@ PNG of that size 30 ns, lossy WebP 33 ns), Pillow decode and resize on the V100 
 
 A layer's 384 routed experts are divided between the expert groups. If one group gets the busy ones, every stream waits for it. The
 server therefore counts which experts are used, and moves them. `/stats` `expert_balance` shows the state of the history, the epoch,
-the progress to the next move, the imbalance (busiest group over the mean) and the counts of proposals, commits and refusals.
+the progress to the next move, the number of periods kept, the imbalance of prompts and of decoding (busiest group over the mean,
+averaged over the periods) and the counts of proposals, commits and refusals.
 
 | Flag | Meaning |
 | --- | --- |
 | `--expert-balance-state FILE` | where history and placement are kept (default: `expert-balance.json` in the model folder). Give a writable, persistent folder if the model is mounted read-only |
-| `--expert-balance-sample-every`, `--expert-balance-half-life` | one forward in 64 on average is counted; 262,144 observed routes for each phase and layer are the half-life. Leave them alone outside tests |
+| `--expert-balance-sample-every`, `--expert-balance-half-life` | one forward in 64 on average is counted; after 1,572,864 observed routes of a phase and layer old ones weigh half. Leave them alone outside tests |
 | `--expert-placement PLAN` | start with a given placement: [below](#a-placement-from-a-file) |
 | `--no-expert-balance` | no counting, no saved placement, no second copies |
 
@@ -569,25 +572,35 @@ the progress to the next move, the imbalance (busiest group over the mean) and t
 they ran; empty places and warm-up do not count. The counters live on the GPU inside the kernels. About once a minute they are copied
 to host memory (240 KiB), and a worker thread updates the history and plans.
 
-**When experts move.** Each layer has one score: the load of prompts and of decoding, each normalized, decoding weighted three times
-(`DECODE_WEIGHT`), since that is where every stream waits. The planner swaps experts between groups and changes a layer only if its
-busiest group falls by at least 2% of the mean load (`MIN_GAIN`). A move needs at least one half-life of routes in the least observed
-layer, and at least one hour, both since the last move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt,
-so their count grows more slowly than the tokens served.
+**What a placement is planned for.** There is one placement for all work, but each kind of work uses other experts, and prompts others
+than decoding. Added up, two loads can look even while each of them overloads a group. The history therefore keeps the routes of the
+last 24 *periods* of prompts and of decoding, each for itself. A period ends when its most observed layer has 131,072 routes: about 40
+minutes of busy decoding. The planner looks for a placement that is even in all of them. A period weighs half as much as one that is
+12 periods newer, and decoding three times what prompts do (`DECODE_WEIGHT`), since that is where every stream waits. The newest
+period weighs only as much as it is full, so that a few routes, which are uneven by chance, do not move experts. Such a placement
+still fits when an earlier kind of work comes back, so experts seldom have to move.
+
+**When experts move.** A layer changes only if the busiest group's excess over the mean, averaged over the periods with those weights,
+falls by at least 1% of the mean load (`MIN_GAIN`), and by at most six swaps of two experts at a time (`LAYER_SWAPS`). A move needs at
+least 262,144 new routes, prompts and decoding together, in the least observed layer, and at least one hour, both since the last
+move. Both counts survive a restart. Layers 20 to 39 see only some rows of a prompt, so their count grows more slowly than the tokens served.
+[How the rule was chosen](../development/experiments.md#copies-and-placement)
 
 **How they move.** The server keeps running. New requests wait, the round in flight and begun prompt chunks finish, all eight ranks
 move the expert weights and rewrite the route maps in place, the new epoch is saved, and the running requests go on where they were.
 Kept prompts stay valid, because another placement changes only the order of sums. The captured graphs stay valid too; only the
-[W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. With the
-present code three moves held new requests for 0.1 to 0.2 s
-([measurements](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
+[W576 experiment](#the-compact-128k-text-profile) captures them again, about 9 s. The log line of a move gives its times. All
+swaps of a plan are one move, and their number hardly matters: with four replies running, one swap held the server for 0.16 to 0.18 s,
+50 for 0.17 and 200 for 0.19. It can take about 1 s if
+running work has to finish first ([measurements](../development/experiments.md#copies-and-placement),
+[earlier ones](../records/deepseek-v41-v100-diary.md#moving-experts-in-a-running-server)). If a move fails after it began to change
 weights, the server stops.
 
 **Second copies.** With balancing at ETP4 each group also holds copies of the other group's two busiest experts of each layer
 ([why](../records/deepseek-v41-v100-diary.md#a-second-copy-of-the-busiest-experts-2026-12-23)).
 
-**At startup** rank 0 reads the file before weights are loaded. With at least one half-life of saved routes it plans once more from the
-saved placement, with the same 2% rule but without the waiting times, and the weights load directly into the result
+**At startup** rank 0 reads the file before weights are loaded. With at least 262,144 saved routes in every layer it plans once more from
+the saved placement, by the same rule but without the waiting times, and the weights load directly into the result
 (`startup_committed` in `/stats`).
 
 ### The state file
@@ -595,9 +608,11 @@ saved placement, with the same 2% rule but without the waiting times, and the we
 One file serves every ETP value of a checkpoint, geometry and half-life: the counts do not depend on ETP, and each ETP keeps its own
 placement, epoch and counts since its last move. A file of another checkpoint, geometry or half-life is refused.
 
-The format is version 4. Older releases wrote one `expert-balance-etpN.json` for each ETP (versions 1 to 3):
+The format is version 5, at most about 3 MB. Version 4 had one fading average instead of periods, and still older releases wrote one
+`expert-balance-etpN.json` for each ETP (versions 1 to 3):
 
-- Such a file at the configured path is rewritten to version 4. Older releases cannot read that: keep a copy if you may roll back.
+- An older file at the configured path is rewritten to version 5, whatever its half-life was: its averages become the first period, and the
+  placements stay. Older releases cannot read that and refuse to start with it: keep a copy if you may roll back.
 - If `NAME.json` does not exist, its siblings `NAME-etp1.json`, `-etp2.json` and `-etp4.json` are imported and left unchanged. The one
   with the most routes gives the history; each gives the placement of its ETP. The import is refused while a server still writes one of
   them.
@@ -637,7 +652,7 @@ GPUs.
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
 - **The last 20 layers** run only the rows that a later forward reads
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
-- **Split by rows.** From 1,024 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
+- **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert (1Cat's TurboMind lattice), with TensorFold's exact
   weight decoding and FP32 gate and up. The decode kernels would be faster up to about 320 rows, but their Q8_1 activations are less
@@ -711,7 +726,7 @@ Environment variables, read at startup:
 | --- | --- | --- |
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
 | `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. `copies`: while a reply follows text staged behind it, how often a draft leaves that text although it was right, and, behind 16 or more matching tokens, how many of the drafter's five were kept and how many tokens the text itself would have given. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=1` | drafts of sampled streams are verified by [rejection sampling](#rejection-sampling-of-drafts). `block`: all drafts of a round together. To compare two rules in one server by the seed (even, odd): `half` keyed and one by one, `half-block` one by one and together. `0` (default): off | a sampled reply is no longer the undrafted one of its seed |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
 | `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | needs `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |

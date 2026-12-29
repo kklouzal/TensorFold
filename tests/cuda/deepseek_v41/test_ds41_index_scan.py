@@ -102,7 +102,7 @@ def _split(q, w, keys, positions, valid, ratio, rank, hierarchy=None):
 
 @pytest.mark.parametrize("in_blocks", [False, True])
 @pytest.mark.parametrize("tokens,end,ratio,kind", [
-    (128, 3_000, 2, "random"), (300, 20_000, 1, "ties"), (1031, 40_000, 2, "runs"), (2048, 66_000, 1, "random"),
+    (9, 40_000, 1, "ties"), (65, 300_000, 2, "random"), (127, 3_000, 2, "random"), (128, 3_000, 2, "random"), (300, 20_000, 1, "ties"), (1031, 40_000, 2, "runs"), (2048, 66_000, 1, "random"),
     (256, 262_144, 1, "zeros"), (300, 1_048_576, 2, "random"),
 ])
 def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, tokens, end, ratio, kind, in_blocks):
@@ -114,8 +114,9 @@ def test_prompt_rows_select_and_publish_what_the_former_scan_did(monkeypatch, to
     valid[5::97] = False
     monkeypatch.setattr(ops, "block_rank_min", lambda rows: 0 if in_blocks else 1 << 30)
     lengths = [(p + 1) // ratio for p in range(end - tokens, end)]
+    _, group = ops.split_groups(tokens, WORLD)
     for rank in (0, 5):
-        mine = torch.tensor([r for r in range(tokens) if r // 32 % WORLD == rank], dtype=torch.long, device="cuda")
+        mine = torch.tensor([r for r in range(tokens) if r // group % WORLD == rank], dtype=torch.long, device="cuda")
         if not len(mine):
             continue
         seen = [lengths[r] for r in mine.tolist()]

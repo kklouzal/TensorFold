@@ -140,6 +140,10 @@ docker stop -t 305 NEW_CONTAINER && docker start OLD_CONTAINER
   [`target.py`](../../src/tensorfold/families/deepseek_v4/cuda/target.py)). A server deletes an image of another format at its start. So the
   first start of a release with a new format deletes the saved chats, and a rollback deletes the new ones. Chats are only computed
   again, nothing is lost for good, but every user waits once. Say so before such a release and get the operator's yes.
+- **The expert balance file has a version too** (`_VERSION` in
+  [`expert_balance_state.py`](../../src/tensorfold/families/deepseek_v4/cuda/expert_balance_state.py)). A new release rewrites an older
+  file, and the old release then refuses to start with it. Copy `expert-balance.json` before the first start of such a release, and put
+  the copy back for a rollback.
 - Raise `KV_FORMAT` whenever stored KV bytes change their meaning. Do not raise it for changes of last bits.
 - Two servers never share one state folder: the second one refuses to start.
 

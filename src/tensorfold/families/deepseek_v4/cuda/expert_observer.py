@@ -75,8 +75,8 @@ class ExpertObserver:
     def _record(self, snapshot, *, closing=False) -> None:
         if self.history.record(snapshot.tolist()) or closing:
             self.history.flush()
-        # Check the gate on every snapshot, not only on flushes: a flush follows a
-        # half-life of new routes, which the persisted gate may not need.
+        # Check the gate on every snapshot, not only on flushes: a flush follows
+        # ``fresh_routes`` of new routes, which the persisted gate may not need.
         if not closing and self.publish_live is not None:
             proposal = (self.history.live_recommendation(minimum_routes=self.minimum_routes) if TEST_REBALANCES is None
                         else self.history.test_recommendation(limit=TEST_REBALANCES))

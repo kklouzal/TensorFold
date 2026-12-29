@@ -105,9 +105,9 @@ void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor
   constexpr int hidden = 5120, top = 6, max_tokens = 8192;
   for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
     same_device(down, *input);
-  TORCH_CHECK(out.dim() == 2 && out.size(1) == hidden && out.size(0) >= 1024 && out.size(0) <= max_tokens &&
+  TORCH_CHECK(out.dim() == 2 && out.size(1) == hidden && out.size(0) >= 1 && out.size(0) <= max_tokens &&
                   out.scalar_type() == torch::kFloat && out.is_contiguous(),
-              "ds41 SP lattice FP32 combine needs contiguous [1024..8192, 5120] output");
+              "ds41 SP lattice FP32 combine needs contiguous [1..8192, 5120] output");
   const int64_t tokens = out.size(0), routes = tokens * top;
   TORCH_CHECK(down.dim() == 2 && down.size(0) == routes && down.size(1) == hidden &&
                   down.scalar_type() == torch::kHalf && down.is_contiguous() &&

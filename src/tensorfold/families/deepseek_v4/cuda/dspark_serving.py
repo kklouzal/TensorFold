@@ -12,15 +12,13 @@ from . import dspark_weights as dw
 REJECTION_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION"
 
 
-def rejection_mode() -> str:
-    """How sampled drafts are verified: "" by the target's keyed draw (default), "all" by rejection sampling, "block" by its
-    joint form for the whole block. To compare two rules on one server, requests of an odd seed take the second one: "half"
-    keyed and rejection, "half-block" rejection and block. Every rank reads the same variable."""
-    value = os.environ.get(REJECTION_ENV, "0")
-    modes = {"0": "", "1": "all", "half": "half", "block": "block", "half-block": "half-block"}
-    if value not in modes:
-        raise ValueError(f"{REJECTION_ENV} must be 0, 1, half, block or half-block")
-    return modes[value]
+def block_rejection() -> bool:
+    """Whether sampled drafts are verified by rejection sampling of a round's drafts together (default), or, with 0, by the
+    target's keyed draw, which alone gives the undrafted reply of a seed. Every rank reads the same variable."""
+    value = os.environ.get(REJECTION_ENV, "block")
+    if value not in ("0", "block"):
+        raise ValueError(f"{REJECTION_ENV} must be 0 or block")
+    return value == "block"
 
 
 RECORD_ENV = "TENSORFOLD_DS41_DRAFT_RECORD"
@@ -32,8 +30,8 @@ def record_every() -> int:
     value = os.environ.get(RECORD_ENV, "0")
     if not (value.isascii() and value.isdecimal()) or int(value) > 1 << 20:
         raise ValueError(f"{RECORD_ENV} must be 0 or a number of frames, such as 8")
-    if int(value) and not rejection_mode():
-        raise ValueError(f"{RECORD_ENV} records drafts that are tested by rejection: it needs {REJECTION_ENV}")
+    if int(value) and not block_rejection():
+        raise ValueError(f"{RECORD_ENV} records drafts that are tested by rejection: it needs {REJECTION_ENV}=block")
     return int(value)
 
 
@@ -51,7 +49,7 @@ def verify_words(s) -> list[int]:
     return words
 
 
-def rejects(mode: str, words) -> int:
+def rejects(words) -> int:
     """How a lane of these ``verify_words`` is verified by rejection (``ds41_reject.TOKEN``, ``BLOCK``; 0: it is not): a draw
     from the whole vocabulary (no top-p or min-p cut, whose draws come after the frame) at a temperature whose weights stay
     within FP64 (a block's from 0.2, else its drafts are tested one by one), and a reply without a grammar.
@@ -60,15 +58,12 @@ def rejects(mode: str, words) -> int:
     from tensorfold.cuda.device_sampling import lane_noise, whole_row
     from tensorfold.cuda.sm70.ds41_reject import BLOCK, LEAST_BLOCK_TEMPERATURE, LEAST_TEMPERATURE, TOKEN
 
-    if not mode or not whole_row(words) or words[GRAMMAR_WORD]:
+    if not whole_row(words) or words[GRAMMAR_WORD]:
         return 0
-    seed, bits = lane_noise(words)
-    inverse = struct.unpack("<d", struct.pack("<q", bits))[0]
+    inverse = struct.unpack("<d", struct.pack("<q", lane_noise(words)[1]))[0]
     if not 0 < inverse <= 1 / LEAST_TEMPERATURE:
         return 0
-    even, odd = {"all": (TOKEN, TOKEN), "half": (0, TOKEN), "block": (BLOCK, BLOCK), "half-block": (TOKEN, BLOCK)}[mode]
-    rule = odd if seed & 1 else even
-    return TOKEN if rule == BLOCK and inverse > 1 / LEAST_BLOCK_TEMPERATURE else rule
+    return TOKEN if inverse > 1 / LEAST_BLOCK_TEMPERATURE else BLOCK
 
 
 def sampled_draftable(sampling) -> bool:
@@ -115,7 +110,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
               if rows > dw.BLOCK + 1 else None)
     plain = tuple((bucket, depth, *own) for bucket, depth, tokens, menu in shapes
                   if (own := own_rows(bucket, depth, tokens, menu)) is not None)
-    rejection = bool(rejection_mode())
+    rejection = block_rejection()
     if rejection:       # the drafter's scores of a frame, which its verify launches read
         head.scores = torch.empty((max(bucket for bucket, *_ in shapes) * dw.BLOCK, dw.VOCAB // layout.world),
                                   dtype=torch.float32, device=target.device)
