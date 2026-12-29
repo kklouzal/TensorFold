@@ -8,6 +8,10 @@
 // Optionally the drafts' confidence logits, w . cat(h_j, embed(token_{j - 1})) with h_j the pre-weighted sum of the
 // residual's four streams; every rank returns rank 0's.
 //
+// A flagged request's drafts are verified against the law that drew them (ds41_reject), so that law is free: its scores may be
+// sharpened by a factor, and while its drafts are those of the text staged for it (a copy), the copy's next token gets a bonus.
+// The bonus depends on the text before the frame and on earlier drafts of the block alone, and the kept scores include it.
+//
 // W (16160 x 256 on a rank) stays in registers for all steps: a worker CTA holds 208 rows, a lane 8 columns of 13. In a
 // step the workers leave their rows' maxima in memory and count themselves in; the leading CTA reduces them, exchanges
 // the ranks' maxima (within the NVLink-connected half, then with the partner of the other half) and publishes the tokens,
@@ -226,6 +230,7 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
   __shared__ float offset[kMaxRequests][kRows];        // the step's scores without their bias
   __shared__ float2 best[kMaxRequests][kWarps];
   __shared__ int previous[kMaxRequests];
+  __shared__ int told[kMaxRequests];                   // this CTA's row of the copy's token for the step, or -1
   const int t = threadIdx.x, lane = t & 31, warp = t >> 5, first = blockIdx.x * kRows;
   uint4 w[kWarpRows];
 #pragma unroll
@@ -233,7 +238,22 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
     const int row = first + warp * kWarpRows + i;
     w[i] = row < kVocab ? __ldcs(reinterpret_cast<const uint4*>(a.weight + int64_t(row) * kRank) + lane) : make_uint4(0, 0, 0, 0);
   }
-  const auto factor = [&](int b) { return a.seeds ? static_cast<float>(a.inverse[b]) : 0.f; };
+  const auto factor = [&](int b) {
+    return a.seeds ? static_cast<float>(a.flags && a.flags[b] ? a.inverse[b] * a.sharpen : a.inverse[b]) : 0.f;
+  };
+  // Thread b < requests: the staged tokens from the anchor's on while request b follows them, else null (ds41_reject's told_of).
+  const int64_t* copy = nullptr;
+  int64_t left = 0;             // staged tokens behind the anchor
+  if (t < a.requests && a.copies && a.flags && a.flags[t] && a.inverse[t] > 0.) {
+    const int64_t* const staged = a.copies + a.slots[t] * a.copies_stride;
+    const int64_t at = a.positions[t] - staged[0] + 1;
+    if (at >= 0 && at + 1 < a.copies_stride && (at == 0 || staged[at] == a.anchors[t])) copy = staged + at, left = a.copies_stride - at - 1;
+  }
+  const auto tell = [&](int step) {     // before the barrier that opens the step
+    if (t >= a.requests) return;
+    const int64_t row = copy && step < left && copy[step + 1] >= 0 ? copy[step + 1] - a.first - first : -1;
+    told[t] = row >= 0 && row < kRows && first + row < kVocab ? static_cast<int>(row) : -1;
+  };
   const auto prepare = [&](int step) {
     for (int i = t; i < a.requests * kRows; i += kThreads) {
       const int b = i / kRows, r = i % kRows, row = first + r;
@@ -259,6 +279,7 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
   };
   if (warp < a.requests) embed(warp, a.anchors[warp]);
   prepare(0);
+  tell(0);
   if (a.residual && a.steps == 1) confidence_partials(a);
   for (int step = 0; step < a.steps; ++step) {
     __syncthreads();
@@ -286,11 +307,13 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
       }
       const float bias = __fadd_rn(sum[0], __shfl_xor_sync(kAll, sum[0], 1)), k = factor(b);
       const int i = lane >> 1, r = warp * kWarpRows + i;
+      const bool steered = told[b] == r && i < kWarpRows;
       Pick p{-INFINITY, INT32_MAX};
       if (i < kWarpRows) p = {offset[b][r] + (k > 0.f ? bias * k : bias), first + r};
+      if (steered) p.value += a.bonus;
       if (a.scores && k > 0.f && (!a.flags || a.flags[b]) && i < kWarpRows && !(lane & 1) && first + r < kVocab)
         a.scores[int64_t(b * kBlock + step) * kVocab + first + r] =
-            a.base[(int64_t(b) * kBlock + step) * a.base_stride + first + r] * k + bias * k;
+            a.base[(int64_t(b) * kBlock + step) * a.base_stride + first + r] * k + bias * k + (steered ? a.bonus : 0.f);
       p = warp_pick(p);
       if (lane == 0) best[b][warp] = make_float2(p.value, __int_as_float(p.id));
     }
@@ -325,6 +348,8 @@ __device__ __forceinline__ void work(const Args& a, uint32_t generation) {
     }
     if (__syncthreads_or(aborted)) return;
     if (warp < a.requests) embed(warp, previous[warp]);
+    if (copy && !(step < left && copy[step + 1] == previous[t])) copy = nullptr;
+    tell(step + 1);
   }
 }
 

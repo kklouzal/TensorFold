@@ -73,7 +73,6 @@ def owners(device):
         hash_state = SimpleNamespace(max_tokens=16, err=torch.zeros(1, dtype=torch.int32, device=device))
         c2 = {}
         pool = SimpleNamespace(owned=owned)
-        w = SimpleNamespace(head=object())
 
         def begin(self, step):
             events.append(("begin", self.index_context, step.qsl_cpu))
@@ -97,12 +96,12 @@ def owners(device):
             return ids[:, None].half()
 
         @staticmethod
-        def _linear(value, weight):
-            assert weight is Target.w.head
-            return value
+        def head_logits(rows):
+            return rows.float()
 
     target = Target()
     target.device = device
+    target.shared_stream = torch.cuda.Stream(device) if device == "cuda" or getattr(device, "type", None) == "cuda" else None
 
     class Spec:
         def validate_step(self, owner, step):

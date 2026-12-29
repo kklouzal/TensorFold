@@ -188,6 +188,63 @@ def worker(rank, world, port, replays, timings):
         written = (kept != 7.0).any(1).view(requests, BLOCK)
         if not torch.equal(written, ((flags != 0) & (noise[1] > 0))[:, None].expand(-1, BLOCK)):
             errors.append(f"B{requests}: scores kept of other requests than the flagged ones")
+        # Sharper drafts and a bonus on the staged copy's token: the draw and the kept scores are of one law, step by step.
+        copies = torch.full((requests + 1, 1 + BLOCK + 3), -1, dtype=torch.int64, device="cuda")
+        slots = torch.arange(requests, device="cuda").flip(0)
+        drafter.draft(shard(base), anchors, plain, **given, kept=kept, steady=steady, flags=flags, sharpen=1.07)
+        tested = [b for b in range(requests) if flags[b] and noise[1][b] > 0]
+        # by turns: a copy that follows, one behind an older text, one the drafts leave, one of another text, one that ends after
+        # two tokens, one that reaches the table's last column
+        for b in range(requests):
+            row, kind = copies[slots[b]], tested.index(b) % 6 if b in tested else 0
+            row[0] = noise[2][b] + 1 - int(kind == 1)
+            at = 1 + (kind == 1)
+            row[at:at + BLOCK] = plain[b]
+            if kind == 1:
+                row[1] = anchors[b]
+            if kind == 2:
+                row[at + 2] = (plain[b, 2] + SHARD + 5) % vocabulary
+            if kind == 3:
+                row[0] = noise[2][b]
+                row[1] = (anchors[b] + 1) % vocabulary
+            if kind == 4:
+                row[3:] = -1
+            if kind == 5:
+                row[0], row[1:5], row[5], row[6:] = noise[2][b] - 4, 0, anchors[b], plain[b, :copies.shape[1] - 6]
+        usual = torch.empty_like(tokens)            # what requests that are not tested draw: nothing of the law reaches them
+        drafter.draft(shard(base), anchors, usual, **given, kept=kept, steady=steady, flags=flags)
+        for bonus in (0.0, 4.0, 60.0):
+            kept.fill_(7.0)
+            drafter.draft(shard(base), anchors, tokens, **given, kept=kept, steady=steady, flags=flags, sharpen=1.07,
+                          slots=slots, copies=copies, bonus=bonus)
+            others = torch.tensor([b not in tested for b in range(requests)], device="cuda")
+            if not torch.equal(tokens[others], usual[others]):
+                errors.append(f"B{requests} bonus {bonus}: the law moved a request that is not tested")
+            previous = anchors.clone()
+            follows = torch.zeros(requests, dtype=torch.bool)
+            for b in range(requests):
+                at = int(noise[2][b] - copies[slots[b], 0] + 1)
+                follows[b] = at >= 0 and (at == 0 or copies[slots[b], at] == anchors[b])
+            for step in range(BLOCK):
+                law = base[step::BLOCK].double() + embed[previous].double() @ weight.double().T
+                for b in range(requests):
+                    if not (flags[b] and noise[1][b] > 0):
+                        continue
+                    law[b] *= noise[1][b] * 1.07
+                    at = int(noise[2][b] - copies[slots[b], 0] + 1)
+                    told = int(copies[slots[b], at + 1 + step]) if follows[b] and at + 1 + step < copies.shape[1] else -1
+                    if told >= 0:
+                        law[b, told] += bonus
+                    if (kept[b * BLOCK + step].double() - law[b, first:first + SHARD]).abs().max().item() > 4e-5:
+                        errors.append(f"B{requests} bonus {bonus} request {b} step {step}: kept scores of another law")
+                    drawn = law[b] + _gumbel(int(noise[0][b] ^ DRAFT_SALT), int(noise[2][b]) * 8 + step, vocabulary)
+                    if (drawn.max() - drawn[tokens[b, step]]).item() > 5e-5:
+                        errors.append(f"B{requests} bonus {bonus} request {b} step {step}: not the law's draw")
+                    if bonus == 60.0 and told >= 0 and int(tokens[b, step]) != told:
+                        errors.append(f"B{requests} request {b} step {step}: a sure copy was left")
+                    follows[b] &= told == int(tokens[b, step])
+                previous = tokens[:, step]
+            digest.update(tokens.cpu().numpy().tobytes())
 
     # Tokens into a wider table's columns (the verify step's ids), equal scores, one finite score, none.
     table = torch.full((2, 7), -1, dtype=torch.int64, device="cuda")

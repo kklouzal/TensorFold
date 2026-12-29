@@ -12,8 +12,11 @@ kept. Its rows' picks are coded in the packet (``BLOCK_TOKEN`` added, or -1 for 
 
 Every rank makes the same calls; one small all-gather lies between the two launches. They run behind a frame's graph, and only
 behind frames with a flagged lane.
+
+``Recorder`` (off by default) reads the same rows once more and sums up what other drafter laws would have kept.
 """
 
+import base64
 from functools import lru_cache
 from pathlib import Path
 
@@ -77,3 +80,82 @@ class Reject:
         self.comm.all_gather(own.view(torch.int64), every.view(torch.int64))
         native.draw(logits, scores, frame, self.found, self.arrived, first_id, every, packet)
         return packet
+
+
+FACTORS = (1.0, 0.85, 0.93, 1.07, 1.15)     # of the drafter's inverse temperature; the first is the law in use
+BONUSES = (1.0, 2.0, 4.0)                   # on the score of a staged copy's token, in nats, while the drafts follow the copy
+DRAFTS, BINS = 5, 16                        # ``kDrafts``, ``kBins``
+GROUPS, LANE_CLASSES, SUMS = RECORD_SHAPE = (32, 2, 360)    # ``kGroups``; frames of one lane, of more; ``kSums``
+TEMPERED = len(FACTORS) - 1 + 2
+
+
+class Recorder:
+    """A passive record of the tested drafts (``record_kernel``), summed up on the devices and read by rank 0's /stats.
+
+    A row's chance to keep a draft under any drafter's law r is sum(min(p, r)) over the vocabulary, and how often r would have
+    drawn the drafts before it follows from r / q: so the drafts of today's q tell, without bias and with little noise, what
+    a sharper or flatter drafter would keep, or one that is drawn to a staged copy. The sums say that by draft position, for
+    either rule; the same chance beside the head's confidence in bins of half a logit; and p and q of the copy's token.
+
+    q is the law that was drawn from: ``law`` is its own factor and bonus (``dspark_serving.proposal_law``), and the factors and
+    bonuses of the record come on top of them.
+
+    Nothing that a frame reads is written, so replies are the same with it. Of the frames with a tested lane, every ``every``-th
+    has two launches and one small all-gather more, behind its own; every ``PUBLISH``-th of those gathers the ranks' sums,
+    which each rank has over its own part of the vocabulary. Counts and sums only, never tokens. A reply's rows all go to one of
+    ``GROUPS`` groups (by its seed), whose spread gives a reader the error of any figure."""
+
+    PUBLISH = 64
+
+    def __init__(self, rows: int, comm, rank: int, device, every: int, law: tuple[float, float] = (1.0, 0.0)):
+        native = extension()
+        if native.RECORD_SHAPE != RECORD_SHAPE:
+            raise RuntimeError("the DSpark rejection record and its kernel differ in their layout")
+        self.comm, self.rank, self.every, self.law = comm, rank, every, law
+        self.seen = self.taken = 0
+        double = dict(dtype=torch.float64, device=device)
+        self.parts = torch.empty(rows * native.PARTS * (len(FACTORS) - 1), **double)
+        self.own = torch.zeros((rows, TEMPERED), **double)
+        self.gathered = torch.zeros(comm.world * rows * TEMPERED, **double)
+        self.sums = torch.zeros(RECORD_SHAPE, **double)
+        self.everyone = torch.zeros((comm.world, *RECORD_SHAPE), **double)
+        # the confidences of the frame, which its graph writes: every shape's, as one frame runs at a time
+        self.confidence = torch.zeros((16, DRAFTS), dtype=torch.float32, device=device)
+        self.published: tuple = ()              # rank 0, the newest first: (frames recorded, pinned sums, event)
+
+    def __call__(self, reject: "Reject", logits, scores, frame, lanes, *, first_id, warm=False):
+        """Behind ``reject``'s call over the same rows. ``frame``: its (token_req .. drafts); ``lanes``: (confidences, anchors,
+        slots, staged copies or None)."""
+        self.seen += not warm
+        if self.seen % self.every and not warm:
+            return
+        native, rows, world = extension(), logits.shape[0], self.comm.world
+        own, every = self.own[:rows], self.gathered[:world * rows * TEMPERED].view(world, rows, TEMPERED)
+        shared = logits, scores, frame, reject.found, reject.arrived, first_id, lanes, FACTORS, BONUSES
+        rows_parts = self.parts[:reject.arrived.shape[0] * native.PARTS * (len(FACTORS) - 1)]
+        native.tempered(*shared, rows_parts, own)
+        self.comm.all_gather(own.view(torch.int64), every.view(torch.int64))
+        native.record(*shared, reject.gathered[:world * rows * TERMS].view(world, rows, TERMS), every, self.sums)
+        self.taken += not warm
+        if warm or self.taken % self.PUBLISH == 0:
+            self._publish()
+
+    def _publish(self):
+        self.comm.all_gather(self.sums.view(torch.int64), self.everyone.view(torch.int64))
+        if self.rank:
+            return
+        # two buffers in turn: the older one landed long ago, and a reader takes the newest that has
+        host = self.published[1][1] if len(self.published) > 1 else torch.empty(RECORD_SHAPE, dtype=torch.float32, pin_memory=True)
+        host.copy_(self.everyone.sum(0).float(), non_blocking=True)
+        event = torch.cuda.Event()
+        event.record()
+        self.published = ((self.taken, host, event), *self.published[:1])
+
+    def record(self) -> dict:
+        """The ``/stats`` form. ``sums``: FP32 [groups, 2, sums] little-endian, in base64 (92 KB, too many for numbers in text),
+        in the order of ``ds41_reject_launch.h``; of the first ``frames`` recorded frames."""
+        for frames, host, event in self.published:
+            if event.query():
+                return {"every": self.every, "frames": frames, "law": list(self.law), "factors": list(FACTORS), "bonuses": list(BONUSES),
+                        "shape": list(RECORD_SHAPE), "sums": base64.b64encode(host.numpy().astype("<f4").tobytes()).decode()}
+        return {"every": self.every, "frames": 0, "law": list(self.law)}

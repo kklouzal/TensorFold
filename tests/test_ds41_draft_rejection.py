@@ -7,7 +7,8 @@ import pytest
 from tensorfold.cuda.sm70.ds41_reject import BLOCK, BLOCK_TOKEN, TOKEN, resolve_block
 from tensorfold.cuda.device_sampling import lane_noise, policy_values, row_words, whole_row
 from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda.dspark_serving import REJECTION_ENV, block_rejection, rejects, verify_words
+from tensorfold.families.deepseek_v4.cuda.dspark_serving import (
+    REJECTION_ENV, SHARPEN, SHARPEN_ENV, STEER, STEER_ENV, block_rejection, proposal_law, rejects, verify_words)
 
 
 def stream(constraint=None, **policy):
@@ -46,7 +47,21 @@ def test_the_switch(monkeypatch):
         block_rejection()
 
 
-def frame(rejection, flagged):
+def test_the_drafters_law(monkeypatch):
+    for name in (SHARPEN_ENV, STEER_ENV):
+        monkeypatch.delenv(name, raising=False)
+    assert proposal_law() == (SHARPEN, STEER)
+    monkeypatch.setenv(SHARPEN_ENV, "1")
+    monkeypatch.setenv(STEER_ENV, "0")
+    assert proposal_law() == (1.0, 0.0)
+    for name, wrong in ((SHARPEN_ENV, "0"), (SHARPEN_ENV, "nan"), (SHARPEN_ENV, "2"), (STEER_ENV, "-1"), (STEER_ENV, "inf"), (STEER_ENV, "")):
+        with monkeypatch.context() as one:
+            one.setenv(name, wrong)
+            with pytest.raises(ValueError, match=name):
+                proposal_law()
+
+
+def frame(rejection, flagged, recorder=None):
     """A verify shape's frame without a GPU: what it launches, in order."""
     import torch
 
@@ -56,11 +71,12 @@ def frame(rejection, flagged):
     step = SimpleNamespace(token_req=None, qsl=None, positions=None, ids=torch.empty(2))
     comm = SimpleNamespace(all_gather=lambda own, every: calls.append("gather"))
     shape = SimpleNamespace(engine=SimpleNamespace(rank=1, comm=comm), _staged=list(range(9)), packets=torch.empty(8, 4), rows=2,
-                            kept=None, _status=None, rejection=rejection, flagged=flagged, steps=(step,), posted=None, _own="own",
+                            kept=None, _status=None, rejection=rejection, flagged=flagged, recorder=recorder, copies=None, bucket=1, steps=(step,), posted=None, _own="own",
                             _scores=lambda: "scores", _graph_out=SimpleNamespace(local_logits=logits),
                             graph=SimpleNamespace(replay=lambda: calls.append("graph")),
                             _finish=lambda *a, masks, **k: calls.append("finish" if masks is None else "masked"),
                             _reject=lambda *a, **k: calls.append(("reject", k["first_id"])))
+    shape._note = lambda *a: SpecShape._note(shape, *a)
     shape._packet = lambda *a: SpecShape._packet(shape, *a)
     shape._exchange = lambda *a: SpecShape._exchange(shape, *a)
     return SpecShape, shape, calls
@@ -72,6 +88,17 @@ def test_only_a_frame_with_a_tested_lane_launches_the_tests(rejection, flagged, 
     kind, shape, calls = frame(rejection, flagged)
     kind.replay(shape)
     assert calls == ["graph", *behind]
+
+
+@pytest.mark.parametrize("flagged", [False, True])
+def test_a_recorder_reads_a_flagged_frame_once_behind_everything_a_reply_needs(flagged):
+    reads = lambda reject, logits, *a, first_id, warm: calls.append(("record", first_id, warm))
+    reads.confidence = [None]
+    kind, shape, calls = frame(True, flagged, reads)
+    kind.replay(shape)
+    kind.mask(shape, shape._graph_out, "masks")         # the same rows again: not recorded twice
+    tested = [("reject", 3)] if flagged else []
+    assert calls == ["graph", *tested, "gather", *[("record", 3, False)] * flagged, "masked", *tested, "gather"]
 
 
 @pytest.mark.parametrize("rejection,flagged,behind", [(False, False, ["gather"]), (True, False, ["gather"]),
