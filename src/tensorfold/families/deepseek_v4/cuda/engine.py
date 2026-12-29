@@ -1161,7 +1161,8 @@ class DS41Engine:
         observer = self.expert_observer
         expert_sample = (flags >> EXPERT_SAMPLE_SHIFT) & 3 if observer is not None else 0
         retain_routed = bool(flags & F_W576_FP32)
-        if retain_routed and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_LAST | F_IMAGE)):
+        if retain_routed and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_IMAGE)
+                              or flags & F_LAST and not flags & F_COMPACT):         # with F_COMPACT: F_DRAFT_ROWS
             raise ValueError("experimental W576 FP32 is only for continuation frames")
         # A scored chunk's logits_rows are tokens, not rows: a one-row chunk scored against token 0 is not a
         # decode row (the graph returns no prompt scores).
