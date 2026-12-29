@@ -155,7 +155,7 @@ def prompt_room_bytes() -> int:
 # copied drafts alone (16); at 2-4 they compete for the same rows, which costs no capture. Eight streams choose among
 # 16, 24 and 32 rows since 2026-12-24: 950 tok/s (standard error 4.4) against 928 (3.7) with 32 alone, the two taking
 # turns every eight rounds in one server; 24 and 32 made 943. Menus of 8 or 12 and 16 rows gained nothing at four.
-# Six choose between 16 and 24 since 2026-12-29, measured the same way.
+# Six choose between 16 and 24 since 2026-12-29, measured the same way: +1.5% sampled, +0.8% greedy (0.3 each).
 # While a prompt fills long, drafting stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"): a
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve

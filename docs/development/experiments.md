@@ -362,8 +362,13 @@ number of streams, and the streams share them by the drafter's confidence.
   best at one stream (tokens/s 218.6 for five, 202.9 for four, 80.0 for none). A CPU model fitted to a small chat
   sample had wanted far fewer.
 * **More menus.** 4 streams: `16/24@.42` 707.6 (10.7) against 715.5 (10.3) tokens/s; `12/16@.28` won once (+1.1%),
-  then not again; `8/12/16@.3` equal. 6 streams: x1.009 (0.008). 9 to 11 streams: 1,015.6 (9.7) against about 1,022.
+  then not again; `8/12/16@.3` equal. 6 streams: `16/24/32@.32` x1.009 (0.008). 9 to 11 streams: 1,015.6 (9.7) against about 1,022.
   **Not adopted.** Prices (`@.13`) at 1 and 2 streams were checked and are near the best.
+* **Six streams choose between 16 and 24 rows** (`16/24@.36`, 24 before). **In the product.** Tokens/s, one standard error in brackets: new
+  text +0.8% (0.3) greedy and +1.5% (0.3) sampled, rewriting +0.1% (0.1); 24,000 frames, the two settings by turns of 8 frames in one
+  server, 2026-12-29. Two runs with the row choice before `85ad87a5` gave +1.6% (0.6) and, on other prompts, +1.4% (0.4). Its two captures
+  reserve 32 MiB a GPU: 164,467 pages in the KV pool, before 165,084. In the same runs `24/32@.44` at 9 streams (+0.6%, 0.3) and 32 or 24/32
+  at 12 gained too little.
 * **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
   x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
   needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
