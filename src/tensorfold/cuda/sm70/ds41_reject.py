@@ -97,6 +97,9 @@ class Recorder:
     a sharper or flatter drafter would keep, or one that is drawn to a staged copy. The sums say that by draft position, for
     either rule; the same chance beside the head's confidence in bins of half a logit; and p and q of the copy's token.
 
+    q is the law that was drawn from: ``law`` is its own factor and bonus (``dspark_serving.proposal_law``), and the factors and
+    bonuses of the record come on top of them.
+
     Nothing that a frame reads is written, so replies are the same with it. Of the frames with a tested lane, every ``every``-th
     has two launches and one small all-gather more, behind its own; every ``PUBLISH``-th of those gathers the ranks' sums,
     which each rank has over its own part of the vocabulary. Counts and sums only, never tokens. A reply's rows all go to one of
@@ -104,11 +107,11 @@ class Recorder:
 
     PUBLISH = 64
 
-    def __init__(self, rows: int, comm, rank: int, device, every: int):
+    def __init__(self, rows: int, comm, rank: int, device, every: int, law: tuple[float, float] = (1.0, 0.0)):
         native = extension()
         if native.RECORD_SHAPE != RECORD_SHAPE:
             raise RuntimeError("the DSpark rejection record and its kernel differ in their layout")
-        self.comm, self.rank, self.every = comm, rank, every
+        self.comm, self.rank, self.every, self.law = comm, rank, every, law
         self.seen = self.taken = 0
         double = dict(dtype=torch.float64, device=device)
         self.parts = torch.empty(rows * native.PARTS * (len(FACTORS) - 1), **double)
@@ -153,6 +156,6 @@ class Recorder:
         in the order of ``ds41_reject_launch.h``; of the first ``frames`` recorded frames."""
         for frames, host, event in self.published:
             if event.query():
-                return {"every": self.every, "frames": frames, "factors": list(FACTORS), "bonuses": list(BONUSES),
+                return {"every": self.every, "frames": frames, "law": list(self.law), "factors": list(FACTORS), "bonuses": list(BONUSES),
                         "shape": list(RECORD_SHAPE), "sums": base64.b64encode(host.numpy().astype("<f4").tobytes()).decode()}
-        return {"every": self.every, "frames": 0}
+        return {"every": self.every, "frames": 0, "law": list(self.law)}

@@ -131,7 +131,7 @@ def test_every_nth_frame_is_recorded_and_the_sums_are_gathered_now_and_then(monk
 
 def test_stats_take_the_newest_sums_that_have_landed(monkeypatch):
     r, _, _ = recorder(monkeypatch, 8)
-    assert r.record() == {"every": 8, "frames": 0}
+    assert r.record() == {"every": 8, "frames": 0, "law": [1.0, 0.0]}
     landed = lambda on: SimpleNamespace(query=lambda: on)
     old, new = (torch.full(ds41_reject.RECORD_SHAPE, v, dtype=torch.float32) for v in (1.0, 2.0))
     r.published = (128, new, landed(False)), (64, old, landed(True))

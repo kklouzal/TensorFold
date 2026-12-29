@@ -9,6 +9,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: one to four sampled replies are 1 to 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
+  the request's temperature and towards text that repeats; block verification accounts for both, so every token still follows the model's
+  distribution. At 1 to 4 streams rewriting gains 3.4% (standard error 0.35; 7.8% at one stream) and new text 1.1% (0.4); with more streams
+  nothing is gained or lost. A seed gives another reply than before.
+  [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
   step reads only the drafts already in the round, so replies follow the target at every number of streams, as before. Sampled replies are
   0.55% faster (standard error 0.18) on average at 2, 3, 5, 7 and 8 streams, where a round has a choice. `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and

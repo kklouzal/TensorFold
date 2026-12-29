@@ -228,6 +228,15 @@ before and after it. The law is the same, and on average no fewer drafts are kep
 row that picked one ends the round, and the drafts before it are kept. Drafts copied from the text behind them follow the keyed rule.
 Below temperature 0.2 such a stream is verified one by one. It needs no further launch or gather.
 
+With block verification the drafter also draws from a slightly different distribution than its own. Any distribution keeps the replies exact, as
+long as the scores kept for the verification are those of the distribution the drafts came from; both are changed together, on the GPU:
+
+- **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN`).
+- **Drawn to the copy.** While a round's drafts follow the stream's staged copy (above: copied drafts), the copy's next token gets 4.0
+  more in the scores (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
+
+A factor of `1` and a bonus of `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.
+
 #### Where tokens are drawn
 
 | Stream | Where its tokens are chosen |
@@ -727,6 +736,8 @@ Environment variables, read at startup:
 | `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
 | `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. `copies`: while a reply follows text staged behind it, how often a draft leaves that text although it was right, and, behind 16 or more matching tokens, how many of the drafter's five were kept and how many tokens the text itself would have given. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN=X` | factor on the drafter's inverse temperature for drafts tested by rejection sampling. Default 1.07; `1`: none | from 0.5 to 1.25 |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER=X` | what the staged copy's next token gains in the drafter's scores while the drafts follow the copy, for drafts tested by rejection sampling. Default 4; `0`: none | from 0 to 16 |
 | `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
 | `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |

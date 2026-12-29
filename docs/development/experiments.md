@@ -392,6 +392,16 @@ number of streams, and the streams share them by the drafter's confidence.
   (+1.4%, 0.3) and 3 with new text (+1.6%, 0.7). Both rules took turns of 8 frames in one server, eight GPUs at 200 W, 2026-12-29. An
   earlier run between servers at 150 W showed +0.4% (0.34). The choice before it, from what the anchor alone tells, kept the law of the
   replies too (enumerated as in `tests/test_ds41_row_choice.py`); this one also sees the drafts already in the frame.
+* **Draw drafts sharper (1.07) and towards the staged copy (+4).** **In the product.** Both laws took turns of 8 frames in one server, eight
+  GPUs at 200 W, 2026-12-29. Sampled tokens/s, one standard error in brackets: rewriting +7.8% (1.2) at one stream, +2.4% (0.5) at 2 and 3,
+  +0.8% (0.2) at 4, nothing at 5 and 8; new text +2.4% (1.2), +1.3% (0.6), -0.3% (0.8), +1.1% (0.5) at 1 to 4, and between -0.9% (0.5) and
+  +0.5% (0.8) from 5 to 12. The mean of all 15 is +1.2% (0.17). 2,000 replies a rule to each of three prompts had the token
+  frequencies of the keyed rule's (p 0.97, 0.31, 0.42). Two earlier runs between servers at 150 W: +4.2% (1.0) and +0.7% (1.3). All these
+  builds also had the next entry's match, both laws alike in the run by turns.
+* **Find copies by the last four tokens where the last eight occurred nowhere.** **Unproven**, left out: tokens/s x0.992 (0.016) with new
+  text, x1.06 (0.07) with rewriting (one stream, 14 prompts by two seeds, 2026-12-29). It takes a second index of every prompt.
+* **Feed the logits behind refused drafts into the next round's drafts.** **Rejected.** -0.66% (0.34) tokens/s in one server by turns, its
+  control -0.87% (0.35); without stretches of repeating text +0.11% (0.25). 2026-12-29.
 * **Copied drafts start behind four equal tokens instead of eight** (`1cd748e5` (a)). **Unproven**: no difference
   in one server, eight GPUs at 150 W, 2026-12-26.
 * **The drafter's head writes FP32 itself, and its pre-mix takes one pass** (`82cf0f38`). **In the product**, with the same bits. The

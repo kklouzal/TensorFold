@@ -12,7 +12,7 @@ constexpr int kThreads = 512, kWarps = kThreads / 32, kWarpRows = 13;
 constexpr int kRows = kWarps * kWarpRows;                          // vocabulary rows of a worker CTA
 constexpr int kWorkers = (kVocab + kRows - 1) / kRows, kBlocks = kWorkers + 1;  // the last CTA leads
 constexpr int kColumns = 32, kChunks = kHidden / kColumns;         // confidence sums: columns per partial
-constexpr int kRegisters = 128, kSharedBytes = 23616;              // a thread's registers, a CTA's shared memory (compiled)
+constexpr int kRegisters = 128, kSharedBytes = 23680;              // a thread's registers, a CTA's shared memory (compiled)
 
 // Mailbox of 16-byte lines: per parity, for every step the requests' lines of each half-member and of the partner, then
 // the confidence lines; then the generation.
@@ -39,6 +39,11 @@ struct Args {
   float* steady;                // null, or [requests][steps]: the same with the anchor's embedding at every step (no draft's)
   float* scores;                // null, or [requests * 5][kVocab]: a sampled request's scores without their noise
   const int64_t* flags;         // null, or [requests]: not 0, its drafts are tested by rejection: noise of their own, scores kept
+  const int64_t* slots;         // [requests], read with copies only
+  const int64_t* copies;        // null, or [slots][copies_stride]: the position of a staged copy's first token, its tokens (-1 past them)
+  int64_t copies_stride;
+  float bonus;                  // added to the score of the copy's next token while a flagged request's drafts follow the copy
+  float sharpen;                // > 0: a factor on a flagged request's inverse temperature
   float* best;                  // [kWorkers][16] pairs (value, id) and [kBlock * 16][kChunks] partial sums: scratch
   int* words;                   // [2 + 2 * 16]: arrivals, unused, the requests' (token and step, generation) pairs
   uint4* box[kMaxWorld];        // mailboxes: this rank's, its half's and its partner's

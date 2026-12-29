@@ -35,6 +35,26 @@ def record_every() -> int:
     return int(value)
 
 
+SHARPEN_ENV, STEER_ENV = "TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN", "TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER"
+SHARPEN, STEER = 1.07, 4.0      # recorded on 21 hours of agent traffic (``draft_decisions.py``), one stream
+
+
+def proposal_law() -> tuple[float, float]:
+    """(factor on the inverse temperature, bonus on the staged copy's next token) of drafts that are tested by rejection,
+    which follow any law the test knows (``ds41_draft_tokens``); (1, 0) is the drafter's own. The factor stays
+    small so that the weights stay within FP64 at the least temperatures (``ds41_reject.LEAST_TEMPERATURE``). Every rank reads the same variables."""
+    law = []
+    for name, usual, low, high in ((SHARPEN_ENV, SHARPEN, 0.5, 1.25), (STEER_ENV, STEER, 0.0, 16.0)):
+        try:
+            value = float(os.environ.get(name, usual))
+        except ValueError:
+            value = math.nan
+        if not low <= value <= high:
+            raise ValueError(f"{name} must be a number from {low:g} to {high:g}")
+        law.append(value)
+    return law[0], law[1]
+
+
 GRAMMAR_WORD = 6        # of the row words: the nucleus denominator's log2, which nothing reads of a row without a nucleus
 
 
@@ -118,7 +138,8 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
     if every := record_every():
         from tensorfold.cuda.sm70.ds41_reject import Recorder
 
-        recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every)
+        recorder = Recorder(max(tokens for _, _, tokens, _ in shapes), engine.comm, engine.rank, target.device, every,
+                            law=proposal_law())
     posted = PostedDrafts(target.device) if engine.rank == 0 and target.device.type == "cuda" else None
     build = lambda widths: tuple(
         SpecShape(engine, head, spec, bucket, depth, index_context, use_prepared_embedding=True, tokens=tokens,
