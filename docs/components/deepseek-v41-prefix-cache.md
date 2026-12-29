@@ -38,8 +38,8 @@ invalidation hooks. There is no radix tree: with at most a few hundred points, o
 
 DeepSeek-V4.1's host tier can hold thousands of entries (about 3,000 in 48 GiB), and reading them all took several
 milliseconds of each turn on the scheduler thread. Its index (`tier_index.TierIndex`) is told when the tier takes or drops a
-point and finds the tier's points and all nodes by block hash, one dictionary probe per 64 prompt tokens. The decisions
-are the same: `tests/test_ds41_tier_index.py` runs random conversations against the walks it replaced.
+point and finds the tier's points and all nodes by block hash: one probe per block hash it holds or per 64 prompt tokens, whichever are
+fewer. The submitting thread prepares the prompt's side. The decisions are the same: `tests/test_ds41_tier_index.py` runs random conversations against the walks it replaced.
 
 The selection rules are those of the plain scans, which `tests/test_prefix_index.py` keeps as its oracle: `_best` (busy, principal,
 resident-window filters), DeepSeek `prefix_reach` and `_resume_at` landing (state at length, exact and demoted ends, `next` extension),

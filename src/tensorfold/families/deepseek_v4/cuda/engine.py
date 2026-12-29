@@ -2110,13 +2110,16 @@ class Decoder(PrefixOwner):
         thread: it reads the request's own prepared image prompt and the engine's vocabulary size, and writes only
         the stream, which no other thread holds before it is queued."""
         if s.vision is None:
-            return super().prepare_prompt(s, values)
+            values = super().prepare_prompt(s, values)
+            s.prompt_hash.blocks()              # the index reads it at the admission (``TierIndex``)
+            return values
         import numpy as np
 
         from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
         self._image_key(s)
         values = np.frombuffer(s.prompt, dtype=np.int32).astype(np.int64)
         s.prompt_hash = PromptHash(s.prompt, values)
+        s.prompt_hash.blocks()
         s.message_points = self.points(values) if self.points is not None else []
         s.header_point = self.rerendered(values) if self.rerendered is not None else None
         return None
