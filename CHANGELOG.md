@@ -11,8 +11,9 @@ Newest first within each part.
 
 - **DeepSeek-V4.1: starting and finishing a turn holds up the other streams for less time.** Image prompts are keyed and
   hashed before they are queued, as text prompts are, and a large host prefix cache is searched by hash instead of entry by
-  entry. Looking up a conversation's last prompt digests its messages in a third of the time or less. What the
-  cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
+  entry. Looking up a conversation's last prompt digests its messages in 35 to 50% of the time. What the
+  cache keeps, evicts and serves is the same, but for one fix: a spill skipped for lack of room after it had evicted the newest entry no
+  longer marks an older chat's copy as partial, which made that copy the first to be evicted. The `done` line shows `image=True`, `host_entries` and
   `host_scan`. The next turn of a chat of 286,000 tokens is
   prepared in 16.7 ms, before 23.2 (medians of 30 turns). The effect on a server's speed is not measured.
   [Lookup index](docs/components/deepseek-v41-prefix-cache.md#lookup-index-prefix_indexprefixindex)

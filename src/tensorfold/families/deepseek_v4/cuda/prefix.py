@@ -500,8 +500,7 @@ class HostTier(_gemma_host.HostTier):
                 self._incoming_retained = (longest is not None and self._whole
                                            and self._retains(longest, self._use_of(longest), self._now())
                                            and self._superseder(principal, self.next_id, longest) is None)
-        last = self.entries[-1] if self.entries else None
-        skipped = self.counters["spill_skipped"]
+        spills, skipped = self.counters["spills"], self.counters["spill_skipped"]
         try:
             super().spill(points, principal)
         finally:
@@ -509,9 +508,9 @@ class HostTier(_gemma_host.HostTier):
             held_back, self._held_back, self._incoming_retained = self._held_back, False, False
         if held_back and self.counters["spill_skipped"] > skipped:
             self.retain_skipped += 1
-        # (by identity: a spill that evicted entries leaves their count unchanged, and its entry was left unmarked,
-        # so a partial entry counted as whole)
-        if self.entries and self.entries[-1] is not last:
+        # (by the spills made: one that evicted entries may leave their count unchanged, and one skipped after it evicted
+        # the last entry leaves an older one there, whose marks are its own)
+        if self.counters["spills"] > spills:
             entry = self.entries[-1]
             entry["whole"] = whole
             entry["above"] = (st, above)
@@ -519,10 +518,7 @@ class HostTier(_gemma_host.HostTier):
                 self._enter(entry)
 
     def _enter(self, entry) -> None:
-        """A new table row: its points are the index's too, and the newest copy supersedes the older ones it holds. (A
-        spill that evicted the last entry and was then skipped names an older entry here: one that is in already.)"""
-        if "held" in entry:
-            return
+        """A new table row: its points are the index's too, and the newest copy supersedes the older ones it holds."""
         entry["top"] = self._top(entry)
         entry["held"] = [self.owner.prefix_index.hold(ids, (entry, j)) for j, (ids, _meta) in enumerate(entry["points"])]
         self._live[entry["hid"]] = entry

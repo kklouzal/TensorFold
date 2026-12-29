@@ -2735,7 +2735,7 @@ class FixedDraftDecoder(Decoder):
 
             # An image prompt's spans hold cache ids past the vocabulary (``vision.prefix_ids``), which no verify row
             # takes: its own tokens. ``place`` made a text prompt's compact ids unless it keeps no prompt point.
-            ids = getattr(s, "prompt_ids", None) if s.vision is None else compact(s.vision.token_ids)
+            ids = getattr(s, "prompt_ids", None) if s.vision is None else s.vision.compact or compact(s.vision.token_ids)
             s.copies = CopySource(compact(s.prompt) if ids is None else ids, s.count, COPY_MATCH)
             s.copied = None                     # (position, tokens) staged last (``_stage_copies``)
             # numpy work outside the GIL, about 0.13 us per token; until it returns the stream copies nothing

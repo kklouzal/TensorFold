@@ -86,7 +86,7 @@ class PromptReuse:
             # Keys in their given order: a render may iterate a mapping in order (a tool's properties through
             # ``tojson``), so the same content in another key order is another render.
             # A message is digested as its ``marshal`` bytes (version 2: no references, so equal values of equal types
-            # have equal bytes), about a quarter of the time its JSON takes; one that has none, as JSON.
+            # have equal bytes), in 35 to 50% of the time its JSON takes; one that has none, as JSON.
             text = _dumps([tools, bool(thinking), kwargs, max_render_bytes]).encode()
             chain, size, marks, before = hashlib.sha256(text), len(text), [], None
             packed = 0
