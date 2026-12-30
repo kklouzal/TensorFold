@@ -34,7 +34,8 @@ WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
 # Bytes a rank gathers without NCCL, in whole lines of 120: 6,400 lines, which 40 rows of 65,536 keys take in the one launch
-# (``ds41_indexer``), and 16 with a pool at the 1M class. They hold 64 rows of the 32K class's shards (69 lines a row) or of the 1M class's candidates and blocks.
+# (``ds41_indexer``), and 16 with a pool at the 1M class. They hold 64 rows of the 32K class's shards (69 lines a row) or of
+# the 1M class's candidates and blocks.
 GATHER_BYTES = 6400 * 120
 
 

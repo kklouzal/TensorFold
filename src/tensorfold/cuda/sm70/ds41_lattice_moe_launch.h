@@ -19,7 +19,6 @@ cudaError_t combine(const half* down, const int32_t* inverse, const int32_t* val
 cudaError_t combine_fp32(const half* down, const int32_t* inverse, const int32_t* valid, float* out, int64_t tokens,
                          int hidden, int top, cudaStream_t stream);
 
-
 // Whose weights a bank holds: gate or up, or an ETP4 rank's down fragments, in the order of ds41_expert_planes.cuh; or
 // whole-block GGUF rows (down at ETP2 / ETP1).
 enum class Bank { gate_up, fragments, rows };

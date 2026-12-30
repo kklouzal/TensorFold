@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_swiglu, _pf_combine) with the same expressions and rounding points; TensorFold changes for the EP2 x ETP4
-// layout: routes outside this rank's expert half (probability 0) are sorted behind a sentinel expert E, so
-// offsets[E] = valid routes; the SwiGLU skips rows >= offsets[E] and the combine skips their positions (they
-// contribute exactly +/-0 in the reference). No host synchronization.
+// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_swiglu, _pf_combine) with
+// the same expressions and rounding points; TensorFold changes for the EP2 x ETP4 layout: routes outside this rank's
+// expert half (probability 0) are sorted behind a sentinel expert E, so offsets[E] = valid routes; the SwiGLU skips
+// rows >= offsets[E] and the combine skips their positions (they contribute exactly +/-0 in the reference). No host
+// synchronization.
 // Launches on raw pointers (ds41_lattice_moe_launch.h); tensor checks, guard and stream: ds41_lattice_moe.cpp.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>

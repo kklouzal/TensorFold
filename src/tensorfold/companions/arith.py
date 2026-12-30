@@ -106,7 +106,8 @@ class HeadSplit:
 def split_attention(split: HeadSplit, q, k, v, *, scale=1.0, window=None, causal=False, table=None):
     """The rank's part [B, n, own heads x d] of the attention output, zero in rows another rank computes. ``q`` [B, own heads,
     n, d], ``k`` and ``v`` [B, own KV groups, n, d]. ``table``: the ``packed.Batch``'s, with each row's keys; without it every key
-    counts. ``window``: own keys at most that far away on either side; ``causal``: the table gives no row a key after it. Rows go in steps that bound the scores held at once."""
+    counts. ``window``: own keys at most that far away on either side; ``causal``: the table gives no row a key after it. Rows go
+    in steps that bound the scores held at once."""
     batch, heads, n, dim = q.shape
     out = (torch.empty if split.parts == 1 else torch.zeros)((batch, n, heads, dim), dtype=OPERANDS, device=q.device)
     for a, b, first, end in split.runs:

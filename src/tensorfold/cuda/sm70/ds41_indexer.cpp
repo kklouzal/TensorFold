@@ -64,8 +64,8 @@ std::pair<int64_t, int64_t> admission(int64_t tokens, int64_t slots, int64_t mos
 
 // packed FP16 [T, 516]; positions INT64, valid BOOL, token_req INT32 [>= T]; cache UINT8 [pages, page bytes]; table INT32
 // [requests, pages]: at least the pages of the rows' positions, which are read here on the device only, so the caller answers
-// for it (an eager row's table ends with its request's pages); width: keys of a whole row at most. pool: INT32 [T, blocks], the rows' ascending blocks of 8 keys. out INT32
-// [T, k]; blocks: INT32 [T, blocks] out, or none. call: Gather128Params' bytes for plan's lines. scratch: zeros, one
+// for it (an eager row's table ends with its request's pages); width: keys of a whole row at most. pool: INT32 [T, blocks],
+// the rows' ascending blocks of 8 keys. out INT32 [T, k]; blocks: INT32 [T, blocks] out, or none. call: Gather128Params' bytes for plan's lines. scratch: zeros, one
 // stream at a time.
 void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at::Tensor& valid, const at::Tensor& token_req,
             const at::Tensor& cache, const at::Tensor& table, int64_t ratio, int64_t block_size, int64_t offset, int64_t width,
