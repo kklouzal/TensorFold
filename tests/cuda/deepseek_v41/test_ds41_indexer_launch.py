@@ -235,12 +235,20 @@ def bench(comm, rank, wide=False):
 
     made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
     base = timed(reads)
+
+    def live(index_class, rows, ratio, kind, tokens):
+        """Chats of ``tokens`` tokens and six rows each, as reply rounds have them (the test's operands hold dead rows)."""
+        f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind, [tokens - 6 + i % 6 for i in range(rows)], 12)
+        f.valid.fill_(True)
+        f.req.copy_(torch.arange(rows) // 6)
+        return f
+
     if wide:            # the 1M class at long contexts, at 100K and 200K also beside the classes that hold them; then those classes
-        cells = [*itertools.product((1024 * K,), (8 * K, 100_000, 200_000, 300_000, 500_000, 1_000_000), (1, 6, 12, 16, 24, 32, 40)),
+        cells = [*itertools.product((1024 * K,), (8 * K, 100_000, 200_000, 300_000, 500_000, 1_000_000), (1, 6, 8, 12, 16, 24, 32, 40)),
                  *((c, c - 3000, rows) for c in (32 * K, 128 * K, 256 * K) for rows in (8, 16, 32, 52, 64))]
         for kind, ratio in (("rows", 2), ("publish", 1)):
             for index_class, tokens, rows in cells:
-                f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind, [tokens - i for i in range(rows)], 12)
+                f = live(index_class, rows, ratio, kind, tokens)
                 forms = {"four": lambda f=f: f.run(False)}
                 row = {"kind": kind, "class": f"{index_class // K}K", "tokens": tokens, "rows": rows}
                 parts = [most for most in (16, 13, 10, 8, 6, 5, 4, 3, 2, 1) if rows * most <= 80 and ds41_indexer.admitted(
@@ -249,7 +257,7 @@ def bench(comm, rank, wide=False):
                     forms[f"wide {most}"] = lambda f=f, most=most: f.run("wide", None, most, 2)
                 holds = next(c for c in (32 * K, 128 * K, 256 * K, 1024 * K) if c >= tokens)
                 if holds < 1024 * K and ds41_indexer.admitted(comm, rows, holds // ratio):
-                    g = Frame(comm, rank, selection, made[ratio], rows, holds, ratio, kind, [tokens - i for i in range(rows)], 12)
+                    g = live(holds, rows, ratio, kind, tokens)
                     forms[f"whole {holds // K}K"] = lambda g=g: g.run(True)
                 for name in (*forms, *reversed(forms)):
                     us = round(timed(reads, forms[name]) - base, 1)
