@@ -149,6 +149,11 @@ EXACT = {1152: {6: 0, 7: 1}, 5120: {3: 2, 6: 3, 7: 4}}
 # IQ2_XXS fragments direct (7, 3) at 2560/3072 rows won the bench (0.96-0.98) but not serving (2.4-3.2K-token prompts:
 # paired median prefill 1.0014 / 1.0005) -> not adopted.
 DIRECT_TILING = {("gu", 29): ((4096 * TOP + 1, 1 << 30, 7, 2),)}
+TILE_ROWS = ((384 * TOP, 0), (896 * TOP, 1), (1280 * TOP, 2), (6144 * TOP, 3), (1 << 30, 4))
+
+
+def tile_variant(routes):
+    return next(variant for most, variant in TILE_ROWS if routes <= most)
 
 
 def pick_direct(projection, decoder, n, k, routes):
@@ -342,15 +347,14 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
                              kind, n, count, group, indices, variant, swizzle)
 
     def direct(projection, kind):
-        limit = DIRECT_ROUTES[(projection, kind)]
-        return not transcoded and (limit is None or routes <= limit)
+        return not transcoded
 
     proj = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
     if not direct("gu", gate_type):
         tiles("gu", gate_type, 2 * inter, HIDDEN, 0, "gate_up", gate, up, x.contiguous(), rows, proj)
     else:
         table, second = workspace.rows(gate, up, gate_type)
-        variant, swizzle = pick_direct("gu", gate_type, 2 * inter, HIDDEN, routes)
+        variant, swizzle = tile_variant(routes), 0
         ext.lattice_gemm_rows(proj, x.contiguous(), offsets, table, second, gate_type, 2 * inter, experts_n,
                               LATTICE[gate_type][0], rows, variant, swizzle)
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
@@ -359,12 +363,11 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, w
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     projection = "dn" if fragments else "dr"
     if direct(projection, down_type):
-        variant, swizzle = pick_direct(projection, down_type, HIDDEN, inter, routes)
+        variant, swizzle = tile_variant(routes), 3
         if fragments:
-            table, variant = workspace.fragments(down, down_type, int(left)), FRAGMENT_VARIANT[variant]
+            table = workspace.fragments(down, down_type, int(left))
         else:
-            table = workspace.down_rows(down, down_type, int(left))
-            variant = DOWN_ROWS_VARIANT + FRAGMENT_VARIANT[variant]
+            table, variant = workspace.down_rows(down, down_type, int(left)), 5 + variant
         ext.lattice_gemm_down(down_rows, hidden, offsets, table, down_type, experts_n, LATTICE[down_type][0], variant,
                               swizzle)
     else:

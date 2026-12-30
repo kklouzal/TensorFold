@@ -123,7 +123,7 @@ void checked_gemm_down(torch::Tensor out, torch::Tensor input, torch::Tensor off
               "ds41kern down: FP16 rows, int32 offsets, uint8 table");
   TORCH_CHECK(group_size == group_of(decoder), "ds41kern down: group ", group_size, " wrong for ", decoder);
   const int64_t m = input.size(0), k = input.size(1);
-  const bool fragments = variant < 3 || variant >= 6;
+  const bool fragments = variant < 5 || variant >= 10;
   TORCH_CHECK(num_experts > 0 && num_experts <= INT_MAX && m <= INT_MAX &&
                   (fragments ? k == 576 : k == 1152 || k == 2304) && out.size(0) == m && out.size(1) == 5120 &&
                   offsets.numel() == num_experts + 1 && table.numel() == num_experts * 16,

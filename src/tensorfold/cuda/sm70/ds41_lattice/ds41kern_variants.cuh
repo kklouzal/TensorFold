@@ -41,18 +41,20 @@ struct Padded<Sm70_s884<A, TA, U, B, TB, V, oc, Tc, ro, ga>> {
 template <int Type, int Group>
 Kernel* make_variant(int v);
 
-// TensorFold: gate|up straight from the experts' GGUF fields (gguf_rows.cuh), FP32 output, the tilings of the
-// canonical variants 0 (16x128x32) and 1 (32x128x64) at the same indices.
-
+// TensorFold: the GEMMs straight from the experts' GGUF fields (gguf_rows.cuh): tiles of 8, 16, 24, 32 and 48 rows x 128
+// columns, FP32 output for gate|up, FP16 for down (0-4 from the ETP4 fragments, 5-9 from whole-block rows with an input
+// offset, ETP2 / ETP1).
 template <int Type, int Group>
 Kernel* make_row_variant(int v);
-
-// TensorFold: down straight from the GGUF fields, FP16 output, at the tilings 16x128x32 (canonical variant 3),
-// 32x128x64 (variant 4) and 32x128x32 (variant 2's M/K at N 128): 0-2 from the ETP4 fragments (gguf_rows.cuh
-// DownIterator), 3-5 from whole-block rows with an input offset (RowsIterator, ETP2/ETP1).
-
 template <int Type, int Group>
 Kernel* make_down_variant(int v);
+
+template <class Config, int M, int K>
+Kernel* fields_kernel()
+{
+  using D = cache_policy::Default;
+  return new KernelImpl<typename Config::template Type<M, 128, K, 1, 4, 1, D, cache_policy::Stream, 2, true>::Kernel>();
+}
 
 #define DS41KERN_DEFINE_VARIANTS(TYPE, GROUP)                                            \
   template <>                                                                            \
@@ -84,73 +86,37 @@ Kernel* make_down_variant(int v);
 #define DS41KERN_DEFINE_ROW_VARIANTS(TYPE, GROUP)                                        \
   template <>                                                                            \
   Kernel* make_row_variant<TYPE, GROUP>(int v) {                                         \
-    using D = cache_policy::Default;                                                     \
-    using S = cache_policy::Stream;                                                      \
-    using R = rows::Config<TYPE, GROUP, float>;                                    \
-    using RH = rows::ConfigHeld<TYPE, GROUP, float>; using RS = rows::ConfigHeldStage<TYPE, GROUP, float>; using RA = rows::ConfigAhead<TYPE, GROUP, float>; using RL = rows::ConfigL2<TYPE, GROUP, float>; \
+    using C = rows::Config<TYPE, rows::GateUpIterator, float>;                           \
     switch (v) {                                                                         \
-      case 0:                                                                            \
-        return new KernelImpl<typename R::template Type<16, 128, 32, 1, 4, 1, D, S, 2,  \
-                                                        true, 1, GROUP>::Kernel>();     \
-      case 1:                                                                            \
-        return new KernelImpl<typename R::template Type<32, 128, 64, 1, 4, 1, D, S, 2,  \
-                                                        true, 1, GROUP>::Kernel>();     \
-      case 2:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 3:                                                                            \
-        return new KernelImpl<typename RH::template Type<8, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 4:                                                                            \
-        return new KernelImpl<typename RH::template Type<16, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 5:                                                                            \
-        return new KernelImpl<typename RH::template Type<24, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 6:                                                                            \
-        return new KernelImpl<typename RH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 7:                                                                            \
-        return new KernelImpl<typename RH::template Type<48, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 8:                                                                            \
-        return new KernelImpl<typename RH::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
+      case 0: return fields_kernel<C, 8, 64>();                                          \
+      case 1: return fields_kernel<C, 16, 64>();                                         \
+      case 2: return fields_kernel<C, 24, 64>();                                         \
+      case 3: return fields_kernel<C, 32, 64>();                                         \
+      case 4: return fields_kernel<C, 48, 64>();                                         \
+      case 5: return fields_kernel<C, 40, 64>();                                         \
     }                                                                                    \
     return nullptr;                                                                      \
   }
 
-#define DS41KERN_DOWN_TILE(V, CONFIG, M, K, GROUP)                                       \
-  case V:                                                                                \
-    return new KernelImpl<typename CONFIG::template Type<M, 128, K, 1, 4, 1, D, S, 2,   \
-                                                         true, 1, GROUP>::Kernel>();
-
 #define DS41KERN_DEFINE_DOWN_VARIANTS(TYPE, GROUP)                                       \
   template <>                                                                            \
   Kernel* make_down_variant<TYPE, GROUP>(int v) {                                        \
-    using D = cache_policy::Default;                                                     \
-    using S = cache_policy::Stream;                                                      \
-    using F = rows::FragmentConfig<TYPE, GROUP>;                                         \
-    using FH = rows::FragmentHeld<TYPE, GROUP>; using FA = rows::FragmentAhead<TYPE, GROUP>; using FL = rows::FragmentL2<TYPE, GROUP>; \
-    using R = rows::DownRowConfig<TYPE, GROUP>;                                          \
+    using F = rows::Config<TYPE, rows::DownIterator, half>;                              \
+    using R = rows::Config<TYPE, rows::RowsIterator, half>;                              \
     switch (v) {                                                                         \
-      DS41KERN_DOWN_TILE(0, F, 16, 32, GROUP)                                           \
-      DS41KERN_DOWN_TILE(1, F, 32, 64, GROUP)                                           \
-      DS41KERN_DOWN_TILE(2, F, 32, 32, GROUP)                                           \
-      DS41KERN_DOWN_TILE(3, R, 16, 32, GROUP)                                           \
-      DS41KERN_DOWN_TILE(4, R, 32, 64, GROUP)                                           \
-      DS41KERN_DOWN_TILE(5, R, 32, 32, GROUP)                                           \
-      case 6:                                                                            \
-        return new KernelImpl<typename F::template Type<64, 256, 32, 1, 8, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 7:                                                                            \
-        return new KernelImpl<typename FH::template Type<8, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 8:                                                                            \
-        return new KernelImpl<typename FH::template Type<16, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 9:                                                                            \
-        return new KernelImpl<typename FH::template Type<24, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 10:                                                                            \
-        return new KernelImpl<typename FH::template Type<32, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 11:                                                                            \
-        return new KernelImpl<typename FH::template Type<48, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 12:                                                                            \
-        return new KernelImpl<typename FH::template Type<8, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 13:                                                                            \
-        return new KernelImpl<typename FH::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 14:                                                                            \
-        return new KernelImpl<typename FH::template Type<32, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
+      case 0: return fields_kernel<F, 8, 64>();                                          \
+      case 1: return fields_kernel<F, 16, TYPE == 29 ? 32 : 64>();                       \
+      case 2: return fields_kernel<F, 24, 64>();                                         \
+      case 3: return fields_kernel<F, 32, 32>();                                         \
+      case 4: return fields_kernel<F, 48, 64>();                                         \
+      case 5: return fields_kernel<R, 8, 64>();                                          \
+      case 6: return fields_kernel<R, 16, TYPE == 29 ? 32 : 64>();                       \
+      case 7: return fields_kernel<R, 24, 64>();                                         \
+      case 8: return fields_kernel<R, 32, 32>();                                         \
+      case 9: return fields_kernel<R, 48, 64>();                                         \
+      case 10: return fields_kernel<F, 24, 32>();                                        \
+      case 11: return fields_kernel<F, 48, 32>();                                        \
+      case 12: return fields_kernel<F, 40, 32>();                                        \
     }                                                                                    \
     return nullptr;                                                                      \
   }
