@@ -921,6 +921,8 @@ class DS41Engine:
             # After the last startup capture: the room every rank leaves prompt transients, at its smallest (one
             # collective; the capture decision is the same on every rank).
             self.startup_spare_bytes = min(row[0] for row in self._gather_ints([prompt_room_bytes()]))
+        with clock.phase("full-chunks"):
+            self._warm_full_chunks()
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
 
@@ -1059,6 +1061,20 @@ class DS41Engine:
                     raise RuntimeError("the embedding and rerank models' working memory exceeds the prompt reserve")
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
+
+    def _warm_full_chunks(self):
+        """Every rank, at startup: the largest prompt chunk, at a prompt's start and behind another one. The first ones load
+        kernels and map up to 1.5 GiB of working memory, which stopped the replies beside the first long prompt for 0.4 to
+        0.7 s. After the last capture, which gives unused memory back to the device; from here on it stays mapped."""
+        import torch
+
+        rows = min(self.prompt_rows, self.context // 2)
+        with torch.inference_mode():
+            self._attach(0, 2 * rows)
+            for first in (0, rows):
+                self._step([(0, first, rows)], [self.geometry.bos] * rows, [rows - 1])
+            self._detach(0)
+        torch.cuda.synchronize()
 
     def _warm_tower(self):
         """Every rank warms the tower at the supported patch-count bound through the full serving path.

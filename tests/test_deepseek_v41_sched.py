@@ -2,6 +2,7 @@
 forward runs the same operations on the same values as an unpaused one), the cost estimates the Decoder cuts
 groups from (``schedule``) and its per-round cut."""
 
+import inspect
 from collections import deque
 from types import SimpleNamespace
 
@@ -910,3 +911,19 @@ def test_cancelling_one_of_two_paused_prompts_leaves_the_other(monkeypatch):
     assert set(d.paused) == set(d.e.chunks) == {1}
     _serve(d, [])
     assert second.done and not first.out and not d.e.chunks
+
+
+@pytest.mark.parametrize("context,rows", ((1 << 20, 8192), (6000, 3000)))
+def test_startup_runs_full_prompt_chunks_once_every_graph_is_recorded(monkeypatch, context, rows):
+    from tensorfold.families.deepseek_v4.cuda import engine as E
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    e, log = object.__new__(E.DS41Engine), []
+    e.prompt_rows, e.context, e.geometry = 8192, context, SimpleNamespace(bos=0)
+    e._attach, e._detach = lambda slot, tokens: log.append(tokens), lambda slot: log.append("detached")
+    e._step = lambda entries, ids, scored: log.append((*entries[0], len(ids), scored))
+    e._warm_full_chunks()
+    assert log == [2 * rows, (0, 0, rows, rows, [rows - 1]), (0, rows, rows, rows, [rows - 1]), "detached"]
+    # A capture empties the allocator's cache: the chunks behind the last one, or their memory is mapped again while replies wait.
+    source = inspect.getsource(E.DS41Engine._initialize)
+    assert source.index("self._warm_full_chunks()") > max(source.rindex("_capture_draft_graphs("), source.rindex("DecodeGraphs("))
