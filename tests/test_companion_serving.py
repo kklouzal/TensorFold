@@ -3,6 +3,7 @@ the two endpoints, the options."""
 
 import array
 import base64
+import inspect
 import json
 import threading
 import time
@@ -108,6 +109,17 @@ def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monke
     assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [3, 6]
     finish(work)                                                                              # no replies: no waiting
     assert request.done.is_set()
+
+
+def test_deepseeks_startup_gets_the_companions(monkeypatch, tmp_path):
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+
+    got, wanted = {}, object()
+    signature = inspect.signature(DS41Engine._initialize)
+    monkeypatch.setattr(DS41Engine, "_initialize", lambda self, *args, **options: got.update(
+        signature.bind(self, *args, **options).arguments))
+    DS41Engine(tmp_path, rank=0, tp=8, master="localhost", master_port=1, context=4096, slots=1, companions=wanted)
+    assert got["companions"] is wanted
 
 
 def test_a_filling_prompt_leaves_room_for_the_next_slice():

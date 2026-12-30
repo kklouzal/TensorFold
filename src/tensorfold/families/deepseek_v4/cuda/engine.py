@@ -366,7 +366,8 @@ class DS41Engine:
                        guaranteed_windows=guaranteed_windows,
                        draft_root=draft_root, dspark_fixed_depth=dspark_fixed_depth, kv_persist_dir=kv_persist_dir,
                        kv_persist_max_bytes=kv_persist_max_bytes, draft_shapes=draft_shapes,
-                       draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared)
+                       draft_bypass_width=draft_bypass_width, prefix_host_shared=prefix_host_shared,
+                       companions=companions)
         if expert_placement is None and expert_balance_state is None and not (w576_fp32 or sp_fp32 or full_windows_auto):
             self._initialize(model_dir, startup=None, **options)
             return
@@ -386,7 +387,7 @@ class DS41Engine:
                     expert_balance_state, expert_balance_sample_every, expert_balance_half_life, expert_balance_live,
                     w576_fp32, sp_fp32, full_windows_auto, guaranteed_windows, draft_root, dspark_fixed_depth,
                     kv_persist_dir, kv_persist_max_bytes, draft_shapes, draft_bypass_width, prefix_host_shared,
-                    startup):
+                    companions, startup):
         import torch
         from tensorfold.checkpoint_metadata import read_config
         from tensorfold.cuda.comm import open_comm
