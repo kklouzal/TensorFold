@@ -105,8 +105,7 @@ struct MainloopSm70 {
     using FragC = typename MMA_Atom::FragC[MMA::kMmaIterM][MMA::kMmaIterN];
 
     static constexpr int Stages       = Stages_;
-    static constexpr int GmemLookahead = (GmemLookahead_ - 1) % 2 + 1;
-    static constexpr bool SkipRows = GmemLookahead_ > 2;
+    static constexpr int GmemLookahead = GmemLookahead_;
 
     static_assert(GmemLookahead >= 1 && GmemLookahead <= 2);
 
@@ -238,8 +237,7 @@ struct MainloopSm70 {
                                GmemIterV&     gmem_V,
                                FragC&         frag_C,
                                int            tile_iter,
-                               SharedStorage& storage,
-                               int            extent_m)
+                               SharedStorage& storage)
     {
         static_assert(MMA::kAtomK == 1);
         if constexpr (kCodebookBytes > 0) TransformB::template initialize<true>(storage.codebook);
@@ -385,7 +383,7 @@ struct MainloopSm70 {
                         PRAGMA_UNROLL
                         for (int n = 0; n < MMA::kMmaIterN; ++n) {
                             int nn = m % 2 ? MMA::kMmaIterN - n - 1 : n;
-                            if (!SkipRows || m * MMA_Atom::M < extent_m) MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
+                            MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
                         }
                     }
 
@@ -418,7 +416,7 @@ struct MainloopSm70 {
                         PRAGMA_UNROLL
                         for (int n = 0; n < MMA::kMmaIterN; ++n) {
                             int nn = m % 2 ? MMA::kMmaIterN - n - 1 : n;
-                            if (!SkipRows || m * MMA_Atom::M < extent_m) MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
+                            MMA_Atom::fma(frag_C[m][nn], frag_A[k][m], frag_B[k][nn], frag_C[m][nn]);
                         }
                     }
 

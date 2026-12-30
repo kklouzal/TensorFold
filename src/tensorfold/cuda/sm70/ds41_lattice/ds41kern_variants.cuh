@@ -98,23 +98,23 @@ Kernel* make_down_variant(int v);
       case 2:                                                                            \
         return new KernelImpl<typename R::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 3:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 256, 64, 1, 8, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 4:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 5:                                                                            \
         return new KernelImpl<typename RA::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
+      case 4:                                                                            \
+        return new KernelImpl<typename R::template Type<8, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
+      case 5:                                                                            \
+        return new KernelImpl<typename RA::template Type<8, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
       case 6:                                                                            \
-        return new KernelImpl<typename R::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename R::template Type<8, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 7:                                                                            \
-        return new KernelImpl<typename R::template Type<32, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename R::template Type<16, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 8:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename R::template Type<16, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 9:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 256, 64, 1, 8, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename RA::template Type<16, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
       case 10:                                                                            \
-        return new KernelImpl<typename R::template Type<64, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename R::template Type<8, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 11:                                                                            \
-        return new KernelImpl<typename RA::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 4>::Kernel>(); \
+        return new KernelImpl<typename R::template Type<32, 64, 64, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
     }                                                                                    \
     return nullptr;                                                                      \
   }
@@ -140,25 +140,25 @@ Kernel* make_down_variant(int v);
       DS41KERN_DOWN_TILE(4, R, 32, 64, GROUP)                                           \
       DS41KERN_DOWN_TILE(5, R, 32, 32, GROUP)                                           \
       case 6:                                                                            \
-        return new KernelImpl<typename F::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 7:                                                                            \
         return new KernelImpl<typename F::template Type<64, 256, 32, 1, 8, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
-      case 8:                                                                            \
+      case 7:                                                                            \
         return new KernelImpl<typename FA::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
+      case 8:                                                                            \
+        return new KernelImpl<typename F::template Type<8, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 9:                                                                            \
-        return new KernelImpl<typename F::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename FA::template Type<8, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
       case 10:                                                                            \
-        return new KernelImpl<typename F::template Type<32, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename F::template Type<8, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 11:                                                                            \
-        return new KernelImpl<typename F::template Type<32, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename F::template Type<16, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 12:                                                                            \
-        return new KernelImpl<typename F::template Type<64, 128, 64, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename F::template Type<16, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 13:                                                                            \
-        return new KernelImpl<typename F::template Type<64, 256, 32, 1, 8, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename FA::template Type<16, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 2>::Kernel>(); \
       case 14:                                                                            \
-        return new KernelImpl<typename FA::template Type<16, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 4>::Kernel>(); \
+        return new KernelImpl<typename F::template Type<8, 64, 32, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
       case 15:                                                                            \
-        return new KernelImpl<typename F::template Type<64, 128, 32, 1, 4, 1, D, S, 2, true, 1, GROUP, -1, -1, 3>::Kernel>(); \
+        return new KernelImpl<typename F::template Type<32, 64, 64, 1, 2, 1, D, S, 2, true, 1, GROUP, -1, -1, 1>::Kernel>(); \
     }                                                                                    \
     return nullptr;                                                                      \
   }
