@@ -81,6 +81,7 @@ Each row compares with the release before it, in its own test. Do not multiply t
 | `9bb3850f` | #130 | [less left in L2][r-l2] | index projection alone: 1 stream -2.55% |
 | `a62483a0` | #131 | [separate attention launches][r-apart], [index classes][r-class] | 6 streams -1.90%, 8: -1.09% |
 | `9fcee292` | #132 | [prompt rows][r-prompt], [8-bit window][r-window] | 30K prompt 5,327 to 9,905 tokens/s |
+| - | #150 | [prompt experts](#the-prompts-grouped-experts), shared Engram rows, [index rows](#index-selection-and-the-compressor) in one launch | prompts +11 to +16%; 300K, 1 stream: -1.4%; 65K: +0.7% |
 
 ## Cross-GPU sums and transitions
 
