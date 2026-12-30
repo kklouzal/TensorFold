@@ -50,6 +50,8 @@ namespace scores = ds41_index_scores;
 namespace selection = ds41_index_select;
 using namespace tensorfold::small_gather;
 
+enum class Form { kWhole, kPool, kWide };          // whole rows; the rows are their pools' blocks; wide rows
+
 constexpr int kTile = 32;                          // the keys that a warp scores at once
 static_assert(kThreads / 32 == kRanks, "a warp receives one rank's lines");
 static_assert(kRanks == scores::kWorld && kOwnHeads * kRanks == scores::kHeads && kGroup == scores::kKeys, "the ranks' shares");
@@ -110,8 +112,8 @@ __device__ __forceinline__ int before(const uint32_t* list, int count, int slot)
 }
 
 // What a wide row's part does with its rank's scores (own: a chunk of them, ordered), which lie in `held`: writes the row's
-// taken keys, and with a.blocks its pool if it has more blocks than that takes.
-template <class Own, class Line>
+// taken keys, and with Blocks its pool if it has more blocks than that takes.
+template <bool Blocks, class Own, class Line>
 __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4* held, const selection::Shared& shared, Own own,
                                          Line line, int source, uint64_t generation, int n, int visible, int row, int part, int parts,
                                          int each, int groups, bool& aborted, uint32_t& released) {
@@ -123,7 +125,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
   // The largest scores of blocks, 8 blocks (a group's on one rank) each: this rank's, and of all ranks in the order of the keys.
   ulonglong2* const maxima = reinterpret_cast<ulonglong2*>(reinterpret_cast<unsigned char*>(held) + wide_held(max(each, a.least)));
   ulonglong2* const dense = reinterpret_cast<ulonglong2*>(held);
-  const bool ranked = a.blocks && visible > a.block_columns;
+  const bool ranked = Blocks && visible > a.block_columns;
 
   // This rank's keys of the row, slots 0 .. mine - 1; the part has chunks begin .. end - 1 of them.
   const int full = n / kGroup, mine = (full + kRanks - 1 - p.rank) / kRanks * kGroup + (full % kRanks == p.rank ? n % kGroup : 0);
@@ -157,7 +159,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
     }
   __syncthreads();
 
-  const long long at = (long long)a.tokens * kQueryLines + (long long)row * a.row_lines + part * wide_lines_of(each, a.blocks != nullptr);
+  const long long at = (long long)a.tokens * kQueryLines + (long long)row * a.row_lines + part * wide_lines_of(each, Blocks);
   const auto lines_for = [](int count) { return max((count + kLineEntries - 1) / kLineEntries, 1); };
 #pragma unroll 1
   for (int u = warp; u * 4 < lines_for(taken.count); u += kWarps) {
@@ -286,19 +288,18 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
       [&](int slot, int c, int i, uint32_t) { to[slot] = c * kChunk + i; });
 }
 
-template <bool Wide>
+template <Form kForm>
 struct Shape {
-  static constexpr int kThreads = Wide ? kWideThreads : ds41_indexer::kThreads;
-  using Local = std::conditional_t<Wide, WideLocal, ds41_indexer::Local<ds41_indexer::kThreads>>;
+  static constexpr int kThreads = kForm == Form::kWide ? kWideThreads : ds41_indexer::kThreads;
+  using Local = std::conditional_t<kForm == Form::kWide, WideLocal, ds41_indexer::Local<ds41_indexer::kThreads>>;
 };
 
-// a.pool: the rows are their pools' blocks (not wide). a.blocks: the rows, whole ones, also publish their pool. A round runs
-// all of these a few times each: with a kernel for each, their machine code was never in the L2 when it was needed.
-template <bool Wide>
-__global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(Args a) {
-  const bool pooled = !Wide && a.pool;
-  constexpr int kThreads = Shape<Wide>::kThreads, kWarps = kThreads / 32;
-  using Local = typename Shape<Wide>::Local;
+// Blocks: whole rows, which also publish their pool (a.blocks).
+template <Form kForm, bool Blocks>
+__global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 2) void indexer(Args a) {
+  constexpr bool Pool = kForm == Form::kPool, Wide = kForm == Form::kWide;
+  constexpr int kThreads = Shape<kForm>::kThreads, kWarps = kThreads / 32;
+  using Local = typename Shape<kForm>::Local;
   extern __shared__ __align__(16) unsigned char memory[];
   Local& local = *reinterpret_cast<Local*>(memory);
   uint4* const held = reinterpret_cast<uint4*>(memory + sizeof(Local));  // the part's scores, a chunk each
@@ -336,9 +337,9 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
   // The row: its n slots with scores, whole ones or its pool's, and this part's groups of them.
   const int64_t length = a.valid[row] ? min(max((a.positions[row] + 1) >> a.ratio_shift, int64_t(0)), a.width) : 0;
   const int32_t request = a.token_req[row];
-  const int32_t* const pool = pooled ? a.pool + row * a.pool_stride : nullptr;
+  const int32_t* const pool = Pool ? a.pool + row * a.pool_stride : nullptr;
   const int visible = int((length + kChunk - 1) / kChunk);                    // blocks of 8 keys
-  const int n = pooled && visible > a.pool_columns ? (a.pool_columns - 1) * kChunk + int(length - 1) % kChunk + 1 : int(length);
+  const int n = Pool && visible > a.pool_columns ? (a.pool_columns - 1) * kChunk + int(length - 1) % kChunk + 1 : int(length);
   const int all = n > a.k ? (n + kRanks * kGroup - 1) / (kRanks * kGroup) : 0;
   const int parts = all ? parts_of(all, a.parts, a.least) : 0, each = all ? each_of(all, parts) : 0;
   const int groups = max(min(each, all - part * each), 0);
@@ -348,7 +349,7 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
     const int slot = part * each * kGroup + tile * kTile + at.bkey;
     int64_t key;
     Key x;
-    if (pooled) {
+    if (Pool) {
       const int64_t block = pool[slot / kChunk * kRanks + p.rank];
       key = block * kChunk + slot % kChunk, x.inside = block >= 0 && key < length;
     } else {
@@ -397,7 +398,7 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
   aborted = __syncthreads_or(aborted);
 
   // Chunk q of a rank's slots of this part, in `held`.
-  const auto place = [&](int q, int rank) { return Wide ? q : pooled ? q * kRanks + rank : (q / 8 * kRanks + rank) * 8 + q % 8; };
+  const auto place = [&](int q, int rank) { return Wide ? q : Pool ? q * kRanks + rank : (q / 8 * kRanks + rank) * 8 + q % 8; };
   if (groups && !aborted) {
     const bool lifted = scores::lift_groups<kThreads>(local.queries, subnormal);
 #pragma unroll 1
@@ -412,7 +413,7 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
         return w;
       };
       scores::score_tiles<1>(local.queries, lifted, at, exponents, word, [&](int, half score) {
-        const bool some = !pooled || __shfl_sync(0xffffffffu, int(key.inside), at.final_lane);
+        const bool some = !Pool || __shfl_sync(0xffffffffu, int(key.inside), at.final_lane);
         if (!some || request < 0) score = __ushort_as_half(scores::kMinusInf);
         const int slot = tile * kTile + at.final_key;
         reinterpret_cast<half*>(held + place(slot / kChunk, p.rank))[slot % kChunk] = score;
@@ -454,7 +455,7 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
   }
 
   int32_t* const out = a.out + row * a.out_stride;
-  const auto index = [&](int chunk) { return pooled ? pool[chunk] * kChunk : chunk * kChunk; };
+  const auto index = [&](int chunk) { return Pool ? pool[chunk] * kChunk : chunk * kChunk; };
   const int begin = part * each * kRanks * (kGroup / kChunk), end = min(begin + groups * kRanks * (kGroup / kChunk), (n + kChunk - 1) / kChunk);
   const int mine = (groups * kRanks * (kGroup / kChunk) + kThreads - 1) / kThreads, first = begin + t * mine, stop = min(first + mine, end);
   const selection::Shared shared{a.histograms + row * 2 * selection::kBins, a.counts + row * selection::kMaxParts * 2, a.words + row};
@@ -472,13 +473,13 @@ __global__ __launch_bounds__(Shape<Wide>::kThreads, Wide ? 1 : 2) void indexer(A
       for (int i = t; i < a.k; i += kThreads) out[i] = i < n ? index(i / kChunk) + i % kChunk : -1;
   } else if (groups) {
     if constexpr (Wide)
-      wide_row(a, local, held, shared, ordered_chunk, line, source, generation, n, visible, row, part, parts, each, groups, aborted,
+      wide_row<Blocks>(a, local, held, shared, ordered_chunk, line, source, generation, n, visible, row, part, parts, each, groups, aborted,
                        released);
     else
       selection::select<kThreads, kChunk>(local.select, local.copies, shared, a.k, n, part, parts, first, stop, chunk,
                                           [&](int slot, int c, int i, uint32_t) { out[slot] = index(c) + i; });
   }
-  if (a.blocks) {                                        // whole rows only: the blocks' largest scores, the newest block first of all
+  if constexpr (Blocks) {                                // whole rows only: the blocks' largest scores, the newest block first of all
     int32_t* const to = a.blocks + row * a.blocks_stride;
     if (visible <= a.block_columns) {
       if (part == 0)
@@ -518,14 +519,25 @@ int64_t shared_bytes(int groups, int parts, int least, bool wide, bool blocks) {
 
 cudaError_t prepare() {
   constexpr auto kMost = cudaFuncAttributeMaxDynamicSharedMemorySize;
-  if (const cudaError_t e = cudaFuncSetAttribute(indexer<false>, kMost, kMostShared)) return e;
-  return cudaFuncSetAttribute(indexer<true>, kMost, kMostShared);
+  if (const cudaError_t e = cudaFuncSetAttribute(indexer<Form::kWhole, false>, kMost, kMostShared)) return e;
+  if (const cudaError_t e = cudaFuncSetAttribute(indexer<Form::kWhole, true>, kMost, kMostShared)) return e;
+  if (const cudaError_t e = cudaFuncSetAttribute(indexer<Form::kWide, false>, kMost, kMostShared)) return e;
+  if (const cudaError_t e = cudaFuncSetAttribute(indexer<Form::kWide, true>, kMost, kMostShared)) return e;
+  return cudaFuncSetAttribute(indexer<Form::kPool, false>, kMost, kMostShared);
 }
 
 cudaError_t launch(const Args& a, int64_t shared, cudaStream_t stream) {
   const int blocks = a.tokens * a.parts;
-  if (a.wide) indexer<true><<<blocks, kWideThreads, shared, stream>>>(a);
-  else indexer<false><<<blocks, kThreads, shared, stream>>>(a);
+  if (a.pool)
+    indexer<Form::kPool, false><<<blocks, kThreads, shared, stream>>>(a);
+  else if (a.wide && a.blocks)
+    indexer<Form::kWide, true><<<blocks, kWideThreads, shared, stream>>>(a);
+  else if (a.wide)
+    indexer<Form::kWide, false><<<blocks, kWideThreads, shared, stream>>>(a);
+  else if (a.blocks)
+    indexer<Form::kWhole, true><<<blocks, kThreads, shared, stream>>>(a);
+  else
+    indexer<Form::kWhole, false><<<blocks, kThreads, shared, stream>>>(a);
   return cudaGetLastError();
 }
 
