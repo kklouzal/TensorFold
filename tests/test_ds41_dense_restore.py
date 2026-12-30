@@ -1,5 +1,6 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
-borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and the FP32-output ``Group.gemm``."""
+borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and the FP32-output
+``Group.gemm``."""
 
 import pytest
 

@@ -663,9 +663,9 @@ GPUs.
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
-- **Routed experts.** From 128 rows on they are matrix products grouped by expert (1Cat's TurboMind lattice), with TensorFold's exact
-  weight decoding and FP32 gate and up. The decode kernels would be faster up to about 320 rows, but their Q8_1 activations are less
-  accurate.
+- **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. TensorFold's
+  kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
+  rows high, by the rows of the chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients.
 
 ### Order of prompts

@@ -755,7 +755,7 @@ Five changes, 8x V100 at 185 W, TP8/ETP4, drafting through eight requests, each 
   greedy C1 with identical rounds: 19.85 -> 19.75 ms).
 * **IQ1_M gate|up tiling at 8,192 rows (EXF).** The GGUF-byte gate|up GEMM of IQ1_M experts uses tiling (7, 2)
   instead of the transcode rule's (7, 0) above 4,096 rows, at the ETP4 shape only (`DIRECT_TILING`). A full-layer
-  microbenchmark gave 0.972-0.982 per round at 8,192 rows (`tests/cuda/deepseek_v41/ds41_direct_variant_bench.py`).
+  microbenchmark gave 0.972-0.982 per round at 8,192 rows (`ds41_direct_variant_bench.py`, since removed).
   Outputs are bitwise equal to the transcoded oracle. An IQ2_XXS down tiling that won the same benchmark at
   2,560-3,072 rows showed no serving gain on 2.4-3.2K-token prompts (paired median prefill 1.0014 and 1.0005), so it
   was not adopted.
