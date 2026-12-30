@@ -304,7 +304,19 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float32 and not send[tokens:].any()
 
 
-def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):
+def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
+    """The raw rows that the ranks exchange take the restore chunk at the scratch's head, the decoded rows what is behind it."""
+    from tensorfold.cuda.sm70.ds41_dense import RESTORE_BYTES
+    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS
+    from tensorfold.families.deepseek_v4.cuda.engram import HEADS, ROW_BYTES, ROW_VALUES, shared_bytes
+    from tensorfold.families.deepseek_v4.cuda.target import scratch_bytes
+    assert shared_bytes(MAX_TOKENS, 8) == MAX_TOKENS * HEADS * ROW_BYTES <= RESTORE_BYTES
+    assert scratch_bytes(MAX_TOKENS) == RESTORE_BYTES + MAX_TOKENS * HEADS * ROW_VALUES * 2 == 136 << 20
+    assert shared_bytes(9, 8) == 16 * HEADS * ROW_BYTES         # equal parts of whole tokens
+
+
+@pytest.mark.parametrize("prompt", [False, True])
+def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch, prompt):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
     from tensorfold.families.deepseek_v4.cuda import target as T
     from tensorfold.families.deepseek_v4.cuda.kernels import engram as kengram
@@ -315,7 +327,8 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     class Engram:
         def lookup(self, hashes, channel, out, comm, raw):
             assert out.shape[0] == hashes.shape[0] == tokens and out.is_contiguous()
-            assert comm is t.c.world and raw is None        # shared from ENGRAM_SHARE_MIN rows on
+            assert comm is t.c.world                        # shared from ENGRAM_SHARE_MIN rows on
+            assert raw is (t.scratch if prompt else None)   # more rows than the small buffer's: a prompt's
             out.copy_(hashes[:, 0, :1].to(out.dtype).expand_as(out))      # row r carries r
             return out
 
@@ -327,7 +340,9 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t = object.__new__(T.Target)
     t.g = SimpleNamespace(engram_layers=(1,))
     t.engram = Engram()
-    t.engram_rows = torch.empty(tokens, 6, dtype=torch.float16)
+    t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
+    t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
+    t.scratch = object()
     t.c = SimpleNamespace(gather=lambda x: x, world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()

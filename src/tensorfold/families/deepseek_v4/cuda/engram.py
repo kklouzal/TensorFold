@@ -14,8 +14,8 @@ thread, no synchronization, and graph-capturable.
 
 Binding rule (the user, 2026-11-21): the Engram table lives in system RAM only, never in VRAM, for any model: no
 full or per-layer copy, no GPU row cache/LRU/hot-row residency, no prefetch into a persistent device table. The only
-Engram data on a GPU is the caller's per-step working buffer (``lookup``'s ``out``: the current tokens' rows, decoded
-and consumed in the same forward). ``HostEngram`` verifies at startup that its table address is host memory to the
+Engram data on a GPU are the current tokens' rows, consumed in the same forward: decoded (``lookup``'s ``out``) and,
+while the ranks share the reading, their raw bytes (``raw``). ``HostEngram`` verifies at startup that its table address is host memory to the
 CUDA driver (``device_bytes`` is then 0). This replaces 1Cat-vLLM's file reader (SharedEngramReader,
 csrc/gguf_shared_engram.h) and the friend's RAM/holder patches 83/160 with one resident copy.
 

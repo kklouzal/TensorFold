@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING
 import torch
 
 from .collectives import Collectives, PendingSum
+from .engram import shared_bytes
 from .weights import WORLD, ETP, Geometry, Weights
 
 if TYPE_CHECKING:
@@ -332,9 +333,9 @@ class Target:
         self.engram_rows = torch.empty(min(max_tokens, ds41_lattice_moe.MIN_TOKENS - 1), ENGRAM_WIDTH,
                                        dtype=torch.float16, device=device)
         end = scratch_bytes(max_tokens)
-        if scratch.numel() < end:
+        if scratch.numel() < end or shared_bytes(max_tokens, WORLD) > ds41_dense.RESTORE_BYTES:
             raise ValueError(f"a scratch of {scratch.numel()} B cannot hold the restore chunk and {max_tokens} Engram rows "
-                             f"({end} B)")
+                             f"({end} B), or the chunk not their raw bytes")
         self.engram_prompt_rows = scratch[ds41_dense.RESTORE_BYTES:end].view(torch.float16).view(max_tokens, ENGRAM_WIDTH)
         self.bias_vl = bias_vl             # [layers, experts] FP32: image rows' router bias (--vision), else None
         self.expert_usage = None          # rank 0's optional global-route counts, set before graph capture
