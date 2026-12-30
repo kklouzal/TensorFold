@@ -220,7 +220,6 @@ constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones
 // fn: a kernel for each kind took 150 KB a layer of the 6 MB L2 for the same machine code twice.
 template <bool kSum>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
-  constexpr int Terms = tensorfold::small_gather::kAnyTerms;
   const bool adds = kSum || a.y, mix = a.fn != nullptr;
   extern __shared__ __align__(16) float smem[];
   float* states = smem;                                     // [8 tokens][4][64] this pass's new residual
@@ -265,12 +264,13 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       load_operands();
     };
     if (unit < q.units && (!split || warp == 0)) {
-      aborted = !tensorfold::small_gather::sum_unit<false, Terms, false>(q, unit, next, released, load_after_lines, split);
+      aborted = !tensorfold::small_gather::sum_unit<false, tensorfold::small_gather::kAnyTerms, false>(q, unit, next, released, load_after_lines, split);
     } else {
-      if (unit < q.units && warp < half)
-        tensorfold::small_gather::send_partial<Terms>(q, unit, (q.rank + warp) % half, next);
-      else
-        next();
+      using namespace tensorfold::small_gather;
+      const int to = (q.rank + warp) % half;
+      if (unit >= q.units || warp >= half) next();
+      else if (q.weights) send_partial<kTerms>(q, unit, to, next);
+      else send_partial<0>(q, unit, to, next);
       load_after_lines();
     }
   } else {
