@@ -29,16 +29,19 @@ tensorfold serve MAIN_MODEL ... --tp 8 \
 | `--rerank-model DIR` | serve this Qwen3-Reranker checkpoint |
 | `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name. `/v1/models` lists them |
 | `--embedding-image-tokens` | tokens an image may take: 70, 140, 280, 560 or 1120 (default: 1120, the finest detail). `detail: "low"` in a request asks for at most 280 |
-| `--companion-share` | the part of the GPUs' time both models together may take while the main model replies (default: 0.25) |
+| `--companion-share` | the part of the GPUs' time both models together may take while the main model replies (default: 0.33) |
 
-`--vision-urls` also lets embedding requests name public HTTPS images. Requests and replies:
-[API reference](../api.md#embeddings-and-reranking).
+With `--vision --vision-urls` (DeepSeek-V4.1 only), embedding requests may also name public HTTPS images and videos. Requests and
+replies: [API reference](../api.md#embeddings-and-reranking).
 
 ## How they share the GPUs
 
-- **The main model goes first.** After each of its rounds, the other two get at most one slice of about 10 ms of GPU time.
+- **The main model goes first.** After each of its rounds, the other two get at most one slice of about 16 ms of GPU time.
   Then the main model has the GPUs alone until their share of the time is back at `--companion-share`. A long document or
-  a large batch is cut between layers, so it never holds a round up for longer than a slice.
+  a large batch is cut between layers. One layer is the smallest cut: for rerank pairs far beyond 8,192 tokens it may take
+  longer than a slice, because the attention's work grows with the square of the length.
+- **Beside a prompt that is still being read,** a slice makes the gap between a reply's tokens longer by its own length:
+  the scheduler aims at 160 ms without a slice, so at about 176 ms with one. Not yet measured.
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
@@ -50,7 +53,8 @@ tensorfold serve MAIN_MODEL ... --tp 8 \
 The weights are used in FP16. The conversion from the published BF16 loses nothing but parts of values below
 0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every product adds up in FP32, and everything between the
 products (residuals, norms, positions, softmax, the sums across GPUs) stays FP32. EmbeddingGemma 2's card warns against FP16
-activations, which could overflow; none are stored here.
+activations, which could overflow: here only the operands of a product are FP16, and the largest seen in tests on a CPU
+was 4,154, where FP16 holds up to 65,504.
 
 What other formats would have cost, measured on a CPU against the official FP32 model:
 
@@ -68,9 +72,16 @@ no faster arithmetic on a V100.
 ## Memory
 
 About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
-reranker. The word tables stay in host RAM. The memory for chats shrinks by that much. Working memory comes out of the main
-model's prompt reserve, because the two never run at the same moment; startup measures it, prints it, and stops if it does not
-fit.
+reranker. The word tables stay in host RAM. The memory for chats shrinks by that much.
+
+Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
+at its longest input and prints the peak. From the tensor sizes it should be about 1.3 GiB for a 40,960-token rerank pair and
+0.65 GiB for everything else. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
+Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Without these models,
+DeepSeek-V4.1's worst measured case left about 1 GiB free on every GPU; both together are not yet measured.
+
+In host RAM, the decoded images, sounds and videos of all embedding requests in progress take at most about 4 GiB: 140 images at
+1120 tokens, or 550 at 280. A request beyond that gets HTTP 503.
 
 ## How a model is split
 

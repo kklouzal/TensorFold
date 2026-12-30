@@ -158,8 +158,9 @@ currently exposed by this API.
 A server started with `--embedding-model` or `--rerank-model` answers these routes beside its main model
 ([recipe](recipes/embedding-and-reranking.md)); without them they are HTTP 404. `/v1/models` lists the ids of both models with the
 longest input each takes (`max_model_len`). `model` may be omitted; another id than the route's own gets 404
-`model_not_found`. Refused requests get HTTP 400, with the field in `param`. When too much of this work waits, new requests get
-503 with `Retry-After`.
+`model_not_found`. Refused requests get HTTP 400, with the field in `param`. When too much of this work waits, or its images, sounds
+and videos would take more than [4 GiB of host memory](recipes/embedding-and-reranking.md#memory), new requests get 503 with
+`Retry-After`.
 
 ### `POST /v1/embeddings`
 
@@ -190,8 +191,8 @@ An object holds one input made of several parts, in order, and gets one vector:
 ```
 
 `input_text`, `input_image` and `input_video` are accepted as well. An image takes up to `--embedding-image-tokens` tokens (`detail:
-"low"`: 280), a video one frame a second with up to 140 tokens each. Media are data URLs; `--vision-urls` also allows public
-HTTPS images.
+"low"`: at most 280 of them), a video one frame a second with up to 140 tokens each. Media are data URLs; `--vision-urls` also allows
+public HTTPS images and videos.
 
 ### `POST /v1/rerank`
 
