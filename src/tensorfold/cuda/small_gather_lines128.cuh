@@ -90,26 +90,40 @@ __device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], 
 
 // The stored words of four partial columns, loaded for every half-member before any is used: with 5 blocks at 6 rows, a
 // loop that waited for one member's columns before it loaded the next's would last four DRAM latencies.
+// Terms: 0, kTerms (weighted rows) or kAnyTerms: whichever the call's `weights` say, in one kernel.
+constexpr int kAnyTerms = -1;
+template <int Terms>
+constexpr int kWords = Terms == 0 ? 2 : kTerms;
 template <int Terms>
 struct Quad {
-  uint2 word[Terms ? Terms : 2], addend;
+  uint2 word[kWords<Terms>], addend;
 };
+
+// Whether a call's rows are weighted sums of kTerms stored ones.
+template <int Terms>
+__device__ __forceinline__ bool weighted(const Hier128Params& q) {
+  return Terms == kAnyTerms ? q.weights != nullptr : Terms != 0;
+}
 
 template <int Terms>
 __device__ __forceinline__ Quad<Terms> load_quad(const Hier128Params& q, long long row, int col, bool on) {
   Quad<Terms> v = {};
   if (!on) return v;
   const long long at = row * q.dims + col;
-  if (Terms == 0 && q.addend == nullptr) {
+  if (!weighted<Terms>(q) && q.addend == nullptr) {
     const uint4 x = __ldcs(reinterpret_cast<const uint4*>(static_cast<const float*>(q.send) + at));
     v.word[0] = make_uint2(x.x, x.y);
     v.word[1] = make_uint2(x.z, x.w);
     return v;
   }
   const __half* const send = static_cast<const __half*>(q.send);
-  if (Terms == 0) v.word[0] = __ldcs(reinterpret_cast<const uint2*>(send + at));
+  if (!weighted<Terms>(q)) {
+    v.word[0] = __ldcs(reinterpret_cast<const uint2*>(send + at));
+  } else {
 #pragma unroll
-  for (int k = 0; k < Terms; ++k) v.word[k] = __ldcs(reinterpret_cast<const uint2*>(send + (row * Terms + k) * q.dims + col));
+    for (int k = 0; k < kWords<Terms>; ++k)
+      v.word[k] = __ldcs(reinterpret_cast<const uint2*>(send + (row * kTerms + k) * q.dims + col));
+  }
   v.addend = __ldcs(reinterpret_cast<const uint2*>(q.addend + at));
   return v;
 }
@@ -128,15 +142,16 @@ __device__ __forceinline__ float4 plus(const float4& a, const float4& b) {
 // order, then the addend.
 template <int Terms>
 __device__ __forceinline__ float4 quad_value(const Hier128Params& q, const Quad<Terms>& v, unsigned used, bool on) {
-  if (Terms == 0 && q.addend == nullptr)
+  if (!weighted<Terms>(q) && q.addend == nullptr)
     return make_float4(__uint_as_float(v.word[0].x), __uint_as_float(v.word[0].y), __uint_as_float(v.word[1].x),
                        __uint_as_float(v.word[1].y));
-  float4 sum = Terms == 0 ? widened(v.word[0]) : make_float4(0.f, 0.f, 0.f, 0.f);
+  float4 sum = weighted<Terms>(q) ? make_float4(0.f, 0.f, 0.f, 0.f) : widened(v.word[0]);
+  if (weighted<Terms>(q))
 #pragma unroll
-  for (int k = 0; k < Terms; ++k) {
-    const float4 next = plus(sum, widened(v.word[k]));
-    if (used >> k & 1u) sum = next;
-  }
+    for (int k = 0; k < kWords<Terms>; ++k) {
+      const float4 next = plus(sum, widened(v.word[k]));
+      if (used >> k & 1u) sum = next;
+    }
   return on ? plus(sum, widened(v.addend)) : make_float4(0.f, 0.f, 0.f, 0.f);
 }
 
@@ -209,9 +224,10 @@ __device__ __forceinline__ Partial<Terms> load_partial(const Hier128Params& q, c
 template <int Terms>
 __device__ __forceinline__ unsigned used_terms(const Hier128Params& q, const UnitPlace& at) {
   unsigned used = 0;
+  if (weighted<Terms>(q))
 #pragma unroll
-  for (int k = 0; k < Terms; ++k)
-    if (at.live && q.weights[at.token * Terms + k] != 0.f) used |= 1u << k;
+    for (int k = 0; k < kTerms; ++k)
+      if (at.live && q.weights[at.token * kTerms + k] != 0.f) used |= 1u << k;
   return used;
 }
 
