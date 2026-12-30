@@ -45,10 +45,12 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
-- **Batches.** Inputs of about the same length run together, up to 8,192 tokens with padding. The two models take turns.
-- **Short texts are recorded.** Startup records the whole computation for a few small sizes as CUDA graphs: up to 1, 4 or 16 texts
-  of 32 tokens, 1 or 2 texts of 128, and one of 512. A batch that fits one is padded to its size and replayed, where that
-  is measured to take less time than launching the layers one operation at a time, and fits a slice.
+- **Batches.** Inputs of about the same length run together, end to end without padding, up to 8,192 tokens. The two models take
+  turns. The documents of a rerank request begin with the same tokens, the instruction and the query: a batch computes those once.
+- **Common sizes are recorded.** Startup records the whole computation as CUDA graphs for one row of 32 (embedding only), 64, 128,
+  256, 512, 1,024 and 2,048 tokens, four rows of 512 and two of 1,024. A row holds any inputs that fit. A recording is replayed where
+  that is measured to get more tokens done in a millisecond than launching the layers one operation at a time, and each of its one to
+  three parts fits a slice.
 - `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
 
 ## Measured
@@ -84,10 +86,12 @@ and 164 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 
 ## Format
 
 The weights are used in FP16. The conversion from the published BF16 loses nothing but parts of values below
-0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every product adds up in FP32, and everything between the
-products (residuals, norms, positions, softmax, the sums across GPUs) stays FP32. EmbeddingGemma 2's card warns against FP16
-activations, which could overflow: here only the operands of a product are FP16, and the largest seen in tests on a CPU
-was 4,154, where FP16 holds up to 65,504.
+0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every
+product adds up in FP32, and everything between the products (residuals, norms, positions, softmax) stays FP32. EmbeddingGemma 2's
+card warns against FP16 activations, which could overflow: here only the operands of a product are FP16, and the largest seen in
+tests on a CPU was 4,154, where FP16 holds up to 65,504. Beside DeepSeek-V4.1 the parts of a text layer's output that the GPUs add up
+are FP16 too, where the sum goes through NCCL. Over 123 texts and passages no part or sum exceeded 50 (embedding) and 8,102
+(reranker), and the order of 24 ranked lists and 24 searches stayed the same. The image and sound encoders add up in FP32.
 
 What other formats would have cost, measured on a CPU against the official FP32 model:
 
@@ -119,7 +123,7 @@ In host RAM, the decoded images, sounds and videos of all embedding requests in 
 
 ## How a model is split
 
-Every GPU holds an equal part of each matrix and computes with it; two FP32 sums a layer join the parts (five in the
+Every GPU holds an equal part of each matrix and computes with it; two sums a layer join the parts (five in the
 sound encoder). EmbeddingGemma 2 has 4 attention heads for text and 12 for images, which do not divide by eight. Where GPUs have
 to share a head, each holds its weights and computes other rows of it.
 
