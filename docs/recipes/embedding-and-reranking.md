@@ -53,29 +53,33 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 
 ## Measured
 
-DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. These runs are from before the
-fused kernels and the recorded passes, which are **not yet measured on GPUs**: they concern the short inputs most.
+DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. The replies' speed beside
+reranking, documents and bulk, the gaps and the lowest free memory were measured one build earlier, whose only difference is two of
+the recorded sizes (4 texts of 128 tokens instead of 4 of 32 and 2 of 128).
 
-**Nothing else running** (median of five requests): a short text 47 ms, 1,024 tokens 65 ms, 8,192 tokens 124 ms, an image at 1,120
-tokens 311 ms, seven documents to rerank 60 ms. Sixteen clients with short texts: 128 requests a second. About 45 ms of each request do not
-depend on its length: the layers' many small launches take longer than their work.
+**Nothing else running** (median): a short text 6 ms, up to 128 tokens 7 ms, up to 512 tokens 12 ms, 1,024 tokens 39 ms, 8,192
+tokens 70 ms, an image at 1,120 tokens 250 ms, seven documents to rerank 37 ms. Sixteen clients with short texts: 541 requests a
+second. Sizes without a recording take at least 30 to 35 ms, nearly all of it launches: a text of 513 tokens 37 ms, 17 short texts at
+once 42 ms, 3 texts of 100 tokens 37 ms.
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 
 | Traffic | 4 replies | 8 replies | 16 replies | The traffic's own median |
 | --- | --- | --- | --- | --- |
-| about 7 searches (one short text) a second | -10% | -8% | -9% | 0.16 to 0.23 s |
-| 20 documents to rerank, three times a second | -21% | -20% | -18% | 0.21 to 0.26 s |
-| documents to embed, without a pause | -30% | -21% | -25% | 1.0 to 1.2 s for 16 |
-| short texts to embed, without a pause | -27% | -25% | -26% | 0.75 to 0.89 s for 256 |
+| 7 searches (one short text) a second | -4.1% | -4.2% | -2.8% | 33 to 51 ms |
+| 20 documents to rerank, three or four times a second | -19% | -11% | -15% | 0.16 to 0.21 s |
+| documents to embed, without a pause | -21% | -20% | -23% | 0.60 to 0.69 s for 16 |
+| short texts to embed, without a pause | -23% | -20% | -20% | 0.52 to 0.56 s for 256 |
 
-One reply alone lost 16 to 31%, roughly: its own speed changed more than that with its text. Loaded but without traffic, the models cost 0.5% at
-one reply and 1.1% at eight (greedy, one run each), which is within the runs' differences.
+The searches beside four replies are the mean of 60 turns (standard error 0.5%), beside eight and sixteen of four turns, the others of
+two. A search takes 4 ms of the replies' time, its own GPU time. Few replies' speed changes by 5 to 10% with their text from one turn to
+the next, so the other figures at four and eight replies are rough. Loaded but without traffic, an earlier build cost 0.5% at one reply
+and 1.1% at eight (greedy, one run each), which is within the runs' differences.
 
-**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 159
-and 163 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
+**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 169
+and 164 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
 
-**Chat memory:** 3.75% fewer pages (158,299 instead of 164,467).
+**Chat memory:** 4.7% fewer pages (156,795 instead of 164,467), one point of it for the recorded passes.
 
 ## Format
 
@@ -102,12 +106,12 @@ no faster arithmetic on a V100.
 
 About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
 reranker. The word tables stay in host RAM. The memory for chats shrinks by that much, and by what the recorded passes of short
-inputs keep: startup prints it, and it is not yet measured.
+texts keep: 78 MiB on each GPU. Startup prints both.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
-at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 695 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
+at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 471 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
 Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Two new
-1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 1,310 MiB free
+1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 1,272 MiB free
 on every GPU.
 
 In host RAM, the decoded images, sounds and videos of all embedding requests in progress take at most about 4 GiB: 140 images at

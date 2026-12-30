@@ -545,14 +545,24 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   arithmetic on a V100 ([table](../recipes/embedding-and-reranking.md#format)). Storing activations in FP16 too would be nearly
   as good (0.999837 at worst, for a sound), but the model's card warns of overflow and it saves nothing here.
 * **Adopted: slices of 16 ms, at most a third of the time** (user decision), and a filling prompt's groups shorter by a slice.
-  Beside DeepSeek-V4.1 on eight V100s constant traffic costs 18 to 30% of the reply speed at 4 to 16 replies, gaps stay under
-  163 ms (p99), a prompt fills 20 to 24% more slowly ([numbers](../recipes/embedding-and-reranking.md#measured)).
-* **In the product, not yet measured on GPUs: fewer launches.** About 45 ms of every request did not depend on its length: a search cost
-  the replies about 13 ms of GPU time, nearly all of it launches. Two changes: the work between two matrix products is one kernel
-  (counted without a GPU: about 29 launches a layer instead of 115 for a text, 23 instead of 76 for a rerank pair), and the passes
-  of a few small sizes are recorded as CUDA graphs. To measure: a short text's latency with each, the replies' speed beside searches (goal: at
-  most 5% slower), and the graphs' memory, which comes out of the chats'.
+  Beside DeepSeek-V4.1 on eight V100s constant traffic costs 11 to 23% of the reply speed at 4 to 16 replies, gaps stay under
+  170 ms (p99), a prompt fills 20 to 24% more slowly ([numbers](../recipes/embedding-and-reranking.md#measured)).
+* **Adopted: one kernel between two matrix products, and small sizes recorded** as CUDA graphs (`fused.py`, `recorded.py`). About 45 ms
+  of every request did not depend on its length: launches. The kernels leave about 29 launches a layer instead of 115 for a text, 23
+  instead of 76 for a rerank pair; a recorded pass is one launch. A short text went from 47 to 6 ms, 8,192 tokens from 124 to 70,
+  seven rerank pairs from 60 to 37. Seven searches a second slow four replies by 4.1% (standard error 0.5) instead of about 10.
+  The recordings take 78 MiB a GPU, 0.9% of the chats' pages: about 40 MiB for the first, 6 to 12 for each further size.
+* **Which sizes are recorded.** 4 x 32 stays although 16 x 32 could take its place: two searches that wait together then cost 9.6 ms
+  instead of 4.9, and the replies felt it. Rejected: rerank pairs (8 x 128 takes 17 ms, more than a slice, and the
+  prompt alone fills most of 128 tokens; recorded in two parts it fits, for about 14 ms saved on tiny requests), 4 x 512 texts (18 ms,
+  90 MiB).
+* **Rejected for the sizes without a recording:** launching Triton's compiled kernels directly (3 of 32 ms), and sums cut into
+  parts that fit the NVLink mailbox (a recorded 8 x 128 rerank pass 22 instead of 17 ms, 4 x 512 texts 25 instead of 18).
+* **Code loaded before the KV pool is sized** (kernels, libraries: 174 MiB measured without the main model) is counted in the prompt reserve, which covers it when it loads
+  later. Without that the pool lost twice as much as the recordings take.
 * **Open:** the shared start of a rerank request's prompts computed once; FP16 sums across the GPUs.
+* **Open, not of these models:** the first long prompt after a start pauses the replies beside it once, for 0.4 to 0.7 s, with no
+  embedding work running (three starts of three, both small models loaded). Later ones do not.
 
 ## Open leads, in one list
 
