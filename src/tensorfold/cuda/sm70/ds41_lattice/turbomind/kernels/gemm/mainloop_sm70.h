@@ -22,6 +22,11 @@ template<class Decoder>
 struct DecoderCodebookSize<Decoder, std::void_t<decltype(Decoder::kCodebookBytes)>> {
     static constexpr int value = Decoder::kCodebookBytes;
 };
+// TensorFold: what a decoder keeps from one K packet to the next (none: an empty struct).
+template<class Decoder, class = void>
+struct DecoderState { struct type {}; };
+template<class Decoder>
+struct DecoderState<Decoder, std::void_t<typename Decoder::State>> { using type = typename Decoder::State; };
 template<class Base, int Bytes>
 struct WithDecoderCodebook : Base { __align__(16) uint8_t codebook[Bytes]; };
 
@@ -156,10 +161,13 @@ struct MainloopSm70 {
     static constexpr int kCodebookBytes = DecoderCodebookSize<TransformB>::value;
     using SharedStorage = std::conditional_t<kCodebookBytes == 0, OperandStorage,
         WithDecoderCodebook<OperandStorage,kCodebookBytes>>;
+    using WeightState = typename DecoderState<TransformB>::type[MMA::kMmaIterN];
     template<class F, class D, class S>
     __device__ static void TransformWeights(F& frag, int k, D& data, S& stat,
-                                            int div, SharedStorage& storage) {
-        if constexpr (kCodebookBytes > 0)
+                                            int div, SharedStorage& storage, WeightState& state) {
+        if constexpr (requires { typename TransformB::State; })
+            TransformB::apply(frag,k,data,stat,div,storage.codebook,state);
+        else if constexpr (kCodebookBytes > 0)
             TransformB::apply(frag,k,data,stat,div,storage.codebook);
         else
             TransformB::apply(frag,k,data,stat,div);
@@ -245,6 +253,7 @@ struct MainloopSm70 {
         typename SmemCopyB::Frag data_B[MMA::kTileIterK];
         typename SmemCopyU::Frag data_U[ceil_div(MMA::kTileIterK, UU)];
         typename SmemCopyV::Frag data_V[ceil_div(MMA::kTileIterK, VV)];
+        WeightState state_B;
 
         SmemIter<get_pointer_type<Ta>, SmemLayoutA::kSize, Stages> smem_A{storage.A.data()};
         SmemIter<get_pointer_type<Tb>, SmemLayoutB::kSize, Stages> smem_B{storage.B.data()};
@@ -343,7 +352,7 @@ struct MainloopSm70 {
         preload(0);  // smem -> data_[A,B,U,V]
 
         TransformA::apply(frag_A, 0, data_A, data_U, UU);
-        TransformWeights(frag_B, 0, data_B, data_V, VV, storage);
+        TransformWeights(frag_B, 0, data_B, data_V, VV, storage, state_B);
 
         constexpr int ITER_K = MMA::kTileIterK;
         static_assert(ITER_K > 1);
@@ -379,7 +388,7 @@ struct MainloopSm70 {
                     }
 
                     TransformA::apply(frag_A, (k + 1) % ITER_K, data_A, data_U, UU);
-                    TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage);
+                    TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage, state_B);
                 }
             }
         }
@@ -412,7 +421,7 @@ struct MainloopSm70 {
                     }
 
                     TransformA::apply(frag_A, (k + 1) % ITER_K, data_A, data_U, UU);
-                    TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage);
+                    TransformWeights(frag_B, (k + 1) % ITER_K, data_B, data_V, VV, storage, state_B);
                 }
             };
 

@@ -476,7 +476,7 @@ struct Operand_V_Rows: sm70_s884::Operand_V_Pack<Stat> {
 // and a weight operand that reads the GGUF fields.
 template <int Type, int Group, class OperandB, class Tc>
 using ConfigFor = sm70_s884::Sm70_s884<sm70_s884::Operand_A_BatchPadded<half>, Transform_Default, VoidOperand,
-                                       OperandB, Transform_HMMA_SM70_Lattice<Type, Group, 1, true>,
+                                       OperandB, Transform_HMMA_SM70_LatticeExact<Type, Group>,
                                        Operand_V_Rows<typename ChunkStats<Type>::Stat>, kRowMajor, Tc, kColMajor, 0>;
 
 template <int Type, int Group, class Tc>

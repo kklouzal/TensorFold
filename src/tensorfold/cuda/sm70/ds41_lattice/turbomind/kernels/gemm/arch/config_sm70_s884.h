@@ -15,6 +15,7 @@
 #include "../thread_group_map.h"
 #include "../tiled_mma.h"
 #include "../transform.h"
+#include "../lattice_exact.h"
 #include "../lattice_transform.h"
 #include "../types.h"
 
@@ -140,7 +141,7 @@ using Config_GgufBitPlane =
 // TensorFold: Exact selects the exact-sub-scale lattice decode, Tc the output type (float: no FP16 rounding of C).
 template<int Type, int GroupSize, Order raster_order, int group_axis = -1, bool Exact = false, class Tc = half>
 using Config_GgufLattice = Sm70_s884<Operand_A<half>, Transform_Default, VoidOperand,
-    Operand_B_Pack<uint2_t>, Transform_HMMA_SM70_Lattice<Type,GroupSize,1,Exact>,
+    Operand_B_Pack<uint2_t>, std::conditional_t<Exact, Transform_HMMA_SM70_LatticeExact<Type,GroupSize>, Transform_HMMA_SM70_Lattice<Type,GroupSize>>,
     Operand_V_Pack<std::conditional_t<Type == 18 || Type == 21,uint64_t,
         std::conditional_t<Type == 19 || Type == 29,uint16_t,uint32_t>>>,
     kRowMajor, Tc, raster_order, group_axis>;
