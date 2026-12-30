@@ -238,10 +238,20 @@ class Pool:
             ring[slot].zero_()
 
 
+ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
+
+
+def scratch_bytes(max_tokens: int) -> int:
+    """Bytes of the ``scratch`` a Target of ``max_tokens`` rows a step takes."""
+    from tensorfold.cuda.sm70.ds41_dense import RESTORE_BYTES
+
+    return RESTORE_BYTES + max_tokens * ENGRAM_WIDTH * 2
+
+
 # ------------------------------------------------------------------------------------------------ the model
 class Target:
     def __init__(self, w: Weights, comm: Collectives, *, slots: int, pages: int, max_tokens: int, context: int,
-                 engram, device, lattice, rope, layout, bias_vl=None, fp32_sp=False):
+                 engram, device, scratch, rope, layout, bias_vl=None, fp32_sp=False):
         from .kernels import quant_rope, mu_state
         self.w, self.c, self.g = w, comm, w.geometry
         self.device = device
@@ -306,27 +316,22 @@ class Target:
         # The decode MoE's shared-expert branch (``moe``), and a verify frame's context rows beside the head
         # (``dspark_graph.SpecShape._verify``), each joined before the next fork; created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
-        # Prefill routed experts (>= MIN_TOKENS rows): the friend's TurboMind lattice path (ds41_lattice_moe); its
-        # canonical-bank workspace is the caller's (allocated before the KV pool is sized).
-        self.lattice = lattice
-        # The dmv13 GEMM band's 40 MiB FP16 restore chunk is the head of the lattice bank (ds41_dense contract): both
-        # are scratch rewritten before every read, used only on the forward's stream (a decode fork's shared-expert
-        # Groups run beside the EM3 experts, never the lattice: < MIN_TOKENS rows) and by quiescent expert movement.
-        w.dense_scratch.borrow_restore(lattice.scratch)
-        # Engram rows [tokens, 24 * 256] FP16, written by the lookup and read by the next projection only. Steps of
-        # fewer than lattice MIN_TOKENS rows (decode, verify and draft graphs, short prompt tails) keep their own
-        # buffer; a prompt step's rows (the lattice regime) borrow the lattice bank after the restore chunk, under
-        # the same contract: forward-stream order, rewritten before every read, never held across the layer's MoE
-        # (the projection reads them before that MoE's lattice GEMMs overwrite the bank).
         from tensorfold.cuda.sm70 import ds41_dense, ds41_lattice_moe
-        row_bytes = 24 * 256 * 2
-        self.engram_rows = torch.empty(min(max_tokens, ds41_lattice_moe.MIN_TOKENS - 1), 24 * 256,
+        self.lattice = ds41_lattice_moe.Tables()      # of the prompt's routed experts (>= MIN_TOKENS rows)
+        # ``scratch`` (``scratch_bytes``, the caller's: allocated before the KV pool is sized) holds nothing between uses, all
+        # in the forward's stream order; expert movement borrows all of it while no forward runs. Its head is the dmv13 GEMM
+        # band's FP16 restore chunk (ds41_dense's contract). After it lie a prompt step's Engram rows, written by the lookup and
+        # read by the next projection only (which restores its weights into the chunk). Steps of fewer than MIN_TOKENS rows
+        # (decode, verify and draft graphs, short prompt tails) keep their own rows buffer.
+        self.scratch = scratch
+        w.dense_scratch.borrow_restore(scratch)
+        self.engram_rows = torch.empty(min(max_tokens, ds41_lattice_moe.MIN_TOKENS - 1), ENGRAM_WIDTH,
                                        dtype=torch.float16, device=device)
-        start, end = ds41_dense.RESTORE_BYTES, ds41_dense.RESTORE_BYTES + max_tokens * row_bytes
-        if lattice.scratch.numel() < end:
-            raise ValueError(f"the lattice bank ({lattice.scratch.numel()} B) cannot hold the restore chunk and "
-                             f"{max_tokens} Engram rows ({end} B)")
-        self.engram_prompt_rows = lattice.scratch[start:end].view(torch.float16).view(max_tokens, 24 * 256)
+        end = scratch_bytes(max_tokens)
+        if scratch.numel() < end:
+            raise ValueError(f"a scratch of {scratch.numel()} B cannot hold the restore chunk and {max_tokens} Engram rows "
+                             f"({end} B)")
+        self.engram_prompt_rows = scratch[ds41_dense.RESTORE_BYTES:end].view(torch.float16).view(max_tokens, ENGRAM_WIDTH)
         self.bias_vl = bias_vl             # [layers, experts] FP32: image rows' router bias (--vision), else None
         self.expert_usage = None          # rank 0's optional global-route counts, set before graph capture
         # Engram lookup telemetry for the deferred hot-row VRAM cache candidate (off unless the variable names a

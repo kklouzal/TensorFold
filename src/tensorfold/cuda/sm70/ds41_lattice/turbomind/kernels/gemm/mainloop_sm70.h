@@ -22,7 +22,7 @@ template<class Decoder>
 struct DecoderCodebookSize<Decoder, std::void_t<decltype(Decoder::kCodebookBytes)>> {
     static constexpr int value = Decoder::kCodebookBytes;
 };
-// TensorFold: what a decoder keeps from one K packet to the next (none: an empty struct).
+// TensorFold: what a decoder keeps from one K packet to the next.
 template<class Decoder, class = void>
 struct DecoderState { struct type {}; };
 template<class Decoder>
@@ -151,8 +151,8 @@ struct MainloopSm70 {
     using GmemIterU = typename OperandU::GmemIter;
     using GmemIterV = typename OperandV::GmemIter;
 
-    // TensorFold: a weight iterator with `Held` keeps its thread's own column's fields of a stage in registers
-    // (../../../gguf_rows.cuh): no weight tile in shared memory; the decoder reads the fields.
+    // TensorFold: a weight iterator with `Held` keeps the fields of its thread's own column in registers, a stage at a time
+    // (../../../gguf_rows.cuh). The decoder reads them there; no weights pass through shared memory.
     static constexpr bool kHeldWeights = requires { typename GmemIterB::Held; };
     struct OperandStorage {
         __align__(16) Array<Ta, Stages * SmemLayoutA::kSize> A;
@@ -164,13 +164,10 @@ struct MainloopSm70 {
     static constexpr int kCodebookBytes = DecoderCodebookSize<TransformB>::value;
     using SharedStorage = std::conditional_t<kCodebookBytes == 0, OperandStorage,
         WithDecoderCodebook<OperandStorage,kCodebookBytes>>;
-    using WeightState = std::conditional_t<kHeldWeights, typename DecoderState<TransformB>::type, typename DecoderState<TransformB>::type[MMA::kMmaIterN]>;
     template<class F, class D, class S>
     __device__ static void TransformWeights(F& frag, int k, D& data, S& stat,
-                                            int div, SharedStorage& storage, WeightState& state) {
-        if constexpr (requires { typename TransformB::State; })
-            TransformB::apply(frag,k,data,stat,div,storage.codebook,state);
-        else if constexpr (kCodebookBytes > 0)
+                                            int div, SharedStorage& storage) {
+        if constexpr (kCodebookBytes > 0)
             TransformB::apply(frag,k,data,stat,div,storage.codebook);
         else
             TransformB::apply(frag,k,data,stat,div);
@@ -215,12 +212,7 @@ struct MainloopSm70 {
     __device__ void Store(Binding& g, Fragments& f)
     {
         g.a.Store(f.a);
-        // TensorFold: a weight iterator that decodes its stats with its packets (ds41_lattice/gguf_rows.cuh)
-        // stores both tiles; the stats iterator's own Store is then empty.
-        if constexpr (requires { g.b.Store(f.b, g.v.smem_data_); })
-            g.b.Store(f.b, g.v.smem_data_);
-        else
-            g.b.Store(f.b);
+        g.b.Store(f.b);
         g.u.Store(f.u);
         g.v.Store(f.v);
     }
@@ -256,12 +248,12 @@ struct MainloopSm70 {
         typename SmemCopyB::Frag data_B[MMA::kTileIterK];
         typename SmemCopyU::Frag data_U[ceil_div(MMA::kTileIterK, UU)];
         typename SmemCopyV::Frag data_V[ceil_div(MMA::kTileIterK, VV)];
-        WeightState state_B;
+        typename DecoderState<TransformB>::type state_B;
         auto transform_weights = [&](int k) {
             if constexpr (kHeldWeights)
                 TransformB::apply(frag_B, k, gmem_B.held_, storage.codebook, state_B);
             else
-                TransformWeights(frag_B, k, data_B, data_V, VV, storage, state_B);
+                TransformWeights(frag_B, k, data_B, data_V, VV, storage);
         };
 
         SmemIter<get_pointer_type<Ta>, SmemLayoutA::kSize, Stages> smem_A{storage.A.data()};

@@ -690,7 +690,7 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
     g = geometry
     f32 = torch.float32
     # Every dmv13 group of this rank shares one Scratch. Its GEMM-band restore chunk is not allocated here: Target
-    # borrows it from the lattice prefill workspace (no persistent 40 MiB of its own before the KV pool is sized).
+    # borrows it from the prompt scratch.
     scratch = dense.Scratch(device, restore_bytes=0)
     group = lambda *members: dense.Group(members, scratch)
     group_slots = g.experts // (TP // L.etp)

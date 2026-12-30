@@ -28,7 +28,6 @@ struct Transform_HMMA_SM70_LatticeExact {
   static constexpr bool kTernary = Type == 29;
   static constexpr int kSubScales = kTernary ? 32 : 16;  // l, with IQ1_M's delta sign above it
   static constexpr int kCodebookBytes = Codebook::kBytes + 8 * kSubScales;  // selectors, then a sub-scale's three magnitudes
-  static constexpr auto kQuantType = static_cast<QuantType>(8 + (Type == 16 ? 0 : Type == 17 ? 1 : 6));
 
   // Of the current group: its three weights, IQ2 also its signs, a byte (eight values) each.
   struct State { uint32_t low, high, signs; };

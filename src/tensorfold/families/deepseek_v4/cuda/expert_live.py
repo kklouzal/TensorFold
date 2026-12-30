@@ -114,7 +114,7 @@ class LiveExpertPlacement:
         torch.cuda.current_stream(engine.comm.device).synchronize()
         self.nonce = nonce
         try:
-            movement = prepare_movement(engine.w, engine.target.lattice, engine.comm, plan, current=self.placement)
+            movement = prepare_movement(engine.w, engine.target.scratch, engine.comm, plan, current=self.placement)
         except ValueError:
             self.prepared = _Prepared(transaction, plan, None)
             return encode_receipt(Receipt(Phase.READY, engine.rank, transaction, Refusal.PREFLIGHT))

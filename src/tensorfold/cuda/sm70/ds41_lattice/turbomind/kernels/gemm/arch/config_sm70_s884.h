@@ -16,8 +16,6 @@
 #include "../tiled_mma.h"
 #include "../transform.h"
 #include "../lattice_exact.h"
-#include "../lattice_packed_tmp.h"
-#include "../lattice_transform.h"
 #include "../types.h"
 
 namespace turbomind::gemm::sm70_s884 {
@@ -138,14 +136,6 @@ using Config_GgufBitPlane =
               Operand_B_Pack<std::conditional_t<LowBits == 2, uint2_t, uint4_t>>,
               Transform_HMMA_SM70_BitPlane<LowBits, HighBits, GroupSize>,
               Operand_V_Pack<uint64_t>, kRowMajor, half, raster_order, group_axis>;
-
-// TensorFold: Exact selects the exact-sub-scale lattice decode, Tc the output type (float: no FP16 rounding of C).
-template<int Type, int GroupSize, Order raster_order, int group_axis = -1, bool Exact = false, class Tc = half>
-using Config_GgufLattice = Sm70_s884<Operand_A<half>, Transform_Default, VoidOperand,
-    Operand_B_Pack<uint2_t>, std::conditional_t<Exact, Transform_LatticePacked<Type,GroupSize>, Transform_HMMA_SM70_Lattice<Type,GroupSize>>,
-    Operand_V_Pack<std::conditional_t<Type == 18 || Type == 21,uint64_t,
-        std::conditional_t<Type == 19 || Type == 29,uint16_t,uint32_t>>>,
-    kRowMajor, Tc, raster_order, group_axis>;
 
 template <Order raster_order, int group_axis = -1>
 using Config_GgufLut4_IQ =

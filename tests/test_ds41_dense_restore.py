@@ -1,6 +1,5 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
-borrowed from another owner's storage (the lattice prefill bank, so the KV pool is sized without a persistent chunk
-of its own), its bounded row chunks, and the FP32-output ``Group.gemm``."""
+borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and the FP32-output ``Group.gemm``."""
 
 import pytest
 
@@ -109,17 +108,3 @@ def test_gemm_checks_its_outputs(out):
     group = dense.Group([_member(_ints(160, 256, seed=7))], scratch)
     with pytest.raises(ValueError, match="FP32 outputs"):
         group.gemm(_ints(70, 256, seed=8), out(70))
-
-
-@pytest.mark.parametrize("etp", (4, 2, 1))
-def test_lattice_bank_lends_the_restore_chunk_at_every_etp(etp):
-    """Target borrows the restore chunk from the lattice workspace the engine builds for its ETP (shapes only)."""
-    from tensorfold.cuda.sm70 import ds41_lattice_moe as lattice
-
-    if etp == 4:
-        workspace = lattice.Workspace("meta")
-    else:
-        workspace = lattice.Workspace("meta", tile=384 // (8 // etp), intermediate=lattice.ROWS * (4 // etp))
-    bank = workspace.scratch
-    assert bank.dtype == torch.uint8 and bank.ndim == 1 and bank.numel() >= dense.RESTORE_BYTES
-

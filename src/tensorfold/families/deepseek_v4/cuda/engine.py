@@ -134,7 +134,7 @@ def prompt_room_bytes() -> int:
 # runtime empty_cache): transients 1.44-1.98 GiB at ETP4 over six runs, 1.86-1.90 GiB at ETP2, 1.74-1.80 GiB at
 # ETP1. With this reserve the lowest free memory on any GPU was 833 / 1,263 MiB (ETP4, one run with a live expert
 # placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor. Those runs still allocated the Target's
-# 96 MiB Engram rows buffer after sizing; prompt rows now borrow the lattice bank (sized before the pool) and the
+# 96 MiB Engram rows buffer after sizing; prompt rows now lie in the prompt scratch (sized before the pool) and the
 # remaining buffer is 1.5 MiB, so the reserve dropped by 96 MiB (2026-12-08). The same worst case at 2,208 MiB left
 # at least 953 (ETP4), 1,013 (ETP2) and 1,077 MiB (ETP1) free on every GPU. The worst case's largest transient was
 # then the private teacher-forced score's full-size log-sum-exp / top-k temporaries; scored 2,048 rows at a time
@@ -700,22 +700,15 @@ class DS41Engine:
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
                         required_per_rank=2 << 30 if experiment else None,
                         shared=(rank, self._gather_ints) if prefix_host_shared else None)
-        # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
-        # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
-        with clock.phase("lattice-ws"):
-            if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
-            else:
-                lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
-                                                      intermediate=g.moe_inter // etp)
-            # The prefill GEMMs decode the loaded GGUF fields directly; validate them once.
-            down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
+        from .target import scratch_bytes
+        with clock.phase("expert-check"):
+            # The prompt's scratch exists before the KV pool is sized, so it does not come out of RESERVE.
+            scratch = torch.empty(scratch_bytes(MAX_TOKENS), dtype=torch.uint8, device=device)
+            # The prompt's expert GEMMs decode the loaded GGUF fields; validate them once.
             ds41_lattice_moe.check_banks(
                 gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
-                fragments=down if self.w.compact_expert_down else (),
-                down_rows=() if self.w.compact_expert_down else [(*d, lattice.intermediate) for d in down])
-            torch.cuda.synchronize()
+                down=[(ly.exp_down, ly.down_type, ly.down_left, g.moe_inter // etp) for ly in self.w.layers])
         draft_weights = None
         if draft_root is not None:
             from .dspark_fused import Weights as PackedDraft
@@ -785,7 +778,7 @@ class DS41Engine:
         self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=MAX_TOKENS,
-                             context=self.context, engram=self.engram, device=device, lattice=lattice,
+                             context=self.context, engram=self.engram, device=device, scratch=scratch,
                              bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
@@ -943,7 +936,7 @@ class DS41Engine:
                       f"{self.engram.size / 2**30:.1f} GiB in {self.engram.seconds:.0f} s, host RAM only: VRAM residency "
                       f"{self.engram.device_bytes} B")
             print(f"[tensorfold] DeepSeek-V4.1 SM70: loaded in {self.load_seconds:.0f} s (Engram table {engram} + per-step working buffer "
-                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the lattice bank); "
+                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the prompt scratch); "
                   f"KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
