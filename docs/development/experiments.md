@@ -57,7 +57,7 @@ branch names.
 | send a cross-GPU sum earlier, from the kernel before | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | run a transition's mixes on another stream | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | draft more than five tokens | rejected | [Drafter](#drafter-and-draft-depth) |
-| draft at 13 to 16 streams | unproven, open | [Drafter](#drafter-and-draft-depth) |
+| draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
 | run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
 | load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
@@ -350,11 +350,18 @@ number of streams, and the streams share them by the drafter's confidence.
 
 ### Did not work, or open
 
-* **Drafting at 13 to 16 streams.** **Unproven, open.** In a steady test with the current kernels it gave +22 / +11%
-  (greedy / sampled) at 14 streams and +18 / +12% at 16. Sixteen agent sessions, with prompts between the rounds, took
-  0.07 and 0.33% **longer** (8K and 100K chats), and visits differ by up to 1.8%. An earlier test on slower kernels
-  took 1.7 and 2.5% longer. So 13 and more streams run without drafts (`6666842e`). To decide it: several visits of
-  the closed-loop test, not the steady one.
+* **Drafting at 13 to 16 streams.** **Not adopted.** In a steady test it gave +22 / +11% (greedy / sampled) at 14 streams and
+  +18 / +12% at 16, but agent sessions, with prompts between the rounds, do not finish sooner. One server, drafting on and off
+  by turns, three pairs a cell, sampled, eight GPUs at 200 W, 2026-12-29 (one standard error in brackets):
+
+  | sessions | whole test | first token | mean reply speed | slowest tenth of replies | longest gaps (p99) |
+  |---|---|---|---|---|---|
+  | 14, 8K chats | x1.006 (0.003) | x0.69 | x1.043 (0.011) | x0.832 (0.017) | x1.053 |
+  | 16, 8K chats | x1.007 (0.002) | x0.75 | x1.062 (0.022) | x0.826 (0.018) | x1.000 |
+  | 16, 100K chats | x0.999 (0.006) | x0.75 | x1.014 (0.025) | x0.864 (0.033) | x1.043 |
+
+  First tokens come sooner, the slowest replies get 14 to 17% slower, and the whole takes as long. So 13 and more streams run
+  without drafts (`6666842e`).
 * **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
   1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
   21.5% of the time. Try again only with a drafter trained for longer blocks.
@@ -465,10 +472,15 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   sessions took 459.3 against 461.8 s, but a first token took 6.5 instead of 3.7 s. At 13 the prompt lost 22 to 24% of
   its speed beside 8 streams.
 * **The 99th percentile gap beside prompts.** **Closed.** It sits at the scheduler's own limit of 160 ms.
-* **Prefix points inside a chunk.** **Open lead.** A kept prefix point must end a chunk today, so points split a
-  chunk. A prompt of 700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at
-  8,189 instead of 9,978. Storing the ring rows, the compressor's partial sums and the Engram history at an inner row
-  would avoid the split.
+* **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
+  700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
+  the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not
+  split: a turn that adds 1,360 tokens ran at 3,726 tokens/s in production, one that adds 33,850 at 9,630 (17,000 requests,
+  2026-12-30). Try again if many short new chats of several messages arrive.
+* **Short prompt chunks as recorded steps of 64 rows, with the reply kernels.** **Ruled out by numbers.** A reply round of 40 rows takes
+  31 ms, so 64 rows need about 30 ms, 2,000 rows a second. A chunk of 300 to 500 rows runs as fast today (173 and 213 ms).
+* **Prepare very long chats faster.** **Not pursued.** Only a chat's new messages are rendered and tokenized. The next turn takes
+  8 ms of CPU time at 56K tokens, 17 at 335K, 25 at 519K, of a first token after 240 ms or more.
 
 ## KV formats
 
@@ -568,13 +580,10 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 
 | Lead | Expected | First step |
 |---|---|---|
-| drafting at 13 to 16 streams | unknown | several visits of a closed loop with 16 sessions |
 | drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
 | one-launch index rows above 262,144 tokens | not estimated | split a row over several exchanges |
 | hot kernels next to each other | at most about 0.5% | load order first, then one translation unit |
-| prefix points without splitting a chunk | short prompts up to about 1.8 times as fast | store state at inner rows |
 | smaller reserve for verify graphs | about 9% more KV pages | worst-case memory run |
-| `.ftz` reciprocals in the transition's Sinkhorn loop | part of 4.8 us a launch at most | time the variant alone |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
 [r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21
