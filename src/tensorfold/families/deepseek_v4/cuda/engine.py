@@ -1035,6 +1035,10 @@ class DS41Engine:
         warm_started = time.perf_counter()
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
+            # A kernel's code is loaded at its first launch, behind the last one's. The decode rows' come first and in a
+            # layer's order, so a reply round's kernels lie together: a verify frame's rows without its drafts.
+            self._attach(0, 6)
+            self._step([(0, 0, 6)], [self.geometry.bos] * 6, [5])
             warm_rank_in_blocks(self.target.device)
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
