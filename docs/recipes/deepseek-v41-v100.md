@@ -329,8 +329,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
   largest known difference to the original model. It is a property of the file, not of the engine, and it was not measured against
   the original weights here. The output head rounds its logits to FP16 (estimated effect: at most 1e-5 nats).
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
-  uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through a buffer that the routed experts
-  need anyway. `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
+  uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
+  rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
+  limit (one address translation a row). `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
   four shards and a separate Engram file. Shards that repeat a metadata key must agree on its value.
