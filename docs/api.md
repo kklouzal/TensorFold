@@ -994,7 +994,7 @@ Times are seconds, sizes bytes.
 | `gc.frozen_objects` | Objects in the permanent generation: each serving rank collects once and freezes what survives at the end of startup (weights, graphs, a restored prefix tier), so later collections never walk them |
 | `gc.recent_p99_seconds`, `gc.recent_samples` | p99 over the last 1,024 collections (null before the first), and how many that is |
 | `gc.by_generation` | `{"0","1","2"}`: each generation's `collections`, `seconds_total` and `max_seconds` |
-| `companions` | Only with an embedding model or a reranker: `share` (`--companion-share`), `waiting_inputs` of each, `waiting_tokens`, and under `embedding` and `rerank` the `requests`, `inputs`, `tokens`, `batches` and `gpu_ms` (planned GPU time) since start |
+| `companions` | Only with an embedding model or a reranker: `share` (`--companion-share`), `waiting_inputs` of each, `waiting_tokens`, and under `embedding` and `rerank` the `requests`, `inputs`, `tokens`, `batches`, `replayed` (batches that ran as a recorded pass) and `gpu_ms` (planned GPU time) since start |
 | `thinking_loop_guard.enabled` | Whether replies guard their thoughts against repetition loops by default (`--thinking-loop-guard`; a request can override it) |
 | `thinking_loop_guard.closed`, `.by_rule` | Thoughts the [thinking loop guard](#thinking-loop-guard) closed since start, and by rule (`{single, pair, triple}`), counted whether the launch flag or a request enabled it |
 

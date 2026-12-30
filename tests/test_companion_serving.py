@@ -43,7 +43,7 @@ class Part:
         assert state["next"] == self.layers
         if self.kind in (IMAGE, AUDIO):
             return state["value"].sum()
-        lengths, media = state["rest"][0], state["rest"][1] if self.kind == EMBED else ()
+        lengths, media = state["rest"][0], state["rest"][1] if len(state["rest"]) > 1 else ()
         out = [float(row[:n].sum()) for row, n in zip(state["value"], lengths)]
         for row, _first, feature in media:
             out[row] += float(feature)
@@ -58,11 +58,11 @@ def companions(layer_ms=1.0):
     own.rank, own.world, own.device, own.bytes = 0, 1, torch.device("cpu"), 0
     own.parts = {kind: Part(kind) for kind in (EMBED, RERANK, IMAGE, AUDIO)}
     own.states, own.features = {}, {}
-    own.costs = {kind: Cost([(1, layer_ms)]) for kind in own.parts}
+    own.costs, own.recorded = {kind: Cost([(1, layer_ms)]) for kind in own.parts}, {}
     return own
 
 
-def recorded(own):
+def logged(own):
     log = []
 
     def announce(op, part, handle, x=0, ids=(), data=None):
@@ -83,8 +83,30 @@ def finish(work):
     raise AssertionError("the work did not end")
 
 
+def test_short_inputs_take_the_cheapest_recorded_pass_that_fits_a_slice():
+    own = companions()                                                  # 1 ms a layer and token, six layers
+    for kind, (count, length, ms) in {16: (1, 8, 3.0), 17: (4, 8, 5.0), 18: (4, 40, 17.0)}.items():
+        own.parts[kind] = part = Part(EMBED)
+        part.layers, part.count, part.length = 1, count, length
+        own.costs[kind] = Cost([(count * length, ms)])
+        own.recorded.setdefault(EMBED, []).append(kind)
+    assert [own.fastest(EMBED, *shape) for shape in ((1, 8), (2, 3), (4, 8), (5, 8), (1, 9))] == [16, 17, 17, EMBED, EMBED]
+    assert own.fastest(RERANK, 1, 8) == RERANK
+    own.costs[17].factor = 4.0                                          # live slices took longer than a slice may
+    assert own.fastest(EMBED, 2, 3) == EMBED
+    own.costs[17].factor = 1.0
+
+    announce, log = logged(own)
+    work = Work(own, announce)
+    short = work.submit(EMBED, [text(1, 2), text(3)])
+    finish(work)
+    assert [row[0] for row in short.results] == [3, 3] and log == [(BEGIN, 17, 0, 0), (RUN, 17, 0, 1), (FINISH, 17, 0, 0)]
+    count = work.snapshot()["embedding"]
+    assert count["batches"] == count["replayed"] == 1 and count["gpu_ms"] == 5.0
+
+
 def test_answers_come_back_to_their_callers_and_the_two_kinds_take_turns():
-    announce, log = recorded(own := companions())
+    announce, log = logged(own := companions())
     work = Work(own, announce)
     a = work.submit(EMBED, [text(1, 2), text(3), text(4, 5, 6)])
     b = work.submit(RERANK, [text(7), text(8, 1)])
@@ -99,7 +121,7 @@ def test_answers_come_back_to_their_callers_and_the_two_kinds_take_turns():
 def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monkeypatch):
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(worker.time, "perf_counter", lambda: clock.now)
-    announce, log = recorded(own := companions(layer_ms=5.0))
+    announce, log = logged(own := companions(layer_ms=5.0))
     work = Work(own, announce)
     request = work.submit(EMBED, [text(1)])
     assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [3]          # 16 ms: three layers of 5 ms
@@ -140,7 +162,7 @@ def test_a_filling_prompt_leaves_room_for_the_next_slice():
 
 
 def test_media_are_encoded_first_and_placed_in_their_own_input():
-    announce, log = recorded(own := companions())
+    announce, log = logged(own := companions())
     work = Work(own, announce)
     picture = Media("image", 1, 1, torch.ones(9, 4), (3, 3))
     sound = Media("audio", 2, 1, torch.full((5, 2), 2.0))
@@ -152,7 +174,7 @@ def test_media_are_encoded_first_and_placed_in_their_own_input():
 
 
 def test_far_longer_inputs_run_apart_and_cancelled_ones_not_at_all():
-    announce, log = recorded(own := companions())
+    announce, log = logged(own := companions())
     work = Work(own, announce)
     short, long = work.submit(EMBED, [text(1)]), work.submit(EMBED, [text(*[1] * 400)])
     gone = work.submit(EMBED, [text(5)])

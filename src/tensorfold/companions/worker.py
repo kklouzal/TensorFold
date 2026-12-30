@@ -22,15 +22,19 @@ import torch
 from tensorfold.server.errors import CapacityError
 
 from . import SHARE
+from .recorded import Recorded
 
 EMBED, RERANK, IMAGE, AUDIO = range(4)                  # the parts that run layers
 BEGIN, RUN, FINISH = range(3)                           # operations
 NAMES = {EMBED: "embedding", RERANK: "rerank", IMAGE: "image encoder", AUDIO: "audio encoder"}
+RECORDED = 16                                           # the first kind of recorded pass
 
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
 BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
+# The (inputs, tokens) of the recorded passes: searches and other sizes whose launches take longer than their arithmetic.
+RECORDED_SHAPES = {EMBED: ((1, 32), (4, 32), (16, 32), (4, 128)), RERANK: ((8, 128), (8, 256))}
 
 
 class Companions:
@@ -55,6 +59,44 @@ class Companions:
         self.states: dict[int, dict] = {}
         self.features: dict[int, torch.Tensor] = {}
         self.costs: dict[int, Cost] = {}
+        self.recorded: dict[int, list[int]] = {}        # a text model's kinds of recorded passes
+        self.recorded_bytes = 0
+
+    def record(self) -> None:
+        """Record the short inputs' passes. Every rank at once, before the main model's KV pool takes the free memory: what
+        they keep is then no longer free."""
+        cuda = self.device.type == "cuda"
+        pool = stream = None
+        if cuda:
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            before = torch.cuda.mem_get_info()[0]
+            pool, stream = torch.cuda.graph_pool_handle(), torch.cuda.Stream()
+        shapes = [(part, *shape) for part in RECORDED_SHAPES if part in self.parts for shape in RECORDED_SHAPES[part]]
+        with torch.inference_mode():
+            for part, count, length in sorted(shapes, key=lambda shape: -shape[1] * shape[2]):
+                recorded = Recorded(self.parts[part], count, length)
+                if cuda:
+                    recorded.record(pool, stream)
+                kind = RECORDED + sum(map(len, self.recorded.values()))
+                self.recorded.setdefault(part, []).append(kind)
+                self.parts[kind] = recorded
+        if cuda:
+            torch.cuda.synchronize()
+            torch.cuda.empty_cache()
+            self.recorded_bytes = before - torch.cuda.mem_get_info()[0]
+
+    def fastest(self, part: int, count: int, length: int) -> int:
+        """The kind that takes ``count`` inputs of up to ``length`` tokens in the least time: a recorded pass, which cannot be
+        cut and so must fit a slice, or ``part`` itself."""
+        best, least = part, self.costs[part].layer(count * length) * self.parts[part].layers
+        for kind in self.recorded.get(part, ()):
+            recorded = self.parts[kind]
+            if count <= recorded.count and length <= recorded.length:
+                ms = self.costs[kind].layer(recorded.count * recorded.length)
+                if ms < least and ms <= SLICE_MS:
+                    best, least = kind, ms
+        return best
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
         """One operation; every rank runs the same ones in the same order. ``ids`` of a BEGIN: an encoder input's shape
@@ -64,7 +106,7 @@ class Companions:
                 return self.parts[part].run(self.states[handle], x)
             if op == FINISH:
                 out = self.parts[part].finish(self.states.pop(handle))
-                if part in (EMBED, RERANK):
+                if part not in (IMAGE, AUDIO):
                     return out
                 self.features[handle] = out
                 return None
@@ -93,7 +135,9 @@ class Companions:
 
     def summary(self, peak: int) -> str:
         names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
-        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), "
+        recorded = sum(map(len, self.recorded.values()))
+        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), {recorded} recorded "
+                f"passes in {self.recorded_bytes / 2**20:.0f} MiB, "
                 f"working memory up to {peak >> 20} MiB")
 
     # ---- startup, every rank at once
@@ -106,6 +150,9 @@ class Companions:
             return (*shape, width, side), torch.zeros(shape), shape[0]
         if part == AUDIO:
             return (rows, 128), torch.zeros((rows, 128)), rows
+        if part >= RECORDED:
+            recorded = self.parts[part]
+            return batch_words([np.full(recorded.length, 5, np.int32)] * recorded.count), None, rows
         return batch_words([np.full(rows, 5, np.int32)]), None, rows
 
     def warm(self) -> int:
@@ -118,8 +165,9 @@ class Companions:
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
         longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
+        recorded = [(kind, (self.parts[kind].count * self.parts[kind].length,)) for kinds in self.recorded.values() for kind in kinds]
         for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, min(BATCH_TOKENS, longest), longest)),
-                            (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999))):
+                            (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999)), *recorded):
             if part not in self.parts:
                 continue
             anchors = []
@@ -137,7 +185,7 @@ class Companions:
                     finite = torch.isfinite(out).all()
                     end.synchronize()
                     if not bool(finite):
-                        raise RuntimeError(f"the {NAMES[part]} produced values that are not finite at startup")
+                        raise RuntimeError(f"the {NAMES.get(part, 'recorded pass')} produced values that are not finite at startup")
                 anchors.append((rows, start.elapsed_time(end) / self.parts[part].layers))
             self.costs[part] = Cost(anchors)
         torch.cuda.synchronize()
@@ -241,7 +289,7 @@ class Work:
         self.resume = 0.0                               # when the main model's part of the time is made up
         self.landing: deque = deque()                   # (event, host rows, items) of finished batches
         self.timed: deque = deque()                     # (cost, predicted ms, start, end) of launched slices
-        self.counts = {NAMES[part]: dict(requests=0, inputs=0, tokens=0, batches=0, gpu_ms=0.0) for part in self.queues}
+        self.counts = {NAMES[part]: dict(requests=0, inputs=0, tokens=0, batches=0, replayed=0, gpu_ms=0.0) for part in self.queues}
 
     # ---- any thread
     def submit(self, part: int, sequences) -> Request:
@@ -358,9 +406,11 @@ class Work:
                 self.announce(FINISH, kind, handle)
                 media.append((row, piece.first, handle))
         rows = [item.sequence.ids for item in batch]
-        self.announce(BEGIN, part, 0, 0, batch_words(rows, media))
-        yield from self._layers(part, part, 0, len(rows) * max(map(len, rows)))
-        out = self.announce(FINISH, part, 0)
+        longest = max(map(len, rows))
+        kind = part if media else self.companions.fastest(part, len(rows), longest)
+        self.announce(BEGIN, kind, 0, 0, batch_words(rows, media))
+        yield from self._layers(part, kind, 0, len(rows) * longest)
+        out = self.announce(FINISH, kind, 0)
         event = None
         if out.device.type == "cuda":
             host = torch.empty(out.shape, dtype=out.dtype, pin_memory=True)
@@ -370,6 +420,7 @@ class Work:
             out = host
         with self.lock:
             self.counts[NAMES[part]]["batches"] += 1
+            self.counts[NAMES[part]]["replayed"] += kind != part
         self.landing.append((event or _Landed(), out, batch))
 
     def _layers(self, part: int, kind: int, handle: int, rows: int):

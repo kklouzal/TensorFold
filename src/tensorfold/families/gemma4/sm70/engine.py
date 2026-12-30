@@ -292,6 +292,8 @@ class Gemma4SM70Engine:
             self.companions = Companions(companions, rank=rank, world=tp, device=self.target.device,
                                          reduce=self._companion_sum,
                                          broadcast=lambda tensor: self.comm.broadcast(tensor, 0))
+            self.comm.ready("companion-weights")        # a sum's kernels would spin until the last rank has
+            self.companions.record()
         self.vocab = self.w.config.vocab
         self.head = None
         self.block = 1

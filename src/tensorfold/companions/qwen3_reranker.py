@@ -7,9 +7,9 @@ import json
 from pathlib import Path
 
 import torch
-import torch.nn.functional as F
 
 from . import arith as A
+from . import fused
 
 
 class Qwen3Reranker:
@@ -46,23 +46,29 @@ class Qwen3Reranker:
         w.check_all_used("model.embed_tokens.")
         self.bytes = w.bytes + self.answer.numel() * 4
 
+    def embed(self, ids):
+        """[B, n, hidden]: the tokens' rows."""
+        return self.table.rows(ids)
+
     def begin(self, ids, lengths) -> dict:
         """``ids`` [B, n], right-padded; ``lengths``: each prompt's tokens. Padding after a causal prompt changes nothing
         in it."""
-        x = self.table.rows(ids)
+        x = self.embed(ids)
         if x.ndim != 3 or len(lengths) != len(x) or not all(0 < n <= x.shape[1] <= self.context for n in lengths):
             raise ValueError("a rerank batch does not fit the model's context")
+        return self.state(x, A.upload(lengths, x.device))
+
+    def state(self, x, lengths) -> dict:
         cos, sin = A.rotary(torch.arange(x.shape[1], device=x.device), self.head_dim, self.theta)
-        return dict(x=x, cos=cos, sin=sin, last=A.upload([n - 1 for n in lengths], x.device), next=0)
+        return dict(x=x, cos=cos, sin=sin, last=lengths - 1, next=0)
 
     def run(self, state: dict, stop: int) -> None:
-        x, cos, sin = state["x"], state["cos"], state["sin"]
-        shape = (*x.shape[:2], -1, self.head_dim)
+        x, turn = state["x"], (state["cos"], state["sin"])
         for b in self.blocks[state["next"]:stop]:
-            h = A.rms_norm(x, b["input_norm"], self.eps)
-            q = A.rotate(A.rms_norm(A.linear(h, b["q"]).view(shape), b["q_norm"], self.eps), cos, sin)
-            k = A.rotate(A.rms_norm(A.linear(h, b["k"]).view(shape), b["k_norm"], self.eps), cos, sin)
-            v = A.linear(h, b["v"]).view(shape)
+            h = fused.norm(x, b["input_norm"], eps=self.eps, dtype=A.OPERANDS)
+            q = fused.heads(A.linear(h, b["q"]), self.head_dim, A.OPERANDS, eps=self.eps, weight=b["q_norm"], turn=turn)
+            k = fused.heads(A.linear(h, b["k"]), self.head_dim, A.OPERANDS, eps=self.eps, weight=b["k_norm"], turn=turn)
+            v = fused.heads(A.linear(h, b["v"]), self.head_dim, A.OPERANDS)
             del h
             part = A.split_attention(self.split, q, k, v, scale=self.head_dim ** -0.5, causal=True)
             del q, k, v
@@ -73,8 +79,8 @@ class Qwen3Reranker:
 
     def _mlp(self, b, x):
         """The rank's part of the MLP block's output."""
-        h = A.rms_norm(x, b["mlp_norm"], self.eps)
-        return A.linear(F.silu(A.linear(h, b["gate"])) * A.linear(h, b["up"]), b["down"])
+        h = fused.norm(x, b["mlp_norm"], eps=self.eps, dtype=A.OPERANDS)
+        return A.linear(fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS, fused.SILU), b["down"])
 
     def finish(self, state: dict):
         """[B]: each prompt's P(yes)."""

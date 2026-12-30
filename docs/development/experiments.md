@@ -547,9 +547,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: slices of 16 ms, at most a third of the time** (user decision), and a filling prompt's groups shorter by a slice.
   Beside DeepSeek-V4.1 on eight V100s constant traffic costs 18 to 30% of the reply speed at 4 to 16 replies, gaps stay under
   163 ms (p99), a prompt fills 20 to 24% more slowly ([numbers](../recipes/embedding-and-reranking.md#measured)).
-* **Open: about 45 ms of every request do not depend on its length.** A search costs the replies about 13 ms of GPU time, nearly all of
-  it launches. Captured graphs for short inputs are the first candidate; then the shared start of a rerank request's prompts
-  computed once, and FP16 sums across the GPUs.
+* **In the product, not yet measured on GPUs: fewer launches.** About 45 ms of every request did not depend on its length: a search cost
+  the replies about 13 ms of GPU time, nearly all of it launches. Two changes: the work between two matrix products is one kernel
+  (counted without a GPU: about 29 launches a layer instead of 115 for a text, 23 instead of 76 for a rerank pair), and the passes
+  of a few small sizes are recorded as CUDA graphs. To measure: a short text's latency with each, the replies' speed beside searches (goal: at
+  most 5% slower), and the graphs' memory, which comes out of the chats'.
+* **Open:** the shared start of a rerank request's prompts computed once; FP16 sums across the GPUs.
 
 ## Open leads, in one list
 

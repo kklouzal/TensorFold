@@ -19,11 +19,12 @@ from pathlib import Path
 import numpy as np
 import torch
 
+from . import fused
+
 OPERANDS = torch.float16        # of every product; its sums are FP32
 SCORE_ELEMENTS = 32 << 20       # attention scores held at once (FP32: 128 MiB), whatever the sequence length
 PIECE_ROWS = 8192              # rows an MLP works on at once: a longer input's hidden rows would take the most memory
 WINDOW_ROWS = 1024              # query rows of one step of windowed attention: its keys are these rows and both windows
-WEIGHT_SCALE = 4096.0           # softmax weights are scaled into FP16's normal range, their product scaled back in FP32
 
 
 def product(a, b):
@@ -65,13 +66,6 @@ def rotary(positions, dim: int, theta: float):
     return angles.cos(), angles.sin()
 
 
-def rotate(x, cos, sin):
-    """RoPE of ``x`` [B, n, heads, dim] in the two-halves layout."""
-    cos, sin = cos[:, None], sin[:, None]
-    a, b = x.chunk(2, dim=-1)
-    return torch.cat((a * cos - b * sin, b * cos + a * sin), dim=-1)
-
-
 @dataclass(frozen=True)
 class HeadSplit:
     """One rank's attention work. Where the heads do not divide by the ranks, a head's query rows are cut into ``parts``
@@ -106,58 +100,33 @@ class HeadSplit:
                    tuple(g - groups[0] for g in groups))
 
 
-def attend(q, k, v, *, first=0, scale=1.0, window=None, causal=False, lengths=None):
-    """Attention of the query rows [first, first + r) of N sequences: ``q`` [N, r, d], ``k`` and ``v`` [N, n, d] -> FP32
-    [N, r, d]. ``window``: keys at most that far away on either side; ``causal``: none after the row; ``lengths`` [N]:
-    each sequence's keys, the rest is padding. Rows go in steps that bound the scores held at once."""
-    count, rows, _ = q.shape
-    n = k.shape[1]
-    q, k, v = (t.to(OPERANDS) for t in (q, k, v))
-    out = torch.empty(q.shape, dtype=torch.float32, device=q.device)
-    step = max(1, SCORE_ELEMENTS // (count * n))
-    if window is not None and n > window + 1:
-        step = min(step, WINDOW_ROWS)
-    keys = torch.arange(n, device=q.device)
-    for a in range(0, rows, step):
-        b = min(rows, a + step)
-        lo = 0 if window is None else max(0, first + a - window)
-        hi = min(n, first + b if causal else n if window is None else first + b + window)
-        scores = product(q[:, a:b], k[:, lo:hi].transpose(1, 2))
-        if scale != 1.0:
-            scores.mul_(scale)
-        # The least finite score, not -inf: a padding row may have no key left, and must stay finite.
-        least = torch.finfo(torch.float32).min
-        if causal and b - a > 1:
-            scores.masked_fill_(keys[lo:hi] > keys[first + a:first + b, None], least)
-        elif window is not None and hi - lo > window + 1:
-            scores.masked_fill_((keys[lo:hi] - keys[first + a:first + b, None]).abs() > window, least)
-        if lengths is not None:
-            scores.masked_fill_(keys[None, None, lo:hi] >= lengths[:, None, None], least)
-        weights = scores.softmax(-1).mul_(WEIGHT_SCALE)
-        del scores                                          # each is up to ``SCORE_ELEMENTS``: never two steps' at once
-        out[:, a:b] = product(weights, v[:, lo:hi]).div_(WEIGHT_SCALE)
-        del weights
-    return out
-
-
-def split_attention(split: HeadSplit, q, k, v, *, lengths=None, **options):
-    """The rank's part [B, n, own heads x d] of the attention output, zero in rows another rank computes. ``q``
-    [B, n, own heads, d], ``k`` and ``v`` [B, n, own KV groups, d]."""
-    batch, n, heads, dim = q.shape
-    whole = split.parts == 1
-    out = None if whole else torch.zeros((batch, n, heads, dim), dtype=torch.float32, device=q.device)
-
+def split_attention(split: HeadSplit, q, k, v, *, scale=1.0, window=None, causal=False, lengths=None):
+    """The rank's part [B, n, own heads x d] of the attention output, zero in rows another rank computes. ``q`` [B, own heads,
+    n, d], ``k`` and ``v`` [B, own KV groups, n, d]. ``window``: keys at most that far away on either side; ``causal``: none after
+    the row; ``lengths`` [B]: each sequence's keys, the rest is padding. Rows go in steps that bound the scores held at once."""
+    batch, heads, n, dim = q.shape
+    out = (torch.empty if split.parts == 1 else torch.zeros)((batch, n, heads, dim), dtype=OPERANDS, device=q.device)
     for a, b, first, end in split.runs:
         r0, r1 = n * first // split.parts, n * end // split.parts
         if r0 == r1:
-            continue
-        keys, values = (torch.stack([t[:, :, group] for group in split.kv_index[a:b]], 1).flatten(0, 1) for t in (k, v))
-        limit = None if lengths is None else lengths.repeat_interleave(b - a)
-        part = attend(q[:, r0:r1, a:b].transpose(1, 2).flatten(0, 1), keys, values, first=r0, lengths=limit, **options)
-        part = part.view(batch, b - a, r1 - r0, dim).transpose(1, 2)
-        if whole:
-            return part.reshape(batch, n, heads * dim)
-        out[:, r0:r1, a:b] = part
+            continue                    # fewer rows than parts
+        groups = split.kv_index[a:b]
+        keys, values = ((t if groups == tuple(range(t.shape[1])) else torch.stack([t[:, g] for g in groups], 1)).flatten(0, 1)
+                        for t in (k, v))
+        query = q[:, a:b, r0:r1].reshape(-1, r1 - r0, dim)
+        step = max(1, SCORE_ELEMENTS // (len(query) * n))
+        if window is not None and n > window + 1:
+            step = min(step, WINDOW_ROWS)
+        for at in range(r0, r1, step):
+            stop = min(r1, at + step)
+            low = 0 if window is None else max(0, at - window)
+            high = min(n, stop if causal else n if window is None else stop + window)
+            scores = product(query[:, at - r0:stop - r0], keys[:, low:high].transpose(1, 2))
+            weights = fused.attention_weights(scores, OPERANDS, scale=scale, first=at, low=low, window=window, causal=causal,
+                                              lengths=lengths, shared=b - a)
+            del scores                                      # each is up to ``SCORE_ELEMENTS``: never two steps' at once
+            fused.merge(product(weights, values[:, low:high]), out, first=at, head=a, own=b - a)
+            del weights
     return out.view(batch, n, heads * dim)
 
 

@@ -13,10 +13,7 @@ import torch
 import torch.nn.functional as F
 
 from . import arith as A
-
-
-def gelu(x):
-    return F.gelu(x, approximate="tanh")
+from . import fused
 
 
 def _check(config: dict, expected: dict, what: str) -> None:
@@ -68,37 +65,43 @@ class TextModel:
         self.table = A.TokenTable(w.path, root + "embed_tokens.weight", w.device)
         w.used.add(root + "embed_tokens.weight")
 
+    def embed(self, ids):
+        """[B, n, hidden]: the tokens' rows."""
+        return self.table.rows(ids).mul_(self.hidden ** 0.5)
+
     def begin(self, ids, lengths, media=()) -> dict:
         """``ids`` [B, n], right-padded. ``media``: (batch row, first position, features [m, hidden]), the placeholders'
         rows."""
-        embedded = self.table.rows(ids).mul_(self.hidden ** 0.5)
+        embedded = self.embed(ids)
         if embedded.ndim != 3 or len(lengths) != len(embedded) or not all(0 < n <= embedded.shape[1] for n in lengths):
             raise ValueError("an embedding batch's lengths do not match its rows")
         for row, first, features in media:
             embedded[row, first:first + len(features)] = features
+        # Without padding, attention needs no lengths.
+        return self.state(embedded, A.upload(lengths, embedded.device), padded=min(lengths) < embedded.shape[1])
+
+    def state(self, embedded, counts, padded=True) -> dict:
         positions = torch.arange(embedded.shape[1], device=embedded.device)
         ropes = {key: A.rotary(positions, *key) for key in {(b["dim"], b["theta"]) for b in self.blocks}}
-        counts = A.upload(lengths, embedded.device)
-        full = min(lengths) == embedded.shape[1]                # no padding: attention needs no lengths
-        return dict(x=embedded, embedded=embedded, ropes=ropes, lengths=None if full else counts, counts=counts, next=0)
+        return dict(x=embedded, embedded=embedded.to(A.OPERANDS), ropes=ropes, lengths=counts if padded else None, counts=counts,
+                    next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, embedded = state["x"], state["embedded"]
         for b in self.blocks[state["next"]:stop]:
-            norms, shape = b["norms"], (*x.shape[:2], -1, b["dim"])
-            cos, sin = state["ropes"][b["dim"], b["theta"]]
-            h = A.rms_norm(x, norms["input_layernorm"], self.eps)
-            q = A.rotate(A.rms_norm(A.linear(h, b["q"]).view(shape), norms["self_attn.q_norm"], self.eps), cos, sin)
-            k = A.rotate(A.rms_norm(A.linear(h, b["k"]).view(shape), norms["self_attn.k_norm"], self.eps), cos, sin)
-            v = A.rms_norm(A.linear(h, b["v"]).view(shape), None, self.eps)
+            norms, eps, turn = b["norms"], self.eps, state["ropes"][b["dim"], b["theta"]]
+            h = fused.norm(x, norms["input_layernorm"], eps=eps, dtype=A.OPERANDS)
+            q = fused.heads(A.linear(h, b["q"]), b["dim"], A.OPERANDS, eps=eps, weight=norms["self_attn.q_norm"], turn=turn)
+            k = fused.heads(A.linear(h, b["k"]), b["dim"], A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], turn=turn)
+            v = fused.heads(A.linear(h, b["v"]), b["dim"], A.OPERANDS, eps=eps)
             part = A.split_attention(b["split"], q, k, v, window=b["window"], lengths=state["lengths"])
-            x = x + A.rms_norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], self.eps)
-            h = A.rms_norm(x, norms["pre_feedforward_layernorm"], self.eps)
-            h = self.reduce(A.linear(gelu(A.linear(h, b["gate"])) * A.linear(h, b["up"]), b["down"]))
-            x = x + A.rms_norm(h, norms["post_feedforward_layernorm"], self.eps)
-            gate = A.rms_norm(A.linear(embedded, b["ple"]).mul_(self.hidden ** -0.5), self.ple_norm, self.eps)
-            h = A.linear(gelu(A.linear(x, b["ple_gate"])) * gate, b["ple_out"])
-            x = (x + A.rms_norm(h, norms["ple_block.post_per_layer_input_norm"], self.eps)) * b["scalar"]
+            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
+            h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
+            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
+            gate = fused.norm(A.linear(embedded, b["ple"]), self.ple_norm, eps=eps, scale=self.hidden ** -0.5)
+            h = A.linear(fused.gated(A.linear(x, b["ple_gate"]), gate, A.OPERANDS), b["ple_out"])
+            x = fused.norm(h, norms["ple_block.post_per_layer_input_norm"], eps=eps, add=x, after=b["scalar"])
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def finish(self, state: dict):
@@ -153,27 +156,23 @@ class ImageEncoder:
         column, row = index % width, index // width
         x = A.linear(2 * (pixels.float() - 0.5), self.patch) + self.position[0, column].float() + self.position[1, row].float()
         half = self.dim // 2
-        ropes = [A.rotary(axis, half, self.theta) for axis in (column, row)]
+        # The first half of a head turns with the column, the second with the row.
+        ropes = [torch.cat(pair, -1) for pair in zip(*(A.rotary(axis, half, self.theta) for axis in (column, row)))]
         return dict(x=x[None], ropes=ropes, width=width, height=height, next=0)
 
-    def _rotate(self, x, ropes):
-        a, b = x.chunk(2, dim=-1)               # the first half of a head turns with the column, the second with the row
-        return torch.cat((A.rotate(a, *ropes[0]), A.rotate(b, *ropes[1])), dim=-1)
-
     def run(self, state: dict, stop: int) -> None:
-        x, ropes = state["x"], state["ropes"]
-        shape = (*x.shape[:2], -1, self.dim)
+        x, eps, turn = state["x"], self.eps, dict(turn=state["ropes"], axes=2)
         for b in self.blocks[state["next"]:stop]:
             norms = b["norms"]
-            h = A.rms_norm(x, norms["input_layernorm"], self.eps)
-            q = self._rotate(A.rms_norm(A.linear(h, b["q"]).view(shape), norms["self_attn.q_norm"], self.eps), ropes)
-            k = self._rotate(A.rms_norm(A.linear(h, b["k"]).view(shape), norms["self_attn.k_norm"], self.eps), ropes)
-            v = A.rms_norm(A.linear(h, b["v"]).view(shape), None, self.eps)
+            h = fused.norm(x, norms["input_layernorm"], eps=eps, dtype=A.OPERANDS)
+            q = fused.heads(A.linear(h, b["q"]), self.dim, A.OPERANDS, eps=eps, weight=norms["self_attn.q_norm"], **turn)
+            k = fused.heads(A.linear(h, b["k"]), self.dim, A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], **turn)
+            v = fused.heads(A.linear(h, b["v"]), self.dim, A.OPERANDS, eps=eps)
             part = A.split_attention(self.split, q, k, v)
-            x = x + A.rms_norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], self.eps)
-            h = A.rms_norm(x, norms["pre_feedforward_layernorm"], self.eps)
-            h = self.reduce(A.linear(gelu(A.linear(h, b["gate"])) * A.linear(h, b["up"]), b["down"]))
-            x = x + A.rms_norm(h, norms["post_feedforward_layernorm"], self.eps)
+            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
+            h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
+            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def finish(self, state: dict):
@@ -293,8 +292,8 @@ class AudioEncoder:
         shift = F.pad(shift, (0, self.context + 1 - shift.shape[-1])).view(heads, blocks, -1)
         scores = scores + shift[..., :self.chunk * self.context].view(heads, blocks, self.chunk, self.context)
         scores = ((scores / self.cap).tanh() * self.cap).masked_fill(blocked, -1e9)
-        weights = scores.softmax(-1) * A.WEIGHT_SCALE
-        out = A.product(flat(weights), flat(v)) / A.WEIGHT_SCALE
+        weights = scores.softmax(-1) * fused.WEIGHT_SCALE
+        out = A.product(flat(weights), flat(v)) / fused.WEIGHT_SCALE
         out = out.view(heads, blocks * self.chunk, self.dim)[:, :n].transpose(0, 1).reshape(n, -1)
         return self._clipped(out, b["post"], whole=True)
 

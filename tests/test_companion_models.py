@@ -15,6 +15,7 @@ from tensorfold.companions import arith
 from tensorfold.companions.arith import HeadSplit
 from tensorfold.companions.embedding_gemma2 import EmbeddingGemma2
 from tensorfold.companions.qwen3_reranker import Qwen3Reranker
+from tensorfold.companions.recorded import Recorded
 
 IMAGE, AUDIO = 90, 91
 
@@ -184,6 +185,32 @@ def test_texts_images_and_sounds_embed_as_the_official_model_does(embedder, worl
         return drive(model.text, model.text.begin(ids.numpy(), [len(row)], media), step=3)
 
     assert torch.allclose(ranks(mixed), want, atol=limit, rtol=0)
+
+
+@pytest.mark.parametrize("kind", ("embedding", "rerank"))
+@pytest.mark.parametrize("world", (1, 8))
+def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, world, limit):
+    """Fewer and shorter inputs than the recorded shape, one after the other: the padding holds what came before."""
+    if kind == "embedding":
+        make = lambda rank, world, reduce: EmbeddingGemma2(embedder[0], rank=rank, world=world, reduce=reduce).text
+    else:
+        make = lambda rank, world, reduce: Qwen3Reranker(reranker[0], rank=rank, world=world, reduce=reduce)
+    ranks = Ranks(make, world)
+
+    def go(model):
+        recorded, pairs = Recorded(model, 4, 30), []
+        for lengths in ([30, 12, 30, 5], [7], [3, 20], [1, 1, 1, 1]):
+            ids = np.zeros((len(lengths), max(lengths)), np.int64)
+            for row, length in enumerate(lengths):
+                ids[row, :length] = np.random.default_rng(length + row).integers(3, 80, length)
+            pairs += [drive(recorded, recorded.begin(ids, lengths)).clone(), drive(model, model.begin(ids, lengths))]
+        for wrong in ((np.zeros((5, 3), np.int64), [3] * 5), (np.zeros((1, 31), np.int64), [31]), (np.zeros((1, 3), np.int64), [4])):
+            with pytest.raises(ValueError):
+                recorded.begin(*wrong)
+        return torch.stack([torch.cat([row.flatten() for row in pairs[side::2]]) for side in (0, 1)])
+
+    got, want = ranks(go)
+    assert torch.isfinite(got).all() and torch.allclose(got, want, atol=limit, rtol=0)
 
 
 @pytest.mark.parametrize("heads, world", ((4, 8), (12, 8), (16, 8), (8, 8), (4, 1)))
