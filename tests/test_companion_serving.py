@@ -94,6 +94,7 @@ def test_short_inputs_take_the_cheapest_recorded_pass_that_fits_a_slice():
     assert own.fastest(RERANK, 1, 8) == RERANK
     own.costs[17].factor = 4.0                                          # live slices took longer than a slice may
     assert own.fastest(EMBED, 2, 3) == EMBED
+    assert 17 in [own.fastest(EMBED, 2, 3) for _ in range(20)]          # and is tried again: one slow moment is not forever
     own.costs[17].factor = 1.0
 
     announce, log = logged(own)
@@ -103,6 +104,8 @@ def test_short_inputs_take_the_cheapest_recorded_pass_that_fits_a_slice():
     assert [row[0] for row in short.results] == [3, 3] and log == [(BEGIN, 17, 0, 0), (RUN, 17, 0, 1), (FINISH, 17, 0, 0)]
     count = work.snapshot()["embedding"]
     assert count["batches"] == count["replayed"] == 1 and count["gpu_ms"] == 5.0
+    own.config, own.recorded_bytes = SimpleNamespace(embedding_name="e", rerank_name="r"), 3 << 20
+    assert "passes recorded in 3 MiB (1 x 8 embedding 3.0 ms, 4 x 8 embedding 5.0 ms, 4 x 40 embedding 17.0 ms)" in own.summary(0)
 
 
 def test_answers_come_back_to_their_callers_and_the_two_kinds_take_turns():

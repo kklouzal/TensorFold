@@ -11,11 +11,12 @@ transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "EmbeddingGemma2Config"):
     pytest.skip("this Transformers has no EmbeddingGemma 2", allow_module_level=True)
 
-from tensorfold.companions import arith
+from tensorfold.companions import arith, fused
 from tensorfold.companions.arith import HeadSplit
 from tensorfold.companions.embedding_gemma2 import EmbeddingGemma2
 from tensorfold.companions.qwen3_reranker import Qwen3Reranker
 from tensorfold.companions.recorded import Recorded
+from tensorfold.companions.worker import EMBED, RERANK, Companions
 
 IMAGE, AUDIO = 90, 91
 
@@ -211,6 +212,56 @@ def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, wor
 
     got, want = ranks(go)
     assert torch.isfinite(got).all() and torch.allclose(got, want, atol=limit, rtol=0)
+
+
+@pytest.mark.parametrize("rank", (0, 1))
+def test_no_length_needs_a_kernel_that_startup_did_not_build(embedder, reranker, monkeypatch, rank):
+    """By Triton's own keys of its builds, without a GPU: a build while serving would hold up every reply."""
+    triton = pytest.importorskip("triton")
+    if fused.INTERPRET or triton.__version__ != "3.2.0":
+        pytest.skip("Triton 3.2.0's launcher required")
+    from triton.backends.compiler import GPUTarget
+    from triton.compiler import make_backend
+
+    builds, backend = set(), make_backend(GPUTarget("cuda", 70, 32))
+
+    class Launch:
+        def __init__(self, name):
+            self.name, self.kernel = name, getattr(fused, name)
+            self.kernel.create_binder(backend)
+
+        def __getitem__(self, grid):
+            def launch(*args, **options):
+                _, types, constants, _, extra = self.kernel.binder(*args, **options)
+                builds.add((self.name, "".join(types), str((constants, extra))))
+            return launch
+
+    for name in ("_norm", "_heads", "_gated", "_weights", "_merge"):
+        monkeypatch.setattr(fused, name, Launch(name))
+    monkeypatch.setattr(fused, "compiled", lambda x: True)
+    options = dict(rank=rank, world=8, reduce=lambda part: part)
+    model, pairs = EmbeddingGemma2(embedder[0], **options), Qwen3Reranker(reranker[0], **options)
+    own = object.__new__(Companions)
+    own.device, own.parts = torch.device("cpu"), {EMBED: model.text, RERANK: pairs}
+
+    def run(part, lengths):
+        part.run(part.begin(np.full((len(lengths), max(lengths)), 5), lengths), part.layers)
+
+    def image(width, height):
+        model.image.run(model.image.begin(torch.zeros(width * height, 48), width, height), model.image.layers)
+
+    with torch.inference_mode():
+        own._build()
+        run(model.text, [32])
+        run(pairs, [32])
+        image(12, 9)
+        known = set(builds)
+        for lengths in ([1], [2], [7], [33], [48], [100], [300], [512], [40, 33], [200, 7, 180], [16] * 17):
+            run(model.text, lengths)
+            run(pairs, lengths)
+        for shape in ((3, 3), (6, 9), (21, 24)):
+            image(*shape)
+    assert len(known) > 20 and builds == known
 
 
 @pytest.mark.parametrize("heads, world", ((4, 8), (12, 8), (16, 8), (8, 8), (4, 1)))

@@ -21,7 +21,8 @@ import torch
 
 from tensorfold.server.errors import CapacityError
 
-from . import SHARE
+from . import SHARE, fused
+from .arith import OPERANDS, upload
 from .recorded import Recorded
 
 EMBED, RERANK, IMAGE, AUDIO = range(4)                  # the parts that run layers
@@ -93,9 +94,12 @@ class Companions:
         for kind in self.recorded.get(part, ()):
             recorded = self.parts[kind]
             if count <= recorded.count and length <= recorded.length:
-                ms = self.costs[kind].layer(recorded.count * recorded.length)
+                cost = self.costs[kind]
+                ms = cost.layer(recorded.count * recorded.length)
                 if ms < least and ms <= SLICE_MS:
                     best, least = kind, ms
+                else:                   # only a pass that runs is measured again: a slow moment must not rule it out for good
+                    cost.factor += (1.0 - cost.factor) / 16
         return best
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
@@ -135,9 +139,10 @@ class Companions:
 
     def summary(self, peak: int) -> str:
         names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
-        recorded = sum(map(len, self.recorded.values()))
-        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), {recorded} recorded "
-                f"passes in {self.recorded_bytes / 2**20:.0f} MiB, "
+        recorded = ", ".join(f"{self.parts[kind].count} x {self.parts[kind].length} {NAMES[part]} {self.costs[kind].layer(1):.1f} ms"
+                             for part, kinds in self.recorded.items() for kind in kinds)
+        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), passes recorded in "
+                f"{self.recorded_bytes / 2**20:.0f} MiB ({recorded}), "
                 f"working memory up to {peak >> 20} MiB")
 
     # ---- startup, every rank at once
@@ -155,12 +160,23 @@ class Companions:
             return batch_words([np.full(recorded.length, 5, np.int32)] * recorded.count), None, rows
         return batch_words([np.full(rows, 5, np.int32)]), None, rows
 
+    def _build(self) -> None:
+        """The softmax kernel depends on an input's length: build all of it now, not while replies wait. A run of each part
+        builds the other kernels."""
+        with torch.inference_mode():
+            if EMBED in self.parts:                     # with padding, and without it, as the images
+                fused.build_softmax(self.device, OPERANDS, lengths=upload([1], self.device))
+                fused.build_softmax(self.device, OPERANDS)
+            if RERANK in self.parts:
+                fused.build_softmax(self.device, OPERANDS, causal=True)
+
     def warm(self) -> int:
-        """Run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices by it) and the
-        largest transient memory of any input, returned."""
+        """Build every kernel, and run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices
+        by it) and the largest transient memory of any input, returned."""
         if self.device.type != "cuda":
             self.costs = {part: Cost([(1, 1.0)]) for part in self.parts}
             return 0
+        self._build()
         torch.cuda.synchronize()
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()

@@ -17,7 +17,7 @@ except ImportError:             # no Triton: the CPU's arithmetic only
     INTERPRET = jit = None
 
 WEIGHT_SCALE = 4096.0           # softmax weights are scaled into FP16's normal range, their product scaled back in FP32
-SCORES = 1024                   # scores of a row that one step of the softmax reads
+WIDTHS = (32, 64, 128, 256, 512, 1024)      # scores of a row that one step of the softmax reads: a build of its kernel each
 GELU, SILU = 0, 1
 
 
@@ -28,6 +28,8 @@ def compiled(x) -> bool:
 
 
 if jit is not None:
+    # Counts and offsets are ``do_not_specialize``: else Triton builds a kernel again, while replies wait, for a count of 1, of
+    # a multiple of 16 and of any other.
 
     @jit
     def _norm(x, weight, add, out, scale, after, eps, H: tl.constexpr, WEIGHT: tl.constexpr, ADD: tl.constexpr, BLOCK: tl.constexpr):
@@ -42,7 +44,7 @@ if jit is not None:
             value = (value + tl.load(add + row + at, live, 0.0)) * after
         tl.store(out + row + at, value.to(out.dtype.element_ty), live)
 
-    @jit
+    @jit(do_not_specialize=["ROWS"])
     def _heads(x, weight, cos, sin, out, eps, ROWS, HEADS: tl.constexpr, D: tl.constexpr, SPAN: tl.constexpr, NORM: tl.constexpr,
                WEIGHT: tl.constexpr, BLOCK: tl.constexpr):
         # One head of one row: normalized, turned by its position, stored at [sequence, head, row].
@@ -70,7 +72,7 @@ if jit is not None:
         target = ((sequence * HEADS + head).to(tl.int64) * ROWS + row) * D
         tl.store(out + target + at, value.to(out.dtype.element_ty), live)
 
-    @jit
+    @jit(do_not_specialize=["COUNT"])
     def _gated(gate, up, out, COUNT, KIND: tl.constexpr, BLOCK: tl.constexpr):
         at = tl.program_id(0).to(tl.int64) * BLOCK + tl.arange(0, BLOCK)
         live = at < COUNT
@@ -80,7 +82,7 @@ if jit is not None:
         value = g / (1.0 + tldevice.exp(-slope)) * tl.load(up + at, live, 0.0).to(tl.float32)
         tl.store(out + at, value.to(out.dtype.element_ty), live)
 
-    @jit
+    @jit(do_not_specialize=["ROWS", "KEYS", "FIRST", "LOW", "WINDOW", "SHARED"])
     def _weights(scores, lengths, out, scale, ROWS, KEYS, FIRST, LOW, WINDOW, SHARED, CAUSAL: tl.constexpr, LENGTHS: tl.constexpr,
                  BLOCK: tl.constexpr):
         # Softmax of one row of scores in three passes over it. A row without a key (padding) becomes zeros.
@@ -118,7 +120,7 @@ if jit is not None:
             value = tl.where(live, tldevice.exp((value - top) * scale) * factor, 0.0)
             tl.store(out + base + step + at, value.to(out.dtype.element_ty), step + at < KEYS)
 
-    @jit
+    @jit(do_not_specialize=["ROWS", "ALL", "FIRST", "HEAD", "OWN"])
     def _merge(part, out, ROWS, ALL, FIRST, HEAD, OWN, HEADS: tl.constexpr, D: tl.constexpr, BLOCK: tl.constexpr):
         # [sequences x own, rows, D] -> [sequences, all rows, HEADS, D], rows from FIRST and heads from HEAD on.
         program = tl.program_id(0)
@@ -206,8 +208,15 @@ def attention_weights(scores, dtype, *, scale=1.0, first=0, low=0, window=None, 
     out = torch.empty(scores.shape, dtype=dtype, device=scores.device)
     _weights[(count * rows,)](scores, scores if lengths is None else lengths, out, float(scale), rows, keys, first, low,
                               -1 if window is None else window, shared, CAUSAL=causal, LENGTHS=lengths is not None,
-                              BLOCK=min(SCORES, max(32, triton.next_power_of_2(keys))), num_warps=4)
+                              BLOCK=next((width for width in WIDTHS if keys <= width), WIDTHS[-1]), num_warps=4)
     return out
+
+
+def build_softmax(device, dtype, **options):
+    """Launch the softmax kernel once at each of its widths. A width's first launch builds it, and a pass takes the width of
+    its own length: the other kernels are the same for every length."""
+    for width in WIDTHS:
+        attention_weights(torch.zeros((1, 1, width), device=device), dtype, **options)
 
 
 def merge(part, out, *, first=0, head=0, own=1):

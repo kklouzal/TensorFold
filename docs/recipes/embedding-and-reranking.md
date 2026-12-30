@@ -101,7 +101,8 @@ no faster arithmetic on a V100.
 ## Memory
 
 About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
-reranker. The word tables stay in host RAM. The memory for chats shrinks by that much.
+reranker. The word tables stay in host RAM. The memory for chats shrinks by that much, and by what the recorded passes of short
+inputs keep: startup prints it, and it is not yet measured.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
 at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 695 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
