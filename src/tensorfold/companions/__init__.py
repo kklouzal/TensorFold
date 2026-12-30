@@ -10,7 +10,9 @@ import json
 from dataclasses import dataclass
 from pathlib import Path
 
+SHARE = 0.33                                    # --companion-share: of the GPUs' time while replies are being decoded
 IMAGE_TOKENS = (70, 140, 280, 560, 1120)        # the image sizes EmbeddingGemma 2 was trained with
+FRAME_TOKENS = 140                              # and a video frame's (the checkpoint's video processor)
 
 
 @dataclass(frozen=True)
@@ -21,7 +23,7 @@ class CompanionConfig:
     rerank: Path | None = None
     embedding_name: str = ""
     rerank_name: str = ""
-    share: float = 0.25                         # of the GPUs' time while replies are being decoded
+    share: float = SHARE
     image_tokens: int = 1120
     allow_urls: bool = False
 
@@ -45,3 +47,8 @@ class CompanionConfig:
             raise ValueError("--companion-share must be between 0 and 1")
         if self.image_tokens not in IMAGE_TOKENS:
             raise ValueError(f"--embedding-image-tokens must be one of {', '.join(map(str, IMAGE_TOKENS))}")
+
+    @property
+    def encoder_rows(self) -> int:
+        """The most tokens of one image encoder input: an image's or a video frame's."""
+        return max(self.image_tokens, FRAME_TOKENS)

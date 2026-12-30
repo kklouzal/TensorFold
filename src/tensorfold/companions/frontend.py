@@ -17,6 +17,30 @@ DIMENSIONS = (768, 512, 256, 128)               # the sizes EmbeddingGemma 2's v
 TICK_S = 0.25                                   # how often a waiting request looks whether its client left
 
 
+def json_vectors(vectors) -> list[bytes]:
+    """Vectors of values between -10 and 10 as JSON arrays of ten decimals (a normalized FP32 vector's rounding is
+    coarser for all but its values near 0). ``json.dumps`` takes 0.4 ms a vector and keeps the GIL, which the main
+    model's rounds need; this takes 0.05 ms, most of it without."""
+    out = []
+    for first in range(0, len(vectors), 256):
+        values = np.asarray(vectors[first:first + 256], np.float64)
+        left = np.rint(np.abs(values) * 1e10)
+        if not (left < 1e11).all():                                 # nor NaN, which has no integer
+            raise ValueError("an embedding's values must lie between -10 and 10")
+        left = left.astype(np.int64)
+        text = np.empty((*values.shape, 14), np.uint8)              # ",-0.0123456789"
+        text[..., 0], text[..., 3] = ord(","), ord(".")
+        text[..., 1] = np.where(values < 0, ord("-"), ord(" "))
+        for place in range(13, 3, -1):
+            rest = left // 10
+            text[..., place] = left - 10 * rest + ord("0")
+            left = rest
+        text[..., 2] = left + ord("0")
+        text[:, 0, 0] = ord("[")
+        out += [row.tobytes() + b"]" for row in text]
+    return out
+
+
 class Cancelled(Exception):
     """The client left before its reply."""
 
@@ -58,7 +82,8 @@ class Frontend:
         return request.results
 
     def embeddings(self, body: Any, cancelled: Callable[[], bool] = lambda: False) -> dict[str, Any]:
-        """OpenAI's embeddings, for text, token ids and (``content`` parts) images, sounds, videos and mixtures."""
+        """OpenAI's embeddings, for text, token ids and (``content`` parts) images, sounds, videos and mixtures. Vectors
+        asked for as numbers stay arrays (``json_vectors``)."""
         name = self._model(body, self.config.embedding_name, self.embedding, "embedding")
         form = body.get("encoding_format") or "float"
         if form not in ("float", "base64"):
@@ -74,7 +99,7 @@ class Frontend:
                 vector = vector[:size] / np.linalg.norm(vector[:size])
             vector = vector.astype("<f4")
             data.append({"object": "embedding", "index": i,
-                         "embedding": vector.tolist() if form == "float" else base64.b64encode(vector.tobytes()).decode()})
+                         "embedding": vector if form == "float" else base64.b64encode(vector.tobytes()).decode()})
         tokens = sum(map(len, sequences))
         return {"object": "list", "data": data, "model": name, "usage": {"prompt_tokens": tokens, "total_tokens": tokens}}
 

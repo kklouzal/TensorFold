@@ -21,13 +21,14 @@ import torch
 
 from tensorfold.server.errors import CapacityError
 
+from . import SHARE
+
 EMBED, RERANK, IMAGE, AUDIO = range(4)                  # the parts that run layers
-BEGIN, RUN, FINISH, FREE = range(4)                     # operations; FREE drops states and features left over
+BEGIN, RUN, FINISH = range(3)                           # operations
 NAMES = {EMBED: "embedding", RERANK: "rerank", IMAGE: "image encoder", AUDIO: "audio encoder"}
 
-SLICE_MS = 10.0                 # GPU time of a slice beside live replies
+SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
-SHARE = 0.25                    # --companion-share: the companions' part of the time beside live replies
 BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
 
@@ -45,7 +46,7 @@ class Companions:
         self.parts: dict[int, object] = {}
         self.bytes = 0
         if config.embedding is not None:
-            model = EmbeddingGemma2(config.embedding, image_rows=config.image_tokens, **options)
+            model = EmbeddingGemma2(config.embedding, image_rows=config.encoder_rows, **options)
             self.parts.update({EMBED: model.text, IMAGE: model.image, AUDIO: model.audio})
             self.bytes += model.bytes
         if config.rerank is not None:
@@ -66,10 +67,6 @@ class Companions:
                 if part in (EMBED, RERANK):
                     return out
                 self.features[handle] = out
-                return None
-            if op == FREE:
-                self.states.clear()
-                self.features.clear()
                 return None
             if op != BEGIN or handle in self.states or handle in self.features:
                 raise RuntimeError(f"invalid companion operation {op} on {handle}")
@@ -112,22 +109,24 @@ class Companions:
         return batch_words([np.full(rows, 5, np.int32)]), None, rows
 
     def warm(self) -> int:
-        """Run every part at a small and at its largest usual size: its layers' GPU time (rank 0 plans slices by it) and
-        the largest transient memory, returned."""
+        """Run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices by it) and the
+        largest transient memory of any input, returned."""
         if self.device.type != "cuda":
             self.costs = {part: Cost([(1, 1.0)]) for part in self.parts}
             return 0
         torch.cuda.synchronize()
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
-        for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, BATCH_TOKENS)),
-                            (IMAGE, (1260, 9 * self.config.image_tokens)), (AUDIO, (100, 2999))):
+        longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
+        for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, min(BATCH_TOKENS, longest), longest)),
+                            (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999))):
             if part not in self.parts:
                 continue
             anchors = []
-            for rows in sizes:
-                ids, data, rows = self._sample(part, rows)
-                for _ in range(2):                              # the first run also loads code and grows the pool
+            for size in sorted(set(sizes)):
+                ids, data, rows = self._sample(part, size)
+                # The first run also loads code and grows the pool, which the longest pair's seconds hide.
+                for _ in range(1 if size == longest else 2):
                     self.run(BEGIN, part, 0, 0, ids, data if self.rank == 0 else None)
                     start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
                     start.record()
@@ -250,7 +249,7 @@ class Work:
         tokens = sum(len(s) for s in sequences)
         with self.lock:
             if self.closed is not None:
-                raise CapacityError("the server is stopping") from self.closed
+                raise CapacityError(f"embedding and reranking have ended: {self.closed}") from self.closed
             if self.waiting_tokens and self.waiting_tokens + tokens > WAITING_TOKENS:
                 raise CapacityError("too much embedding and reranking work is waiting; retry later")
             self.waiting_tokens += tokens
@@ -279,10 +278,12 @@ class Work:
         if self.current is None:
             self._next()
         if self.current is not None and (not busy or time.perf_counter() >= self.resume):
+            began = time.perf_counter()
             self.left, self.spent = SLICE_MS if busy else IDLE_SLICE_MS, 0.0
             if next(self.current, self) is self:
                 self.current, self.batch = None, []
-            self.resume = time.perf_counter() + self.spent * (1 / self.share - 1) / 1000
+            # From the slice's start, which the GPUs may still be working on; the launch counts where it takes longer.
+            self.resume = began + max(self.spent / 1000, time.perf_counter() - began) / self.share
             if not busy and len(self.timed) > 2:
                 self.timed[-3][3].synchronize()
         elif not busy and self.landing:
@@ -371,9 +372,10 @@ class Work:
         cost, layers = self.companions.costs[kind], self.companions.parts[kind].layers
         done, timed = 0, self.companions.device.type == "cuda"
         while done < layers:
-            if self.left <= 0:
-                yield
             each = cost.layer(rows)
+            if self.spent and self.left < each:             # no layer fits any more; a slice's first runs whatever it takes
+                yield
+                each = cost.layer(rows)
             stop = min(layers, done + max(1, int(self.left / each)))
             predicted = each * (stop - done)
             if timed:

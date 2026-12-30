@@ -78,7 +78,9 @@ class TextModel:
             embedded[row, first:first + len(features)] = features
         positions = torch.arange(embedded.shape[1], device=embedded.device)
         ropes = {key: A.rotary(positions, *key) for key in {(b["dim"], b["theta"]) for b in self.blocks}}
-        return dict(x=embedded, embedded=embedded, ropes=ropes, lengths=A.padded(embedded, lengths), counts=list(lengths), next=0)
+        counts = A.upload(lengths, embedded.device)
+        full = min(lengths) == embedded.shape[1]                # no padding: attention needs no lengths
+        return dict(x=embedded, embedded=embedded, ropes=ropes, lengths=None if full else counts, counts=counts, next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, embedded = state["x"], state["embedded"]
@@ -104,7 +106,7 @@ class TextModel:
         if state["next"] != self.layers:
             raise RuntimeError("the embedding model's layers have not all run")
         x = A.rms_norm(state["x"], self.norm, self.eps)
-        counts = torch.tensor(state["counts"], device=x.device)[:, None]
+        counts = state["counts"][:, None]
         if state["lengths"] is not None:
             x = x * (torch.arange(x.shape[1], device=x.device) < counts)[..., None]
         return F.normalize(A.linear(x.sum(1) / counts, self.projection), dim=-1)

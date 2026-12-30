@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import json
 import threading
+import weakref
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from tensorfold.server.errors import RequestError
+from tensorfold.server.errors import CapacityError, RequestError
 
 EMBEDDING_CONTEXT = 8192                # Google's limit for one input, media included
 SEGMENT_SAMPLES = 30 * 16_000           # the audio encoder hears at most 30 s at once
 MAX_INPUTS = 2048                       # OpenAI's limit of inputs in one request
 MAX_DOCUMENTS = 1000
+MEDIA_BYTES = 4 << 30                   # decoded images and sounds of all requests that are being prepared, wait or run
 
 
 def refusal(message: str, field: str) -> RequestError:
@@ -45,15 +48,21 @@ class Sequence:
         return len(self.ids)
 
 
-def _tokenizer(root: Path):
-    """A tokenizer to which text is only text: a marker such as ``<|image|>`` in a document stays characters."""
+def _encoder(root: Path):
+    """The checkpoint's tokenizer, and text -> ids. A special token's name in a text, such as ``<|im_end|>``, stays
+    characters (Qwen3's ``<think>`` and tool markers are ordinary tokens to its tokenizer)."""
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
     tokenizer.no_padding()
     tokenizer.no_truncation()
     tokenizer.encode_special_tokens = True
-    return tokenizer
+
+    def encode(text: str) -> list[int]:
+        # Of the tokenizer's calls only the batched one releases the GIL, which the main model's rounds wait for.
+        return tokenizer.encode_batch([text], add_special_tokens=False)[0].ids
+
+    return tokenizer, encode
 
 
 class EmbeddingInputs:
@@ -61,8 +70,10 @@ class EmbeddingInputs:
     caller's. Images, video frames and sounds take Google's own processors behind this server's bounded decoders."""
 
     def __init__(self, root, *, image_tokens: int = 1120, allow_urls: bool = False):
+        from transformers import AutoProcessor
+
         root = Path(root)
-        self.tokenizer = _tokenizer(root)
+        _, self.text = _encoder(root)
         c = json.loads((root / "config.json").read_text())
         text = c["text_config"]
         self.vocabulary = text["vocab_size"]
@@ -72,19 +83,10 @@ class EmbeddingInputs:
                       "audio": (c["boa_token_id"], c["audio_token_id"], c["eoa_token_index"])}
         self.reserved = frozenset(token for mark in self.marks.values() for token in mark)
         self.context, self.image_tokens, self.allow_urls = EMBEDDING_CONTEXT, image_tokens, allow_urls
-        self.root, self._processor, self._lock = root, None, threading.Lock()
-
-    def processor(self):
-        """Google's processors, loaded with the first media input."""
-        with self._lock:
-            if self._processor is None:
-                from transformers import AutoProcessor
-
-                self._processor = AutoProcessor.from_pretrained(self.root, local_files_only=True, trust_remote_code=False)
-            return self._processor
-
-    def text(self, text: str) -> list[int]:
-        return self.tokenizer.encode(text, add_special_tokens=False).ids
+        # At startup: loading them holds the GIL for up to half a second at a time.
+        self._processor = AutoProcessor.from_pretrained(root, local_files_only=True, trust_remote_code=False)
+        self._lock = threading.Lock()
+        self._media_lock, self.media_bytes = threading.RLock(), 0       # reentrant: ``_released`` runs where the last user ends
 
     def one(self, value: Any, field: str = "input") -> Sequence:
         """An input: a string, a list of token ids (taken as they are), or an object with ``content`` parts."""
@@ -130,6 +132,8 @@ class EmbeddingInputs:
             ids += self.text(text)
             text = ""
             room = self.context - len(ids) - 1
+            if room < 1:                                # before anything is decoded for it
+                raise refusal(f"{field} takes more than the embedding model's {self.context} tokens", field)
             for mark, items in self._media(kind, part, where, field, room):
                 first, token, last = self.marks[mark]
                 ids.append(first)
@@ -154,8 +158,21 @@ class EmbeddingInputs:
             raise refusal(f"{where}: {error}", field) from error
         raise refusal(f"{where} has type {str(kind)[:40]!r}; use text, image_url, input_audio, input_video or video_url", field)
 
-    @staticmethod
-    def _frames(pixels, positions):
+    def _kept(self, data):
+        """``data``, counted against ``MEDIA_BYTES`` for as long as it exists: an image of 100 bytes becomes 28 MiB."""
+        with self._media_lock:
+            if self.media_bytes + data.nbytes > MEDIA_BYTES:
+                raise CapacityError(f"the images, sounds and videos of the embedding requests in progress fill their "
+                                    f"{MEDIA_BYTES >> 20} MiB; send fewer at a time or retry later")
+            self.media_bytes += data.nbytes
+        weakref.finalize(data, self._released, data.nbytes)
+        return data
+
+    def _released(self, size: int) -> None:
+        with self._media_lock:
+            self.media_bytes -= size
+
+    def _frames(self, pixels, positions):
         """Encoder inputs of the processors' padded frames."""
         out = []
         for patches, places in zip(pixels, positions):
@@ -163,7 +180,7 @@ class EmbeddingInputs:
             width, height = (int(places[:count, axis].max()) + 1 for axis in (0, 1))
             if width * height != count:
                 raise RuntimeError("the image processor returned an incomplete patch grid")
-            out.append(Media("image", 0, count // 9, patches[:count].float(), (width, height)))
+            out.append(Media("image", 0, count // 9, self._kept(patches[:count].float()), (width, height)))
         return out
 
     def _image(self, value, where, room):
@@ -172,7 +189,7 @@ class EmbeddingInputs:
         value = {"url": value} if isinstance(value, str) else value
         limits = replace(DEFAULT_LIMITS, max_images=None)
         image = load_images([_source(value, limits, self.allow_urls)], limits=limits, allow_urls=self.allow_urls)[0]
-        budget = 280 if value.get("detail") == "low" else self.image_tokens
+        budget = min(280, self.image_tokens) if value.get("detail") == "low" else self.image_tokens
         with self._lock_of_processor() as processor:
             out = processor.image_processor(images=[image.to_pil()], do_convert_rgb=True, max_soft_tokens=budget,
                                             return_tensors="pt")
@@ -192,7 +209,7 @@ class EmbeddingInputs:
                     samples = np.pad(samples, (0, processor.feature_extractor.frame_length + 1 - len(samples)))
                 out = processor.feature_extractor([samples], sampling_rate=16_000, return_tensors="pt")
                 mel = out["input_features"][0][out["input_features_mask"][0].bool()].float()
-                items.append(Media("audio", 0, AudioEncoder.rows(len(mel)), mel))
+                items.append(Media("audio", 0, AudioEncoder.rows(len(mel)), self._kept(mel)))
         return [("audio", items)]
 
     def _video(self, kind, value, room):
@@ -218,17 +235,11 @@ class EmbeddingInputs:
             out = processor.video_processor(videos=[np.array(video.frames)], do_sample_frames=False, return_tensors="pt")
         return [("video", [frame]) for frame in self._frames(out["pixel_values_videos"], out["video_position_ids"])]
 
+    @contextmanager
     def _lock_of_processor(self):
         """The processors keep state while they run: one input at a time."""
-        from contextlib import contextmanager
-
-        @contextmanager
-        def held():
-            processor = self.processor()
-            with self._lock:
-                yield processor
-
-        return held()
+        with self._lock:
+            yield self._processor
 
 
 class RerankInputs:
@@ -240,22 +251,14 @@ class RerankInputs:
 
     def __init__(self, root):
         root = Path(root)
-        self.tokenizer = _tokenizer(root)
+        tokenizer, self.text = _encoder(root)
         self.context = json.loads((root / "config.json").read_text())["max_position_embeddings"]
-        start, end = (self._special(root, name) for name in ("<|im_start|>", "<|im_end|>"))
-        think, unthink = (self._special(root, name) for name in ("<think>", "</think>"))
+        start, end, think, unthink = map(tokenizer.token_to_id, ("<|im_start|>", "<|im_end|>", "<think>", "</think>"))
+        if None in (start, end, think, unthink):
+            raise ValueError(f"{root}'s tokenizer lacks a chat marker of Qwen3")
         text = self.text
         self.before = [start, *text(f"system\n{self.SYSTEM}"), end, *text("\n"), start, *text("user\n")]
         self.after = [end, *text("\n"), start, *text("assistant\n"), think, *text("\n\n"), unthink, *text("\n\n")]
-
-    def _special(self, root, name) -> int:
-        token = self.tokenizer.token_to_id(name)
-        if token is None:
-            raise ValueError(f"{root}'s tokenizer has no {name}")
-        return token
-
-    def text(self, text: str) -> list[int]:
-        return self.tokenizer.encode(text, add_special_tokens=False).ids
 
     def pairs(self, query: Any, documents: Any, instruction: Any = None) -> list[Sequence]:
         if not isinstance(query, str) or not query:

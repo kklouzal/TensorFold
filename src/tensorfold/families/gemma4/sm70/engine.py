@@ -351,7 +351,8 @@ class Gemma4SM70Engine:
             features = 2 * PROMPT_ROWS * self.vision.hidden_size * 4
             transient = max(transient, self._warm_tower()) + features
         if self.companions is not None:
-            # a slice of theirs runs between rounds; vectors of encoded media they keep are within the same peak
+            # A slice of theirs runs between the main model's forwards. What they keep from one slice to the next (about
+            # 200 MiB for the longest rerank pair, less for the others) lies beside a prompt's transient, in SAFETY.
             peak = self.companions.warm()
             transient = max(transient, peak)
             if rank == 0:

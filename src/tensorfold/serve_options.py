@@ -648,9 +648,6 @@ def vision_options(args: argparse.Namespace) -> dict[str, Any]:
             "vision_offload": bool(getattr(args, "vision_offload", False))}
 
 
-__all__ = ["check", "check_numbers", "prepare_service_options", "drafter_metadata_source", "name_priority", "vision_options"]
-
-
 def companion_config(args, family):
     """--embedding-model and --rerank-model as a checked ``CompanionConfig``; None without either."""
     embedding, rerank = getattr(args, "embedding_model", None), getattr(args, "rerank_model", None)
@@ -668,3 +665,7 @@ def companion_config(args, family):
         if name and name in taken:
             raise ValueError(f"the model id {name} is already the main model's")
     return config
+
+
+__all__ = ["check", "check_numbers", "prepare_service_options", "drafter_metadata_source", "name_priority", "vision_options",
+           "companion_config"]

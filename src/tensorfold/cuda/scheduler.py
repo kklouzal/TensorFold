@@ -1483,6 +1483,8 @@ class Scheduler:
                 self._companion_turn(busy=self.decoder.live() > 0)
         except Exception as error:
             primary = error
+            if self.companions is not None:
+                self.companions.close(error)        # after a failed round the ranks may be out of step
             dropped = (self.decoder.drop(error) if only_runnable and getattr(self.decoder, "retention_catalog", None) is not None
                        else self.decoder.drop())
             if self.serving_profiles is not None:
@@ -1511,14 +1513,9 @@ class Scheduler:
         return ran
 
     def _companion_turn(self, *, busy: bool) -> bool:
-        """At most one time slice of embedding and reranking work; whether some remains."""
-        if self.companions is None or not self.companions.pending():
-            return False
-        try:
-            return self.companions.step(busy)
-        except BaseException as error:
-            self.companions.close(error)        # its callers learn it here; the main model's as for a failed round
-            raise
+        """At most one time slice of embedding and reranking work; whether some remains. A failure is a failed round's:
+        its callers learn it where the main model's do, or, with no round, when the worker ends."""
+        return self.companions is not None and self.companions.pending() and self.companions.step(busy)
 
     def _run_fifo(self) -> None:
         """Oldest eligible ticket owns admission; deferred work remains in the same queue."""

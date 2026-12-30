@@ -4,12 +4,28 @@ from __future__ import annotations
 
 import json
 
+from tensorfold.server import json_output
 from tensorfold.server.cancellation import socket_cancellation
 from tensorfold.server.errors import RequestError, invalid_request, server_error, unknown_route
 from tensorfold.server.request_body import loads, read_body
 
 ROUTES = {"/v1/embeddings": "embeddings", "/embeddings": "embeddings", "/v1/rerank": "rerank", "/rerank": "rerank",
           "/v1/reranking": "rerank", "/reranking": "rerank"}
+
+
+def _encoded(handler, reply) -> bytes:
+    """``reply`` as JSON. An encoder call keeps the GIL to its end, which the main model's rounds wait for: 0.9 s for
+    2,048 vectors. ``json_vectors`` writes those."""
+    rows = reply.pop("data", None)
+    head = json_output.dumps(handler, reply, as_bytes=True)
+    if rows is None:
+        return head
+    from tensorfold.companions.frontend import json_vectors
+
+    vectors = [row["embedding"] for row in rows]
+    texts = [b'"%b"' % v.encode() for v in vectors] if isinstance(vectors[0], str) else json_vectors(vectors)
+    data = [b'{"object": "embedding", "index": %d, "embedding": %b}' % (row["index"], text) for row, text in zip(rows, texts)]
+    return head[:-1] + b', "data": [' + b", ".join(data) + b"]}"
 
 
 def post(handler, app, path: str, *, limit: int, failed) -> None:
@@ -37,4 +53,4 @@ def post(handler, app, path: str, *, limit: int, failed) -> None:
     except Exception as error:
         failed(error)
         return handler._json(500, {"error": server_error(str(error) or type(error).__name__)})
-    return handler._json(200, reply)
+    return handler._json(200, reply, encoded=_encoded(handler, reply))

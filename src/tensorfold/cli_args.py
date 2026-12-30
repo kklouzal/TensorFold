@@ -7,6 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tensorfold import __version__
+from tensorfold.companions import SHARE
 from tensorfold.cuda.prompt_precision import FP8_BY_DEFAULT
 from tensorfold.families.deepseek_v4 import NATIVE_KV_DTYPE as DEEPSEEK_NATIVE_KV_DTYPE
 from tensorfold.families.qwen4_exp.kv_formats import DTYPES as FLASH_NEXT_KV_DTYPES
@@ -182,9 +183,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     beside.add_argument("--rerank-model", type=Path, default=None, metavar="DIR",
                         help="also serve this Qwen3-Reranker checkpoint at /v1/rerank")
     beside.add_argument("--rerank-name", default="", help="its model id (default: the directory's name)")
-    beside.add_argument("--companion-share", type=float, default=0.25,
+    beside.add_argument("--companion-share", type=float, default=SHARE,
                         help="part of the GPUs' time these models may take while the main model is replying; with no reply "
-                             "running they use all of it (default: 0.25)")
+                             "running they use all of it (default: 0.33)")
 
     generation = serve.add_argument_group("model defaults and generation")
     generation.add_argument("--context", type=int, default=None,

@@ -1042,6 +1042,8 @@ class DS41Engine:
             if self.tower is not None:
                 self._warm_tower()
             if self.companions is not None:
+                # Between slices they keep up to about 200 MiB beside a prompt's transient, whose worst case leaves about
+                # 1 GiB free (RESERVE). Beside a slice lie the paused prompt chunks: at most PAUSED_MAX of about 80 MiB.
                 peak = self.companions.warm()
                 if self.rank == 0:
                     print(f"[tensorfold] DeepSeek-V4.1 SM70: {self.companions.summary(peak)}", flush=True)

@@ -53,7 +53,7 @@ class Qwen3Reranker:
         if x.ndim != 3 or len(lengths) != len(x) or not all(0 < n <= x.shape[1] <= self.context for n in lengths):
             raise ValueError("a rerank batch does not fit the model's context")
         cos, sin = A.rotary(torch.arange(x.shape[1], device=x.device), self.head_dim, self.theta)
-        return dict(x=x, cos=cos, sin=sin, last=[n - 1 for n in lengths], next=0)
+        return dict(x=x, cos=cos, sin=sin, last=A.upload([n - 1 for n in lengths], x.device), next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, cos, sin = state["x"], state["cos"], state["sin"]

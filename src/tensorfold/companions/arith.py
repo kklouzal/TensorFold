@@ -2,14 +2,17 @@
 
 Precision: matrices are FP16 (BF16 checkpoints convert exactly in FP16's normal range), every product accumulates and
 returns FP32, and residuals, norms, RoPE, softmax and the sums over the ranks are FP32. V100 tensor cores take FP16
-operands only; EmbeddingGemma 2's activations overflow FP16 where they are *stored* in it, which nothing here does.
+operands only. EmbeddingGemma 2's card warns of overflow with FP16 activations: here only a product's operands are FP16.
 
 Placement: every rank holds an equal share of each split matrix and the same residual rows. A rank computes its part of
 an attention or MLP block, and one FP32 sum over the ranks completes it."""
 
 from __future__ import annotations
 
+import json
 import math
+import mmap
+import struct
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -125,20 +128,16 @@ def split_attention(split: HeadSplit, q, k, v, *, lengths=None, **options):
     """The rank's part [B, n, own heads x d] of the attention output, zero in rows another rank computes. ``q``
     [B, n, own heads, d], ``k`` and ``v`` [B, n, own KV groups, d]."""
     batch, n, heads, dim = q.shape
-    index = torch.tensor(split.kv_index, device=q.device)
     whole = split.parts == 1
     out = None if whole else torch.zeros((batch, n, heads, dim), dtype=torch.float32, device=q.device)
-
-    def flat(x):
-        return x.transpose(1, 2).reshape(-1, x.shape[1], dim)
 
     for a, b, first, end in split.runs:
         r0, r1 = n * first // split.parts, n * end // split.parts
         if r0 == r1:
             continue
-        keys, values = (flat(t[:, :, index[a:b]]) for t in (k, v))
+        keys, values = (torch.stack([t[:, :, group] for group in split.kv_index[a:b]], 1).flatten(0, 1) for t in (k, v))
         limit = None if lengths is None else lengths.repeat_interleave(b - a)
-        part = attend(flat(q[:, r0:r1, a:b]), keys, values, first=r0, lengths=limit, **options)
+        part = attend(q[:, r0:r1, a:b].transpose(1, 2).flatten(0, 1), keys, values, first=r0, lengths=limit, **options)
         part = part.view(batch, b - a, r1 - r0, dim).transpose(1, 2)
         if whole:
             return part.reshape(batch, n, heads * dim)
@@ -206,9 +205,6 @@ class TokenTable:
     on the GPUs would cost more than a model's split layers). ``rows(ids)``: FP32 rows on ``device``, exact."""
 
     def __init__(self, path, name: str, device):
-        import json
-        import struct
-
         with open(path, "rb") as file:
             size = struct.unpack("<Q", file.read(8))[0]
             entry = json.loads(file.read(size))[name]
@@ -217,6 +213,7 @@ class TokenTable:
         self.vocabulary, self.width = entry["shape"]
         self.data = np.memmap(path, dtype="<i2", mode="r", offset=8 + size + entry["data_offsets"][0],
                               shape=(self.vocabulary, self.width))
+        self.data.base.madvise(mmap.MADV_WILLNEED)          # a row read from the disk would hold up the main model's rounds
         self.device = torch.device(device)
 
     def rows(self, ids):
@@ -242,8 +239,7 @@ def spread(groups: range, width: int) -> range:
     return range(groups.start * width, groups.stop * width)
 
 
-def padded(x, lengths):
-    """``lengths`` as a device tensor for ``attend``, or None where every sequence fills all rows of ``x`` [B, n, ...]."""
-    if all(length == x.shape[1] for length in lengths):
-        return None
-    return torch.tensor(lengths, device=x.device)
+def upload(values, device):
+    """A few host integers as a device tensor. ``torch.tensor(values, device=...)`` would wait until the GPU has done all
+    work launched before it, the main model's too."""
+    return torch.tensor(values).to(device, non_blocking=True)
