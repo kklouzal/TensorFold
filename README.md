@@ -93,7 +93,7 @@ What all lanes on eight V100s share:
 | the same, sampled | 250 | 430 | 630 | 810 | 850 | 920 |
 | Time of one decode round, 8K chats, ms | 11.3 | 12.3 | 17.1 | 18.6 | - | - |
 
-- Measured 2026-12-30 with the embedding model and the reranker loaded: requests sent together, prompts of project documentation and source
+- Measured 2026-12-30 (`eef5e8ce`) with the embedding model and the reranker loaded: requests sent together, prompts of project documentation and source
   code, 512 reply tokens each. Prompt speed is all prompt tokens over the time to the last first token, the mean of greedy and sampled.
   Reply speed starts when every prompt is done. Round time: stories, greedy, the mean of two servers.
 - **Tokens/s depend on the text**, because drafts are accepted more or less often: with other texts one request ran at 420 to 490. Compare

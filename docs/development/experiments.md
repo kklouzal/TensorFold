@@ -207,6 +207,10 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   them went 18 captured forwards (120 MiB a GPU). Where a row fits, the older form stays: 8 rows of 30,000 keys with the pool take 49 us
   instead of 59. Time inside the new launch at 6 rows of 150,000 keys (us): queries 9, scores 24, own choice 11, exchange 4, order 5,
   last choice 8. The part that does not depend on the length is about 27 us in four launches a round: nothing there reaches 0.3%.
+* **One chat between 65,536 and about 100,000 tokens lost a little by this.** Rounds take 0.7% (0.08 ms) longer at 65,536 tokens, 0.4% at
+  100,000, against the release before with its class at 131,072 (2026-12-30, 13 replies each, at full clocks); from 125,000 on they are shorter, by
+  1.4% at 300,000. About half of it is there at every length up to 50,000 too, and as large as what other code addresses do. **Open:** one more
+  class at 131,072 for one stream, at most 0.3% there for about 20 MiB a GPU.
 * **A bench whose rows are not alive misleads.** The first bench of this form reused the test's rows, of which one had no request. All its
   candidates tied and fell to one part, which made six rows look 40 us slower than they are.
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
@@ -554,6 +558,9 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Prefetch the next launch's weights into L2 while the GPUs wait for each other** (`5c1125b5`, reverted).
   **Rejected.** Query launch: -0.5 to +0.2 us up to 6 rows, +5.4 us at 16, +13 at 22. Experts: +0.3 to +9 us.
 * **Prefetch the experts' next tile into L2.** **Rejected**, slower.
+* **The first second after a long prompt.** **Closed, not a matter of code.** Rounds are 5% longer at first and normal after a second. The 200 W limit
+  has lowered the clock to 1,160 to 1,230 MHz during the prompt, it climbs back to 1,290 only under load, and three seconds of rest do
+  not raise it. Compare rounds after that second: a faster prompt keeps the GPUs busier, and its first rounds look slower.
 * **Load all kernel modules at startup** (`CUDA_MODULE_LOADING=EAGER`). **Rejected.** 11.392 against 11.151 ms at one
   stream (+2.16%), +0.59% at 4. Probably an effect of other code addresses.
 * **Load the hot kernels first, in the order a layer runs them.** **Rejected** (2026-12-30): +1.7 to +2.3% at 1 and 2 streams, -0.8 to
@@ -637,6 +644,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 |---|---|---|
 | drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
 | split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | about 0.8 ms a layer at 380 rows (estimate) | first tokens at 200 to 600 new tokens, and the loss |
+| one more verify class at 131,072 positions for one stream | at most 0.3% from 65,536 to about 100,000 tokens | both classes in one server, by turns |
 | Engram rows read ahead on a second stream | at most 1.2% of a full chunk | both tables' eighths at the chunk's start |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
