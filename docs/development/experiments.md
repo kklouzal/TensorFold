@@ -474,7 +474,6 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 | layers 20 to 39 run only the prompt rows still needed (#132) | 30K: 5,327 to 9,905 tokens/s | [recipe][r-prompt] |
 | a slow layer no longer splits all groups (`238a544b`) | 65 to 79 groups a chunk, now 10 to 16 | [recipe][r-beside] |
 | draw the first token on the GPU (`7b79ee30`) | the host needed 47 ms with `top_p` 1.0 | [recipe][r-beside] |
-| up to 127 new rows in steps of 64, with the reply kernels | first token -19 to -34 ms at 65 to 127 new tokens | below |
 | each GPU reads an eighth of a step's Engram rows, the bytes go around | 8,192 rows: 34.6 to 4.8 ms a table, two tables a chunk | below |
 
 ### Did not work, or open
@@ -515,9 +514,10 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   2026-12-30). Try again if many short new chats of several messages arrive.
 * **Short prompt chunks as recorded steps of 64 rows, with the reply kernels.** **Ruled out by numbers.** A reply round of 40 rows takes
   31 ms, so 64 rows need about 30 ms, 2,000 rows a second. A chunk of 300 to 500 rows runs as fast today (173 and 213 ms).
-* **Steps of 64 rows up to 192 rows.** **Restricted** to 127 rows. 129 to 192 rows gained another 8 to 16 ms, but the reply kernels'
-  8-bit activations are less accurate than the prompt's (prompt loss +0.016 [-0.003, +0.041] in an earlier measurement), so rows that had
-  FP16 activations keep them.
+* **65 to 127 new rows in steps of 64, with the reply kernels** (`e97e2143`). **Unproven, not adopted** (2026-12-30). The first token came
+  19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
+  token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
+  8 to 16 ms, but take FP16 activations from rows that have them today.
 * **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
   Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows

@@ -659,8 +659,7 @@ GPUs.
 ### Prompts
 
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
-  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. Where 65 to 127 rows are
-  left before a chunk's end, they run in steps of up to 64 rows with the decode kernels, which is faster.
+  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
 - **The last 20 layers** run only the rows that a later forward reads
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
