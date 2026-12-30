@@ -22,7 +22,9 @@ their candidates (``select_rank_local``), with the same selection. Rows that fit
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (on a V100 up to 64 rows of at
 most 16,384 keys or pool slots, 50 of 32,768, 27 of 65,536, 14 of 131,072, 7 of 262,144 and none of 524,288), one launch does
-all of this instead, with the same result (``ds41_indexer``).
+all of this instead, with the same result (``ds41_indexer``). Whole rows that do not fit so take the launch's wide form, in which
+the ranks exchange their own top k only (up to 40 rows of 524,288 keys, 20 of 1,048,576, 11 of these that publish a pool); the
+steps above serve the rest.
 """
 
 import torch

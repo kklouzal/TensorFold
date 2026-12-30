@@ -77,6 +77,7 @@ constexpr int wide_held(int groups) {
   return own > kWideHeld ? own : kWideHeld;
 }
 static_assert(kOrder <= 1 << 16, "an entry of the order");
+static_assert(kMostShared / int(sizeof(half)) <= 1 << 16, "a candidate's slot in its part");
 static_assert(kRanks * (kGroup / kChunk) == kGroup, "all ranks' blocks take the place of a rank's keys");
 
 struct Chunk {
@@ -239,6 +240,9 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
       local.select, local.copies, shared, a.k, total, part, parts, t * some, min((t + 1) * some, total),
       [&](int c) { return Largest{{order[c] >> 16}}; },
       [&](int slot, int c, int, uint32_t) {
+        // After an abort a row may hold fewer candidates than it takes: the selection then finds no k-th score, and its places
+        // are what lay in shared memory.
+        if (uint32_t(slot) >= uint32_t(a.k)) return;
         const int e = int(order[c] & 0xFFFFu), s = int(lists[e / kMost][e % kMost] & 0xFFFFu);
         out[slot] = ((part * each + s / kGroup) * kRanks + e / kMost) * kGroup + s % kGroup;
       });

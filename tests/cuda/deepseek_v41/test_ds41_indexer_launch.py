@@ -244,10 +244,10 @@ def bench(comm, rank, wide=False):
                     if ds41_indexer.admitted(comm, rows, f.width, wide=True, publishes=kind == "publish", most=most, least=2) and (
                             rows * most <= 80):
                         forms[f"wide {most}"] = lambda f=f, most=most: f.run("wide", None, most, 2)
-                small = next(c for c in (32 * K, 128 * K, 256 * K, 1024 * K) if c >= tokens)
-                if small < 1024 * K and ds41_indexer.admitted(comm, rows, small // ratio):
-                    g = Frame(comm, rank, selection, made[ratio], rows, small, ratio, kind, [tokens - i for i in range(rows)], 12)
-                    forms[f"whole {small // K}K"] = lambda g=g: g.run(True)
+                holds = next(c for c in (32 * K, 128 * K, 256 * K, 1024 * K) if c >= tokens)
+                if holds < 1024 * K and ds41_indexer.admitted(comm, rows, holds // ratio):
+                    g = Frame(comm, rank, selection, made[ratio], rows, holds, ratio, kind, [tokens - i for i in range(rows)], 12)
+                    forms[f"whole {holds // K}K"] = lambda g=g: g.run(True)
                 for name in (*forms, *reversed(forms)):
                     us = round(timed(reads, forms[name]) - base, 1)
                     row[name] = min(row.get(name, us), us)
