@@ -11,8 +11,7 @@ processes and on the same GPUs as the main model, split over all of them.
 Main models that can have them beside: DeepSeek-V4.1 and Gemma 4 26B-A4B on eight V100s (`--tp 8`). Every other launch
 refuses the flags.
 
-**State:** the arithmetic was compared with the official code on a CPU, with eight simulated GPUs (below). Speed, working
-memory and the effect on the main model's replies have not been measured on GPUs yet.
+**State:** measured beside DeepSeek-V4.1 on eight V100s ([below](#measured)). Beside Gemma 4 it has only run in tests on a CPU.
 
 ## Launch
 
@@ -41,13 +40,38 @@ replies: [API reference](../api.md#embeddings-and-reranking).
   a large batch is cut between layers. One layer is the smallest cut: for rerank pairs far beyond 8,192 tokens it may take
   longer than a slice, because the attention's work grows with the square of the length.
 - **Beside a prompt that is still being read,** the scheduler aims at a gap of 160 ms between a reply's tokens. While
-  embedding or reranking work waits, it cuts the prompt's part of that gap shorter by a slice, so the prompt is read a little
-  slower and the gap stays the same. Not yet measured.
+  embedding or reranking work waits, it cuts the prompt's part of that gap shorter by a slice: the gap stays, the prompt is
+  read more slowly ([measured](#measured)).
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
 - **Batches.** Inputs of about the same length run together, up to 8,192 tokens with padding. The two models take turns.
 - `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
+
+## Measured
+
+DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`.
+
+**Nothing else running** (median of five requests): a short text 47 ms, 1,024 tokens 65 ms, 8,192 tokens 124 ms, an image at 1,120
+tokens 311 ms, seven documents to rerank 60 ms. Sixteen clients with short texts: 128 requests a second. About 45 ms of each request do not
+depend on its length: the layers' many small launches take longer than their work.
+
+**The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
+
+| Traffic | 4 replies | 8 replies | 16 replies | The traffic's own median |
+| --- | --- | --- | --- | --- |
+| about 7 searches (one short text) a second | -10% | -8% | -9% | 0.16 to 0.23 s |
+| 20 documents to rerank, three times a second | -21% | -20% | -18% | 0.21 to 0.26 s |
+| documents to embed, without a pause | -30% | -21% | -25% | 1.0 to 1.2 s for 16 |
+| short texts to embed, without a pause | -27% | -25% | -26% | 0.75 to 0.89 s for 256 |
+
+One reply alone lost 16 to 31%, roughly: its own speed changed more than that with its text. Loaded but without traffic, the models cost 0.5% at
+one reply and 1.1% at eight (greedy, one run each), which is within the runs' differences.
+
+**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 159
+and 163 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
+
+**Chat memory:** 3.75% fewer pages (158,299 instead of 164,467).
 
 ## Format
 
@@ -76,10 +100,10 @@ About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its im
 reranker. The word tables stay in host RAM. The memory for chats shrinks by that much.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
-at its longest input and prints the peak. From the tensor sizes it should be about 0.7 GiB for a 40,960-token rerank pair and
-0.5 GiB for everything else. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
-Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Without these models,
-DeepSeek-V4.1's worst measured case left about 1 GiB free on every GPU; both together are not yet measured.
+at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 695 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
+Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Two new
+1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 1,310 MiB free
+on every GPU.
 
 In host RAM, the decoded images, sounds and videos of all embedding requests in progress take at most about 4 GiB: 140 images at
 1120 tokens, or 550 at 280. A request beyond that gets HTTP 503.

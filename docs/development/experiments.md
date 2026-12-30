@@ -544,8 +544,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   models: lowest similarity 0.999996, mean score change 0.00003. BF16, 8-bit and 4-bit weights were worse and have no faster
   arithmetic on a V100 ([table](../recipes/embedding-and-reranking.md#format)). Storing activations in FP16 too would be nearly
   as good (0.999837 at worst, for a sound), but the model's card warns of overflow and it saves nothing here.
-* **Open: speed on the GPUs**, the working memory and what they cost the main model's replies. Nothing was measured there yet. For
-  very short texts the launches may take longer than the work; captured graphs would be the next step then.
+* **Adopted: slices of 16 ms, at most a third of the time** (user decision), and a filling prompt's groups shorter by a slice.
+  Beside DeepSeek-V4.1 on eight V100s constant traffic costs 18 to 30% of the reply speed at 4 to 16 replies, gaps stay under
+  163 ms (p99), a prompt fills 20 to 24% more slowly ([numbers](../recipes/embedding-and-reranking.md#measured)).
+* **Open: about 45 ms of every request do not depend on its length.** A search costs the replies about 13 ms of GPU time, nearly all of
+  it launches. Captured graphs for short inputs are the first candidate; then the shared start of a rerank request's prompts
+  computed once, and FP16 sums across the GPUs.
 
 ## Open leads, in one list
 
