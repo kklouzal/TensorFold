@@ -231,6 +231,7 @@ beside the router and the routed experts. The routed experts are the largest par
 | release and acquire, not full fences, in the tile counters | kernel -1.0 to -2.4% | [recipe][r-light] |
 | count the experts of verify rounds for the balancer | small cost at 1 stream, accepted | [recipe][r-place] |
 | prefill reads the planes directly up to larger prompts | a layer's experts 1 to 6% faster | [recipe][r-planes] |
+| prompt experts: weights decoded in the registers of the threads that multiply them, tiles of 8 to 48 rows | the whole call -12 to -41%, same bits, 224 MiB a GPU free | [below](#the-prompts-grouped-experts) |
 
 ### Merging with a neighbor: rejected each time
 
@@ -275,6 +276,31 @@ beside the router and the routed experts. The routed experts are the largest par
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
   only 65 to 128 rows, so the question is mostly gone.
+
+* **One kernel for the nine pairs of weight formats** (`ccca0f8b` (a)), because eight variants are 1.65 MB of the 2.9 MB of machine
+  code that a round loads. **Rejected** (2026-12-30): with formats as run-time values the code is 0.5 MB, but every cell was slower,
+  +0.3 to +1.4% of a round against copies of the old kernels at other addresses.
+
+### The prompt's grouped experts
+
+From 128 rows on, a prompt's routed experts are matrix products grouped by expert (`ds41_lattice_moe`). Eight V100s at the 200 W limit,
+2026-12-30; old and new in turns on the same GPU; all outputs have the same bits. The limit is power: with these kernels the GPUs run
+at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
+
+| Idea | Result |
+|---|---|
+| a group's three magnitudes rounded once; a byte permute picks a weight pair (PRMT) | a tiling's time -10 to -17% (IQ2_XXS), 0 to -12% (IQ1_M): adopted |
+| tiles of 8, 16 and 24 rows for small chunks | -9 to -29% at 128 to 768 rows (IQ2_XXS): adopted |
+| the thread that multiplies a column loads and decodes it; no weights in shared memory, no conversion before the call | see below, adopted |
+| tiles of 48 rows | the best from 4,608 rows on: adopted |
+| tiles of 40 rows; 24 x 32 and 48 x 32 for down | about 1% around 4,096 rows; no gain: not adopted |
+| tiles of 64 rows | -4 to -16% at 8,192 rows with the old decode; with the new one 48 rows are better |
+| tiles of 256 columns | won only for down from 6,144 rows on: not adopted |
+| ask for a tile's blocks two steps ahead; hints that fetch them into L2 | nothing from 1,024 rows on; slower: rejected |
+| skip the rows past an expert's last | +1 to +3%: rejected, empty rows cost little power |
+
+The whole experts call of a layer, IQ2_XXS, before and after, ms: 128 rows 2.48 / 1.52, 512 3.03 / 2.16, 2,048 5.57 / 4.58,
+8,192 16.60 / 12.83. The former buffer of 360 MiB for converted weights is now 136 MiB of plain scratch.
 
 ### Copies and placement
 
@@ -448,6 +474,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 | layers 20 to 39 run only the prompt rows still needed (#132) | 30K: 5,327 to 9,905 tokens/s | [recipe][r-prompt] |
 | a slow layer no longer splits all groups (`238a544b`) | 65 to 79 groups a chunk, now 10 to 16 | [recipe][r-beside] |
 | draw the first token on the GPU (`7b79ee30`) | the host needed 47 ms with `top_p` 1.0 | [recipe][r-beside] |
+| up to 127 new rows in steps of 64, with the reply kernels | first token -19 to -34 ms at 65 to 127 new tokens | below |
+| each GPU reads an eighth of a step's Engram rows, the bytes go around | 8,192 rows: 34.6 to 4.8 ms a table, two tables a chunk | below |
 
 ### Did not work, or open
 
@@ -487,6 +515,15 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   2026-12-30). Try again if many short new chats of several messages arrive.
 * **Short prompt chunks as recorded steps of 64 rows, with the reply kernels.** **Ruled out by numbers.** A reply round of 40 rows takes
   31 ms, so 64 rows need about 30 ms, 2,000 rows a second. A chunk of 300 to 500 rows runs as fast today (173 and 213 ms).
+* **Steps of 64 rows up to 192 rows.** **Restricted** to 127 rows. 129 to 192 rows gained another 8 to 16 ms, but the reply kernels'
+  8-bit activations are less accurate than the prompt's (prompt loss +0.016 [-0.003, +0.041] in an earlier measurement), so rows that had
+  FP16 activations keep them.
+* **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
+  Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
+  row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
+  34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
+  chunk); decode a chunk's rows in pieces (72 MiB a GPU).
+* **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **Prepare very long chats faster.** **Not pursued.** Only a chat's new messages are rendered and tokenized. The next turn takes
   8 ms of CPU time at 56K tokens, 17 at 335K, 25 at 519K, of a first token after 240 ms or more.
 
@@ -519,8 +556,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Prefetch the experts' next tile into L2.** **Rejected**, slower.
 * **Load all kernel modules at startup** (`CUDA_MODULE_LOADING=EAGER`). **Rejected.** 11.392 against 11.151 ms at one
   stream (+2.16%), +0.59% at 4. Probably an effect of other code addresses.
-* **Put the hot kernels next to each other in memory.** **Open lead**, at most about 0.5%. Two ways: load them first,
-  in the order a layer runs them, or compile them in one translation unit.
+* **Load the hot kernels first, in the order a layer runs them.** **Rejected** (2026-12-30): +1.7 to +2.3% at 1 and 2 streams, -0.8 to
+  -1.0% at 4. The same code at eight other places changed a round by -0.3 to +1.3%, and today's place is near the best: a chosen placement
+  gives 0.2 to 0.3% at most. So two builds differ by up to about 1% through addresses alone; compare a new kernel with copies of the
+  old one at new addresses.
+* **Fewer kernels.** One transition kernel instead of several for the forms of its sum: **adopted**, equal at 1 stream, -0.5% at 2, -0.7% at 4.
+  Two indexer kernels instead of five: **rejected**, +0.06 to +0.40%.
 
 ## Host side
 
@@ -581,7 +622,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   parts that fit the NVLink mailbox (a recorded 8 x 128 rerank pass 22 instead of 17 ms, 4 x 512 texts 25 instead of 18).
 * **Code loaded before the KV pool is sized** (kernels, libraries: 174 MiB measured without the main model) is counted in the prompt reserve, which covers it when it loads
   later. Without that the pool lost twice as much as the recordings take.
-* **Open:** the shared start of a rerank request's prompts computed once; FP16 sums across the GPUs.
+* **Adopted: texts packed end to end into bins of rows, and the start that a rerank request's pairs share computed once a bin** (2026-12-30).
+  No padding, and one recording serves any mix of lengths with its number of rows. Rerank requests -11 to -19%, bulk embeddings -20 to -23%.
+* **Adopted: FP16 sums across the GPUs.** -13% for a pass of 2,048 rows. The largest value seen stays below FP16's limit, by 8 times
+  for the reranker and by 50 for the embedding model.
+* **Unproven, not adopted:** the keys and values of the reranker's fixed prompt start kept for good (about 0.3% of the replies' speed at
+  7 searches a second).
 * **Fixed, not of these models:** the first long prompt after a start paused the replies beside it once, for 0.4 to 0.7 s, because the
   kernels of a full 8,192-row chunk were loaded then. Startup runs such chunks now; the worst gap of that first prompt is 168 ms.
 
@@ -590,7 +636,8 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 | Lead | Expected | First step |
 |---|---|---|
 | drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
-| hot kernels next to each other | at most about 0.5% | load order first, then one translation unit |
+| split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | about 0.8 ms a layer at 380 rows (estimate) | first tokens at 200 to 600 new tokens, and the loss |
+| Engram rows read ahead on a second stream | at most 1.2% of a full chunk | both tables' eighths at the chunk's start |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
 [r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21
