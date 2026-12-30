@@ -34,9 +34,10 @@ SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
 BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
-# The (inputs, tokens) of the recorded passes: searches and other sizes whose launches take longer than their arithmetic. No
-# rerank pairs: their prompt alone fills most of a short one, and a longer one's pass does not fit a slice.
-RECORDED_SHAPES = {EMBED: ((1, 32), (16, 32), (1, 128), (1, 512), (4, 128))}
+# The (inputs, tokens) of the recorded passes: searches (those that wait at the same time run together) and other sizes whose
+# launches take longer than their arithmetic. Each keeps 6 to 12 MiB. No rerank pairs: their prompt alone fills most of a
+# short one, and a longer one's pass does not fit a slice.
+RECORDED_SHAPES = {EMBED: ((1, 32), (4, 32), (16, 32), (1, 128), (2, 128), (1, 512))}
 
 
 class Companions:
