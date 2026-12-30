@@ -593,7 +593,7 @@ def test_actual_fifo_idle_wait_drops_only_obsolete_snapshot_aliases():
             raise IdleReached
     scheduler = Scheduler.__new__(Scheduler)
     scheduler.waiting = Waiting([entry])
-    scheduler._retiring = []
+    scheduler._retiring, scheduler.companions = [], None
     scheduler._state_lock = threading.RLock()
     scheduler._stopping = scheduler._stop_published = False
     scheduler._serving_profile_available = True

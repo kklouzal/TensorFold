@@ -1,5 +1,7 @@
-"""The embedding model and the reranker beside a main model: their queue and time slices, the two endpoints, the options."""
+"""The embedding model and the reranker beside a main model: their queue and time slices, the control frames, the requests,
+the two endpoints, the options."""
 
+import array
 import base64
 import json
 import threading
@@ -11,8 +13,8 @@ import pytest
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
 
-from tensorfold.companions import CompanionConfig, worker
-from tensorfold.companions.frontend import Cancelled, Frontend
+from tensorfold.companions import SHARE, CompanionConfig, prepare, worker
+from tensorfold.companions.frontend import Cancelled, Frontend, json_vectors
 from tensorfold.companions.prepare import Media, Sequence
 from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
 from tensorfold.cuda.scheduler import Scheduler
@@ -97,13 +99,13 @@ def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monke
     clock = SimpleNamespace(now=100.0)
     monkeypatch.setattr(worker.time, "perf_counter", lambda: clock.now)
     announce, log = recorded(own := companions(layer_ms=5.0))
-    work = Work(own, announce, share=0.25)
+    work = Work(own, announce)
     request = work.submit(EMBED, [text(1)])
-    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [2]          # 10 ms: two layers of 5 ms
-    clock.now += 0.029
-    assert work.step(True) and len(log) == 2                                                  # 30 ms belong to the replies
-    clock.now += 0.002
-    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [2, 4]
+    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [3]          # 16 ms: three layers of 5 ms
+    clock.now += 0.045
+    assert work.step(True) and len(log) == 2                                                  # 15 ms are a third of 45.5
+    clock.now += 0.001
+    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [3, 6]
     finish(work)                                                                              # no replies: no waiting
     assert request.done.is_set()
 
@@ -153,6 +155,60 @@ def test_a_result_that_is_not_finite_fails_its_request():
     request = work.submit(RERANK, [text(1)])
     finish(work)
     assert "not finite" in str(request.error)
+
+
+def test_the_warm_up_images_fit_the_encoder():
+    own = companions()
+    for rows in (1260, 9 * 1120):
+        (count, pixels, width, height), data, planned = own._sample(IMAGE, rows)
+        assert count == planned == width * height <= rows and width % 3 == height % 3 == 0 and data.shape == (count, pixels)
+
+
+# ---- the control frames
+
+
+def engine_run(name):
+    """An engine's control header and its dispatch of one frame, on a rank that has only companions."""
+    if name == "deepseek":
+        from tensorfold.families.deepseek_v4.cuda import engine
+        cls, code = engine.DS41Engine, engine.OP_COMPANION
+    else:
+        from tensorfold.families.gemma4.sm70 import engine
+        cls, code = engine.Gemma4SM70Engine, engine.OP_COMPANION
+    head = engine._HEAD
+
+    def receive(own, frame):
+        ids = array.array("i")
+        ids.frombytes(frame[head.size:])
+        # DeepSeek: with a drafted vector whose tokens are not decided yet
+        rank = SimpleNamespace(companions=own, _draft_verify=SimpleNamespace(pending=object()))
+        return cls._run(rank, *head.unpack_from(frame), list(ids))
+
+    return head, code, receive
+
+
+@pytest.mark.parametrize("name", ("deepseek", "gemma"))
+def test_the_other_ranks_run_what_rank_0_announces(name):
+    head, code, receive = engine_run(name)
+    frames, wire = [], []
+    leader, follower = companions(), companions()
+    leader.world, leader.broadcast = 2, lambda value: wire.append(value.clone())
+    follower.world, follower.rank, follower.broadcast = 2, 1, lambda value: value.copy_(wire.pop(0))
+    pipes = SimpleNamespace(broken=False, send=frames.append)
+    work = Work(leader, worker.over_pipes(leader, pipes, head, code))
+    picture = Media("image", 1, 1, torch.ones(9, 4), (3, 3))
+    request = work.submit(EMBED, [Sequence(np.asarray([1, 0], np.int32), (picture,))])
+    scores = work.submit(RERANK, [text(1, 2), text(3)])
+    finish(work)
+    out = [value for value in (receive(follower, frame) for frame in frames) if value is not None]
+    assert out[0][0].tolist() == request.results[0].tolist() and out[1].tolist() == scores.results == [3, 3]
+    assert not follower.states and not follower.features and not wire
+
+    leader.parts[RERANK].run = lambda state, stop: (_ for _ in ()).throw(RuntimeError("out of memory"))
+    work.submit(RERANK, [text(1)])
+    with pytest.raises(RuntimeError, match="out of memory"):
+        finish(work)
+    assert pipes.broken
 
 
 # ---- the scheduler
@@ -254,6 +310,112 @@ def test_a_companion_failure_ends_its_requests_and_the_replies_beside_it():
         owner.close()
 
 
+def test_a_failed_round_ends_the_companion_work_too():
+    """The ranks may be out of step then: a later sum of the companions' could pair with one that the round left over."""
+    owner, decoder = scheduled("legacy")
+    try:
+        decoder.round = lambda: (_ for _ in ()).throw(RuntimeError("a round failed"))
+        with pytest.raises(RuntimeError, match="a round failed"):
+            owner.submit([1], 4, None, False, lambda tokens: None)
+        with pytest.raises(CapacityError, match="a round failed"):
+            owner.companions.submit(EMBED, [text(1)])
+    finally:
+        owner.close()
+
+
+# ---- the requests as tokens
+
+
+WORDS = ("[UNK]", "a", "b", "<eos>", "<bos>", "<boi>", "<image>", "<eoi>", "<video>", "<boa>", "<audio>", "<eoa>",
+         "<|im_start|>", "<|im_end|>", "<think>", "</think>")
+UNK, A, B, EOS, BOS, BOI, PICTURE, EOI, VIDEO, BOA, SOUND, EOA, START, END, THINK, UNTHINK = range(len(WORDS))
+
+
+@pytest.fixture
+def root(tmp_path, monkeypatch):
+    """A checkpoint directory of both kinds: words are tokens, the image processor returns one 3 x 3 grid."""
+    tokenizers = pytest.importorskip("tokenizers")
+    transformers = pytest.importorskip("transformers")
+    tokenizer = tokenizers.Tokenizer(tokenizers.models.WordLevel({word: i for i, word in enumerate(WORDS[:3])}, "[UNK]"))
+    tokenizer.pre_tokenizer = tokenizers.pre_tokenizers.WhitespaceSplit()
+    tokenizer.add_special_tokens(list(WORDS[3:]))
+    tokenizer.save(str(tmp_path / "tokenizer.json"))
+    (tmp_path / "config.json").write_text(json.dumps(dict(
+        text_config=dict(vocab_size=len(WORDS), bos_token_id=BOS, eos_token_id=EOS), boi_token_id=BOI, image_token_id=PICTURE,
+        eoi_token_id=EOI, video_token_id=VIDEO, boa_token_id=BOA, audio_token_id=SOUND, eoa_token_index=EOA,
+        max_position_embeddings=60)))
+    grid = torch.stack(torch.meshgrid(torch.arange(3), torch.arange(3), indexing="xy"), -1).view(1, 9, 2)
+    asked = []
+
+    def image_processor(images, max_soft_tokens, **_options):
+        asked.append(max_soft_tokens)
+        return {"pixel_values": torch.zeros(1, 9, 4), "image_position_ids": grid}
+
+    monkeypatch.setattr(transformers.AutoProcessor, "from_pretrained",
+                        lambda *_, **__: SimpleNamespace(image_processor=image_processor, asked=asked))
+    return tmp_path
+
+
+def picture(detail="auto"):
+    from io import BytesIO
+
+    image, file = pytest.importorskip("PIL.Image").new("RGB", (4, 4)), BytesIO()
+    image.save(file, "PNG")
+    url = "data:image/png;base64," + base64.b64encode(file.getvalue()).decode()
+    return {"type": "image_url", "image_url": {"url": url, "detail": detail}}
+
+
+def test_an_embedding_request_becomes_token_rows(root):
+    inputs = prepare.EmbeddingInputs(root)
+    plain, marked, ids = inputs.many(["a b", "a <image> b", [A, B, B]])
+    assert plain.ids.tolist() == [BOS, A, B, EOS] and ids.ids.tolist() == [A, B, B]
+    assert marked.ids.tolist() == [BOS, A, UNK, B, EOS] and not marked.media             # a marker in a text is text
+    mixed, = inputs.many({"content": [{"type": "text", "text": "a"}, picture(), {"type": "text", "text": "b"}, picture()]})
+    assert mixed.ids.tolist() == [BOS, A, BOI, PICTURE, EOI, B, BOI, PICTURE, EOI, EOS]
+    assert [(piece.first, piece.rows, piece.grid) for piece in mixed.media] == [(3, 1, (3, 3)), (7, 1, (3, 3))]
+    for bad in ("", [], [A, 99], [PICTURE], [True], {"content": []}, {"content": [{"type": "text"}]}, {"content": [{"type": "x"}]}, 5, None):
+        with pytest.raises(RequestError) as refused:
+            inputs.many(bad)
+        assert refused.value.param == "input"
+
+
+def test_an_image_never_takes_more_than_the_servers_limit(root):
+    for limit, low in ((1120, 280), (70, 70)):
+        inputs = prepare.EmbeddingInputs(root, image_tokens=limit)
+        inputs._processor.asked.clear()
+        inputs.many([{"content": [picture()]}, {"content": [picture("low")]}])
+        assert inputs._processor.asked == [limit, low]
+
+
+def test_media_are_decoded_only_where_there_is_room(root, monkeypatch):
+    inputs = prepare.EmbeddingInputs(root)
+    inputs.context = 8
+    with pytest.raises(RequestError, match="more than the embedding model's 8 tokens"):
+        inputs.many({"content": [picture()] * 100})
+    assert len(inputs._processor.asked) == 2 and inputs.media_bytes == 0
+    each = 9 * 4 * 4
+    monkeypatch.setattr(prepare, "MEDIA_BYTES", 2 * each)
+    held = inputs.many([{"content": [picture()]}] * 2)
+    assert inputs.media_bytes == 2 * each
+    with pytest.raises(CapacityError):
+        inputs.many({"content": [picture()]})
+    del held
+    assert inputs.media_bytes == 0 and len(inputs.many({"content": [picture()]})[0].media) == 1
+
+
+def test_a_query_and_its_documents_become_prompts(root):
+    inputs = prepare.RerankInputs(root)
+    one, two = inputs.pairs("a", ["b", {"text": "b <think> a"}], "b b")
+    head = [*inputs.before, UNK, B, B, UNK, A, UNK]         # <Instruct>: b b <Query>: a <Document>:
+    assert one.ids.tolist() == [*head, B, *inputs.after] and two.ids.tolist() == [*head, B, UNK, A, *inputs.after]
+    assert inputs.before[0] == START and inputs.after[:2] == [END, START] and inputs.after[-2:] == [THINK, UNTHINK]
+    for query, documents, instruction, param in (("", ["a"], None, "query"), ("a", [], None, "documents"), ("a", [5], None, "documents"),
+                                                 ("a", ["b " * 60], None, "documents"), ("a", ["b"], "", "instruction")):
+        with pytest.raises(RequestError) as refused:
+            inputs.pairs(query, documents, instruction)
+        assert refused.value.param == param
+
+
 # ---- the endpoints
 
 
@@ -300,6 +462,42 @@ def test_embeddings_reply_as_openais_do(frontend):
     assert vector.shape == (128,) and abs(float(np.linalg.norm(vector)) - 1) < 1e-6
 
 
+def test_vectors_are_written_as_json_numbers():
+    vectors = np.random.default_rng(1).standard_normal((300, 768)).astype(np.float32)
+    vectors /= np.linalg.norm(vectors, axis=1, keepdims=True)
+    vectors[0, :4] = 1, -1, 0, -1e-12
+    read = np.array([json.loads(row) for row in json_vectors(vectors)])
+    assert read.shape == vectors.shape and np.abs(read - vectors).max() <= 5.1e-11
+    for wrong in (10.0, np.nan, np.inf):
+        with pytest.raises(ValueError, match="between"):
+            json_vectors([np.full(4, wrong)])
+
+
+@pytest.mark.parametrize("round_ms", [12, 20, 45, 90])
+@pytest.mark.parametrize("launch", [0.0, 1.0])
+def test_companions_keep_to_their_share_beside_rounds_of_any_length(monkeypatch, round_ms, launch):
+    """The GPUs run a slice and then the round launched behind it; launching takes ``launch`` of a layer's time."""
+    clock, own, used = SimpleNamespace(now=100.0), companions(layer_ms=5.0), [0]
+    monkeypatch.setattr(worker.time, "perf_counter", lambda: clock.now)
+    free, at = [clock.now], [0]
+
+    def announce(op, part, handle, x=0, ids=(), data=None):
+        if op == RUN:
+            layers, at[0] = x - at[0], x % Part.layers
+            used[0] += 5 * layers
+            free[0] = max(free[0], clock.now) + 0.005 * layers
+            clock.now += launch * 0.005 * layers
+        return own.run(op, part, handle, x, ids, data)
+
+    work = Work(own, announce)
+    for _ in range(300):
+        if not work.queues[EMBED]:
+            work.submit(EMBED, [text(1)])
+        work.step(True)
+        clock.now = free[0] = max(free[0], clock.now) + round_ms / 1000
+    assert 0.1 < used[0] / 1000 / (clock.now - 100) <= SHARE + 0.01
+
+
 def test_rerank_orders_documents_by_score(frontend):
     body = {"model": "reranker", "query": "q", "documents": ["aa", {"text": "aaaa"}, "a"], "top_n": 2, "return_documents": True}
     reply = frontend.rerank(body)
@@ -334,8 +532,10 @@ def test_the_http_routes_and_the_model_list(frontend):
 
     app = SimpleNamespace(companions=frontend, model_ids=("main",), served="main", api_key=None, auth=None)
     for path in ("/v1/embeddings", "/embeddings"):
-        status, reply = post(app, {"input": "a"}, path)
-        assert status == 200 and json.loads(reply)["data"][0]["embedding"][0] == 97
+        status, reply = post(app, {"input": ["\x01", "\x02"]}, path)
+        reply = json.loads(reply)
+        assert status == 200 and [(row["index"], row["embedding"][0]) for row in reply["data"]] == [(0, 1), (1, 2)]
+        assert reply["object"] == "list" and reply["usage"]["total_tokens"] == 2
     for path in ("/v1/rerank", "/rerank", "/v1/reranking", "/reranking"):
         status, reply = post(app, {"query": "q", "documents": ["a", "aa"]}, path)
         assert status == 200 and [row["index"] for row in json.loads(reply)["results"]] == [1, 0]
@@ -373,6 +573,8 @@ def test_the_options_make_one_checked_configuration(tmp_path):
     assert options(tmp_path) is None
     config = options(tmp_path, "--embedding-model", embed, "--rerank-model", rank, "--rerank-name", "r", "--companion-share", "0.4")
     assert (config.embedding_name, config.rerank_name, config.share, config.image_tokens) == ("embedder", "r", 0.4, 1120)
+    small = options(tmp_path, "--embedding-model", embed, "--embedding-image-tokens", "70")
+    assert (config.encoder_rows, small.encoder_rows) == (1120, 140)                 # a video frame takes 140 either way
     for flags, message in (((("--embedding-model", rank)), "needs a embedding_gemma2"), (("--rerank-model", embed), "needs a qwen3"),
                            (("--rerank-model", rank, "--rerank-name", "main"), "already the main model's"),
                            (("--rerank-model", rank, "--companion-share", "1"), "between 0 and 1")):
