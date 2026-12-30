@@ -292,6 +292,7 @@ def trace(comm, rank):
     ext = ds41_indexer.extension()
     marks = torch.zeros(80 * 16, 32, dtype=torch.int64, device="cuda")
     made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
+    lines = []
     names = "queries scores own_select send receive order select maxima blocks".split()
     for kind, ratio in (("rows", 2), ("publish", 1)):
         for tokens, rows, most, shared in ((8 * K, 6, 13, 0), (100_000, 6, 13, 0), (100_000, 6, 13, 1), (300_000, 6, 13, 0), (300_000, 6, 13, 1),
@@ -325,10 +326,10 @@ def trace(comm, rank):
                 last = 7 if kind == "rows" else 9
                 steps = {names[i]: (us((m[:, i + 1] - m[:, i]).median()), us((m[:, i + 1] - m[:, i]).max())) for i in range(last)}
                 inner = lambda at, start: [us((m[:, at] - m[:, start]).median())] + [us((m[:, at + i + 1] - m[:, at + i]).median()) for i in range(5)]
-                print(json.dumps({"kind": kind, "tokens": tokens, "rows": rows, "most": most, "one_chat": shared, "ctas": len(found[0]),
+                lines.append(({"kind": kind, "tokens": tokens, "rows": rows, "most": most, "one_chat": shared, "ctas": len(found[0]),
                                   "whole": (us((m[:, 9] - m[:, 0]).median()), us((m[:, 9] - m[:, 0]).max())), **steps,
-                                  "own": inner(12, 2), "final": inner(20, 6)}), file=sys.stderr, flush=True)
-    return {"us": []}
+                                  "own": inner(12, 2), "final": inner(20, 6)}))
+    return {"us": lines}
 
 
 def rank_main(rank, world, port, mode):
