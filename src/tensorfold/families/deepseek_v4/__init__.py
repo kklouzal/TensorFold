@@ -10,6 +10,7 @@ MODEL_TYPES = (V41,)
 TITLE = "DeepSeek-V4.1-Flash"
 CUDA_TP8 = True              # DeepSeek-V4.1 GGUF on eight V100s with TP8 attention and dense layers
 KV_PERSIST_TP8 = True        # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
+CUDA_COMPANIONS = (8,)       # the --tp values that serve --embedding-model and --rerank-model beside it
 CUDA_DRAFT_METHODS = ("none", "dspark")
 CUDA_DRAFTER = ""            # CUDA DSpark requires an explicit local FT bundle or DSpark GGUF.
 DS41_CUDA_DSPARK_DEPTH = 5   # the drafter's block: the drafts of each stream (cuda.engine.DRAFT_ROWS)

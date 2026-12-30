@@ -117,6 +117,8 @@ def snapshot(app: Any, *, server: Any = None, reading: metrics.Metrics | metrics
     # requests may enable the guard when the launch default leaves it off: its counts are kept either way
     result["thinking_loop_guard"] = {"enabled": bool(getattr(app, "thinking_loop_guard", False)),
                                      "closed": sum(closes.values()), "by_rule": dict(closes)}
+    if getattr(app, "companions", None) is not None:
+        result["companions"] = app.companions.work.snapshot()
     pauses = getattr(app, "gc_pauses", None)
     if pauses is not None:
         result["gc"] = pauses.record()             # rank 0's Python collections (``gc_pauses``)

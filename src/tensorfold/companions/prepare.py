@@ -18,6 +18,13 @@ MAX_INPUTS = 2048                       # OpenAI's limit of inputs in one reques
 MAX_DOCUMENTS = 1000
 
 
+def refusal(message: str, field: str) -> RequestError:
+    """A request's refusal that names the field it is about."""
+    error = RequestError(message)
+    error.param = field.split("[")[0]
+    return error
+
+
 @dataclass(frozen=True)
 class Media:
     kind: str                           # "image" or "audio"
@@ -83,41 +90,41 @@ class EmbeddingInputs:
         """An input: a string, a list of token ids (taken as they are), or an object with ``content`` parts."""
         if isinstance(value, str):
             if not value:
-                raise RequestError(f"{field} must not be empty", field)
+                raise refusal(f"{field} must not be empty", field)
             return self._fits([self.start, *self.text(value), self.end], (), field)
         if isinstance(value, dict):
             return self._parts(value.get("content"), field)
         if isinstance(value, list) and value and all(type(token) is int for token in value):
             if not all(0 <= token < self.vocabulary and token not in self.reserved for token in value):
-                raise RequestError(f"{field} has a token id outside the vocabulary or reserved for media", field)
+                raise refusal(f"{field} has a token id outside the vocabulary or reserved for media", field)
             return self._fits(value, (), field)
-        raise RequestError(f"{field} must be a string, a list of token ids or an object with content parts", field)
+        raise refusal(f"{field} must be a string, a list of token ids or an object with content parts", field)
 
     def many(self, value: Any) -> list[Sequence]:
         """A request's ``input``: one input or a list of them."""
         if isinstance(value, list) and value and type(value[0]) is not int:
             if len(value) > MAX_INPUTS:
-                raise RequestError(f"input has {len(value)} entries; the limit is {MAX_INPUTS}", "input")
+                raise refusal(f"input has {len(value)} entries; the limit is {MAX_INPUTS}", "input")
             return [self.one(item, f"input[{i}]") for i, item in enumerate(value)]
         return [self.one(value)]
 
     def _fits(self, ids, media, field) -> Sequence:
         if len(ids) > self.context:
-            raise RequestError(f"{field} has {len(ids)} tokens; the embedding model takes at most {self.context}", field)
+            raise refusal(f"{field} has {len(ids)} tokens; the embedding model takes at most {self.context}", field)
         return Sequence(np.asarray(ids, dtype=np.int32), tuple(media))
 
     def _parts(self, content: Any, field: str) -> Sequence:
         if isinstance(content, str):
             return self.one(content, field)
         if not isinstance(content, list) or not content:
-            raise RequestError(f"{field}.content must be a string or a non-empty list of parts", field)
+            raise refusal(f"{field}.content must be a string or a non-empty list of parts", field)
         ids, media, text = [self.start], [], ""
         for i, part in enumerate(content):
             where = f"{field}.content[{i}]"
             kind = part.get("type") if isinstance(part, dict) else None
             if kind in ("text", "input_text"):
                 if not isinstance(part.get("text"), str):
-                    raise RequestError(f"{where}.text must be a string", field)
+                    raise refusal(f"{where}.text must be a string", field)
                 text += part["text"]
                 continue
             ids += self.text(text)
@@ -144,8 +151,8 @@ class EmbeddingInputs:
             if kind in ("input_video", "video_url"):
                 return self._video(kind, part.get(kind), room)
         except ImageInputError as error:
-            raise RequestError(f"{where}: {error}", field) from error
-        raise RequestError(f"{where} has type {str(kind)[:40]!r}; use text, image_url, input_audio, input_video or video_url", field)
+            raise refusal(f"{where}: {error}", field) from error
+        raise refusal(f"{where} has type {str(kind)[:40]!r}; use text, image_url, input_audio, input_video or video_url", field)
 
     @staticmethod
     def _frames(pixels, positions):
@@ -252,20 +259,20 @@ class RerankInputs:
 
     def pairs(self, query: Any, documents: Any, instruction: Any = None) -> list[Sequence]:
         if not isinstance(query, str) or not query:
-            raise RequestError("query must be a non-empty string", "query")
+            raise refusal("query must be a non-empty string", "query")
         if not isinstance(documents, list) or not 0 < len(documents) <= MAX_DOCUMENTS:
-            raise RequestError(f"documents must be a list of 1 to {MAX_DOCUMENTS} strings", "documents")
+            raise refusal(f"documents must be a list of 1 to {MAX_DOCUMENTS} strings", "documents")
         if instruction is not None and (not isinstance(instruction, str) or not instruction):
-            raise RequestError("instruction must be a non-empty string", "instruction")
+            raise refusal("instruction must be a non-empty string", "instruction")
         head = f"<Instruct>: {instruction or self.INSTRUCTION}\n<Query>: {query}\n<Document>: "
         out = []
         for i, document in enumerate(documents):
             text = document.get("text") if isinstance(document, dict) else document
             if not isinstance(text, str):
-                raise RequestError(f"documents[{i}] must be a string or an object with text", "documents")
+                raise refusal(f"documents[{i}] must be a string or an object with text", "documents")
             ids = [*self.before, *self.text(head + text), *self.after]
             if len(ids) > self.context:
-                raise RequestError(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
+                raise refusal(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
                                    f"{self.context}", "documents")
             out.append(Sequence(np.asarray(ids, dtype=np.int32)))
         return out

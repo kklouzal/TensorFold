@@ -70,8 +70,11 @@ DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIF
 # ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them;
 # later verify frames draft from them (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
 OP_DRAFT_COPY = 42
+# One operation of the embedding model or the reranker beside this one (``companions.worker.Companions.run``: its op,
+# part, handle, x, then ids). Touches nothing of this model, so a pending vector stays as it is.
+OP_COMPANION = 44
 _OPS = (OP_STOP, OP_ATTACH, OP_DETACH, OP_STEP, OP_LAYERS, OP_TOWER, OP_EXPERT_PLACEMENT, OP_DRAFT_WINDOW,
-        OP_DRAFT_COPY, *DRAFT_VECTOR_OPS, *PREFIX_OPS)
+        OP_DRAFT_COPY, OP_COMPANION, *DRAFT_VECTOR_OPS, *PREFIX_OPS)
 if len(set(_OPS)) != len(_OPS):
     raise ImportError("DeepSeek-V4.1 control operation codes must be distinct")
 _EXPERT_EPOCH = struct.Struct("<q")
@@ -305,7 +308,7 @@ class DS41Engine:
                  kv_full_windows: str | None = None,
                  draft_root: Path | None = None, dspark_fixed_depth: int | None = None,
                  kv_persist_dir: Path | None = None, kv_persist_max_bytes: int | None = None,
-                 prefix_host_shared: bool = False, **_options) -> None:
+                 prefix_host_shared: bool = False, companions=None, **_options) -> None:
         from .. import ROTOR_KV_DTYPE, check_cuda_dspark_depth
 
         from tensorfold.families.qwen4_exp.cuda.prefix_index import checked_halflife
@@ -680,6 +683,16 @@ class DS41Engine:
                 print(f"[tensorfold] DeepSeek-V4.1 SM70: vision tower TP{tp}, {self.tower.nbytes() / 2**30:.3f} GiB "
                       f"per rank (FP16 GEMMs, FP32 residual, feature gathers); vision router bias "
                       f"sha256 {'matches' if digest == V.BIAS_VL_SHA256 else 'DIFFERS from'} upstream's", flush=True)
+        # The embedding model and the reranker (--embedding-model, --rerank-model): a TP8 part on every rank, before the KV
+        # pool is sized, as the tower's. Their working memory is the prompt reserve's, checked at warm-up.
+        self.companions = self.companion_work = None
+        if companions is not None:
+            from tensorfold.companions.worker import Companions
+
+            with clock.phase("companions"):
+                self.companions = Companions(companions, rank=rank, world=tp, device=device,
+                                             reduce=lambda partial: self.coll.sum(partial, torch.float32),
+                                             broadcast=lambda tensor: self.comm.broadcast(tensor, 0))
         with clock.phase("barrier"):
             self._barrier()
         # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
@@ -965,6 +978,12 @@ class DS41Engine:
                 options["worker_maintenance"] = self._expert_maintenance
                 self.expert_observer.publish_live = self._publish_expert_proposal
             self.scheduler = Scheduler(self.decoder, max_streams=slots, queue_timeout_s=queue_timeout_s, **options)
+            if self.companions is not None:
+                from tensorfold.companions.worker import Work, over_pipes
+
+                self.companion_work = self.scheduler.companions = Work(
+                    self.companions, over_pipes(self.companions, self.pipes, _HEAD, OP_COMPANION),
+                    share=companions.share, wake=self.scheduler.waiting.wake)
             try:
                 self.scheduler.start()
             except BaseException as primary:
@@ -1022,6 +1041,12 @@ class DS41Engine:
             self._warm_draws()
             if self.tower is not None:
                 self._warm_tower()
+            if self.companions is not None:
+                peak = self.companions.warm()
+                if self.rank == 0:
+                    print(f"[tensorfold] DeepSeek-V4.1 SM70: {self.companions.summary(peak)}", flush=True)
+                if peak > RESERVE[self.expert_tensor_parallel_size]:
+                    raise RuntimeError("the embedding and rerank models' working memory exceeds the prompt reserve")
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
 
@@ -1298,6 +1323,8 @@ class DS41Engine:
         return scores
 
     def _run(self, op, a, b, c, d, ids):
+        if op == OP_COMPANION:
+            return self.companions.run(a, b, c, d, ids)
         verifier = getattr(self, "_draft_verify", None)
         if verifier is not None and verifier.pending is not None and op not in (
                 *DRAFT_VECTOR_OPS, OP_DRAFT_COPY):

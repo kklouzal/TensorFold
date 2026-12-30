@@ -10,6 +10,7 @@ slices follow each other, at most two ahead of the GPU, so that an arriving prom
 
 from __future__ import annotations
 
+import array
 import threading
 import time
 from collections import deque
@@ -93,6 +94,11 @@ class Companions:
                 self.states[handle] = model.begin(tokens, lengths)
             return None
 
+    def summary(self, peak: int) -> str:
+        names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
+        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), "
+                f"working memory up to {peak >> 20} MiB")
+
     # ---- startup, every rank at once
     def _sample(self, part: int, rows: int):
         """A full-size BEGIN of about ``rows`` rows: (ids, rank 0's data, rows)."""
@@ -137,6 +143,29 @@ class Companions:
             self.costs[part] = Cost(anchors)
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - before
+
+
+def over_pipes(companions: Companions, pipes, head, code: int):
+    """Rank 0's ``Companions.run`` on every rank: the other ranks get each operation as frame ``code`` of the main engine's
+    control pipes (``head``: five integers), then its ids. After a failure some ranks may have run it and others not, so
+    the group cannot go on."""
+
+    def run(op, part, handle, x=0, ids=(), data=None):
+        try:
+            pipes.send(head.pack(code, op, part, handle, x) + array.array("i", ids).tobytes())
+            return companions.run(op, part, handle, x, ids, data)
+        except BaseException as primary:
+            from tensorfold.cleanup import raise_failures
+            from tensorfold.cuda.cohort import notify_failure
+
+            pipes.broken = True
+            try:
+                notify_failure()
+            except BaseException as cleanup:
+                raise_failures(primary, [cleanup])
+            raise
+
+    return run
 
 
 def batch_words(rows, media=()) -> list[int]:

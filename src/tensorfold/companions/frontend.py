@@ -10,7 +10,7 @@ import numpy as np
 
 from tensorfold.server.errors import ModelNotFound, RequestError
 
-from .prepare import EmbeddingInputs, RerankInputs
+from .prepare import EmbeddingInputs, RerankInputs, refusal
 from .worker import EMBED, RERANK, Work
 
 DIMENSIONS = (768, 512, 256, 128)               # the sizes EmbeddingGemma 2's vectors may be cut to
@@ -62,11 +62,11 @@ class Frontend:
         name = self._model(body, self.config.embedding_name, self.embedding, "embedding")
         form = body.get("encoding_format") or "float"
         if form not in ("float", "base64"):
-            raise RequestError("encoding_format must be float or base64", "encoding_format")
+            raise refusal("encoding_format must be float or base64", "encoding_format")
         size = body.get("dimensions")
         size = DIMENSIONS[0] if size is None else size
         if type(size) is not int or size not in DIMENSIONS:
-            raise RequestError(f"dimensions must be one of {', '.join(map(str, DIMENSIONS))}", "dimensions")
+            raise refusal(f"dimensions must be one of {', '.join(map(str, DIMENSIONS))}", "dimensions")
         sequences = self.embedding.many(body.get("input"))
         data = []
         for i, vector in enumerate(self._wait(EMBED, sequences, cancelled)):
@@ -84,10 +84,10 @@ class Frontend:
         documents = body.get("documents")
         top = body.get("top_n")
         if top is not None and (type(top) is not int or top < 1):
-            raise RequestError("top_n must be a positive integer", "top_n")
+            raise refusal("top_n must be a positive integer", "top_n")
         returned = body.get("return_documents", False)
         if type(returned) is not bool:
-            raise RequestError("return_documents must be true or false", "return_documents")
+            raise refusal("return_documents must be true or false", "return_documents")
         sequences = self.rerank_inputs.pairs(body.get("query"), documents, body.get("instruction"))
         scores = [float(score) for score in self._wait(RERANK, sequences, cancelled)]
         order = sorted(range(len(scores)), key=lambda i: (-scores[i], i))[:top]

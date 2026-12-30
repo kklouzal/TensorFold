@@ -9,6 +9,8 @@ OP_AHEAD = 14                                                     # a decode rou
 # (rank 0's pixels broadcast); T_FREE: drop the handles in the payload.
 OP_TOWER = 15
 T_ENCODE, T_FREE = 1, 2
+# One operation of the embedding model or the reranker beside this one (``companions.worker.over_pipes``)
+OP_COMPANION = 16
 # Every rank writes its host prefix tier image (cuda.kv_persist) and agrees. DeepSeek-V4.1 SM70 announces it with the
 # same value, beside its own codes (32-41; 38 was its retired OP_HGROW).
 OP_HPERSIST = 39

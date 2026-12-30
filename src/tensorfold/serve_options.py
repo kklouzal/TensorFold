@@ -649,3 +649,22 @@ def vision_options(args: argparse.Namespace) -> dict[str, Any]:
 
 
 __all__ = ["check", "check_numbers", "prepare_service_options", "drafter_metadata_source", "name_priority", "vision_options"]
+
+
+def companion_config(args, family):
+    """--embedding-model and --rerank-model as a checked ``CompanionConfig``; None without either."""
+    embedding, rerank = getattr(args, "embedding_model", None), getattr(args, "rerank_model", None)
+    if embedding is None and rerank is None:
+        return None
+    if int(getattr(args, "tp", 1)) not in getattr(family.package, "CUDA_COMPANIONS", ()):
+        raise ValueError(f"--embedding-model and --rerank-model are not served beside {family.title} at --tp "
+                         f"{getattr(args, 'tp', 1)} yet: DeepSeek-V4.1 and Gemma 4 on eight GPUs (--tp 8) serve them")
+    from tensorfold.companions import CompanionConfig
+
+    config = CompanionConfig(embedding, rerank, args.embedding_name.strip(), args.rerank_name.strip(), args.companion_share,
+                             args.embedding_image_tokens, bool(getattr(args, "vision_urls", False)))
+    taken = {served_name(args), *(alias.strip() for alias in args.alias)}
+    for name in (config.embedding_name, config.rerank_name):
+        if name and name in taken:
+            raise ValueError(f"the model id {name} is already the main model's")
+    return config

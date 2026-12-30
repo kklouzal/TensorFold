@@ -1,0 +1,40 @@
+"""HTTP routes of the models served beside the main one: embeddings and reranking."""
+
+from __future__ import annotations
+
+import json
+
+from tensorfold.server.cancellation import socket_cancellation
+from tensorfold.server.errors import RequestError, invalid_request, server_error, unknown_route
+from tensorfold.server.request_body import loads, read_body
+
+ROUTES = {"/v1/embeddings": "embeddings", "/embeddings": "embeddings", "/v1/rerank": "rerank", "/rerank": "rerank",
+          "/v1/reranking": "rerank", "/reranking": "rerank"}
+
+
+def post(handler, app, path: str, *, limit: int, failed) -> None:
+    """Answer one request; ``failed(error)`` logs a failure of the server's."""
+    frontend = getattr(app, "companions", None)
+    if frontend is None:
+        if handler._discard_body():
+            handler._json(404, {"error": unknown_route("POST", handler.path)})
+        return None
+    from tensorfold.companions.frontend import Cancelled
+
+    try:
+        body = loads(read_body(handler, limit=limit) or b"{}")
+        gone = socket_cancellation(handler.connection, stopping=getattr(handler.server, "stopping", None))
+        abort = getattr(handler.server, "drain_abort", None)
+        cancelled = lambda: gone.cancelled or (abort is not None and abort.is_set())
+        reply = (frontend.embeddings if ROUTES[path] == "embeddings" else frontend.rerank)(body, cancelled)
+    except RequestError as error:
+        return handler._refuse(error)
+    except (json.JSONDecodeError, UnicodeDecodeError, RecursionError):
+        return handler._json(400, {"error": invalid_request("the request body is not JSON")})
+    except Cancelled:
+        handler.close_connection = True
+        return None
+    except Exception as error:
+        failed(error)
+        return handler._json(500, {"error": server_error(str(error) or type(error).__name__)})
+    return handler._json(200, reply)
