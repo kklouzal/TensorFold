@@ -14,7 +14,7 @@
 // index table, resolved by the kIndexed mode). ETP2 / ETP1 down starts at the input window's first column (left, a
 // multiple of CTA_K).
 //
-// Preconditions (checked by the host op and ds41_lattice_moe.Workspace): bank bases 8-byte aligned, whole tiles, and
+// Preconditions (checked by the host op and ds41_lattice_moe.Tables): bank bases 8-byte aligned, whole tiles, and
 //   planes: K a multiple of 256 (gate|up) or the 576-value ETP4 window (down);
 //   whole-block rows: bank sizes multiples of 8 bytes (an aligned word holding a byte of the bank lies inside it), row
 //   bytes < 65536, the ETP2/ETP1 window inside the rows' blocks with left a multiple of 64.

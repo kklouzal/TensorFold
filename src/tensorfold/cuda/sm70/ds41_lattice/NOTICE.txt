@@ -15,7 +15,7 @@ TensorFold changes to the vendored files ("modified" rows below):
 - every quoted #include is rewritten to a path relative to the including file (TensorFold's SM70 JIT admits no
   extra include roots); applies to all files that include another vendored file;
 - ds41kern_op.cu: the TORCH_LIBRARY(ds41kern) registration and <torch/library.h> are replaced by the
-  ds41kern::lattice_gemm_op / variant_name_op entry points for the pybind module.
+  ds41kern::gemm_gate_up / gemm_down entry points for the pybind module (ds41kern_op.cpp).
 - exact weights, decoded in registers: the operand iterators of gguf_rows.cuh (new file, not vendored) load the GGUF
   fields of a rank's experts (planes of ../ds41_expert_planes.cuh, or whole-block rows of down at ETP2 / ETP1) into the
   threads that multiply them, and lattice_exact.h (new file; from the fork's lattice_transform.h) turns them into the
@@ -26,8 +26,8 @@ TensorFold changes to the vendored files ("modified" rows below):
   the kernel cache and one grouped launch.
 - removed: the fork's packets and statistics with their transcode (gguf_prefill_transcode{.cuh,_sm70.cu},
   lattice_transform.h) and the friend's FP16 lattice arithmetic (2.6x the operator error).
-- IQ1_M GEMM staging copies the codebook in 16-byte vectors. The source and dynamic shared base are aligned to 16
-  bytes (`lattice_codebooks.h`, `gemm_universal.h`).
+- the codebook tables and the dynamic shared base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`).
+  The first operand barrier publishes what the decoder stages there (`mainloop_sm70.h`).
 - torch-free kernel sources: ds41kern_op.cu keeps the kernels, kernel cache and launch on raw pointers and includes no
   torch headers; the tensor checks, device guard and stream are in ds41kern_op.cpp over ds41kern_launch.h (new files).
 
