@@ -59,10 +59,9 @@ DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--
 reranking, documents and bulk, the gaps and the lowest free memory were measured one build earlier, whose only difference is two of
 the recorded sizes (4 texts of 128 tokens instead of 4 of 32 and 2 of 128).
 
-**Nothing else running** (median): a short text 6 ms, up to 128 tokens 7 ms, up to 512 tokens 12 ms, 1,024 tokens 39 ms, 8,192
-tokens 70 ms, an image at 1,120 tokens 250 ms, seven documents to rerank 37 ms. Sixteen clients with short texts: 541 requests a
-second. Sizes without a recording take at least 30 to 35 ms, nearly all of it launches: a text of 513 tokens 37 ms, 17 short texts at
-once 42 ms, 3 texts of 100 tokens 37 ms.
+**Nothing else running** (median): a short text 6 ms, 128 tokens 7 ms, 512 tokens 11 ms, 513 tokens 14 ms, an image at 1,120 tokens
+250 ms (one build earlier); 17 short texts at once 16 ms, 64 of them 39 ms; seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
+with short texts: 692 requests a second.
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 
@@ -81,7 +80,7 @@ and 1.1% at eight (greedy, one run each), which is within the runs' differences.
 **Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 169
 and 164 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
 
-**Chat memory:** 4.7% fewer pages (156,795 instead of 164,467), one point of it for the recorded passes.
+**Chat memory:** the weights (319 MiB a GPU) and the recorded passes (234 MiB) are not there for chats: together about 6% of the pages.
 
 ## Format
 
@@ -110,7 +109,7 @@ no faster arithmetic on a V100.
 
 About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
 reranker. The word tables stay in host RAM. The memory for chats shrinks by that much, and by what the recorded passes of short
-texts keep: 78 MiB on each GPU. Startup prints both.
+texts keep: 234 MiB on each GPU. Startup prints both.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
 at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 471 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
