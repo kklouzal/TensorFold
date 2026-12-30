@@ -43,6 +43,7 @@ struct Args {
   int* histograms;          // [tokens][2][256], zero between launches
   int* counts;              // [tokens][ds41_index_select::kMaxParts][2]
   uint64_t* words;          // [tokens]: the parts' meetings
+  uint64_t* trace;
   bool wide;                // the ranks exchange their own k largest scores, not all
 };
 

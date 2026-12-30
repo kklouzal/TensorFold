@@ -128,6 +128,8 @@ __device__ __forceinline__ void pick(Space<Threads>& s, const int* all, const in
 struct Shared {
   int *histograms, *counts;
   uint64_t* word;
+  uint64_t* trace = nullptr;
+  __device__ __forceinline__ void mark(int i) const { if (trace && threadIdx.x == 0) trace[i] = clock64(); }
 };
 
 // Takes the k largest of a row's first n scores (n >= k), which its `parts` CTAs hold in ascending order. A thread has chunks
@@ -154,6 +156,7 @@ __device__ __forceinline__ Taken select(Space<Threads>& s, Copies& copies, const
         if (c * kEach + i < n && (pass == 0 || v.of[i] >> 8 == high)) count(copies, pass ? v.of[i] & 0xFF : v.of[i] >> 8);
     }
     reduce<Threads>(copies, s.own[pass]);
+    row.mark(2 * pass);
     if (parts > 1) {
       if (t < kBins && s.own[pass][t]) atomicAdd(row.histograms + pass * kBins + t, s.own[pass][t]);
       ds41_meeting::meet(row.word, parts, part == 0);
@@ -165,6 +168,7 @@ __device__ __forceinline__ Taken select(Space<Threads>& s, Copies& copies, const
     }
     pick(s, parts > 1 ? s.all : s.own[pass], s.own[pass], want);
     want = s.left, above += s.above;
+    row.mark(2 * pass + 1);
     if (pass == 0) high = s.digit;
     __syncthreads();
   }
@@ -179,6 +183,7 @@ __device__ __forceinline__ Taken select(Space<Threads>& s, Copies& copies, const
   }
   const bool some = greater | equal;
   scan(s, greater, equal);
+  row.mark(4);
   if (parts > 1) {
     if (t == 0) row.counts[2 * part] = above, row.counts[2 * part + 1] = s.at;
     ds41_meeting::meet(row.word, parts, part == 0);
@@ -192,6 +197,7 @@ __device__ __forceinline__ Taken select(Space<Threads>& s, Copies& copies, const
     __syncthreads();
     greater += s.before[0], equal += s.before[1];
   }
+  row.mark(5);
   const int ahead = parts > 1 ? s.before[0] : 0, ties = parts > 1 ? s.before[1] : 0;
   const Taken taken = {ahead + min(ties, want), above + min(ties + s.at, want) - min(ties, want)};
   if (!some) return taken;

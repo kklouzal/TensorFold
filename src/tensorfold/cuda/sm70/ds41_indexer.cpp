@@ -23,6 +23,8 @@ int log2_exact(int64_t x, const char* what) {
   return std::countr_zero(uint64_t(x));
 }
 
+at::Tensor traces;
+
 struct Plan {
   int parts, row_lines;      // CTAs of a row, 0: the rows do not fit on the device together; a row's score lines
   int64_t lines, shared;     // of a mailbox slot; bytes of a CTA
@@ -121,6 +123,7 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
   a.words = reinterpret_cast<uint64_t*>(at);
   a.histograms = at + 4 * kScratchRows;
   a.counts = at + (4 + 1024) * kScratchRows;
+  a.trace = traces.defined() ? reinterpret_cast<uint64_t*>(traces.data_ptr<int64_t>()) : nullptr;
   C10_CUDA_CHECK(launch(a, x.shared, at::cuda::getCurrentCUDAStream()));
 }
 
@@ -129,5 +132,6 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("select", &select_rows);
   m.def("admission", &admission);
+  m.def("trace", [](std::optional<at::Tensor> t) { traces = t ? *t : at::Tensor(); });
   m.def("prepare", [] { C10_CUDA_CHECK(prepare()); });
 }

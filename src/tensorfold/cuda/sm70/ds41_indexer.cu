@@ -126,6 +126,10 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
   ulonglong2* const maxima = reinterpret_cast<ulonglong2*>(reinterpret_cast<unsigned char*>(held) + wide_held(max(each, a.least)));
   ulonglong2* const dense = reinterpret_cast<ulonglong2*>(held);
   const bool ranked = Blocks && visible > a.block_columns;
+  uint64_t* const trace = a.trace ? a.trace + blockIdx.x * 32 : nullptr;
+  const auto mark = [&](int i) { if (trace && t == 0) trace[i] = clock64(); };
+  selection::Shared one = shared, two = shared;
+  one.trace = trace ? trace + 12 : nullptr, two.trace = trace ? trace + 20 : nullptr;
 
   // This rank's keys of the row, slots 0 .. mine - 1; the part has chunks begin .. end - 1 of them.
   const int full = n / kGroup, mine = (full + kRanks - 1 - p.rank) / kRanks * kGroup + (full % kRanks == p.rank ? n % kGroup : 0);
@@ -134,7 +138,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
   const auto keep = [&](int slot, int c, int i, uint32_t score) { local.list[slot] = score << 16 | uint32_t((c - begin) * kChunk + i); };
   selection::Taken taken;
   if (mine > a.k) {
-    taken = selection::select<kThreads, kChunk>(local.select, local.copies, shared, a.k, mine, part, parts, first, stop,
+    taken = selection::select<kThreads, kChunk>(local.select, local.copies, one, a.k, mine, part, parts, first, stop,
                                                 [&](int c) { return own(c - begin); }, keep);
   } else {
 #pragma unroll 1
@@ -159,6 +163,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
     }
   __syncthreads();
 
+  mark(3);
   const long long at = (long long)a.tokens * kQueryLines + (long long)row * a.row_lines + part * wide_lines_of(each, Blocks);
   const auto lines_for = [](int count) { return max((count + kLineEntries - 1) / kLineEntries, 1); };
 #pragma unroll 1
@@ -179,6 +184,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
     if (l < block_lines) send(p, p.direct, line(p.rank, at + kListLines + l), x);
   }
 
+  mark(4);
   // Every rank's candidates in this part's groups.
   const unsigned char* const box = p.box[p.rank];
   if (warp == 0) {
@@ -217,6 +223,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
   }
   aborted = __syncthreads_or(aborted);
 
+  mark(5);
   // Their order by key: what a candidate's own list and the others have before it.
   int total = 0;
 #pragma unroll
@@ -234,10 +241,11 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
     order[to] = (x & 0xFFFF0000u) | uint32_t(r * kMost + i);
   }
   __syncthreads();
+  mark(6);
   int32_t* const out = a.out + row * a.out_stride;
   const int some = (total + kThreads - 1) / kThreads;
   selection::select<kThreads, 1>(
-      local.select, local.copies, shared, a.k, total, part, parts, t * some, min((t + 1) * some, total),
+      local.select, local.copies, two, a.k, total, part, parts, t * some, min((t + 1) * some, total),
       [&](int c) { return Largest{{order[c] >> 16}}; },
       [&](int slot, int c, int, uint32_t) {
         // After an abort a row may hold fewer candidates than it takes: the selection then finds no k-th score, and its places
@@ -246,6 +254,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
         const int e = int(order[c] & 0xFFFFu), s = int(lists[e / kMost][e % kMost] & 0xFFFFu);
         out[slot] = ((part * each + s / kGroup) * kRanks + e / kMost) * kGroup + s % kGroup;
       });
+  mark(7);
   if (!ranked) return;
 
   __syncthreads();
@@ -272,6 +281,7 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
     }
   }
   aborted = __syncthreads_or(aborted);
+  mark(8);
   int32_t* const to = a.blocks + row * a.blocks_stride;
   const int from = part * each * kRanks, upto = min(from + groups * kRanks, (visible + kChunk - 1) / kChunk);
   const int units = (groups * kRanks + kThreads - 1) / kThreads, start = from + t * units;
@@ -314,6 +324,9 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
   ulonglong2 v[3];
   bool aborted = false;
   uint32_t released = 0u;
+  uint64_t* const trace = Wide && a.trace ? a.trace + blockIdx.x * 32 : nullptr;
+  const auto mark = [&](int i) { if (trace && t == 0) trace[i] = clock64(); };
+  mark(0);
 
   // The queries: units of 16 bytes, 7 l + j in thread j < 7 of line l; the weights in thread 7 of line 0.
   constexpr int kUnits = kOwnHeads * scores::kDim / 8;
@@ -397,6 +410,7 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
   // not another's, which would then wait for it without end. So an aborted part leaves out the rest of the exchange only.
   aborted = __syncthreads_or(aborted);
 
+  mark(1);
   // Chunk q of a rank's slots of this part, in `held`.
   const auto place = [&](int q, int rank) { return Wide ? q : Pool ? q * kRanks + rank : (q / 8 * kRanks + rank) * 8 + q % 8; };
   if (groups && !aborted) {
@@ -421,6 +435,7 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
     }
     __syncthreads();
   }
+  mark(2);
   if (!Wide && groups && !aborted) {
     const int chunks = groups * (kGroup / kChunk), lines = lines_of(groups);
     const long long first_score = (long long)a.tokens * kQueryLines + (long long)row * a.row_lines + part * lines_of(each);
@@ -501,6 +516,7 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
   }
   if (a.tokens < 0) *reinterpret_cast<volatile uint32_t*>(p.box[p.rank]) = released;  // never: it keeps the loads
 
+  mark(9);
   // The call's end: every block read the generation before it takes its ticket.
   __syncthreads();
   if (t == 0 && !aborted && ds41_meeting::add_acq_rel(reinterpret_cast<uint32_t*>(p.state + 1), 1u) == gridDim.x - 1) {

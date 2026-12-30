@@ -278,6 +278,59 @@ def bench(comm, rank, wide=False):
     return {"us": found}
 
 
+def trace(comm, rank):
+    from ds41_planes import planes
+    from test_ds41_index_scores_grid import keys_for
+
+    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from tensorfold.cuda.sm70 import ds41_indexer
+    from tensorfold.cuda.sm70.ds41_index_select import Selection
+
+    selection, scratch = Selection("cuda"), dense.Scratch("cuda", 0)
+    reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
+    small = torch.randn(1, 5120, device="cuda").half()
+    ext = ds41_indexer.extension()
+    marks = torch.zeros(80 * 16, 32, dtype=torch.int64, device="cuda")
+    made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
+    names = "queries scores own_select send receive order select maxima blocks".split()
+    for kind, ratio in (("rows", 2), ("publish", 1)):
+        for tokens, rows, most, shared in ((8 * K, 6, 13, 0), (100_000, 6, 13, 0), (100_000, 6, 13, 1), (300_000, 6, 13, 0), (300_000, 6, 13, 1),
+                                           (300_000, 1, 16, 0), (300_000, 6, 8, 1), (1_000_000, 6, 13, 1)):
+            f = Frame(comm, rank, selection, made[ratio], rows, 1024 * K, ratio, kind, [tokens - i for i in range(rows)], 12)
+            f.req.clamp_(min=0)
+            if shared:
+                f.req.zero_()
+            f.valid.fill_(True)
+            f.pos.clamp_(max=tokens)
+            ext.trace(marks)
+            graph = torch.cuda.CUDAGraph()
+            for _ in range(2):
+                f.run("wide", None, most, 2)
+            with torch.cuda.graph(graph):
+                for _ in range(10):
+                    reader(small)
+                    reader(small)
+                    f.run("wide", None, most, 2)
+            found = []
+            for _ in range(8):
+                marks.zero_()
+                graph.replay()
+                torch.cuda.synchronize()
+                m = marks[(marks[:, 9] > 0) & (marks[:, 3] > 0)].cpu().double()
+                found.append(m)
+            ext.trace(None)
+            if rank == 0:
+                us = lambda x: round(float(x) / 1290, 1)
+                m = torch.cat(found)
+                last = 7 if kind == "rows" else 9
+                steps = {names[i]: (us((m[:, i + 1] - m[:, i]).median()), us((m[:, i + 1] - m[:, i]).max())) for i in range(last)}
+                inner = lambda at, start: [us((m[:, at] - m[:, start]).median())] + [us((m[:, at + i + 1] - m[:, at + i]).median()) for i in range(5)]
+                print(json.dumps({"kind": kind, "tokens": tokens, "rows": rows, "most": most, "one_chat": shared, "ctas": len(found[0]),
+                                  "whole": (us((m[:, 9] - m[:, 0]).median()), us((m[:, 9] - m[:, 0]).max())), **steps,
+                                  "own": inner(12, 2), "final": inner(20, 6)}), file=sys.stderr, flush=True)
+    return {"us": []}
+
+
 def rank_main(rank, world, port, mode):
     from tensorfold.cuda.comm import NCCL
     from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
@@ -286,7 +339,7 @@ def rank_main(rank, world, port, mode):
     comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120),
               gather128=max(GATHER_BYTES, 6400 * 120) if mode == "bench-wide" else GATHER_BYTES)
     lines = comm.small_gather is not None and comm.small_gather.gather128_slot() > 0
-    report = {"lines": lines, **({"check": check, "bench": bench, "bench-wide": partial(bench, wide=True)}[mode](comm, rank) if lines else {})}
+    report = {"lines": lines, **({"check": check, "bench": bench, "trace": trace, "bench-wide": partial(bench, wide=True)}[mode](comm, rank) if lines else {})}
     torch.cuda.synchronize()
     comm.close()
     print(json.dumps(report), flush=True)
