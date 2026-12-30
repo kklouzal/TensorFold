@@ -140,7 +140,7 @@ struct GemmUniversal {
         typename OperandV::GmemIter gmem_V{mat_V, offset_V, extent_V};
 
         Mainloop mainloop{};
-        mainloop(gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop);
+        mainloop(gmem_A, gmem_B, gmem_U, gmem_V, frag_C, tile_iter, storage.mainloop, extent_m);
 
         {
             sched.init(tile, storage.sched, std::true_type{});
