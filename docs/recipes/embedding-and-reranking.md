@@ -55,9 +55,9 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 
 ## Measured
 
-DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. The replies' speed beside
-reranking, documents and bulk, the gaps and the lowest free memory were measured one build earlier, whose only difference is two of
-the recorded sizes (4 texts of 128 tokens instead of 4 of 32 and 2 of 128).
+DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. The replies' speed beside searches at
+eight and sixteen replies and beside reranking, documents and bulk was measured before texts were packed end to end and the recorded sizes
+grew to 2,048 tokens. Since then a rerank request or a batch of texts takes less GPU time, so today they are probably smaller; not measured again.
 
 **Nothing else running** (median): a short text 6 ms, 128 tokens 7 ms, 512 tokens 11 ms, 513 tokens 14 ms, an image at 1,120 tokens
 250 ms (one build earlier); 17 short texts at once 16 ms, 64 of them 39 ms; seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
@@ -67,18 +67,18 @@ with short texts: 692 requests a second.
 
 | Traffic | 4 replies | 8 replies | 16 replies | The traffic's own median |
 | --- | --- | --- | --- | --- |
-| 7 searches (one short text) a second | -4.1% | -4.2% | -2.8% | 33 to 51 ms |
+| 7 searches (one short text) a second | -2.9% | -4.2% | -2.8% | 33 to 51 ms |
 | 20 documents to rerank, three or four times a second | -19% | -11% | -15% | 0.16 to 0.21 s |
 | documents to embed, without a pause | -21% | -20% | -23% | 0.60 to 0.69 s for 16 |
 | short texts to embed, without a pause | -23% | -20% | -20% | 0.52 to 0.56 s for 256 |
 
-The searches beside four replies are the mean of 60 turns (standard error 0.5%), beside eight and sixteen of four turns, the others of
-two. A search takes 4 ms of the replies' time, its own GPU time. Few replies' speed changes by 5 to 10% with their text from one turn to
+The searches beside four replies are the mean of 30 turns (the time of a round, standard error 0.1%), beside eight and sixteen of four turns,
+the others of two. A search takes 4 ms of the replies' time, its own GPU time. Few replies' speed changes by 5 to 10% with their text from one turn to
 the next, so the other figures at four and eight replies are rough. Loaded but without traffic, an earlier build cost 0.5% at one reply
 and 1.1% at eight (greedy, one run each), which is within the runs' differences.
 
-**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 169
-and 164 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
+**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 164
+and 172 ms (162 and 171 ms without them), and the prompt took 12.8 to 13.3 s instead of 10.6 to 10.9.
 
 **Chat memory:** the weights (319 MiB a GPU) and the recorded passes (234 MiB) are not there for chats: together about 6% of the pages.
 
@@ -114,8 +114,8 @@ texts keep: 234 MiB on each GPU. Startup prints both.
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
 at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 471 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
 Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Two new
-1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 1,272 MiB free
-on every GPU.
+1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 680 MiB free
+on every GPU, with a pool larger by 617 pages (32 MiB) than today's.
 
 In host RAM, the decoded images, sounds and videos of all embedding requests in progress take at most about 4 GiB: 140 images at
 1120 tokens, or 550 at 280. A request beyond that gets HTTP 503.
