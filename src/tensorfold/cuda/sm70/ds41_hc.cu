@@ -216,16 +216,15 @@ __device__ __forceinline__ void sum_up(const Args& a, int t, int lane) {
 }
 
 constexpr long long kFirstUnits = 2 * kBlocks;    // of more units the last ones' lines would hold the weights up instead
-// Terms: kNoSum, or the all-reduce's (hier128_kernel).
-constexpr int kNoSum = -1;
-template <bool Mix, int Terms>
+// kSum: with the all-reduce, of stored rows or of weighted sums of them. A layer runs both kinds, a round also some without
+// fn: a kernel for each kind took 150 KB a layer of the 6 MB L2 for the same machine code twice.
+template <bool kSum>
 __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params q) {
-  constexpr bool kSum = Terms != kNoSum;
-  const bool adds = kSum || a.y;
+  const bool adds = kSum || a.y, mix = a.fn != nullptr;
   extern __shared__ __align__(16) float smem[];
   float* states = smem;                                     // [8 tokens][4][64] this pass's new residual
-  float* leaves = states + (Mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
-  float* collapsed = leaves + (Mix ? kLeaves : 0);          // [tokens][64]
+  float* leaves = states + (mix ? kStates : 0);             // [8 tokens][24][33] the lanes' dots
+  float* collapsed = leaves + (mix ? kLeaves : 0);          // [tokens][64]
   Mixes* mixes = reinterpret_cast<Mixes*>(collapsed + a.tokens * kColumns);
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
   const int col = block * kColumns + 2 * lane;
@@ -246,7 +245,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   float2 w[kRows][kStreams], norm;
   Rows own;
   const auto load_operands = [&] {
-    if constexpr (Mix)
+    if (mix)
 #pragma unroll
       for (int r = 0; r < kRows; ++r)
 #pragma unroll
@@ -265,12 +264,13 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       load_operands();
     };
     if (unit < q.units && (!split || warp == 0)) {
-      aborted = !tensorfold::small_gather::sum_unit<false, Terms, false>(q, unit, next, released, load_after_lines, split);
+      aborted = !tensorfold::small_gather::sum_unit<false, tensorfold::small_gather::kAnyTerms, false>(q, unit, next, released, load_after_lines, split);
     } else {
-      if (unit < q.units && warp < half)
-        tensorfold::small_gather::send_partial<Terms>(q, unit, (q.rank + warp) % half, next);
-      else
-        next();
+      using namespace tensorfold::small_gather;
+      const int to = (q.rank + warp) % half;
+      if (unit >= q.units || warp >= half) next();
+      else if (q.weights) send_partial<kTerms>(q, unit, to, next);
+      else send_partial<0>(q, unit, to, next);
       load_after_lines();
     }
   } else {
@@ -340,12 +340,12 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         c = o ? madd(c, n[o], at(m.pre, o)) : times(n[o], m.pre.x);
         squares = __fmaf_rn(n[o].y, n[o].y, __fmaf_rn(n[o].x, n[o].x, squares));
         if (adds) __stcs(reinterpret_cast<float2*>(a.residual + (int64_t(t) * kStreams + o) * kHidden + col), n[o]);
-        if constexpr (Mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
+        if (mix) *reinterpret_cast<float2*>(states + (k * kStreams + o) * kColumns + 2 * lane) = n[o];
       }
       *reinterpret_cast<float2*>(collapsed + t * kColumns + 2 * lane) = c;
       const float norm2 = warp_sum(__fmaf_rn(c.y, c.y, __fmul_rn(c.x, c.x)));
       if (lane == 0) a.squares[t * kBlocks + block] = norm2;
-      if constexpr (Mix) {
+      if (mix) {
         const float all = warp_sum(squares);
         if (lane == 0) a.parts[(int64_t(t) * kBlocks + block) * kLine + kFnRows] = all;
       }
@@ -355,7 +355,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
       else load_y(a, first + kTile + kOwn * warp, col, own);
       load_residual(a, first + kTile + kOwn * warp, col, own);
     }
-    if constexpr (Mix) {
+    if (mix) {
       __syncthreads();
       float2 n[kTile][kStreams];
 #pragma unroll
@@ -386,7 +386,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
   if constexpr (kSum)
     if (block == 0 && tid == 0 && !aborted) q.state[0] = generation;
 
-  if constexpr (Mix)
+  if (mix)
     if (warp == kWarps - 1 && block < a.tokens) sum_up(a, block, lane);
   for (int first = kOwn * warp; first < a.tokens; first += kTile)
 #pragma unroll
@@ -429,36 +429,18 @@ cudaError_t launch_mixes(const Args& a, cudaStream_t stream) {
   return cudaGetLastError();
 }
 
-// f(kernel) of the instantiation for `fn` or none and the sum's terms.
-template <class F>
-cudaError_t with_kernel(bool mix, int terms, F f) {
-  using tensorfold::small_gather::kTerms;
-  switch (terms) {
-    case kNoSum: return mix ? f(transition<true, kNoSum>) : f(transition<false, kNoSum>);
-    case 0: return mix ? f(transition<true, 0>) : f(transition<false, 0>);
-    case kTerms: return mix ? f(transition<true, kTerms>) : f(transition<false, kTerms>);
-  }
-  return cudaErrorInvalidValue;
-}
-
 cudaError_t launch(const Args& a, const Hier128Params* sum, cudaStream_t stream) {
   static const cudaError_t attribute = [] {
-    for (int terms : {kNoSum, 0, tensorfold::small_gather::kTerms})
-      for (bool mix : {false, true}) {
-        const cudaError_t e = with_kernel(mix, terms, [](auto kernel) {
-          return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize,
-                                      static_cast<int>(shared_bytes(kMaxTokens)));
-        });
-        if (e != cudaSuccess) return e;
-      }
-    return cudaSuccess;
+    const int most = static_cast<int>(shared_bytes(kMaxTokens));
+    const cudaError_t e = cudaFuncSetAttribute(transition<true>, cudaFuncAttributeMaxDynamicSharedMemorySize, most);
+    return e != cudaSuccess ? e : cudaFuncSetAttribute(transition<false>, cudaFuncAttributeMaxDynamicSharedMemorySize, most);
   }();
   if (attribute != cudaSuccess) return attribute;
-  const int terms = !sum ? kNoSum : sum->weights ? tensorfold::small_gather::kTerms : 0;
-  return with_kernel(a.fn != nullptr, terms, [&](auto kernel) {
-    kernel<<<kBlocks, kThreads, shared_of(a.fn != nullptr, a.tokens), stream>>>(a, sum ? *sum : Hier128Params{});
-    return cudaGetLastError();
-  });
+  const dim3 grid(kBlocks), block(kThreads);
+  const size_t shared = shared_of(a.fn != nullptr, a.tokens);
+  if (sum) transition<true><<<grid, block, shared, stream>>>(a, *sum);
+  else transition<false><<<grid, block, shared, stream>>>(a, Hier128Params{});
+  return cudaGetLastError();
 }
 
 }  // namespace ds41_hc
