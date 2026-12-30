@@ -401,9 +401,9 @@ def test_chunk_splits_rules():
     assert chunk_splits([300], 0, 20000, 8192) == [300, 300 + 8192, 300 + 2 * 8192]
     assert chunk_splits([300, 900], 950, 20000, 8192) == [950 + 8192, 950 + 2 * 8192]
     assert chunk_end([300, 900], 0, 1000) == 300 and chunk_end([300, 900], 300, 1000) == 900
-    # The rows before a split or the prompt's end: up to 192 of them run 64 at a time.
+    # The rows before a split or the prompt's end: 64 at a time while they are fewer than the lattice experts' fewest.
     assert [chunk_end([300, 900], start, 1000) for start in (900, 964)] == [964, 1000]
-    assert [chunk_end([300], start, 1000) for start in (107, 108, 172, 236)] == [300, 172, 236, 300]
+    assert [chunk_end([300], start, 1000) for start in (172, 173, 237)] == [300, 237, 300]
     assert chunk_end([], 0, 64) == 64 and chunk_end([], 0, 65) == 64 and chunk_end([], 64, 65) == 65
 
 

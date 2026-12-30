@@ -129,8 +129,9 @@ MIN_CHUNK = 256          # rows: no split closer than this to the previous one (
 EARLY_ROWS = 32768       # the early part of a prompt: conversations (agent sub-sessions) share long preambles here
 EARLY_POINTS = 8         # message points kept there (the system prompt's end among them), MIN_CHUNK apart
 TAIL_POINTS = 3          # the last message points of a prompt (a regenerated or re-rendered turn resumes there)
-STEP_ROWS = 64           # rows that the reply kernels take in one forward. It costs ~25 ms, half as much as one of 65 to 128 rows
-STEPS_ROWS = 192         # with the prompt kernels adds to it: up to so many rows are faster in steps (first token -8 to -34 ms)
+STEP_ROWS = 64           # rows that the reply kernels take in one forward, ~25 ms; one of 65 to 128 rows takes ~50 ms more than that
+STEPS_ROWS = 127         # up to so many rows run in such steps. To 192 they would be 8 to 16 ms faster too, but from 128 rows on the
+                         # experts get FP16 activations (ds41_lattice_moe.MIN_TOKENS), more accurate than the steps' INT8
 POINT_ROWS = 65536       # rows without a message point after which a chunk cap keeps one
 
 
