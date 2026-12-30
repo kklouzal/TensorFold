@@ -87,7 +87,8 @@ class Companions:
                 before = free()
                 self.loaded_bytes = at_first - before
             for part, *shape in shapes:
-                recorded = Recorded(self.parts[part], *shape)
+                largest = self.recorded.get(part)
+                recorded = Recorded(self.parts[part], *shape, beside=self.parts[largest[0]] if largest else None)
                 if cuda:
                     recorded.record(pool, stream)
                 kind = RECORDED + sum(map(len, self.recorded.values()))

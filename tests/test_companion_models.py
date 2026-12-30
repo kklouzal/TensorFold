@@ -191,7 +191,8 @@ def test_texts_images_and_sounds_embed_as_the_official_model_does(embedder, worl
 @pytest.mark.parametrize("kind", ("embedding", "rerank"))
 @pytest.mark.parametrize("world", (1, 8))
 def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, world, limit):
-    """Fewer and shorter inputs than the recorded shape, one after the other: the padding holds what came before."""
+    """Fewer and shorter inputs than the recorded shape, one after the other: the padding holds what came before, also what
+    another recording left in the input buffer they share."""
     if kind == "embedding":
         make = lambda rank, world, reduce: EmbeddingGemma2(embedder[0], rank=rank, world=world, reduce=reduce).text
     else:
@@ -200,11 +201,13 @@ def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, wor
 
     def go(model):
         recorded, pairs = Recorded(model, 4, 30), []
+        small = Recorded(model, 2, 20, beside=recorded)
         for lengths in ([30, 12, 30, 5], [7], [3, 20], [1, 1, 1, 1]):
             ids = np.zeros((len(lengths), max(lengths)), np.int64)
             for row, length in enumerate(lengths):
                 ids[row, :length] = np.random.default_rng(length + row).integers(3, 80, length)
-            pairs += [drive(recorded, recorded.begin(ids, lengths)).clone(), drive(model, model.begin(ids, lengths))]
+            for each in (recorded, small) if len(lengths) <= 2 else (recorded,):
+                pairs += [drive(each, each.begin(ids, lengths)).clone(), drive(model, model.begin(ids, lengths))]
         for wrong in ((np.zeros((5, 3), np.int64), [3] * 5), (np.zeros((1, 31), np.int64), [31]), (np.zeros((1, 3), np.int64), [4])):
             with pytest.raises(ValueError):
                 recorded.begin(*wrong)

@@ -15,13 +15,18 @@ from . import arith as A
 class Recorded:
     """Up to ``count`` inputs of up to ``length`` tokens through ``model`` (its ``embed``, ``state``, ``run``, ``finish``), with
     the interface of a model of one layer. Its result is overwritten by the next replay of any recording that shares its
-    pool: the caller copies it first, on the same stream."""
+    pool: the caller copies it first, on the same stream. ``beside``: a recording of the same model at least as large, whose
+    input buffer this one uses too, so one's pass runs before the other's begins."""
 
     layers = 1
 
-    def __init__(self, model, count: int, length: int):
+    def __init__(self, model, count: int, length: int, beside: Recorded | None = None):
         self.model, self.count, self.length = model, count, length
-        self.x = model.embed(np.zeros((count, length), dtype=np.int64))
+        if beside is None:
+            self.x = model.embed(np.zeros((count, length), dtype=np.int64))
+        else:
+            width = beside.x.shape[-1]
+            self.x = beside.x.view(-1)[:count * length * width].view(count, length, width)
         self.lengths = A.upload([length] * count, self.x.device)
         self.graph = self.out = None
 
