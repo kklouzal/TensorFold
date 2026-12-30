@@ -65,6 +65,9 @@ What all lanes on eight V100s share:
   reads them back ([flags](docs/fork-reference.md#configuration)).
 - **Images** with `--vision` on DeepSeek-V4.1 and Gemma 4. The server refuses inputs above fixed limits for time, bytes and pixels
   ([DeepSeek](docs/recipes/deepseek-v41-v100.md#image-input---vision), [Gemma](docs/recipes/gemma-4.md#eight-v100s-tp8etp4)).
+- **Embeddings and reranking** beside DeepSeek-V4.1 and Gemma 4: EmbeddingGemma 2 (text, images, sounds, videos) at
+  `/v1/embeddings` and Qwen3-Reranker at `/v1/rerank`, split over the same GPUs, in the pauses of the main model
+  ([recipe](docs/recipes/embedding-and-reranking.md)).
 - **Prompt formats are part of the server.** DeepSeek-V4.1 uses [its own renderer](docs/recipes/deepseek-v41-v100.md#the-prompt).
   Gemma 4 should be started with
   [`gemma4-chat-template-tensorfold-20261218.jinja`](deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)

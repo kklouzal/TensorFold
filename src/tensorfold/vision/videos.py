@@ -134,8 +134,12 @@ def _presentation_geometry(data: bytes, limits: VideoLimits, deadline: float) ->
 
 
 def decode_video(data: bytes, size: Callable[[int, int, int], tuple[int, int]], limits: VideoLimits,
-                 deadline: float, *, preserve_timestamps: bool = False, minimum_frames: int = 2) -> VideoInput:
-    """Decode the sampled frames of one video, each scaled to ``size(frames, height, width)`` (bicubic)."""
+                 deadline: float, *, preserve_timestamps: bool = False, minimum_frames: int = 2,
+                 choose: Callable[[int, float, int, int], np.ndarray] | None = None,
+                 scale: Callable[[np.ndarray, int, int], np.ndarray] | None = None) -> VideoInput:
+    """Decode the sampled frames of one video, each scaled to ``size(frames, height, width)`` (bicubic). A model whose
+    processor has its own rules passes them: ``choose(total, fps, height, width)`` gives the ascending frame indices,
+    ``scale(frame, height, width)`` resizes one RGB frame of the source's size."""
     if type(minimum_frames) is not int or minimum_frames <= 0:
         raise ValueError("minimum decoded video frames must be positive")
     av = _av()
@@ -160,7 +164,7 @@ def decode_video(data: bytes, size: Callable[[int, int, int], tuple[int, int]], 
                 raise ImageInputError("the video's frame count or rate is missing")
             if total / fps > limits.max_seconds:
                 raise ImageInputError(f"videos are limited to {limits.max_seconds / 60:.0f} minutes")
-            wanted = sample_indices(total, fps, limits)
+            wanted = sample_indices(total, fps, limits) if choose is None else choose(total, fps, height, width)
             out_h, out_w = size(len(wanted), height, width)
             keep = set(int(i) for i in wanted)
             frames, indices, timestamps = [], [], []
@@ -188,8 +192,11 @@ def decode_video(data: bytes, size: Callable[[int, int, int], tuple[int, int]], 
                         raise ImageInputError("video presentation timeline is invalid or exceeds the time limit")
                     previous_seconds = seconds
                 if n in keep:
-                    frames.append(frame.to_ndarray(format="rgb24", width=out_w, height=out_h,
-                                                   interpolation="BICUBIC"))
+                    if scale is None:
+                        frames.append(frame.to_ndarray(format="rgb24", width=out_w, height=out_h,
+                                                       interpolation="BICUBIC"))
+                    else:
+                        frames.append(scale(frame.to_ndarray(format="rgb24"), out_h, out_w))
                     indices.append(n)
                     if preserve_timestamps:
                         timestamps.append(seconds)
@@ -212,8 +219,8 @@ def decode_video(data: bytes, size: Callable[[int, int, int], tuple[int, int]], 
 
 def load_videos(sources: list[VideoSource], size: Callable[[int, int, int], tuple[int, int]], *,
                 limits: VideoLimits = DEFAULT_VIDEO_LIMITS, allow_urls: bool = False,
-                preserve_timestamps: bool = False, minimum_frames: int = 2) -> list[VideoInput]:
-    """Bound encoded bytes and decoding time across the videos of one request."""
+                preserve_timestamps: bool = False, minimum_frames: int = 2, choose=None, scale=None) -> list[VideoInput]:
+    """Bound encoded bytes and decoding time across the videos of one request. ``choose``, ``scale``: ``decode_video``."""
     if len(sources) > limits.max_videos:
         raise ImageInputError(f"a request supports at most {limits.max_videos} videos")
     total = 0
@@ -234,5 +241,5 @@ def load_videos(sources: list[VideoSource], size: Callable[[int, int, int], tupl
             raise ImageInputError("video URLs are off on this server")
         total += len(data)
         output.append(decode_video(data, size, limits, deadline, preserve_timestamps=preserve_timestamps,
-                                   minimum_frames=minimum_frames))
+                                   minimum_frames=minimum_frames, choose=choose, scale=scale))
     return output

@@ -144,6 +144,7 @@ DeepSeek lane uses the first one.
 | `cuda/` | Engine-independent CUDA serving code (next table) |
 | `cuda/sm70/` | V100 kernels: native `.cu`/`.cpp`, Triton and their Python wrappers |
 | `cuda/kernels/`, `cuda/exl3/`, `cuda/nvfp4/` | Kernels for newer GPUs and their weight formats |
+| `companions/` | The embedding model and the reranker beside a main model: `prepare.py` (requests to tokens), `worker.py` (queue, time slices, rank operations), one file a model, `arith.py` (their FP16/FP32 arithmetic), `fused.py` (its kernels: everything between two matrix products in one launch), `recorded.py` (short inputs' passes as CUDA graphs), `frontend.py` (what the routes call) |
 | `drafters/` | Shared metadata of DFlash draft models |
 | `control/` | The read-only terminal monitor. It never imports a GPU runtime |
 | `cleanup.py` | Helpers that run every cleanup step and keep the first error |

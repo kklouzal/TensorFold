@@ -10,7 +10,8 @@ def gated(path, metrics_open=False):
         return False
     return (path == "/v1" or path.startswith("/v1/") or
             path in {"/metrics", "/stats", "/tokenize", "/detokenize", "/models", "/messages",
-                     "/messages/count_tokens", "/chat/completions", "/completions", "/decisions"} or
+                     "/messages/count_tokens", "/chat/completions", "/completions", "/decisions",
+                     "/embeddings", "/rerank", "/reranking"} or
             path in {"/responses", "/conversations"} or path.startswith(("/responses/", "/conversations/", "/models/")) or
             path.endswith(("/chat/completions", "/completions", "/decisions", "/models")))
 

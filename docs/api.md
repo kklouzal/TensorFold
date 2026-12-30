@@ -7,6 +7,7 @@ are in the [reference](fork-reference.md#configuration).
 | Topic | Sections |
 | --- | --- |
 | Connect | [API keys](#api-keys), [routes](#routes), [models and token counts](#models-and-token-counts), [images, video and audio](#images-video-and-audio) |
+| Search | [Embeddings and reranking](#embeddings-and-reranking) |
 | Ask | [Request fields](#request-fields), [ignored fields](#fields-that-are-accepted-and-ignored), [defaults and ranges](#sampling-defaults-and-ranges), [penalties and logit bias](#penalties), [log probabilities](#log-probabilities), [stop strings](#stop-strings-and-end-tokens) |
 | Same reply again? | [Drafted sampling](#sampling-under-cuda-dflash), [DeepSeek-V4.1](#reproducibility-on-deepseek-v41-cuda), [seeds](#seeds) |
 | Many requests | [Concurrency and disconnects](#concurrency-keepalive-and-disconnects), [priority](#priority) |
@@ -46,8 +47,8 @@ process.
 
 ## Routes
 
-The generation, tokenization, models, Responses, Conversations, decisions, health, metrics and statistics routes also answer
-without `/v1`.
+The generation, tokenization, embedding, rerank, models, Responses, Conversations, decisions, health, metrics and statistics
+routes also answer without `/v1`.
 
 | Route | Behavior |
 | --- | --- |
@@ -68,6 +69,8 @@ without `/v1`.
 | `GET /v1/responses/{id}/input_items` | A stored response's inputs; needs the [durable store](#durable-conversations-and-quotas) |
 | `POST /v1/responses/input_tokens` | A Responses request's input tokens, rendered as its chat completion runs them; no text is generated |
 | `/v1/conversations`, `/v1/conversations/{id}`, `/v1/conversations/{id}/items[/{item_id}]` | [Conversations](#durable-conversations-and-quotas); need the durable store |
+| `POST /v1/embeddings` | Vectors of texts, token IDs, images, sounds and videos, where an [embedding model](#embeddings-and-reranking) is served |
+| `POST /v1/rerank`, `POST /v1/reranking` | Documents by their relevance to a query, where a [reranker](#embeddings-and-reranking) is served |
 | `POST /v1/decisions` | Choice, score, and yes/no probabilities from the next-token logits; no text is generated ([decisions](#decisions)) |
 
 ### Models and token counts
@@ -149,6 +152,66 @@ non-text output requests receive HTTP 400.
 Video inputs supply visual frames and timestamps; send a separate `input_audio`
 part when the soundtrack is needed. Automatic soundtrack extraction is not
 currently exposed by this API.
+
+## Embeddings and reranking
+
+A server started with `--embedding-model` or `--rerank-model` answers these routes beside its main model
+([recipe](recipes/embedding-and-reranking.md)); without them they are HTTP 404. `/v1/models` lists the ids of both models with the
+longest input each takes (`max_model_len`). `model` may be omitted; another id than the route's own gets 404
+`model_not_found`. Refused requests get HTTP 400, with the field in `param`. When too much of this work waits, or its images, sounds
+and videos would take more than [4 GiB of host memory](recipes/embedding-and-reranking.md#memory), new requests get 503 with
+`Retry-After`.
+
+### `POST /v1/embeddings`
+
+OpenAI's request and reply:
+
+```json
+{"model": "embeddinggemma-2", "input": ["task: search result | query: how do I stream a reply?",
+                                       "title: none | text: Set stream to true."]}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `input` | One input or a list of up to 2,048. An input is a string, a list of token IDs (used as they are), or an object with `content` parts (below) |
+| `encoding_format` | `float` (default) or `base64` (little-endian FP32) |
+| `dimensions` | 768 (default), 512, 256 or 128: the vector is cut and scaled back to length 1 |
+
+The server adds the start and end tokens and nothing else: the task prefixes that EmbeddingGemma 2 was trained with (`task: ... |
+query: ...`, `title: ... | text: ...`) belong in the text. Control tokens written in a text stay text. An input of more than
+8,192 tokens is refused, not cut. `usage` counts the tokens that ran, those of images and sounds included.
+
+An object holds one input made of several parts, in order, and gets one vector:
+
+```json
+{"input": {"content": [{"type": "text", "text": "A red bicycle"},
+                       {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,...", "detail": "low"}},
+                       {"type": "input_audio", "input_audio": {"data": "BASE64", "format": "wav"}},
+                       {"type": "video_url", "video_url": {"url": "data:video/mp4;base64,..."}}]}}
+```
+
+`input_text`, `input_image` and `input_video` are accepted as well. An image takes up to `--embedding-image-tokens` tokens (`detail:
+"low"`: at most 280 of them), a video one frame a second with up to 140 tokens each. Media are data URLs; `--vision-urls` also allows
+public HTTPS images and videos.
+
+### `POST /v1/rerank`
+
+The request of Cohere, Jina, vLLM and llama.cpp:
+
+```json
+{"model": "qwen3-reranker-0.6b", "query": "how do I stream a reply?",
+ "documents": ["Set stream to true.", "Bananas are yellow."], "top_n": 1}
+```
+
+| Field | Meaning |
+| --- | --- |
+| `query`, `documents` | A string, and 1 to 1,000 strings or objects with `text`. A query with one document takes up to 40,960 tokens |
+| `top_n` | Return only the best N |
+| `instruction` | What counts as relevant; default: the model card's "Given a web search query, retrieve relevant passages that answer the query" |
+| `return_documents` | `true`: every result repeats its document |
+
+`results` is sorted by falling `relevance_score`, each with the document's `index` in the request. The score is the model's
+probability of "yes", from 0 to 1.
 
 ## Decisions
 
@@ -931,6 +994,7 @@ Times are seconds, sizes bytes.
 | `gc.frozen_objects` | Objects in the permanent generation: each serving rank collects once and freezes what survives at the end of startup (weights, graphs, a restored prefix tier), so later collections never walk them |
 | `gc.recent_p99_seconds`, `gc.recent_samples` | p99 over the last 1,024 collections (null before the first), and how many that is |
 | `gc.by_generation` | `{"0","1","2"}`: each generation's `collections`, `seconds_total` and `max_seconds` |
+| `companions` | Only with an embedding model or a reranker: `share` (`--companion-share`), `waiting_inputs` of each, `waiting_tokens`, and under `embedding` and `rerank` the `requests`, `inputs`, `tokens`, `batches`, `replayed` (batches that ran as a recorded pass) and `gpu_ms` (planned GPU time) since start |
 | `thinking_loop_guard.enabled` | Whether replies guard their thoughts against repetition loops by default (`--thinking-loop-guard`; a request can override it) |
 | `thinking_loop_guard.closed`, `.by_rule` | Thoughts the [thinking loop guard](#thinking-loop-guard) closed since start, and by rule (`{single, pair, triple}`), counted whether the launch flag or a request enabled it |
 

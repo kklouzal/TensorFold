@@ -152,6 +152,7 @@ def check_cuda_prefix_cache_metadata(config, *, flag="--prefix-cache-bytes"):
 
 
 CUDA_TP8 = True   # --tp 8: the eight-V100 TP8/ETP4 provider (families/gemma4/sm70)
+CUDA_COMPANIONS = (8,)   # the --tp values that serve --embedding-model and --rerank-model beside it
 KV_PERSIST_TP8 = True   # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
 # --kv-dtype: bf16 is the default (FP16 caches on SM70). The RotorQuant formats quantize the target's full-attention
 # caches only (sliding rings and the drafter keep their formats): --tp 8 serves rotorquant8-norm and
@@ -161,7 +162,7 @@ CUDA_KV_DTYPES = ("bf16", "rotorquant8-norm", "rotorquant-iso64-norm4", "rotorqu
 SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "eos_token_ids", "chat_template_file",
                 "chat_template_name", "vision", "vision_urls", "vision_offload", "kv_dtype", "expert_tensor_parallel_size", "graphs", "prefix_host_bytes",
                 "prefix_value_halflife", "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
-                "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes"}
+                "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes", "companions"}
 
 
 def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, context, **options):
@@ -195,7 +196,8 @@ def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, co
                                                        "chat_template_file", "chat_template_name",
                                                        "prefix_host_bytes", "prefix_value_halflife",
                                                        "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
-                                                       "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes")
+                                                       "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes",
+                                                       "companions")
                                                    if k in options})
 
 

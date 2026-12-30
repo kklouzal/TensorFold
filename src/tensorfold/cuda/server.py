@@ -611,6 +611,12 @@ class App:
                     raise ValueError("prepared media belongs to another cache metadata owner")
                 setattr(self.vision, name, callback)
         self.vision_image_tokens = vision_image_tokens
+        work = getattr(engine, "companion_work", None)
+        self.companions = None                          # /v1/embeddings and /v1/rerank, where models for them are served
+        if work is not None:
+            from tensorfold.companions.frontend import Frontend
+
+            self.companions = Frontend(work.companions.config, work)
         self.image_limits = DEFAULT_LIMITS if vision_max_images is None and vision_image_tokens is None else \
             ImageLimits(**({} if vision_max_images is None else {"max_images": vision_max_images}),
                         **({} if vision_image_tokens is None else {"max_visual_tokens": vision_image_tokens}))

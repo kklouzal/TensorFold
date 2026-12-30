@@ -17,6 +17,7 @@ from tensorfold.serve_options import (
     CUDA_HEAD_OPTIONS as _CUDA_HEAD_OPTIONS,
     check as _check_serve_options,
     check_numbers as _check_serve_numbers,
+    companion_config as _companion_config,
     prepare_service_options as _prepare_service_options,
     drafter_metadata_source as _drafter_metadata_source,
     name_priority as _name_priority,
@@ -458,6 +459,8 @@ def _serve_cuda(args: argparse.Namespace, family: Any, model_dir: Path, context:
         if getattr(args, name, None) is not None:
             options[name] = getattr(args, name)
     options.update(_vision_options(args))
+    if getattr(args, "companions", None) is not None:
+        options["companions"] = args.companions
     if args.mtp_drafts is not None:
         options["mtp_drafts"] = int(args.mtp_drafts)
     if args.ple_on_ssd:
@@ -639,6 +642,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     if qualification is not None and getattr(family.package, "__name__", "") != "tensorfold.families.qwen4_exp":
         raise ValueError("private owned qualification requires Flash Next CUDA")
     _check_serve_options(args, family, config_dir)
+    args.companions = _companion_config(args, family)
     settings = families.read_config(config_dir)
     families.require_readable(family, settings)
     if (family.model_type == "qwen4_exp"

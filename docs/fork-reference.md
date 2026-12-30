@@ -369,6 +369,10 @@ speed.
 | `--kv-persist-max-bytes BYTES` | The size of the host memory above. The most that each rank writes. |
 | `--vision` | Off. [Image input](vision.md), and video or audio where the model has it. |
 | `--vision-urls` | Off: images as data URLs only. Also fetch public HTTPS URLs. Gemma 4 26B refuses it. |
+| `--embedding-model DIR`, `--rerank-model DIR` | Off. Also serve EmbeddingGemma 2 at `/v1/embeddings` and Qwen3-Reranker at `/v1/rerank`, beside DeepSeek-V4.1 or Gemma 4 on eight V100s ([recipe](recipes/embedding-and-reranking.md)). |
+| `--embedding-name ID`, `--rerank-name ID` | The directory's name. Their model ids. |
+| `--embedding-image-tokens N` | 1120. The most tokens of an embedded image: 70, 140, 280, 560 or 1120. |
+| `--companion-share F` | `0.33`. The part of the GPUs' time both may take while the main model replies. |
 | `--vision-max-images N` | 4 images in the whole chat history, Flash Next 50. DeepSeek-V4.1 is limited by the context instead. |
 | `--vision-image-tokens N` | 4,096 image tokens a request, Flash Next 16,384; at most 65,536. Not on DeepSeek-V4.1. |
 | `--vision-offload` | Off. Keeps the image encoder in host memory and copies it to the GPU for each image: frees about 5 GiB at startup. Not on Gemma 4 or DeepSeek-V4.1. |
