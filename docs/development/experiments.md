@@ -187,7 +187,9 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 | scores on the tensor cores, same bits | time x0.163 (geometric mean of 292 cells) | [recipe][r-scores] |
 | candidate-pool layers score only the pool (`8d900150`) | 262K keys: 81.5 to 7.7 ms a chunk | [recipe][r-scan] |
 | whole decode indexer in one launch, `ds41_indexer` | rounds x0.982 at 1 to 8 streams | [recipe][r-indexer] |
-| index classes 131,072 and 262,144, up to 4 streams | ~100K chat -1.55% (0.16) at 1 stream | [recipe][r-class] |
+| index classes 131,072 and 262,144, up to 4 streams (until 2026-12-30: the next row serves their rows) | ~100K chat -1.55% (0.16) at 1 stream | [recipe][r-class] |
+| rows too long for the kernel's shared memory in one launch too: the GPUs exchange their own best 512 keys | 6 rows of 300,000 keys that make the pool: 209 to 105 us; 6 of 150,000: 99 to 63 | below |
+| one verify class at 65,536 positions instead of 32,768, 131,072 and 262,144 | below 32K tokens the same time; 40,000 tokens, 32 rows with the pool: 190 to 115 us | below |
 | `ds41_compress`, one launch | 6 rows, ratio 2: 77.8 to 50.4 us | [recipe][r-one] |
 | the compressor asks for its key weights early (#130) | -0.107% (0.040) | [recipe][r-l2] |
 
@@ -199,8 +201,14 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   17K keys (11.4 to 16.3 ms) and wins from 49,152, so it starts there.
 * **Read the compressor's 10.5 MB in address order.** **Ruled out.** 2 us at most.
 * **Compressor key weights evict-first** (`3f34ee9b` (a)). **Unproven.** -0.079% (0.082). It is only 0.13 MB a launch.
-* **One launch for whole rows of contexts above 262,144 tokens.** **Open.** They still take four launches in layers 2,
-  8, 14 and 20, because the rows do not fit the kernel's shared memory.
+* **Rows longer than 65,536 keys in one launch.** **Adopted** (2026-12-30, eight V100s at 200 W, kernels in CUDA graphs). Before,
+  such a row took four launches in layers 2, 8, 14 and 20, except up to 262,144 positions at one to four streams. Now a row's
+  parts each keep one GPU's best 512 keys, exchange them and choose again. The shorter classes above 65,536 lost their purpose, and with
+  them went 18 captured forwards (120 MiB a GPU). Where a row fits, the older form stays: 8 rows of 30,000 keys with the pool take 49 us
+  instead of 59. Time inside the new launch at 6 rows of 150,000 keys (us): queries 9, scores 24, own choice 11, exchange 4, order 5,
+  last choice 8. The part that does not depend on the length is about 27 us in four launches a round: nothing there reaches 0.3%.
+* **A bench whose rows are not alive misleads.** The first bench of this form reused the test's rows, of which one had no request. All its
+  candidates tied and fell to one part, which made six rows look 40 us slower than they are.
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
   adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
@@ -546,9 +554,10 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: only one form of the experts' down weights for decode** (`a12efcdd`). KV pool 137,692 to 166,836 pages,
   together with the rest of that release.
 * **Adopted: verify graphs share buffers.** 60 captured forwards take 456 MiB.
-* **Open lead: the reserve for those graphs is 1,336 MiB, so about 800 MiB a GPU stay unused.** That is about 9% of
-  the KV pool. Before you lower it, run the worst case (longest prompts, images, scoring, all streams) and read
-  `device_free_min_bytes`.
+* **Adopted: the allowance for those graphs follows what they take** (2026-12-30, ETP4). It was 1,336 MiB for the built-in table and is
+  880; the graphs without drafts went from 800 to 548. With the 120 MiB of the classes above, the KV pool grew from 156,795 to 170,365
+  pages (+8.7%). The worst case, run twice (two new prompts of 1,040,000 tokens, two replies, four images, rerank pairs of 38,000 tokens), left at
+  least 792 MiB free on every GPU; the floor is 512.
 
 ## Embedding model and reranker
 
@@ -573,17 +582,15 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Code loaded before the KV pool is sized** (kernels, libraries: 174 MiB measured without the main model) is counted in the prompt reserve, which covers it when it loads
   later. Without that the pool lost twice as much as the recordings take.
 * **Open:** the shared start of a rerank request's prompts computed once; FP16 sums across the GPUs.
-* **Open, not of these models:** the first long prompt after a start pauses the replies beside it once, for 0.4 to 0.7 s, with no
-  embedding work running (three starts of three, both small models loaded). Later ones do not.
+* **Fixed, not of these models:** the first long prompt after a start paused the replies beside it once, for 0.4 to 0.7 s, because the
+  kernels of a full 8,192-row chunk were loaded then. Startup runs such chunks now; the worst gap of that first prompt is 168 ms.
 
 ## Open leads, in one list
 
 | Lead | Expected | First step |
 |---|---|---|
 | drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
-| one-launch index rows above 262,144 tokens | not estimated | split a row over several exchanges |
 | hot kernels next to each other | at most about 0.5% | load order first, then one translation unit |
-| smaller reserve for verify graphs | about 9% more KV pages | worst-case memory run |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
 [r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21
