@@ -538,6 +538,15 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   the KV pool. Before you lower it, run the worst case (longest prompts, images, scoring, all streams) and read
   `device_free_min_bytes`.
 
+## Embedding model and reranker
+
+* **Adopted: FP16 weights with FP32 sums** for EmbeddingGemma 2 and Qwen3-Reranker 0.6B. Compared on a CPU with the official FP32
+  models: lowest similarity 0.999996, mean score change 0.00003. BF16, 8-bit and 4-bit weights were worse and have no faster
+  arithmetic on a V100 ([table](../recipes/embedding-and-reranking.md#format)). Storing activations in FP16 too would be nearly
+  as good (0.999837 at worst, for a sound), but the model's card warns of overflow and it saves nothing here.
+* **Open: speed on the GPUs**, the working memory and what they cost the main model's replies. Nothing was measured there yet. For
+  very short texts the launches may take longer than the work; captured graphs would be the next step then.
+
 ## Open leads, in one list
 
 | Lead | Expected | First step |

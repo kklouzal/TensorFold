@@ -1,0 +1,82 @@
+# An embedding model and a reranker beside the main model
+
+One server can answer `/v1/embeddings` and `/v1/rerank` next to its chat routes. The two extra models live in the same
+processes and on the same GPUs as the main model, split over all of them.
+
+| Job | Model | What it takes |
+| --- | --- | --- |
+| Embeddings | [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (`embedding_gemma2`) | text, images, sounds, videos, and mixtures in one vector; up to 8,192 tokens an input |
+| Reranking | [Qwen3-Reranker 0.6B](https://huggingface.co/Qwen/Qwen3-Reranker-0.6B) (`qwen3`) | a query, documents and an optional instruction; up to 40,960 tokens a pair |
+
+Main models that can have them beside: DeepSeek-V4.1 and Gemma 4 26B-A4B on eight V100s (`--tp 8`). Every other launch
+refuses the flags.
+
+**State:** the arithmetic was compared with the official code on a CPU, with eight simulated GPUs (below). Speed, working
+memory and the effect on the main model's replies have not been measured on GPUs yet.
+
+## Launch
+
+Download the official checkpoints (BF16 safetensors) and add the flags to the main model's command:
+
+```bash
+tensorfold serve MAIN_MODEL ... --tp 8 \
+  --embedding-model /models/embeddinggemma-2 --rerank-model /models/qwen3-reranker-0.6b
+```
+
+| Flag | Meaning |
+| --- | --- |
+| `--embedding-model DIR` | serve this EmbeddingGemma 2 checkpoint |
+| `--rerank-model DIR` | serve this Qwen3-Reranker checkpoint |
+| `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name. `/v1/models` lists them |
+| `--embedding-image-tokens` | tokens an image may take: 70, 140, 280, 560 or 1120 (default: 1120, the finest detail). `detail: "low"` in a request asks for at most 280 |
+| `--companion-share` | the part of the GPUs' time both models together may take while the main model replies (default: 0.25) |
+
+`--vision-urls` also lets embedding requests name public HTTPS images. Requests and replies:
+[API reference](../api.md#embeddings-and-reranking).
+
+## How they share the GPUs
+
+- **The main model goes first.** After each of its rounds, the other two get at most one slice of about 10 ms of GPU time.
+  Then the main model has the GPUs alone until their share of the time is back at `--companion-share`. A long document or
+  a large batch is cut between layers, so it never holds a round up for longer than a slice.
+- **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
+- **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
+  connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
+- **Batches.** Inputs of about the same length run together, up to 8,192 tokens with padding. The two models take turns.
+- `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
+
+## Format
+
+The weights are used in FP16. The conversion from the published BF16 loses nothing but parts of values below
+0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every product adds up in FP32, and everything between the
+products (residuals, norms, positions, softmax, the sums across GPUs) stays FP32. EmbeddingGemma 2's card warns against FP16
+activations, which could overflow; none are stored here.
+
+What other formats would have cost, measured on a CPU against the official FP32 model:
+
+| Format of the weights | Embeddings: lowest similarity | Embeddings: same 10 best of a search | Reranker: mean change of a score | Reranker: same order |
+| --- | --- | --- | --- | --- |
+| **FP16, sums in FP32 (used)** | 0.999996 | 100% | 0.00003 | 100% |
+| BF16 throughout (as published) | 0.998461 | 99.5% | 0.00083 | 75% |
+| 8-bit | 0.999292 | 99.3% | 0.00149 | 75% |
+| 4-bit | 0.953648 | 84.3% | 0.02132 | 8% |
+
+Embeddings: texts in several languages, long documents, images, sounds and mixtures; 40 searches. Reranker: 96 pairs,
+"same order" is the share of queries whose whole list kept its order. A smaller format saves memory these models hardly use and has
+no faster arithmetic on a V100.
+
+## Memory
+
+About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
+reranker. The word tables stay in host RAM. The memory for chats shrinks by that much. Working memory comes out of the main
+model's prompt reserve, because the two never run at the same moment; startup measures it, prints it, and stops if it does not
+fit.
+
+## How a model is split
+
+Every GPU holds an equal part of each matrix and computes with it; two FP32 sums a layer join the parts (five in the
+sound encoder). EmbeddingGemma 2 has 4 attention heads for text and 12 for images, which do not divide by eight. Where GPUs have
+to share a head, each holds its weights and computes other rows of it.
+
+Checked with eight simulated GPUs against the official code: texts, a 6,250-token document, images, sounds and mixtures
+have a similarity of at least 0.99999; reranker scores differ by at most 0.0013.
