@@ -39,10 +39,11 @@ class Media:
 
 @dataclass(frozen=True)
 class Sequence:
-    """One vector's or one score's input."""
+    """One vector's or one score's input. ``shared``: its first tokens that are also those of its request's other inputs."""
 
     ids: np.ndarray
     media: tuple[Media, ...] = field(default=())
+    shared: int = 0
 
     def __len__(self) -> int:
         return len(self.ids)
@@ -293,5 +294,10 @@ class RerankInputs:
             if len(ids) > self.context:
                 raise refusal(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
                                    f"{self.context}", "documents")
-            out.append(Sequence(np.asarray(ids, dtype=np.int32)))
-        return out
+            out.append(np.asarray(ids, dtype=np.int32))
+        shared = 0
+        if len(out) > 1:
+            most = min(map(len, out)) - 1               # every document keeps a token of its own: its answer is read there
+            differ = (np.stack([ids[:most] for ids in out]) != out[0][:most]).any(0)
+            shared = int(differ.argmax()) if differ.any() else most
+        return [Sequence(ids, shared=shared) for ids in out]

@@ -10,9 +10,12 @@ import torch
 
 from . import arith as A
 from . import fused
+from .packed import POSITION, Batch
 
 
 class Qwen3Reranker:
+    causal = True
+
     def __init__(self, root, *, rank=0, world=1, reduce=None, device="cpu"):
         root = Path(root)
         c = json.loads((root / "config.json").read_text())
@@ -24,7 +27,7 @@ class Qwen3Reranker:
         answer = json.loads((root / "1_LogitScore" / "config.json").read_text())
         self.layers, self.hidden, self.head_dim = c["num_hidden_layers"], c["hidden_size"], c["head_dim"]
         self.context, self.theta, self.eps = c["max_position_embeddings"], float(c["rope_theta"]), c["rms_norm_eps"]
-        self.reduce = reduce or (lambda partial: partial)
+        self.reduce = reduce or (lambda part, dtype: part)
         self.split = split = A.HeadSplit.of(c["num_attention_heads"], c["num_key_value_heads"], rank, world)
         heads, groups = A.spread(split.heads, self.head_dim), A.spread(split.kv, self.head_dim)
         mlp = A.share(c["intermediate_size"], rank, world)
@@ -50,17 +53,16 @@ class Qwen3Reranker:
         """[B, n, hidden]: the tokens' rows."""
         return self.table.rows(ids)
 
-    def begin(self, ids, lengths) -> dict:
-        """``ids`` [B, n], right-padded; ``lengths``: each prompt's tokens. Padding after a causal prompt changes nothing
-        in it."""
-        x = self.embed(ids)
-        if x.ndim != 3 or len(lengths) != len(x) or not all(0 < n <= x.shape[1] <= self.context for n in lengths):
+    def begin(self, batch: Batch) -> dict:
+        if batch.table[POSITION].max() >= self.context:
             raise ValueError("a rerank batch does not fit the model's context")
-        return self.state(x, A.upload(lengths, x.device))
+        x = self.embed(batch.ids)
+        return self.state(x, A.upload(batch.table, x.device), A.upload(batch.spans, x.device))
 
-    def state(self, x, lengths) -> dict:
-        cos, sin = A.rotary(torch.arange(x.shape[1], device=x.device), self.head_dim, self.theta)
-        return dict(x=x, cos=cos, sin=sin, last=lengths - 1, next=0)
+    def state(self, x, table, spans) -> dict:
+        """Of a ``Batch``'s embedded tokens, table and spans; an empty span's score means nothing."""
+        cos, sin = A.rotary(table[POSITION], self.head_dim, self.theta)
+        return dict(x=x, cos=cos, sin=sin, table=table, last=(spans[1] - 1).clamp(min=0), next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, turn = state["x"], (state["cos"], state["sin"])
@@ -70,11 +72,11 @@ class Qwen3Reranker:
             k = fused.heads(A.linear(h, b["k"]), self.head_dim, A.OPERANDS, eps=self.eps, weight=b["k_norm"], turn=turn)
             v = fused.heads(A.linear(h, b["v"]), self.head_dim, A.OPERANDS)
             del h
-            part = A.split_attention(self.split, q, k, v, scale=self.head_dim ** -0.5, causal=True)
+            part = A.split_attention(self.split, q, k, v, scale=self.head_dim ** -0.5, causal=True, table=state["table"])
             del q, k, v
-            x.add_(self.reduce(A.linear(part, b["o"])))
+            x.add_(self.reduce(A.linear(part, b["o"]), A.OPERANDS))
             del part
-            x.add_(self.reduce(A.by_rows(lambda rows: self._mlp(b, rows), x)))
+            x.add_(self.reduce(A.by_rows(lambda rows: self._mlp(b, rows), x), A.OPERANDS))
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def _mlp(self, b, x):
@@ -86,6 +88,5 @@ class Qwen3Reranker:
         """[B]: each prompt's P(yes)."""
         if state["next"] != self.layers:
             raise RuntimeError("the reranker's layers have not all run")
-        x = state["x"]
-        last = A.rms_norm(x[torch.arange(len(x), device=x.device), state["last"]], self.norm, self.eps)
+        last = A.rms_norm(state["x"].view(-1, self.hidden)[state["last"]], self.norm, self.eps)
         return (last @ self.answer.t()).softmax(-1)[:, 0]

@@ -687,7 +687,7 @@ class DS41Engine:
 
             with clock.phase("companions"):
                 self.companions = Companions(companions, rank=rank, world=tp, device=device,
-                                             reduce=lambda partial: self.coll.sum(partial, torch.float32),
+                                             reduce=self.coll.sum_parts,
                                              broadcast=lambda tensor: self.comm.broadcast(tensor, 0))
         with clock.phase("barrier"):
             self._barrier()

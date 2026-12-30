@@ -14,9 +14,10 @@ if not hasattr(transformers, "EmbeddingGemma2Config"):
 from tensorfold.companions import arith, fused
 from tensorfold.companions.arith import HeadSplit
 from tensorfold.companions.embedding_gemma2 import EmbeddingGemma2
+from tensorfold.companions.packed import Batch, Packing
 from tensorfold.companions.qwen3_reranker import Qwen3Reranker
 from tensorfold.companions.recorded import Recorded
-from tensorfold.companions.worker import EMBED, RERANK, Companions
+from tensorfold.companions.worker import EMBED, IMAGE as PICTURE, RERANK, Companions
 
 IMAGE, AUDIO = 90, 91
 
@@ -29,11 +30,11 @@ class Ranks:
         self.models = [make(rank, world, self._reduce(rank) if world > 1 else None) for rank in range(world)]
 
     def _reduce(self, rank):
-        def reduce(part):
+        def reduce(part, dtype):
             assert part.dtype == torch.float32
-            self.parts[rank] = part
+            self.parts[rank] = part.to(dtype)
             self.gate.wait()
-            total = sum(self.parts[1:], self.parts[0].clone())
+            total = sum(self.parts[1:], self.parts[0].clone())      # rounded as NCCL rounds: after every part
             self.gate.wait()
             return total
         return reduce
@@ -58,6 +59,17 @@ class Ranks:
             raise next((e for e in errors if not isinstance(e, threading.BrokenBarrierError)), errors[0])
         assert all(torch.equal(out[0], other) for other in out[1:])
         return out[0]
+
+
+def tokens(*lengths, top=80):
+    return [np.random.default_rng(length + i).integers(3, top, length) for i, length in enumerate(lengths)]
+
+
+def packed(rows, causal, length=None, bins=1, shared=0, media=()):
+    """The rows as one batch, by default in one bin."""
+    packing = Packing(length or sum(map(len, rows)), bins)
+    assert all([packing.add(np.asarray(row), shared, rows) for row in rows])
+    return Batch.of(packing.words(media), causal=causal)
 
 
 def drive(part, state, step=1):
@@ -103,26 +115,34 @@ def reranker(tmp_path_factory):
 def test_the_reranker_scores_as_the_official_model_does(reranker, world, limit):
     root, official = reranker
     ranks = Ranks(lambda rank, world, reduce: Qwen3Reranker(root, rank=rank, world=world, reduce=reduce), world)
-    lengths = [40, 7, 23]
-    ids = np.zeros((3, 40), np.int64)
-    for row, length in enumerate(lengths):
-        ids[row, :length] = np.random.default_rng(row).integers(0, 9800, length)
-    with torch.inference_mode():
-        want = [official(torch.tensor(ids[row:row + 1, :length])).logits[0, -1, [9693, 2152]].softmax(-1)[0]
-                for row, length in enumerate(lengths)]
-    got = ranks(lambda model: drive(model, model.begin(ids, lengths)))
-    assert torch.allclose(got, torch.stack(want), atol=limit, rtol=0)
+    def official_scores(rows):
+        with torch.inference_mode():
+            return torch.stack([official(torch.tensor(row)[None]).logits[0, -1, [9693, 2152]].softmax(-1)[0] for row in rows])
+
+    rows = tokens(40, 7, 23, 9, top=9800)
+    # One bin, and bins with unused rows at their ends.
+    for batch in (packed(rows, True), packed(rows, True, length=41, bins=3), packed(rows[1:2], True)):
+        want = official_scores(rows if batch.spans.shape[1] > 1 else rows[1:2])
+        assert torch.allclose(ranks(lambda model: drive(model, model.begin(batch))), want, atol=limit, rtol=0)
+
+    head = tokens(12, top=9800)[0]
+    rows = [np.concatenate([head, row]) for row in tokens(1, 30, 4, 17, top=9800)]
+    for length, bins, used in ((200, 1, 12 + 52), (45, 2, 2 * 12 + 52)):         # the shared rows once a bin
+        batch = packed(rows, True, length=length, bins=bins, shared=12)
+        assert int((batch.table[4] > 0).sum()) == 52 and int((batch.table[2] > 0).sum()) == used
+        got = ranks(lambda model: drive(model, model.begin(batch)))
+        assert torch.allclose(got, official_scores(rows), atol=limit, rtol=0)
 
 
 def test_a_long_input_is_computed_in_pieces(reranker, monkeypatch):
     root, _ = reranker
     monkeypatch.setattr(arith, "OPERANDS", torch.float32)
-    ids, scores = np.random.default_rng(5).integers(0, 9800, (2, 50)), []
+    batch, scores = packed(tokens(50, 31, top=9800), True, length=50, bins=2), []
     for rows, elements in ((8192, 32 << 20), (14, 400)):                    # whole; seven rows of each, steps of a few
         monkeypatch.setattr(arith, "PIECE_ROWS", rows)
         monkeypatch.setattr(arith, "SCORE_ELEMENTS", elements)
         ranks = Ranks(lambda rank, world, reduce: Qwen3Reranker(root, rank=rank, world=world, reduce=reduce), 8)
-        scores.append(ranks(lambda model: drive(model, model.begin(ids, [50, 31]))))
+        scores.append(ranks(lambda model: drive(model, model.begin(batch))))
     assert torch.allclose(*scores, atol=2e-6, rtol=0)
 
 
@@ -159,13 +179,11 @@ def official_vector(model, **inputs):
 def test_texts_images_and_sounds_embed_as_the_official_model_does(embedder, world, limit):
     root, official = embedder
     ranks = Ranks(lambda rank, world, reduce: EmbeddingGemma2(root, rank=rank, world=world, reduce=reduce), world)
-    lengths, ids = [50, 6, 31], np.zeros((3, 50), np.int64)
-    for row, length in enumerate(lengths):
-        ids[row, :length] = np.random.default_rng(row).integers(3, 80, length)
-    want = torch.cat([official_vector(official, input_ids=torch.tensor(ids[row:row + 1, :n]), attention_mask=torch.ones(1, n))
-                      for row, n in enumerate(lengths)])
-    got = ranks(lambda model: drive(model.text, model.text.begin(ids, lengths)))
-    assert torch.allclose(got, want, atol=limit, rtol=0)
+    rows = tokens(50, 6, 31)
+    want = torch.cat([official_vector(official, input_ids=torch.tensor(row)[None], attention_mask=torch.ones(1, len(row)))
+                      for row in rows])
+    for batch in (packed(rows, False), packed(rows, False, length=60, bins=2)):
+        assert torch.allclose(ranks(lambda model: drive(model.text, model.text.begin(batch))), want, atol=limit, rtol=0)
 
     width, height, frames = 9, 6, 61
     generator = torch.Generator().manual_seed(3)
@@ -183,7 +201,7 @@ def test_texts_images_and_sounds_embed_as_the_official_model_does(embedder, worl
         image = drive(model.image, model.image.begin(pixels, width, height))
         sound = drive(model.audio, model.audio.begin(mel))
         media = [(0, row.index(IMAGE), image), (0, row.index(AUDIO), sound)]
-        return drive(model.text, model.text.begin(ids.numpy(), [len(row)], media), step=3)
+        return drive(model.text, model.text.begin(packed([row], False), media), step=3)
 
     assert torch.allclose(ranks(mixed), want, atol=limit, rtol=0)
 
@@ -191,7 +209,7 @@ def test_texts_images_and_sounds_embed_as_the_official_model_does(embedder, worl
 @pytest.mark.parametrize("kind", ("embedding", "rerank"))
 @pytest.mark.parametrize("world", (1, 8))
 def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, world, limit):
-    """Fewer and shorter inputs than the recorded shape, one after the other: the padding holds what came before, also what
+    """Fewer and shorter inputs than the recorded shape, one after the other: the unused rows hold what came before, also what
     another recording left in the input buffer they share."""
     if kind == "embedding":
         make = lambda rank, world, reduce: EmbeddingGemma2(embedder[0], rank=rank, world=world, reduce=reduce).text
@@ -200,17 +218,16 @@ def test_a_recorded_pass_answers_as_the_model_does(embedder, reranker, kind, wor
     ranks = Ranks(make, world)
 
     def go(model):
-        recorded, pairs = Recorded(model, 4, 30), []
-        small = Recorded(model, 2, 20, beside=recorded)
-        for lengths in ([30, 12, 30, 5], [7], [3, 20], [1, 1, 1, 1]):
-            ids = np.zeros((len(lengths), max(lengths)), np.int64)
-            for row, length in enumerate(lengths):
-                ids[row, :length] = np.random.default_rng(length + row).integers(3, 80, length)
-            for each in (recorded, small) if len(lengths) <= 2 else (recorded,):
-                pairs += [drive(each, each.begin(ids, lengths)).clone(), drive(model, model.begin(ids, lengths))]
-        for wrong in ((np.zeros((5, 3), np.int64), [3] * 5), (np.zeros((1, 31), np.int64), [31]), (np.zeros((1, 3), np.int64), [4])):
+        recorded, pairs = Recorded(model, 40, bins=2, parts=2), []
+        small = Recorded(model, 24, beside=recorded)
+        for lengths in ([30, 8, 25, 5], [7], [3, 20], [1, 1, 1]):
+            for each in (recorded, small) if sum(lengths) <= 24 else (recorded,):
+                batch = packed(tokens(*lengths), model.causal, each.length, each.bins)
+                pairs += [drive(each, each.begin(batch)).clone(), drive(model, model.begin(batch))]
+        for wrong in (packed(tokens(30, 30, 30), model.causal, 40, 3), packed(tokens(41), model.causal),
+                      packed(tokens(20, 20), model.causal, 30, 2), packed(tokens(*[2] * 11), model.causal)):
             with pytest.raises(ValueError):
-                recorded.begin(*wrong)
+                recorded.begin(wrong)
         return torch.stack([torch.cat([row.flatten() for row in pairs[side::2]]) for side in (0, 1)])
 
     got, want = ranks(go)
@@ -242,13 +259,13 @@ def test_no_length_needs_a_kernel_that_startup_did_not_build(embedder, reranker,
     for name in ("_norm", "_heads", "_gated", "_weights", "_merge"):
         monkeypatch.setattr(fused, name, Launch(name))
     monkeypatch.setattr(fused, "compiled", lambda x: True)
-    options = dict(rank=rank, world=8, reduce=lambda part: part)
+    options = dict(rank=rank, world=8, reduce=lambda part, dtype: part)
     model, pairs = EmbeddingGemma2(embedder[0], **options), Qwen3Reranker(reranker[0], **options)
     own = object.__new__(Companions)
-    own.device, own.parts = torch.device("cpu"), {EMBED: model.text, RERANK: pairs}
+    own.device, own.parts = torch.device("cpu"), {EMBED: model.text, RERANK: pairs, PICTURE: model.image}
 
     def run(part, lengths):
-        part.run(part.begin(np.full((len(lengths), max(lengths)), 5), lengths), part.layers)
+        part.run(part.begin(packed(tokens(*lengths), part.causal, max(lengths), len(lengths))), part.layers)
 
     def image(width, height):
         model.image.run(model.image.begin(torch.zeros(width * height, 48), width, height), model.image.layers)

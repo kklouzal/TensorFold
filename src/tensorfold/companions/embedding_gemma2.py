@@ -14,6 +14,7 @@ import torch.nn.functional as F
 
 from . import arith as A
 from . import fused
+from .packed import POSITION, Batch
 
 
 def _check(config: dict, expected: dict, what: str) -> None:
@@ -23,6 +24,8 @@ def _check(config: dict, expected: dict, what: str) -> None:
 
 
 class TextModel:
+    causal = False
+
     def __init__(self, c: dict, w: A.Weights, rank: int, world: int, reduce):
         _check(c, dict(model_type="embedding_gemma2_text", hidden_activation="gelu_pytorch_tanh", attention_bias=False), "text")
         self.layers, self.hidden, self.eps = c["num_hidden_layers"], c["hidden_size"], c["rms_norm_eps"]
@@ -69,22 +72,17 @@ class TextModel:
         """[B, n, hidden]: the tokens' rows."""
         return self.table.rows(ids).mul_(self.hidden ** 0.5)
 
-    def begin(self, ids, lengths, media=()) -> dict:
-        """``ids`` [B, n], right-padded. ``media``: (batch row, first position, features [m, hidden]), the placeholders'
-        rows."""
-        embedded = self.embed(ids)
-        if embedded.ndim != 3 or len(lengths) != len(embedded) or not all(0 < n <= embedded.shape[1] for n in lengths):
-            raise ValueError("an embedding batch's lengths do not match its rows")
+    def begin(self, batch: Batch, media=()) -> dict:
+        """``media``: (bin, first position in it, features [m, hidden]), the placeholders' rows."""
+        embedded = self.embed(batch.ids)
         for row, first, features in media:
             embedded[row, first:first + len(features)] = features
-        # Without padding, attention needs no lengths.
-        return self.state(embedded, A.upload(lengths, embedded.device), padded=min(lengths) < embedded.shape[1])
+        return self.state(embedded, A.upload(batch.table, embedded.device), A.upload(batch.spans, embedded.device))
 
-    def state(self, embedded, counts, padded=True) -> dict:
-        positions = torch.arange(embedded.shape[1], device=embedded.device)
-        ropes = {key: A.rotary(positions, *key) for key in {(b["dim"], b["theta"]) for b in self.blocks}}
-        return dict(x=embedded, embedded=embedded.to(A.OPERANDS), ropes=ropes, lengths=counts if padded else None, counts=counts,
-                    next=0)
+    def state(self, embedded, table, spans) -> dict:
+        """Of a ``Batch``'s embedded tokens, table and spans; an empty span's vector is zero."""
+        ropes = {key: A.rotary(table[POSITION], *key) for key in {(b["dim"], b["theta"]) for b in self.blocks}}
+        return dict(x=embedded, embedded=embedded.to(A.OPERANDS), ropes=ropes, table=table, spans=spans, next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, embedded = state["x"], state["embedded"]
@@ -94,11 +92,11 @@ class TextModel:
             q = fused.heads(A.linear(h, b["q"]), b["dim"], A.OPERANDS, eps=eps, weight=norms["self_attn.q_norm"], turn=turn)
             k = fused.heads(A.linear(h, b["k"]), b["dim"], A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], turn=turn)
             v = fused.heads(A.linear(h, b["v"]), b["dim"], A.OPERANDS, eps=eps)
-            part = A.split_attention(b["split"], q, k, v, window=b["window"], lengths=state["lengths"])
-            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            part = A.split_attention(b["split"], q, k, v, window=b["window"], table=state["table"])
+            x = fused.norm(self.reduce(A.linear(part, b["o"]), A.OPERANDS), norms["post_attention_layernorm"], eps=eps, add=x)
             h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
             h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
-            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(h, b["down"]), A.OPERANDS), norms["post_feedforward_layernorm"], eps=eps, add=x)
             gate = fused.norm(A.linear(embedded, b["ple"]), self.ple_norm, eps=eps, scale=self.hidden ** -0.5)
             h = A.linear(fused.gated(A.linear(x, b["ple_gate"]), gate, A.OPERANDS), b["ple_out"])
             x = fused.norm(h, norms["ple_block.post_per_layer_input_norm"], eps=eps, add=x, after=b["scalar"])
@@ -108,11 +106,11 @@ class TextModel:
         """[B, dimensions]: each input's normalized vector."""
         if state["next"] != self.layers:
             raise RuntimeError("the embedding model's layers have not all run")
-        x = A.rms_norm(state["x"], self.norm, self.eps)
-        counts = state["counts"][:, None]
-        if state["lengths"] is not None:
-            x = x * (torch.arange(x.shape[1], device=x.device) < counts)[..., None]
-        return F.normalize(A.linear(x.sum(1) / counts, self.projection), dim=-1)
+        x = A.rms_norm(state["x"], self.norm, self.eps).view(-1, self.hidden)
+        first, end = state["spans"][:, :, None]
+        row = torch.arange(len(x), device=x.device)
+        means = ((row >= first) & (row < end)).float() @ x / (end - first).clamp(min=1)
+        return F.normalize(A.linear(means, self.projection), dim=-1)
 
 
 class ImageEncoder:
@@ -158,7 +156,7 @@ class ImageEncoder:
         half = self.dim // 2
         # The first half of a head turns with the column, the second with the row.
         ropes = [torch.cat(pair, -1) for pair in zip(*(A.rotary(axis, half, self.theta) for axis in (column, row)))]
-        return dict(x=x[None], ropes=ropes, width=width, height=height, next=0)
+        return dict(x=x[None], ropes=[t[None] for t in ropes], width=width, height=height, next=0)
 
     def run(self, state: dict, stop: int) -> None:
         x, eps, turn = state["x"], self.eps, dict(turn=state["ropes"], axes=2)
@@ -169,10 +167,10 @@ class ImageEncoder:
             k = fused.heads(A.linear(h, b["k"]), self.dim, A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], **turn)
             v = fused.heads(A.linear(h, b["v"]), self.dim, A.OPERANDS, eps=eps)
             part = A.split_attention(self.split, q, k, v)
-            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(part, b["o"]), torch.float32), norms["post_attention_layernorm"], eps=eps, add=x)
             h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
             h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
-            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(h, b["down"]), torch.float32), norms["post_feedforward_layernorm"], eps=eps, add=x)
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def finish(self, state: dict):
@@ -260,7 +258,7 @@ class AudioEncoder:
         """A linear of the checkpoint's input and output limits; ``whole``: the ranks' parts are summed first."""
         weight, (low, high, least, most) = part
         y = A.linear(x.clamp(low, high), weight)
-        return (self.reduce(y) if whole else y).clamp(least, most)
+        return (self.reduce(y, torch.float32) if whole else y).clamp(least, most)
 
     def _bounded(self, x):
         return x.clamp(-self.clip, self.clip)
@@ -303,7 +301,7 @@ class AudioEncoder:
         h = F.conv1d(F.pad(h.t(), (self.kernel - 1, 0))[None], b["depthwise"], groups=h.shape[1])[0].t()
         h = self._bounded(h)
         # The norm runs over all channels, of which this rank has its own.
-        square = self.reduce(h.square().sum(-1, keepdim=True)) / self.hidden
+        square = self.reduce(h.square().sum(-1, keepdim=True), torch.float32) / self.hidden
         h = F.silu(h * (square + self.eps).rsqrt() * b["conv_norm"])
         return x + self._clipped(h, b["end"], whole=True)
 
@@ -337,7 +335,7 @@ class EmbeddingGemma2:
         _check(pooling, dict(pooling_mode="mean", include_prompt=True), "pooling")
         if world > 1 and reduce is None:
             raise ValueError("an embedding model split over several GPUs needs their sum")
-        reduce = reduce or (lambda partial: partial)
+        reduce = reduce or (lambda part, dtype: part)
         w = A.Weights(root, device)
         self.config = c
         self.text = TextModel(c["text_config"], w, rank, world, reduce)

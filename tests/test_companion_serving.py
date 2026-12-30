@@ -16,6 +16,7 @@ torch = pytest.importorskip("torch")
 
 from tensorfold.companions import SHARE, CompanionConfig, prepare, worker
 from tensorfold.companions.frontend import Cancelled, Frontend, json_vectors
+from tensorfold.companions.packed import Batch, Packing
 from tensorfold.companions.prepare import Media, Sequence
 from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
 from tensorfold.cuda.scheduler import Scheduler
@@ -30,7 +31,7 @@ class Part:
     layers, pixels = 6, 4
 
     def __init__(self, kind):
-        self.kind = kind
+        self.kind, self.causal = kind, kind == RERANK
 
     def begin(self, value, *rest):
         return {"value": value, "rest": rest, "next": 0}
@@ -43,8 +44,12 @@ class Part:
         assert state["next"] == self.layers
         if self.kind in (IMAGE, AUDIO):
             return state["value"].sum()
-        lengths, media = state["rest"][0], state["rest"][1] if len(state["rest"]) > 1 else ()
-        out = [float(row[:n].sum()) for row, n in zip(state["value"], lengths)]
+        batch, media = state["value"], state["rest"][0] if state["rest"] else ()
+        bins, length = batch.ids.shape
+        out = []
+        for last in batch.spans[1] - 1:                                 # what an input's last token may look at
+            own, end, head, stop = batch.table[1:, last // length, last % length]
+            out.append(float(batch.ids[last // length][[*range(head, stop), *range(own, end)]].sum()))
         for row, _first, feature in media:
             out[row] += float(feature)
         if self.kind == RERANK:
@@ -83,29 +88,85 @@ def finish(work):
     raise AssertionError("the work did not end")
 
 
-def test_short_inputs_take_the_cheapest_recorded_pass_that_fits_a_slice():
+def recorded(own, part, passes):
+    """Give ``part`` passes {kind: (tokens of a bin, bins, parts, ms a part)}."""
+    for kind, (length, bins, parts, ms) in passes.items():
+        own.parts[kind] = one = Part(part)
+        one.model, one.layers, one.length, one.bins, one.rows, one.inputs = one, parts, length, bins, bins * length, bins * length // 2
+        own.costs[kind] = Cost([(one.rows, ms)])
+        own.recorded.setdefault(part, []).append(kind)
+
+
+def test_a_packed_batch_tells_every_token_its_position_and_keys():
+    owner, other = object(), object()
+    packing = Packing(8, 2)
+    rows = [np.arange(10 * i, 10 * i + n, dtype=np.int32) for i, n in enumerate((4, 3, 6, 2))]
+    for row in rows[1:3]:
+        row[:2] = rows[0][:2]
+    assert [packing.add(row, 2 * (i < 3), owner if i < 3 else other) for i, row in enumerate(rows)] == [True] * 4
+    assert not packing.add(rows[0]) and (packing.inputs, packing.asked, packing.rows) == (4, 15, 16)
+    batch = Batch.of(packing.words(), causal=True)
+    # Two shared tokens, two and one of the first two inputs, three unused; the shared ones again, then the other two inputs.
+    assert batch.ids.tolist() == [[0, 1, 2, 3, 12, 0, 0, 0], [0, 1, 22, 23, 24, 25, 30, 31]]
+    position, own, end, head, stop = batch.table.tolist()
+    assert position == [[0, 1, 2, 3, 2, 0, 0, 0], [0, 1, 2, 3, 4, 5, 0, 1]]
+    assert own == [[0, 0, 2, 2, 4, 0, 0, 0], [0, 0, 2, 2, 2, 2, 6, 6]] and end == [[1, 2, 3, 4, 5, 0, 0, 0], [1, 2, 3, 4, 5, 6, 7, 8]]
+    assert head == [[0] * 8] * 2 and stop == [[0, 0, 2, 2, 2, 0, 0, 0], [0, 0, 2, 2, 2, 2, 0, 0]]
+    assert batch.spans.tolist() == [[2, 4, 10, 14], [4, 5, 14, 16]]
+    both = Batch.of(packing.words(), causal=False).table[1:3, 1]
+    assert both.tolist() == [[0, 0, 2, 2, 2, 2, 6, 6], [2, 2, 6, 6, 6, 6, 8, 8]]
+
+    one = Packing(100)
+    assert one.add(rows[0]) and not one.add(np.zeros(97, np.int32)) and one.rows == 4
+    assert Batch.of(one.words([(0, 1, 7)]), causal=False).media == ((0, 1, 7),)
+    for wrong in ([1, 4, 1, 0, 3, 0, 0, 0, 1, 2, 3, 4], [1, 4, 1, 0, 4, 1, 1, 0, 1, 2, 3, 4], [2, 2, 1, 0, 4, 0, 0, 0, 1, 2, 3, 4]):
+        with pytest.raises(ValueError, match="do not cover"):       # a token too few, a shared token not in front, a piece in two bins
+            Batch.of(wrong, causal=True)
+
+
+def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     own = companions()                                                  # 1 ms a layer and token, six layers
-    for kind, (count, length, ms) in {16: (1, 8, 3.0), 17: (4, 8, 5.0), 18: (4, 40, 17.0)}.items():
-        own.parts[kind] = part = Part(EMBED)
-        part.layers, part.count, part.length = 1, count, length
-        own.costs[kind] = Cost([(count * length, ms)])
-        own.recorded.setdefault(EMBED, []).append(kind)
-    assert [own.fastest(EMBED, *shape) for shape in ((1, 8), (2, 3), (4, 8), (5, 8), (1, 9))] == [16, 17, 17, EMBED, EMBED]
-    assert own.fastest(RERANK, 1, 8) == RERANK
+    recorded(own, EMBED, {16: (8, 1, 1, 3.0), 17: (16, 2, 1, 5.0), 18: (40, 1, 1, 17.0)})
+    pick = lambda *sizes: (lambda kind, packing: (kind, packing.inputs))(*own.pack(EMBED, [text(*[1] * n) for n in sizes], sizes))
+    assert [pick(8), pick(2, 3), pick(8, 8), pick(8, 7, 2, 16), pick(8, 8, 9, 8), pick(17)] \
+        == [(16, 1), (16, 2), (17, 2), (17, 3), (17, 3), (EMBED, 1)]
+    assert own.pack(RERANK, [text(1)], [0])[0] == RERANK
     own.costs[17].factor = 4.0                                          # live slices took longer than a slice may
-    assert own.fastest(EMBED, 2, 3) == EMBED
-    assert 17 in [own.fastest(EMBED, 2, 3) for _ in range(20)]          # and is tried again: one slow moment is not forever
-    own.costs[17].factor = 1.0
+    assert pick(16) == (EMBED, 1)
+    assert 17 in [pick(16)[0] for _ in range(20)]                       # and is tried again: one slow moment is not forever
+    own.costs[17] = Cost([(32, 5.0)])
+    own.parts[17].layers = 2                                            # two parts of 5 ms each
 
     announce, log = logged(own)
     work = Work(own, announce)
-    short = work.submit(EMBED, [text(1, 2), text(3)])
+    first, long, free = (work.submit(EMBED, inputs) for inputs in ([text(1, 2, 3, 4, 5, 6), text(3)], [text(*[1] * 40)], [text(9)]))
     finish(work)
-    assert [row[0] for row in short.results] == [3, 3] and log == [(BEGIN, 17, 0, 0), (RUN, 17, 0, 1), (FINISH, 17, 0, 0)]
+    assert [row[0] for row in first.results] == [21, 3] and long.results[0][0] == 40 and free.results[0][0] == 9
+    assert log[:3] == [(BEGIN, 16, 0, 0), (RUN, 16, 0, 1), (FINISH, 16, 0, 0)] and log[3] == (BEGIN, EMBED, 0, 0)
+    log.clear()
+    pair = work.submit(EMBED, [text(*[1] * 16), text(*[2] * 16)])
+    assert work.step(False) and log == [(BEGIN, 17, 0, 0), (RUN, 17, 0, 2), (FINISH, 17, 0, 0)]
+    finish(work)
+    assert [row[0] for row in pair.results] == [16, 32]
     count = work.snapshot()["embedding"]
-    assert count["batches"] == count["replayed"] == 1 and count["gpu_ms"] == 5.0
+    assert (count["batches"], count["replayed"]) == (3, 2) and count["gpu_ms"] == 3.0 + 240.0 + 10.0
     own.config, own.recorded_bytes = SimpleNamespace(embedding_name="e", rerank_name="r"), 3 << 20
-    assert "passes recorded in 3 MiB (1 x 8 embedding 3.0 ms, 4 x 8 embedding 5.0 ms, 4 x 40 embedding 17.0 ms)" in own.summary(0)
+    assert "passes recorded in 3 MiB (8 embedding tokens 3.0 ms, 32 embedding tokens 10.0 ms, 40 embedding" in own.summary(0)
+
+
+def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
+    own = companions()
+    recorded(own, RERANK, {16: (64, 1, 1, 3.0)})
+    announce, log = logged(own)
+    work = Work(own, announce)
+    head = [5] * 10
+    first = work.submit(RERANK, [Sequence(np.asarray(head + [n], np.int32), shared=10) for n in (1, 2, 3)])
+    longer = work.submit(RERANK, [text(*[1] * 45), text(*[1] * 60)])
+    last = work.submit(RERANK, [text(7)])
+    finish(work)
+    assert first.results == [51, 52, 53] and longer.results == [45, 60] and last.results == [7]
+    # 13 tokens of the first request, 45 and 1 behind them; then the 60 that did not fit.
+    assert [entry for entry in log if entry[0] == BEGIN] == [(BEGIN, 16, 0, 0)] * 2
 
 
 def test_answers_come_back_to_their_callers_and_the_two_kinds_take_turns():
@@ -501,6 +562,8 @@ def test_a_query_and_its_documents_become_prompts(root):
     one, two = inputs.pairs("a", ["b", {"text": "b <think> a"}], "b b")
     head = [*inputs.before, UNK, B, B, UNK, A, UNK]         # <Instruct>: b b <Query>: a <Document>:
     assert one.ids.tolist() == [*head, B, *inputs.after] and two.ids.tolist() == [*head, B, UNK, A, *inputs.after]
+    assert one.shared == two.shared == len(head) + 1 and inputs.pairs("a", ["b"])[0].shared == 0
+    assert [len(pair) - pair.shared for pair in inputs.pairs("a", ["b", "b"])] == [1, 1]        # the same document twice
     assert inputs.before[0] == START and inputs.after[:2] == [END, START] and inputs.after[-2:] == [THINK, UNTHINK]
     for query, documents, instruction, param in (("", ["a"], None, "query"), ("a", [], None, "documents"), ("a", [5], None, "documents"),
                                                  ("a", ["b " * 60], None, "documents"), ("a", ["b"], "", "instruction")):

@@ -54,7 +54,7 @@ def test_norm(monkeypatch, width, dtype):
 def test_heads(monkeypatch, dim, axes):
     torch.manual_seed(dim + axes)
     x, weight = torch.randn(2, 5, 3 * dim) * 4, torch.randn(dim)
-    turn = torch.randn(5, dim // 2), torch.randn(5, dim // 2)
+    turn = torch.randn(2, 5, dim // 2), torch.randn(2, 5, dim // 2)
     for options in (dict(), dict(eps=1e-6), dict(eps=1e-6, weight=weight), dict(turn=turn, axes=axes),
                     dict(eps=1e-6, weight=weight, turn=turn, axes=axes)):
         for dtype in (HALF, WHOLE):
@@ -76,20 +76,30 @@ def test_gated(monkeypatch, rows, kind):
 
 
 @pytest.mark.parametrize("options", (
-    dict(), dict(causal=True), dict(causal=True, first=3), dict(window=2), dict(window=2, first=4, low=2), dict(window=0),
-    dict(lengths=True), dict(lengths=True, window=2, first=4, low=2), dict(lengths=True, causal=True), dict(scale=0.125)))
-@pytest.mark.parametrize("keys", (7, 40, 1100))
-def test_attention_weights(monkeypatch, keys, options):
-    torch.manual_seed(keys)
-    scores = torch.randn(6, 5, keys) * 20
+    dict(), dict(window=2), dict(window=2, first=4, low=2), dict(window=0), dict(scale=0.125), dict(keys="causal"),
+    dict(keys="causal", first=3), dict(keys="ends"), dict(keys="ends", window=2, first=4, low=2), dict(keys="shared", first=3)))
+@pytest.mark.parametrize("width", (7, 40, 1100))
+def test_attention_weights(monkeypatch, width, options):
+    torch.manual_seed(width)
+    scores = torch.randn(6, 5, width) * 20
     scores[0, 0] += 3000
-    if options.get("lengths"):
-        options = {**options, "lengths": torch.tensor([keys, 3, 1])}
-    got, want = both(monkeypatch, lambda: fused.attention_weights(scores, WHOLE, shared=2 if "lengths" in options else 1, **options))
+    if "keys" in options:                           # three sequences of nine rows, two heads each
+        _, first, end, head, stop = table = torch.zeros((5, 3, 9), dtype=torch.int32)
+        row = torch.arange(9, dtype=torch.int32)
+        if options["keys"] == "causal":
+            end[:] = row + 1
+        elif options["keys"] == "ends":
+            end[:] = torch.tensor([width, 3, 0])[:, None]
+        else:                                       # two inputs from rows 3 and 6 on, after shared rows 0 and 1, then 1 and 2
+            first[:], end[:] = row // 3 * 3, row + 1
+            head[1:, 3:], stop[1:, 3:] = 1, torch.tensor([2, 3])[:, None]
+            stop[0, 3:] = 2
+        options = {**{k: v for k, v in options.items() if k != "keys"}, "table": table, "shared": 2}
+    got, want = both(monkeypatch, lambda: fused.attention_weights(scores, WHOLE, **options))
     torch.testing.assert_close(got, want, rtol=2e-5, atol=2e-5)
     total = got.sum(-1)
     assert bool(((total - fused.WEIGHT_SCALE).abs() < 0.05).logical_or(total == 0).all())
-    half = fused.attention_weights(scores, HALF, shared=2 if "lengths" in options else 1, **options)
+    half = fused.attention_weights(scores, HALF, **options)
     torch.testing.assert_close(half.float(), want, rtol=2 ** -10, atol=1e-4)
 
 

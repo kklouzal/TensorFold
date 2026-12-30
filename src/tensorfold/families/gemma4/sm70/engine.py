@@ -982,7 +982,8 @@ class Gemma4SM70Engine:
                                          for i in range(0, len(ids), DRAW_RECORD)])
         raise RuntimeError(f"unknown Gemma 4 SM70 control operation {op}")
 
-    def _companion_sum(self, partial):
+    def _companion_sum(self, partial, _dtype):
+        """In FP32, whatever a model could do with."""
         partial = partial.contiguous()
         self.target.all_reduce(partial)
         return partial
