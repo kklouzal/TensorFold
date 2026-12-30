@@ -310,13 +310,13 @@ using tensorfold::ds41_planes::iq1_fine;
 // (resolve() supplies it through MatrixParam::idxs); the table's stride is the bank's tiles (rows / 4).
 // Down at ETP4 (kBlocked): column n is row n of the per-expert table's bank, the 18 chunks of the rank's 576-column input
 // window; the table's stride is the chunks before it in the first source block (even: a stage lies in one block).
-template <int Type, class Planes, int CTA_N, int CTA_K, int THREADS>
+template <int Type, class Planes, int CTA_N, int CTA_K, int THREADS, bool Ahead = false, bool L2 = false>
 struct PlanesIterator: ChunkStats<Type> {
   using typename ChunkStats<Type>::Stat;
   using ChunkStats<Type>::kStats;
   static constexpr bool kGateUp = std::is_same_v<Planes, GateUpPlanes<Type>>;
   static constexpr int kChunks = CTA_K / 32;
-  static constexpr int kHeld = kGateUp && (Type == 29 || (Type == 17 && CTA_K == 32)) ? 8 : kChunks, kStages = kHeld / kChunks;
+  static constexpr int kHeld = !Ahead && kGateUp && (Type == 29 || (Type == 17 && CTA_K == 32)) ? 8 : kChunks, kStages = kHeld / kChunks;
   static_assert(CTA_N == THREADS && (CTA_K == 32 || CTA_K == 64));
 
   static constexpr Striding kMode = kGateUp ? Striding::kIndexed : Striding::kBlocked;
@@ -384,6 +384,16 @@ struct PlanesIterator: ChunkStats<Type> {
       }
     }
     f.scale = __ldg(reinterpret_cast<const decltype(f.scale)*>(bank_.scale(row_, (before_ + first) / 8)));
+    if constexpr (L2) {
+      const int next = first + kHeld;
+      if (next < (kGateUp ? 160 : 18)) {
+        PRAGMA_UNROLL
+        for (int j = 0; j < kHeld; ++j) {
+          asm volatile("prefetch.global.L2 [%0];" :: "l"(bank_.code(row_, next + j)));
+          if constexpr (Type != 16) asm volatile("prefetch.global.L2 [%0];" :: "l"(bank_.fine(row_, next + j)));
+        }
+      }
+    }
   }
 
   // Stage `Own` of those held; `group`: its first chunk's place in the block.
@@ -425,6 +435,18 @@ using GateUpIterator = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, TH
 
 template <int Type, int CTA_N, int CTA_K, int THREADS>
 using DownIterator = PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS>;
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using GateUpAhead = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true>;
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using DownAhead = PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS, true>;
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using GateUpL2 = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, false, true>;
+
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using DownL2 = PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS, false, true>;
 
 // ---- operands ----------------------------------------------------------------------------------------------------
 
@@ -487,5 +509,14 @@ using DownRowConfig = ConfigFor<Type, Group, Operand_B_From<Type, RowsIterator>,
 
 template <int Type, int Group>
 using FragmentConfig = ConfigFor<Type, Group, Operand_B_From<Type, DownIterator>, half>;
+
+template <int Type, int Group, class Tc>
+using ConfigAhead = ConfigFor<Type, Group, Operand_B_From<Type, GateUpAhead>, Tc>;
+template <int Type, int Group>
+using FragmentAhead = ConfigFor<Type, Group, Operand_B_From<Type, DownAhead>, half>;
+template <int Type, int Group, class Tc>
+using ConfigL2 = ConfigFor<Type, Group, Operand_B_From<Type, GateUpL2>, Tc>;
+template <int Type, int Group>
+using FragmentL2 = ConfigFor<Type, Group, Operand_B_From<Type, DownL2>, half>;
 
 }  // namespace ds41kern::rows
