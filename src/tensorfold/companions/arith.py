@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
+OPERANDS = torch.float16        # of every product; its sums are FP32
 SCORE_ELEMENTS = 32 << 20       # attention scores held at once (FP32: 128 MiB), whatever the sequence length
 WINDOW_ROWS = 1024              # query rows of one step of windowed attention: its keys are these rows and both windows
 WEIGHT_SCALE = 4096.0           # softmax weights are scaled into FP16's normal range, their product scaled back in FP32
@@ -23,7 +24,7 @@ WEIGHT_SCALE = 4096.0           # softmax weights are scaled into FP16's normal 
 
 def product(a, b):
     """[N, r, k] x [N, k, c] (or without N): FP16 operands, FP32 accumulation and result."""
-    a, b = a.to(torch.float16), b.to(torch.float16)
+    a, b = a.to(OPERANDS), b.to(OPERANDS)
     if a.device.type == "cuda":
         return (torch.mm if a.ndim == 2 else torch.bmm)(a, b, out_dtype=torch.float32)
     return a.float() @ b.float()                        # the CPU has no mixed-precision product: the same operands
@@ -93,7 +94,7 @@ def attend(q, k, v, *, first=0, scale=1.0, window=None, causal=False, lengths=No
     each sequence's keys, the rest is padding. Rows go in steps that bound the scores held at once."""
     count, rows, _ = q.shape
     n = k.shape[1]
-    q, k, v = (t.to(torch.float16) for t in (q, k, v))
+    q, k, v = (t.to(OPERANDS) for t in (q, k, v))
     out = torch.empty(q.shape, dtype=torch.float32, device=q.device)
     step = max(1, SCORE_ELEMENTS // (count * n))
     if window is not None and n > window + 1:

@@ -1,0 +1,382 @@
+"""The embedding model and the reranker beside a main model: their queue and time slices, the two endpoints, the options."""
+
+import base64
+import json
+import threading
+import time
+from types import SimpleNamespace
+
+import pytest
+
+np = pytest.importorskip("numpy")
+torch = pytest.importorskip("torch")
+
+from tensorfold.companions import CompanionConfig, worker
+from tensorfold.companions.frontend import Cancelled, Frontend
+from tensorfold.companions.prepare import Media, Sequence
+from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
+from tensorfold.cuda.scheduler import Scheduler
+from tensorfold.server.errors import CapacityError, ModelNotFound, RequestError
+
+WAIT = 10
+
+
+class Part:
+    """A model whose answer is its input's token sum (and what its media held), after ``layers`` layers in order."""
+
+    layers, pixels = 6, 4
+
+    def __init__(self, kind):
+        self.kind = kind
+
+    def begin(self, value, *rest):
+        return {"value": value, "rest": rest, "next": 0}
+
+    def run(self, state, stop):
+        assert state["next"] < stop <= self.layers
+        state["next"] = stop
+
+    def finish(self, state):
+        assert state["next"] == self.layers
+        if self.kind in (IMAGE, AUDIO):
+            return state["value"].sum()
+        lengths, media = state["rest"][0], state["rest"][1] if self.kind == EMBED else ()
+        out = [float(row[:n].sum()) for row, n in zip(state["value"], lengths)]
+        for row, _first, feature in media:
+            out[row] += float(feature)
+        if self.kind == RERANK:
+            return torch.tensor(out)
+        return torch.tensor([[value, 1.0, *[0.0] * 766] for value in out])
+
+
+def companions(layer_ms=1.0):
+    own = Companions.__new__(Companions)
+    own.config = CompanionConfig.__new__(CompanionConfig)
+    own.rank, own.world, own.device, own.bytes = 0, 1, torch.device("cpu"), 0
+    own.parts = {kind: Part(kind) for kind in (EMBED, RERANK, IMAGE, AUDIO)}
+    own.states, own.features = {}, {}
+    own.costs = {kind: Cost([(1, layer_ms)]) for kind in own.parts}
+    return own
+
+
+def recorded(own):
+    log = []
+
+    def announce(op, part, handle, x=0, ids=(), data=None):
+        log.append((op, part, handle, x))
+        return own.run(op, part, handle, x, ids, data)
+
+    return announce, log
+
+
+def text(*tokens):
+    return Sequence(np.asarray(tokens, np.int32))
+
+
+def finish(work):
+    for _ in range(500):
+        if not work.step(False):
+            return
+    raise AssertionError("the work did not end")
+
+
+def test_answers_come_back_to_their_callers_and_the_two_kinds_take_turns():
+    announce, log = recorded(own := companions())
+    work = Work(own, announce)
+    a = work.submit(EMBED, [text(1, 2), text(3), text(4, 5, 6)])
+    b = work.submit(RERANK, [text(7), text(8, 1)])
+    c = work.submit(EMBED, [text(9)])
+    finish(work)
+    assert [row[0] for row in a.results] == [3, 3, 15] and b.results == [7, 9] and c.results[0][0] == 9
+    assert [part for op, part, *_ in log if op == BEGIN] == [EMBED, RERANK]          # c shares a's batch
+    assert work.snapshot()["embedding"]["batches"] == 1 and work.snapshot()["waiting_tokens"] == 0
+    assert not own.states and not own.features
+
+
+def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr(worker.time, "perf_counter", lambda: clock.now)
+    announce, log = recorded(own := companions(layer_ms=5.0))
+    work = Work(own, announce, share=0.25)
+    request = work.submit(EMBED, [text(1)])
+    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [2]          # 10 ms: two layers of 5 ms
+    clock.now += 0.029
+    assert work.step(True) and len(log) == 2                                                  # 30 ms belong to the replies
+    clock.now += 0.002
+    assert work.step(True) and [entry[3] for entry in log if entry[0] == RUN] == [2, 4]
+    finish(work)                                                                              # no replies: no waiting
+    assert request.done.is_set()
+
+
+def test_media_are_encoded_first_and_placed_in_their_own_input():
+    announce, log = recorded(own := companions())
+    work = Work(own, announce)
+    picture = Media("image", 1, 1, torch.ones(9, 4), (3, 3))
+    sound = Media("audio", 2, 1, torch.full((5, 2), 2.0))
+    mixed = work.submit(EMBED, [Sequence(np.asarray([1, 0, 0], np.int32), (picture, sound)), text(4)])
+    finish(work)
+    assert [row[0] for row in mixed.results] == [1 + 36 + 20, 4]
+    order = [(op, part) for op, part, *_ in log if op in (BEGIN, FINISH)]
+    assert order[:5] == [(BEGIN, IMAGE), (FINISH, IMAGE), (BEGIN, AUDIO), (FINISH, AUDIO), (BEGIN, EMBED)]
+
+
+def test_far_longer_inputs_run_apart_and_cancelled_ones_not_at_all():
+    announce, log = recorded(own := companions())
+    work = Work(own, announce)
+    short, long = work.submit(EMBED, [text(1)]), work.submit(EMBED, [text(*[1] * 400)])
+    gone = work.submit(EMBED, [text(5)])
+    gone.cancelled = True
+    finish(work)
+    assert short.results[0][0] == 1 and long.results[0][0] == 400 and not gone.done.is_set()
+    assert work.snapshot()["embedding"]["batches"] == 2 and work.snapshot()["waiting_tokens"] == 0
+
+
+def test_too_much_waiting_work_is_refused_for_a_retry_and_a_stop_tells_every_caller(monkeypatch):
+    monkeypatch.setattr(worker, "WAITING_TOKENS", 4)
+    work = Work(companions())
+    first = work.submit(EMBED, [text(1, 2, 3)])
+    with pytest.raises(CapacityError):
+        work.submit(RERANK, [text(1, 2)])
+    work.step(True)                                      # its batch is running
+    waiting = work.submit(RERANK, [text(1)])
+    work.close(RuntimeError("stopped"))
+    assert first.done.is_set() and waiting.done.is_set() and "stopped" in str(first.error)
+    assert not work.pending()
+    with pytest.raises(CapacityError):
+        work.submit(EMBED, [text(1)])
+
+
+def test_a_result_that_is_not_finite_fails_its_request():
+    own = companions()
+    own.parts[RERANK].finish = lambda state: torch.tensor([float("nan")])
+    work = Work(own)
+    request = work.submit(RERANK, [text(1)])
+    finish(work)
+    assert "not finite" in str(request.error)
+
+
+# ---- the scheduler
+
+
+class Decoder:
+    """A main model whose streams reply until ``release``."""
+
+    def __init__(self):
+        self.streams, self.filling, self.rounds, self.release = {}, [], 0, threading.Event()
+
+    def live(self):
+        return len(self.streams)
+
+    def admit(self, stream):
+        stream.sid, stream.st = stream.prompt[0], SimpleNamespace()
+        self.streams[stream.sid] = stream
+
+    def owns_admission(self, stream):
+        return stream.sid in self.streams
+
+    def round(self):
+        self.rounds += 1
+        time.sleep(0.001)
+        for stream in self.streams.values():
+            if self.release.is_set():
+                stream.done = True
+            elif not stream.done:
+                stream.take([5])
+        return [stream for stream in self.streams.values() if stream.done]
+
+    def finish(self, streams):
+        for stream in streams:
+            self.streams.pop(stream.sid, None)
+
+    def drop(self):
+        streams, self.streams = list(self.streams.values()), {}
+        return streams
+
+    def close(self):
+        pass
+
+
+def scheduled(policy, own=None):
+    decoder = Decoder()
+    options = {"max_waiting_input_bytes": 1 << 30, "max_pending_requests": 8} if policy == "fifo" else {}
+    owner = Scheduler(decoder, max_streams=2, admission_policy=policy, **options)
+    owner.companions = Work(own or companions(), wake=owner.waiting.wake)
+    return owner.start(), decoder
+
+
+@pytest.mark.parametrize("policy", ("legacy", "fifo"))
+def test_companion_work_runs_with_no_reply_and_beside_one(policy):
+    owner, decoder = scheduled(policy)
+    try:
+        for beside in (False, True):
+            if beside:
+                reply = threading.Thread(target=lambda: owner.submit([1], 10**6, None, False, lambda tokens: None), daemon=True)
+                reply.start()
+                while not decoder.rounds or not decoder.live():
+                    time.sleep(0.001)
+            requests = [owner.companions.submit(kind, [text(2, 3)]) for kind in (EMBED, RERANK)]
+            assert all(request.done.wait(WAIT) for request in requests)
+            assert requests[0].results[0][0] == 5 and requests[1].results == [5]
+            assert bool(decoder.live()) == beside
+        decoder.release.set()
+        reply.join(WAIT)
+        assert not reply.is_alive()
+    finally:
+        decoder.release.set()
+        owner.close()
+    with pytest.raises(CapacityError):
+        owner.companions.submit(EMBED, [text(1)])
+
+
+def test_a_companion_failure_ends_its_requests_and_the_replies_beside_it():
+    own = companions()
+    owner, decoder = scheduled("legacy", own)
+    failure = []
+
+    def reply():
+        try:
+            owner.submit([1], 10**6, None, False, lambda tokens: None)
+        except Exception as error:
+            failure.append(error)
+
+    thread = threading.Thread(target=reply, daemon=True)
+    thread.start()
+    try:
+        while not decoder.live():
+            time.sleep(0.001)
+        own.parts[EMBED].run = lambda state, stop: (_ for _ in ()).throw(RuntimeError("a GPU failed"))
+        request = owner.companions.submit(EMBED, [text(1)])
+        assert request.done.wait(WAIT) and "a GPU failed" in str(request.error)
+        thread.join(WAIT)
+        assert not thread.is_alive() and "a GPU failed" in str(failure[0])
+    finally:
+        decoder.release.set()
+        owner.close()
+
+
+# ---- the endpoints
+
+
+class Inputs:
+    context = 64
+
+    def many(self, value):
+        if value is None:
+            raise RequestError("input is required")
+        return [text(*map(ord, item)) for item in ([value] if isinstance(value, str) else value)]
+
+    def pairs(self, query, documents, instruction):
+        return [text(len(document["text"] if isinstance(document, dict) else document)) for document in documents]
+
+
+@pytest.fixture
+def frontend():
+    """The endpoints' code over a queue that a thread runs."""
+    own, stop = companions(), threading.Event()
+    front = Frontend.__new__(Frontend)
+    front.config = SimpleNamespace(embedding_name="embedder", rerank_name="reranker")
+    front.work, front.embedding, front.rerank_inputs = Work(own), Inputs(), Inputs()
+
+    def run():
+        while not stop.is_set():
+            if not front.work.step(False):
+                time.sleep(0.001)
+
+    thread = threading.Thread(target=run)
+    thread.start()
+    yield front
+    stop.set()
+    thread.join()
+
+
+def test_embeddings_reply_as_openais_do(frontend):
+    reply = frontend.embeddings({"model": "embedder", "input": ["a", "bc"]})
+    assert reply["object"] == "list" and reply["model"] == "embedder"
+    assert [(row["object"], row["index"], len(row["embedding"])) for row in reply["data"]] == [("embedding", 0, 768), ("embedding", 1, 768)]
+    assert reply["data"][1]["embedding"][0] == ord("b") + ord("c")
+    assert reply["usage"] == {"prompt_tokens": 3, "total_tokens": 3}
+    cut = frontend.embeddings({"input": "a", "dimensions": 128, "encoding_format": "base64"})["data"][0]["embedding"]
+    vector = np.frombuffer(base64.b64decode(cut), "<f4")
+    assert vector.shape == (128,) and abs(float(np.linalg.norm(vector)) - 1) < 1e-6
+
+
+def test_rerank_orders_documents_by_score(frontend):
+    body = {"model": "reranker", "query": "q", "documents": ["aa", {"text": "aaaa"}, "a"], "top_n": 2, "return_documents": True}
+    reply = frontend.rerank(body)
+    assert [(r["index"], r["relevance_score"], r["document"]) for r in reply["results"]] == [
+        (1, 4.0, {"text": "aaaa"}), (0, 2.0, {"text": "aa"})]
+    assert "document" not in frontend.rerank({"query": "q", "documents": ["a"]})["results"][0]
+
+
+@pytest.mark.parametrize("route, body, error, param", (
+    ("embeddings", {"model": "other", "input": "a"}, ModelNotFound, "model"),
+    ("embeddings", {"input": "a", "dimensions": 300}, RequestError, "dimensions"),
+    ("embeddings", {"input": "a", "encoding_format": "int8"}, RequestError, "encoding_format"),
+    ("rerank", {"query": "q", "documents": ["a"], "top_n": 0}, RequestError, "top_n"),
+    ("rerank", {"query": "q", "documents": ["a"], "return_documents": "yes"}, RequestError, "return_documents"),
+    ("rerank", ["q"], RequestError, None)))
+def test_a_refusal_names_its_field(frontend, route, body, error, param):
+    with pytest.raises(error) as refused:
+        getattr(frontend, route)(body)
+    assert getattr(refused.value, "param", None) == param
+
+
+def test_a_client_that_left_is_not_waited_for(frontend, monkeypatch):
+    monkeypatch.setattr(frontend.work, "submit", lambda part, sequences: worker.Request(part, sequences))
+    with pytest.raises(Cancelled):
+        frontend.embeddings({"input": "a"}, lambda: True)
+
+
+def test_the_http_routes_and_the_model_list(frontend):
+    pytest.importorskip("jinja2")
+    from tensorfold.server.http import models_reply
+    from tests.http_fakes import post
+
+    app = SimpleNamespace(companions=frontend, model_ids=("main",), served="main", api_key=None, auth=None)
+    for path in ("/v1/embeddings", "/embeddings"):
+        status, reply = post(app, {"input": "a"}, path)
+        assert status == 200 and json.loads(reply)["data"][0]["embedding"][0] == 97
+    for path in ("/v1/rerank", "/rerank", "/v1/reranking", "/reranking"):
+        status, reply = post(app, {"query": "q", "documents": ["a", "aa"]}, path)
+        assert status == 200 and [row["index"] for row in json.loads(reply)["results"]] == [1, 0]
+    status, reply = post(app, {"model": "main", "input": "a"}, "/v1/embeddings")
+    assert status == 404 and json.loads(reply)["error"]["code"] == "model_not_found"
+    app.companions = None
+    assert post(app, {"input": "a"}, "/v1/embeddings")[0] == 404
+
+    app.companions = frontend
+    status, reply = models_reply(app, "", 4096)
+    assert status == 200 and [entry["id"] for entry in reply["data"]] == ["main", "embedder", "reranker"]
+    assert models_reply(app, "embedder", 4096)[1]["max_model_len"] == 64
+
+
+# ---- the options
+
+
+def checkpoint(root, kind):
+    root.mkdir()
+    (root / "config.json").write_text(json.dumps({"model_type": kind}))
+    return root
+
+
+def options(tmp_path, *flags, tp="8", companions=(8,)):
+    from tensorfold import cli
+    from tensorfold.serve_options import companion_config
+
+    args = cli.build_parser().parse_args(["serve", str(tmp_path), "--name", "main", "--tp", tp, *map(str, flags)])
+    family = SimpleNamespace(package=SimpleNamespace(CUDA_COMPANIONS=companions), title="Some model")
+    return companion_config(args, family)
+
+
+def test_the_options_make_one_checked_configuration(tmp_path):
+    embed, rank = checkpoint(tmp_path / "embedder", "embedding_gemma2"), checkpoint(tmp_path / "ranker", "qwen3")
+    assert options(tmp_path) is None
+    config = options(tmp_path, "--embedding-model", embed, "--rerank-model", rank, "--rerank-name", "r", "--companion-share", "0.4")
+    assert (config.embedding_name, config.rerank_name, config.share, config.image_tokens) == ("embedder", "r", 0.4, 1120)
+    for flags, message in (((("--embedding-model", rank)), "needs a embedding_gemma2"), (("--rerank-model", embed), "needs a qwen3"),
+                           (("--rerank-model", rank, "--rerank-name", "main"), "already the main model's"),
+                           (("--rerank-model", rank, "--companion-share", "1"), "between 0 and 1")):
+        with pytest.raises(ValueError, match=message):
+            options(tmp_path, *flags)
+    with pytest.raises(ValueError, match="not served beside Some model at --tp 1"):
+        options(tmp_path, "--embedding-model", embed, tp="1")

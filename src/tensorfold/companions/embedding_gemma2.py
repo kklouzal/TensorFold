@@ -35,10 +35,11 @@ class TextModel:
         mlp = A.share(c["intermediate_size"], rank, world)
         self.blocks = []
         root = "language_model."
+        own_config = {int(layer): values for layer, values in (c.get("per_layer_config") or {}).items()}   # "05" or "5"
         for i in range(self.layers):
             p = f"{root}layers.{i}."
             own = {"head_dim": c["head_dim"], "num_key_value_heads": c["num_key_value_heads"],
-                   **c.get("per_layer_config", {}).get(f"{i:02d}", {})}
+                   **own_config.get(i, {})}
             kind, dim = c["layer_types"][i], own["head_dim"]
             split = A.HeadSplit.of(c["num_attention_heads"], own["num_key_value_heads"], rank, world)
             heads, groups = A.spread(split.heads, dim), A.spread(split.kv, dim)

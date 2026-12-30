@@ -210,7 +210,6 @@ class Request:
         self.results: list = [None] * len(sequences)
         self.left, self.error, self.cancelled = len(sequences), None, False
         self.done = threading.Event()
-        self.queued = time.perf_counter()
 
     def fail(self, error: BaseException) -> None:
         self.error = error
