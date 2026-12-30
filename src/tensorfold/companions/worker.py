@@ -22,7 +22,8 @@ import torch
 from tensorfold.server.errors import CapacityError
 
 from . import SHARE, fused
-from .arith import OPERANDS, upload
+from .arith import OPERANDS
+from .packed import Batch, Packing
 from .recorded import Recorded
 
 EMBED, RERANK, IMAGE, AUDIO = range(4)                  # the parts that run layers
@@ -32,12 +33,13 @@ RECORDED = 16                                           # the first kind of reco
 
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
-BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
+BATCH_TOKENS = 8192             # rows of one batch; one longer input runs alone
+BIN_TOKENS = 512                # rows of a bin of an unrecorded batch, or its longest input's: attention looks at whole bins
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
-# The (inputs, tokens) of the recorded passes: searches (those that wait at the same time run together) and other sizes whose
-# launches take longer than their arithmetic. Each keeps 6 to 12 MiB. No rerank pairs: their prompt alone fills most of a
-# short one, and a longer one's pass does not fit a slice.
-RECORDED_SHAPES = {EMBED: ((1, 32), (4, 32), (16, 32), (1, 128), (2, 128), (1, 512))}
+QUEUE_SEEN = 512                # waiting inputs looked at for one batch
+# The (tokens of a bin, bins, parts) of the recorded passes: any inputs that fit. A part fits a time slice.
+RECORDED_SHAPES = {EMBED: ((32, 1, 1), (128, 1, 1), (512, 1, 1), (512, 4, 2)),
+                   RERANK: ((128, 1, 1), (256, 1, 1), (512, 1, 1), (512, 4, 3))}
 
 
 class Companions:
@@ -98,24 +100,34 @@ class Companions:
         if cuda:
             self.recorded_bytes = before - free()
 
-    def fastest(self, part: int, count: int, length: int) -> int:
-        """The kind that takes ``count`` inputs of up to ``length`` tokens in the least time: a recorded pass, which cannot be
-        cut and so must fit a slice, or ``part`` itself."""
-        best, least = part, self.costs[part].layer(count * length) * self.parts[part].layers
+    def pack(self, part: int, sequences, owners) -> tuple[int, Packing]:
+        """(the kind that does most of the waiting work per millisecond, its batch: the first of ``sequences`` and those after
+        it that fit). A recorded pass's parts cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
+        def filled(length, bins, most):
+            packing = Packing(length, bins)
+            for sequence, owner in zip(sequences[:most], owners):
+                if not packing.add(sequence.ids, sequence.shared, owner):
+                    break
+            return packing
+
+        longest = max(BIN_TOKENS, max(map(len, sequences)))
+        best, batch = part, filled(longest, max(1, BATCH_TOKENS // longest), len(sequences))
+        most = batch.asked / (self.costs[part].layer(batch.rows) * self.parts[part].layers)
         for kind in self.recorded.get(part, ()):
-            recorded = self.parts[kind]
-            if count <= recorded.count and length <= recorded.length:
-                cost = self.costs[kind]
-                ms = cost.layer(recorded.count * recorded.length)
-                if ms < least and ms <= SLICE_MS:
-                    best, least = kind, ms
-                else:                   # only a pass that runs is measured again: a slow moment must not rule it out for good
-                    cost.factor += (1.0 - cost.factor) / 16
-        return best
+            recorded, cost = self.parts[kind], self.costs[kind]
+            if len(sequences[0]) > recorded.length:
+                continue
+            packing, each = filled(recorded.length, recorded.bins, recorded.inputs), cost.layer(recorded.rows)
+            rate = packing.asked / (each * recorded.layers)
+            if rate > most and each <= SLICE_MS:
+                best, batch, most = kind, packing, rate
+            else:                   # only a pass that runs is measured again: a slow moment must not rule it out for good
+                cost.factor += (1.0 - cost.factor) / 16
+        return best, batch
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
         """One operation; every rank runs the same ones in the same order. ``ids`` of a BEGIN: an encoder input's shape
-        and grid (``data``, rank 0's, is broadcast), else ``batch_words``."""
+        and grid (``data``, rank 0's, is broadcast), else ``Packing.words``."""
         with torch.inference_mode():
             if op == RUN:
                 return self.parts[part].run(self.states[handle], x)
@@ -138,19 +150,17 @@ class Companions:
                     self.broadcast(value)
                 self.states[handle] = model.begin(value, *grid) if part == IMAGE else model.begin(value)
                 return None
-            count, longest, media = ids[:3]
-            lengths, at = list(ids[3:3 + count]), 3 + count
-            tokens = np.asarray(ids[at + 3 * media:], dtype=np.int64).reshape(count, longest)
+            batch = Batch.of(ids, causal=(model.model if part >= RECORDED else model).causal)
             if part == EMBED:
-                places = [(ids[i], ids[i + 1], self.features.pop(ids[i + 2])) for i in range(at, at + 3 * media, 3)]
-                self.states[handle] = model.begin(tokens, lengths, places)
+                places = [(row, first, self.features.pop(piece)) for row, first, piece in batch.media]
+                self.states[handle] = model.begin(batch, places)
             else:
-                self.states[handle] = model.begin(tokens, lengths)
+                self.states[handle] = model.begin(batch)
             return None
 
     def summary(self, peak: int) -> str:
         names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
-        recorded = ", ".join(f"{self.parts[kind].count} x {self.parts[kind].length} {NAMES[part]} {self.costs[kind].layer(1):.1f} ms"
+        recorded = ", ".join(f"{self.parts[kind].rows} {NAMES[part]} tokens {self.costs[kind].layer(1) * self.parts[kind].layers:.1f} ms"
                              for part, kinds in self.recorded.items() for kind in kinds)
         return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), passes recorded in "
                 f"{self.recorded_bytes / 2**20:.0f} MiB ({recorded}), "
@@ -166,20 +176,18 @@ class Companions:
             return (*shape, width, side), torch.zeros(shape), shape[0]
         if part == AUDIO:
             return (rows, 128), torch.zeros((rows, 128)), rows
-        if part >= RECORDED:
-            recorded = self.parts[part]
-            return batch_words([np.full(recorded.length, 5, np.int32)] * recorded.count), None, rows
-        return batch_words([np.full(rows, 5, np.int32)]), None, rows
+        packing = Packing(self.parts[part].length, self.parts[part].bins) if part >= RECORDED else Packing(rows)
+        while packing.rows < rows:
+            packing.add(np.full(packing.length, 5, np.int32))
+        return packing.words(), None, rows
 
     def _build(self) -> None:
         """The softmax kernel depends on an input's length: build all of it now, not while replies wait. A run of each part
         builds the other kernels."""
         with torch.inference_mode():
-            if EMBED in self.parts:                     # with padding, and without it, as the images
-                fused.build_softmax(self.device, OPERANDS, lengths=upload([1], self.device))
+            fused.build_softmax(self.device, OPERANDS, table=torch.zeros((5, 1, 1), dtype=torch.int32, device=self.device))
+            if IMAGE in self.parts:
                 fused.build_softmax(self.device, OPERANDS)
-            if RERANK in self.parts:
-                fused.build_softmax(self.device, OPERANDS, causal=True)
 
     def warm(self) -> int:
         """Run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices by it) and the largest
@@ -191,7 +199,7 @@ class Companions:
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
         longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
-        recorded = [(kind, (self.parts[kind].count * self.parts[kind].length,)) for kinds in self.recorded.values() for kind in kinds]
+        recorded = [(kind, (self.parts[kind].rows,)) for kinds in self.recorded.values() for kind in kinds]
         for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, min(BATCH_TOKENS, longest), longest)),
                             (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999)), *recorded):
             if part not in self.parts:
@@ -239,17 +247,6 @@ def over_pipes(companions: Companions, pipes, head, code: int):
             raise
 
     return run
-
-
-def batch_words(rows, media=()) -> list[int]:
-    """A text batch's BEGIN: count, longest, media pieces, the lengths, (row, position, feature handle) of each piece, then
-    the right-padded token rows."""
-    longest = max(len(row) for row in rows)
-    tokens = np.zeros((len(rows), longest), dtype=np.int32)
-    for i, row in enumerate(rows):
-        tokens[i, :len(row)] = row
-    return [len(rows), longest, len(media), *(len(row) for row in rows), *(v for piece in media for v in piece),
-            *tokens.ravel().tolist()]
 
 
 class Cost:
@@ -386,56 +383,58 @@ class Work:
                 request.fail(error)
 
     def _next(self) -> None:
-        """The next batch: the kinds take turns, inputs of a kind in order of arrival, with others of about the first
-        one's length beside it."""
+        """The next batch: the kinds take turns, inputs of a kind in order of arrival. Beside the first one run others that are
+        not much longer, so that none waits for far longer work than its own, and what fits into a recorded pass's free rows."""
         with self.lock:
             parts = [part for part in self.queues if self.queues[part]]
             if not parts:
                 return
             part = next((p for p in parts if p != self.last), parts[0])
             queue, self.last = self.queues[part], part
-            batch, kept = [], []
-            near = first = 0
-            while queue and len(kept) < 512:
+            seen = []
+            while queue and len(seen) < QUEUE_SEEN:
                 item = queue.popleft()
-                size = len(item.sequence)
                 if item.request.cancelled:
-                    self.waiting_tokens -= size
-                    continue
-                if not batch:
-                    batch, first, near = [item], size, size
-                    if item.sequence.media:
-                        break
-                    continue
-                longest = max(near, size)
-                if item.sequence.media or abs(size - first) > max(16, first // 4) or longest * (len(batch) + 1) > BATCH_TOKENS:
-                    kept.append(item)
-                    continue
-                batch.append(item)
-                near = longest
-            queue.extendleft(reversed(kept))
+                    self.waiting_tokens -= len(item.sequence)
+                else:
+                    seen.append(item)
+            if not seen:
+                return
+            first, size = seen[0], len(seen[0].sequence)
+            if first.sequence.media:                        # alone: its placeholders' rows arrive one encoder pass at a time
+                kind, packing, batch = part, Packing(size), [first]
+                packing.add(first.sequence.ids)
+            else:
+                texts = [item for item in seen if not item.sequence.media]
+                near = [item for item in texts if len(item.sequence) <= size + max(16, size // 4)]
+                kind, packing = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
+                batch = near[:packing.inputs]
+                if kind != part:
+                    taken = set(map(id, batch))
+                    for item in texts:
+                        if packing.inputs == self.companions.parts[kind].inputs:
+                            break
+                        if id(item) not in taken and packing.add(item.sequence.ids, item.sequence.shared, item.request):
+                            batch.append(item)
+            taken = set(map(id, batch))
+            queue.extendleft(item for item in reversed(seen) if id(item) not in taken)
             self.waiting_tokens -= sum(len(item.sequence) for item in batch)
-        if batch:
-            self.batch, self.current = batch, self._run(part, batch)
+        self.batch, self.current = batch, self._run(part, kind, packing, batch)
 
-    def _run(self, part: int, batch):
+    def _run(self, part: int, kind: int, packing: Packing, batch):
         """One batch as a generator that yields where the slice is used up."""
         media = []
-        for row, item in enumerate(batch):
-            for piece in item.sequence.media:
-                kind, handle = (IMAGE if piece.kind == "image" else AUDIO), 1 + len(media)
-                data = piece.data.contiguous()
-                if self.companions.device.type == "cuda":
-                    data = data.pin_memory()
-                self.announce(BEGIN, kind, handle, 0, (*data.shape, *(piece.grid if kind == IMAGE else ())), data)
-                yield from self._layers(part, kind, handle, len(data))
-                self.announce(FINISH, kind, handle)
-                media.append((row, piece.first, handle))
-        rows = [item.sequence.ids for item in batch]
-        longest = max(map(len, rows))
-        kind = part if media else self.companions.fastest(part, len(rows), longest)
-        self.announce(BEGIN, kind, 0, 0, batch_words(rows, media))
-        yield from self._layers(part, kind, 0, len(rows) * longest)
+        for piece in batch[0].sequence.media:
+            encoder, handle = (IMAGE if piece.kind == "image" else AUDIO), 1 + len(media)
+            data = piece.data.contiguous()
+            if self.companions.device.type == "cuda":
+                data = data.pin_memory()
+            self.announce(BEGIN, encoder, handle, 0, (*data.shape, *(piece.grid if encoder == IMAGE else ())), data)
+            yield from self._layers(part, encoder, handle, len(data))
+            self.announce(FINISH, encoder, handle)
+            media.append((0, piece.first, handle))
+        self.announce(BEGIN, kind, 0, 0, packing.words(media))
+        yield from self._layers(part, kind, 0, packing.rows)
         out = self.announce(FINISH, kind, 0)
         event = None
         if out.device.type == "cuda":
