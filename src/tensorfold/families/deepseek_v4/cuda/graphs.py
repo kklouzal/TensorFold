@@ -44,13 +44,11 @@ from .target import Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
-# The class below the context that verify frames of every width take: 32K, not 8K. Measured 2026-12-04 on 8x V100 (ETP4,
-# depths 5,3,3,3,2, 8K-prompt matrix, whose rows all pass position 8192): the 8K and 32K classes at every width gave decode
-# 1.012x (1.009-1.015) and took 212 MiB more capture memory; the 8K class's ~100 MiB (~1,900 KV pages) bought no measured
-# gain, since only frames whose rows end below position 8192 replay it.
-VERIFY_INDEX_CLASSES = (32768,)
-# Longer classes gain nothing since the indexer takes wide rows in one launch too (``ds41_indexer``): its time follows a row's
-# length, not its class.
+# The class below the context that verify frames take: the most positions whose rows the indexer's one launch serves in its
+# whole form (``ds41_indexer``: up to 40 rows). Shorter classes gain nothing measurable (2026-12-04: a class at 8K beside one
+# at 32K cost about 1,900 KV pages), nor do longer ones: the launch takes the longer rows in its wide form, whose time follows
+# a row's length, not its class.
+VERIFY_INDEX_CLASSES = (65_536,)
 
 
 def buckets(streams: int) -> tuple[int, ...]:

@@ -1029,7 +1029,7 @@ def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
 
     assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
     assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
-    assert verify_classes(1 << 20) == [32_768, 1 << 20] and verify_classes(32_768) == [32_768]
+    assert verify_classes(1 << 20) == [65_536, 1 << 20] and verify_classes(65_536) == [65_536]
     assert [smallest_class([8192, 32_768], need) for need in (1, 8192, 8193, 32_768)] == [8192, 8192, 32_768, 32_768]
     with pytest.raises(ValueError, match="past every captured index class"):
         smallest_class([8192, 32_768], 32_769)
@@ -1119,8 +1119,8 @@ def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
     forwards = lambda count, etp=4: DRAFT_GRAPH_BYTES[etp] + count * DRAFT_GRAPH_FORWARD_BYTES
-    assert draft_graph_bytes(table, 8192, 4) == draft_graph_bytes(table, 32_768, 4) == forwards(5)     # one class: the context
-    assert draft_graph_bytes(table, 32_769, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)     # 32K and the context
+    assert draft_graph_bytes(table, 8192, 4) == draft_graph_bytes(table, 65_536, 4) == forwards(5)     # one class: the context
+    assert draft_graph_bytes(table, 65_537, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)     # 64K and the context
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)     # a menu's counts
     # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
     assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)

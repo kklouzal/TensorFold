@@ -21,9 +21,9 @@ context classes) the shards are not gathered: each rank ranks its own shard and 
 their candidates (``select_rank_local``), with the same selection.
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (on a V100 up to 64 rows of at
-most 16,384 keys or pool slots, 50 of 32,768), one launch does all of this instead, with the same result (``ds41_indexer``).
-From RANK_LOCAL_MIN on it takes its wide form, in which the ranks exchange their own top k only (up to 40 rows of 524,288
-keys, 20 of 1,048,576, 16 of these that publish a pool); the steps above serve the rest.
+most 32,768 keys or pool slots, 40 of 65,536), one launch does all of this instead, with the same result (``ds41_indexer``).
+Longer rows take its wide form, in which the ranks exchange their own top k only (up to 40 rows of 524,288 keys, 20 of
+1,048,576, 16 of these that publish a pool); the steps above serve the rest.
 """
 
 import torch
@@ -33,8 +33,8 @@ from .triton_utils import jit, on_triton_device, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
-# Bytes a rank gathers without NCCL, in whole lines of 120: 6,400 lines, which 16 wide rows with a pool take at the 1M class
-# (``ds41_indexer``). They hold 64 rows of the 32K class's shards (69 lines a row) or of the 1M class's candidates and blocks.
+# Bytes a rank gathers without NCCL, in whole lines of 120: 6,400 lines, which 40 rows of 65,536 keys take in the one launch
+# (``ds41_indexer``), and 16 with a pool at the 1M class. They hold 64 rows of the 32K class's shards (69 lines a row) or of the 1M class's candidates and blocks.
 GATHER_BYTES = 6400 * 120
 
 
@@ -117,7 +117,7 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
     reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
     slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
-    wide = slots >= RANK_LOCAL_MIN
+    wide = slots > WHOLE_MOST
     if ds41_indexer.admitted(comm, tokens, slots, wide=wide, publishes=wide and hierarchy is not None):
         _ratio, _rows, _c, offset = layout.regions[source]
         pool = _pool(hierarchy, publish=not reads)
@@ -153,9 +153,10 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 # that ds41_index_select replaced (gathers estimated): at the 32K class (widths 16,384 / 32,768) the gathered rows are
 # 4-8 KiB per row and rank, as small as the candidates, and the dense top-k is faster than the local top-k + merge;
 # at the 1M class (524,288 / 1,048,576) the gather shrinks 21-64x and the round (kernels + estimated gathers) is
-# 0.1-3.6 ms faster at 1-32 rows, except 1 row at 30-40K positions (equal within 20 us). The one launch of ds41_indexer.py
-# changes its form at the same width, by the measurements there.
+# 0.1-3.6 ms faster at 1-32 rows, except 1 row at 30-40K positions (equal within 20 us).
 RANK_LOCAL_MIN = 1 << 16
+# The widest rows that the one launch takes in its whole form, by the measurements in ds41_indexer.py.
+WHOLE_MOST = 1 << 16
 
 
 def _pool(hierarchy, publish=True):

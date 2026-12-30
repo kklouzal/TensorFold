@@ -21,7 +21,8 @@ ROOT = Path(__file__).resolve().parents[3]
 K = 1024
 ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44, 50, 51, 64)
 PARTS = ((1, 1), (2, 3), (4, 1), (4, 2), (8, 1))        # (most, least)
-FORMS = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1))
+FORMS = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1),
+         ("rows", 64 * K, 2), ("publish", 64 * K, 1))
 # Wide rows, also of lengths that the whole form takes, and the rows that must be admitted.
 WIDE_FORMS = {("rows", 1024 * K, 2): 40, ("publish", 1024 * K, 1): 16, ("rows", 1024 * K, 1): 20, ("rows", 32 * K, 2): 40,
               ("publish", 32 * K, 1): 40, ("publish", 256 * K, 1): 16}
@@ -129,13 +130,12 @@ def check(comm, rank):
                     f.run(False)
                     f.kind = "pool"
                 name = f"{mode} {kind} {index_class // K}K/{ratio} {rows} rows {lengths[:3]} {form}"
-                # More than 50 whole rows of 32,768 keys do not fit in the gather's mailbox: the four launches serve them.
                 fits = ds41_indexer.admitted(comm, rows, f.width if kind != "pool" else 2048 * 8, wide=form == "wide",
                                              publishes=kind == "publish")
                 if form == "wide":
                     expected = fits or rows > WIDE_FORMS[kind, index_class, ratio]
                 else:
-                    expected = fits == (rows <= 50 or kind == "pool" or ratio == 2)
+                    expected = fits or f.width == 64 * K and rows > 40
                 if not expected:
                     errors.append(f"{name}: admission is {fits}")
                 if not fits:
@@ -240,23 +240,21 @@ def bench(comm, rank, wide=False):
         f.req.copy_(torch.arange(rows) // 6)
         return f
 
-    if wide:            # the 1M class at long contexts, at 100K and 200K also beside the classes that hold them; then those classes
-        cells = [*itertools.product((1024 * K,), (8 * K, 40_000, 50_000, 64_000, 100_000, 200_000, 300_000, 500_000, 1_000_000),
-                                     (1, 6, 8, 12, 16, 24, 32, 40)),
-                 *((c, c - 3000, rows) for c in (32 * K, 128 * K, 256 * K) for rows in (8, 16, 32, 52, 64))]
+    if wide:            # rows of the 1M class, beside the whole form at the classes that hold their length
         for kind, ratio in (("rows", 2), ("publish", 1)):
-            for index_class, tokens, rows in cells:
-                f = live(index_class, rows, ratio, kind, tokens)
+            for tokens, rows in itertools.product((8 * K, 20_000, 30_000, 40_000, 50_000, 62_000, 100_000, 300_000, 1_000_000),
+                                                  (1, 6, 8, 12, 16, 24, 32, 40)):
+                f = live(1024 * K, rows, ratio, kind, tokens)
                 forms = {"four": lambda f=f: f.run(False)}
-                row = {"kind": kind, "class": f"{index_class // K}K", "tokens": tokens, "rows": rows}
+                row = {"kind": kind, "tokens": tokens, "rows": rows}
                 parts = [most for most in (16, 13, 10, 8, 6, 5, 4, 3, 2, 1) if rows * most <= 80 and ds41_indexer.admitted(
                     comm, rows, f.width, wide=True, publishes=kind == "publish", most=most, least=2)]
                 for most in parts[:3]:
                     forms[f"wide {most}"] = lambda f=f, most=most: f.run("wide", None, most, 2)
-                holds = next(c for c in (32 * K, 128 * K, 256 * K, 1024 * K) if c >= tokens)
-                if holds < 1024 * K and ds41_indexer.admitted(comm, rows, holds // ratio):
-                    g = live(holds, rows, ratio, kind, tokens)
-                    forms[f"whole {holds // K}K"] = lambda g=g: g.run(True)
+                for holds in (32 * K, 64 * K, 128 * K):
+                    if holds >= tokens and ds41_indexer.admitted(comm, rows, holds // ratio):
+                        g = live(holds, rows, ratio, kind, tokens)
+                        forms[f"whole {holds // K}K"] = lambda g=g: g.run(True)
                 for name in (*forms, *reversed(forms)):
                     us = round(timed(reads, forms[name]) - base, 1)
                     row[name] = min(row.get(name, us), us)
