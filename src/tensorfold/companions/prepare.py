@@ -1,0 +1,271 @@
+"""Requests of the companion models as token rows and encoder inputs. CPU only, on the HTTP threads."""
+
+from __future__ import annotations
+
+import json
+import threading
+from dataclasses import dataclass, field, replace
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from tensorfold.server.errors import RequestError
+
+EMBEDDING_CONTEXT = 8192                # Google's limit for one input, media included
+SEGMENT_SAMPLES = 30 * 16_000           # the audio encoder hears at most 30 s at once
+MAX_INPUTS = 2048                       # OpenAI's limit of inputs in one request
+MAX_DOCUMENTS = 1000
+
+
+@dataclass(frozen=True)
+class Media:
+    kind: str                           # "image" or "audio"
+    first: int                          # position of its first placeholder row
+    rows: int
+    data: Any                           # FP32: an image's patches [n, 768], or mel frames [n, 128]
+    grid: tuple[int, int] = (0, 0)      # an image's width and height in patches
+
+
+@dataclass(frozen=True)
+class Sequence:
+    """One vector's or one score's input."""
+
+    ids: np.ndarray
+    media: tuple[Media, ...] = field(default=())
+
+    def __len__(self) -> int:
+        return len(self.ids)
+
+
+def _tokenizer(root: Path):
+    """A tokenizer to which text is only text: a marker such as ``<|image|>`` in a document stays characters."""
+    from tokenizers import Tokenizer
+
+    tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
+    tokenizer.no_padding()
+    tokenizer.no_truncation()
+    tokenizer.encode_special_tokens = True
+    return tokenizer
+
+
+class EmbeddingInputs:
+    """EmbeddingGemma 2's inputs. Text goes in as it is: task prefixes ("task: search result | query: ...") are the
+    caller's. Images, video frames and sounds take Google's own processors behind this server's bounded decoders."""
+
+    def __init__(self, root, *, image_tokens: int = 1120, allow_urls: bool = False):
+        root = Path(root)
+        self.tokenizer = _tokenizer(root)
+        c = json.loads((root / "config.json").read_text())
+        text = c["text_config"]
+        self.vocabulary = text["vocab_size"]
+        self.start, self.end = text["bos_token_id"], text["eos_token_id"]
+        self.marks = {"image": (c["boi_token_id"], c["image_token_id"], c["eoi_token_id"]),
+                      "video": (c["boi_token_id"], c["video_token_id"], c["eoi_token_id"]),
+                      "audio": (c["boa_token_id"], c["audio_token_id"], c["eoa_token_index"])}
+        self.reserved = frozenset(token for mark in self.marks.values() for token in mark)
+        self.context, self.image_tokens, self.allow_urls = EMBEDDING_CONTEXT, image_tokens, allow_urls
+        self.root, self._processor, self._lock = root, None, threading.Lock()
+
+    def processor(self):
+        """Google's processors, loaded with the first media input."""
+        with self._lock:
+            if self._processor is None:
+                from transformers import AutoProcessor
+
+                self._processor = AutoProcessor.from_pretrained(self.root, local_files_only=True, trust_remote_code=False)
+            return self._processor
+
+    def text(self, text: str) -> list[int]:
+        return self.tokenizer.encode(text, add_special_tokens=False).ids
+
+    def one(self, value: Any, field: str = "input") -> Sequence:
+        """An input: a string, a list of token ids (taken as they are), or an object with ``content`` parts."""
+        if isinstance(value, str):
+            if not value:
+                raise RequestError(f"{field} must not be empty", field)
+            return self._fits([self.start, *self.text(value), self.end], (), field)
+        if isinstance(value, dict):
+            return self._parts(value.get("content"), field)
+        if isinstance(value, list) and value and all(type(token) is int for token in value):
+            if not all(0 <= token < self.vocabulary and token not in self.reserved for token in value):
+                raise RequestError(f"{field} has a token id outside the vocabulary or reserved for media", field)
+            return self._fits(value, (), field)
+        raise RequestError(f"{field} must be a string, a list of token ids or an object with content parts", field)
+
+    def many(self, value: Any) -> list[Sequence]:
+        """A request's ``input``: one input or a list of them."""
+        if isinstance(value, list) and value and type(value[0]) is not int:
+            if len(value) > MAX_INPUTS:
+                raise RequestError(f"input has {len(value)} entries; the limit is {MAX_INPUTS}", "input")
+            return [self.one(item, f"input[{i}]") for i, item in enumerate(value)]
+        return [self.one(value)]
+
+    def _fits(self, ids, media, field) -> Sequence:
+        if len(ids) > self.context:
+            raise RequestError(f"{field} has {len(ids)} tokens; the embedding model takes at most {self.context}", field)
+        return Sequence(np.asarray(ids, dtype=np.int32), tuple(media))
+
+    def _parts(self, content: Any, field: str) -> Sequence:
+        if isinstance(content, str):
+            return self.one(content, field)
+        if not isinstance(content, list) or not content:
+            raise RequestError(f"{field}.content must be a string or a non-empty list of parts", field)
+        ids, media, text = [self.start], [], ""
+        for i, part in enumerate(content):
+            where = f"{field}.content[{i}]"
+            kind = part.get("type") if isinstance(part, dict) else None
+            if kind in ("text", "input_text"):
+                if not isinstance(part.get("text"), str):
+                    raise RequestError(f"{where}.text must be a string", field)
+                text += part["text"]
+                continue
+            ids += self.text(text)
+            text = ""
+            room = self.context - len(ids) - 1
+            for mark, items in self._media(kind, part, where, field, room):
+                first, token, last = self.marks[mark]
+                ids.append(first)
+                for item in items:
+                    media.append(replace(item, first=len(ids)))
+                    ids += [token] * item.rows
+                ids.append(last)
+        return self._fits([*ids, *self.text(text), self.end], media, field)
+
+    def _media(self, kind, part, where, field, room):
+        """(marker kind, encoder inputs between one pair of markers) of one media part."""
+        from tensorfold.vision.images_http import ImageInputError
+
+        try:
+            if kind in ("image_url", "input_image"):
+                return self._image(part.get("image_url"), where, room)
+            if kind == "input_audio":
+                return self._audio(part.get("input_audio"), room)
+            if kind in ("input_video", "video_url"):
+                return self._video(kind, part.get(kind), room)
+        except ImageInputError as error:
+            raise RequestError(f"{where}: {error}", field) from error
+        raise RequestError(f"{where} has type {str(kind)[:40]!r}; use text, image_url, input_audio, input_video or video_url", field)
+
+    @staticmethod
+    def _frames(pixels, positions):
+        """Encoder inputs of the processors' padded frames."""
+        out = []
+        for patches, places in zip(pixels, positions):
+            count = int((places[:, 0] >= 0).sum())
+            width, height = (int(places[:count, axis].max()) + 1 for axis in (0, 1))
+            if width * height != count:
+                raise RuntimeError("the image processor returned an incomplete patch grid")
+            out.append(Media("image", 0, count // 9, patches[:count].float(), (width, height)))
+        return out
+
+    def _image(self, value, where, room):
+        from tensorfold.vision.images import DEFAULT_LIMITS, _source, load_images
+
+        value = {"url": value} if isinstance(value, str) else value
+        limits = replace(DEFAULT_LIMITS, max_images=None)
+        image = load_images([_source(value, limits, self.allow_urls)], limits=limits, allow_urls=self.allow_urls)[0]
+        budget = 280 if value.get("detail") == "low" else self.image_tokens
+        with self._lock_of_processor() as processor:
+            out = processor.image_processor(images=[image.to_pil()], do_convert_rgb=True, max_soft_tokens=budget,
+                                            return_tensors="pt")
+        return [("image", self._frames(out["pixel_values"], out["image_position_ids"]))]
+
+    def _audio(self, value, room):
+        from tensorfold.vision.audio import AudioLimits, audio_source, load_audios
+        from .embedding_gemma2 import AudioEncoder
+
+        limits = AudioLimits(max_encoded_bytes=48 << 20, max_total_encoded_bytes=48 << 20, max_seconds=max(room, 1) / 25)
+        sound = load_audios([audio_source(value, limits)], max_total_samples=limits.max_samples, limits=limits)[0]
+        items = []
+        with self._lock_of_processor() as processor:
+            for at in range(0, len(sound.samples), SEGMENT_SAMPLES):
+                samples = np.asarray(sound.samples[at:at + SEGMENT_SAMPLES])
+                if len(samples) <= processor.feature_extractor.frame_length:       # too short for one analysis window
+                    samples = np.pad(samples, (0, processor.feature_extractor.frame_length + 1 - len(samples)))
+                out = processor.feature_extractor([samples], sampling_rate=16_000, return_tensors="pt")
+                mel = out["input_features"][0][out["input_features_mask"][0].bool()].float()
+                items.append(Media("audio", 0, AudioEncoder.rows(len(mel)), mel))
+        return [("audio", items)]
+
+    def _video(self, kind, value, room):
+        from tensorfold.vision.videos import VideoLimits, load_videos, video_source
+
+        if kind == "input_video" and isinstance(value, dict) and isinstance(value.get("data"), str):
+            value = {"url": f"data:video/{value.get('format', 'mp4')};base64,{value['data']}"}
+        with self._lock_of_processor() as processor:
+            component = processor.video_processor
+        from transformers.models.gemma4.image_processing_gemma4 import get_aspect_ratio_preserving_size
+
+        def size(_frames, height, width):
+            return get_aspect_ratio_preserving_size(height, width, component.patch_size,
+                                                    component.max_soft_tokens * component.pooling_kernel_size ** 2,
+                                                    component.pooling_kernel_size)
+
+        # One frame a second; a video too long for the context is sampled evenly over its whole length.
+        frames = max(1, room // (component.max_soft_tokens + 2))
+        limits = VideoLimits(fps=1.0, min_frames=1, max_frames=frames)
+        video = load_videos([video_source(value, limits, self.allow_urls)], size, limits=limits, allow_urls=self.allow_urls,
+                            minimum_frames=1)[0]
+        with self._lock_of_processor() as processor:
+            out = processor.video_processor(videos=[np.array(video.frames)], do_sample_frames=False, return_tensors="pt")
+        return [("video", [frame]) for frame in self._frames(out["pixel_values_videos"], out["video_position_ids"])]
+
+    def _lock_of_processor(self):
+        """The processors keep state while they run: one input at a time."""
+        from contextlib import contextmanager
+
+        @contextmanager
+        def held():
+            processor = self.processor()
+            with self._lock:
+                yield processor
+
+        return held()
+
+
+class RerankInputs:
+    """Qwen3-Reranker's prompt around one query and document (the model card's, token by token)."""
+
+    INSTRUCTION = "Given a web search query, retrieve relevant passages that answer the query"
+    SYSTEM = ("Judge whether the Document meets the requirements based on the Query and the Instruct provided. "
+              'Note that the answer can only be "yes" or "no".')
+
+    def __init__(self, root):
+        root = Path(root)
+        self.tokenizer = _tokenizer(root)
+        self.context = json.loads((root / "config.json").read_text())["max_position_embeddings"]
+        start, end = (self._special(root, name) for name in ("<|im_start|>", "<|im_end|>"))
+        think, unthink = (self._special(root, name) for name in ("<think>", "</think>"))
+        text = self.text
+        self.before = [start, *text(f"system\n{self.SYSTEM}"), end, *text("\n"), start, *text("user\n")]
+        self.after = [end, *text("\n"), start, *text("assistant\n"), think, *text("\n\n"), unthink, *text("\n\n")]
+
+    def _special(self, root, name) -> int:
+        token = self.tokenizer.token_to_id(name)
+        if token is None:
+            raise ValueError(f"{root}'s tokenizer has no {name}")
+        return token
+
+    def text(self, text: str) -> list[int]:
+        return self.tokenizer.encode(text, add_special_tokens=False).ids
+
+    def pairs(self, query: Any, documents: Any, instruction: Any = None) -> list[Sequence]:
+        if not isinstance(query, str) or not query:
+            raise RequestError("query must be a non-empty string", "query")
+        if not isinstance(documents, list) or not 0 < len(documents) <= MAX_DOCUMENTS:
+            raise RequestError(f"documents must be a list of 1 to {MAX_DOCUMENTS} strings", "documents")
+        if instruction is not None and (not isinstance(instruction, str) or not instruction):
+            raise RequestError("instruction must be a non-empty string", "instruction")
+        head = f"<Instruct>: {instruction or self.INSTRUCTION}\n<Query>: {query}\n<Document>: "
+        out = []
+        for i, document in enumerate(documents):
+            text = document.get("text") if isinstance(document, dict) else document
+            if not isinstance(text, str):
+                raise RequestError(f"documents[{i}] must be a string or an object with text", "documents")
+            ids = [*self.before, *self.text(head + text), *self.after]
+            if len(ids) > self.context:
+                raise RequestError(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
+                                   f"{self.context}", "documents")
+            out.append(Sequence(np.asarray(ids, dtype=np.int32)))
+        return out

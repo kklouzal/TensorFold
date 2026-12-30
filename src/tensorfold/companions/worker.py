@@ -1,0 +1,389 @@
+"""The companion models beside the main model: every rank's operations, and rank 0's queue and time slices.
+
+The ranks of the main model run a companion's layers in step, on the stream of the main model's own work: no second
+CUDA context, and no order in which two sets of cross-GPU sums could wait for each other. Rank 0 decides everything
+(``Work``); its operations reach the other ranks through the main model's control frames (``announce``).
+
+Time: while the main model decodes, companion work runs in slices of about ``SLICE_MS`` of GPU time, and after each the
+main model has the GPUs alone until the companions' share of the time is back at ``share``. With nothing else to do,
+slices follow each other, at most two ahead of the GPU, so that an arriving prompt waits for little."""
+
+from __future__ import annotations
+
+import threading
+import time
+from collections import deque
+from dataclasses import dataclass
+
+import numpy as np
+import torch
+
+from tensorfold.server.errors import CapacityError
+
+EMBED, RERANK, IMAGE, AUDIO = range(4)                  # the parts that run layers
+BEGIN, RUN, FINISH, FREE = range(4)                     # operations; FREE drops states and features left over
+NAMES = {EMBED: "embedding", RERANK: "rerank", IMAGE: "image encoder", AUDIO: "audio encoder"}
+
+SLICE_MS = 10.0                 # GPU time of a slice beside live replies
+IDLE_SLICE_MS = 30.0            # and with none
+SHARE = 0.25                    # --companion-share: the companions' part of the time beside live replies
+BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
+WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
+
+
+class Companions:
+    """One rank's models and what runs on them."""
+
+    def __init__(self, config, *, rank: int, world: int, device, reduce=None, broadcast=None):
+        from .embedding_gemma2 import EmbeddingGemma2
+        from .qwen3_reranker import Qwen3Reranker
+
+        self.config, self.rank, self.world, self.device = config, rank, world, torch.device(device)
+        self.broadcast = broadcast
+        options = dict(rank=rank, world=world, reduce=reduce, device=device)
+        self.parts: dict[int, object] = {}
+        self.bytes = 0
+        if config.embedding is not None:
+            model = EmbeddingGemma2(config.embedding, image_rows=config.image_tokens, **options)
+            self.parts.update({EMBED: model.text, IMAGE: model.image, AUDIO: model.audio})
+            self.bytes += model.bytes
+        if config.rerank is not None:
+            self.parts[RERANK] = model = Qwen3Reranker(config.rerank, **options)
+            self.bytes += model.bytes
+        self.states: dict[int, dict] = {}
+        self.features: dict[int, torch.Tensor] = {}
+        self.costs: dict[int, Cost] = {}
+
+    def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
+        """One operation; every rank runs the same ones in the same order. ``ids`` of a BEGIN: an encoder input's shape
+        and grid (``data``, rank 0's, is broadcast), else ``batch_words``."""
+        with torch.inference_mode():
+            if op == RUN:
+                return self.parts[part].run(self.states[handle], x)
+            if op == FINISH:
+                out = self.parts[part].finish(self.states.pop(handle))
+                if part in (EMBED, RERANK):
+                    return out
+                self.features[handle] = out
+                return None
+            if op == FREE:
+                self.states.clear()
+                self.features.clear()
+                return None
+            if op != BEGIN or handle in self.states or handle in self.features:
+                raise RuntimeError(f"invalid companion operation {op} on {handle}")
+            model = self.parts[part]
+            if part in (IMAGE, AUDIO):
+                rows, width, *grid = ids
+                if self.rank == 0:
+                    value = data.to(self.device, non_blocking=True)
+                else:
+                    value = torch.empty((rows, width), dtype=torch.float32, device=self.device)
+                if self.world > 1:
+                    self.broadcast(value)
+                self.states[handle] = model.begin(value, *grid) if part == IMAGE else model.begin(value)
+                return None
+            count, longest, media = ids[:3]
+            lengths, at = list(ids[3:3 + count]), 3 + count
+            tokens = np.asarray(ids[at + 3 * media:], dtype=np.int64).reshape(count, longest)
+            if part == EMBED:
+                places = [(ids[i], ids[i + 1], self.features.pop(ids[i + 2])) for i in range(at, at + 3 * media, 3)]
+                self.states[handle] = model.begin(tokens, lengths, places)
+            else:
+                self.states[handle] = model.begin(tokens, lengths)
+            return None
+
+    # ---- startup, every rank at once
+    def _sample(self, part: int, rows: int):
+        """A full-size BEGIN of about ``rows`` rows: (ids, rank 0's data, rows)."""
+        if part == IMAGE:
+            side = max(1, int(rows ** 0.5) // 3) * 3
+            width = rows // side // 3 * 3
+            shape = (width * side, self.parts[IMAGE].pixels)
+            return (*shape, width, side), torch.zeros(shape), shape[0]
+        if part == AUDIO:
+            return (rows, 128), torch.zeros((rows, 128)), rows
+        return batch_words([np.full(rows, 5, np.int32)]), None, rows
+
+    def warm(self) -> int:
+        """Run every part at a small and at its largest usual size: its layers' GPU time (rank 0 plans slices by it) and
+        the largest transient memory, returned."""
+        if self.device.type != "cuda":
+            self.costs = {part: Cost([(1, 1.0)]) for part in self.parts}
+            return 0
+        torch.cuda.synchronize()
+        before = torch.cuda.memory_allocated()
+        torch.cuda.reset_peak_memory_stats()
+        for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, BATCH_TOKENS)),
+                            (IMAGE, (1260, 9 * self.config.image_tokens)), (AUDIO, (100, 2999))):
+            if part not in self.parts:
+                continue
+            anchors = []
+            for rows in sizes:
+                ids, data, rows = self._sample(part, rows)
+                for _ in range(2):                              # the first run also loads code and grows the pool
+                    self.run(BEGIN, part, 0, 0, ids, data if self.rank == 0 else None)
+                    start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+                    start.record()
+                    self.run(RUN, part, 0, self.parts[part].layers)
+                    end.record()
+                    out = self.run(FINISH, part, 0)
+                    out = self.features.pop(0) if out is None else out
+                    finite = torch.isfinite(out).all()
+                    end.synchronize()
+                    if not bool(finite):
+                        raise RuntimeError(f"the {NAMES[part]} produced values that are not finite at startup")
+                anchors.append((rows, start.elapsed_time(end) / self.parts[part].layers))
+            self.costs[part] = Cost(anchors)
+        torch.cuda.synchronize()
+        return torch.cuda.max_memory_allocated() - before
+
+
+def batch_words(rows, media=()) -> list[int]:
+    """A text batch's BEGIN: count, longest, media pieces, the lengths, (row, position, feature handle) of each piece, then
+    the right-padded token rows."""
+    longest = max(len(row) for row in rows)
+    tokens = np.zeros((len(rows), longest), dtype=np.int32)
+    for i, row in enumerate(rows):
+        tokens[i, :len(row)] = row
+    return [len(rows), longest, len(media), *(len(row) for row in rows), *(v for piece in media for v in piece),
+            *tokens.ravel().tolist()]
+
+
+class Cost:
+    """GPU time (ms) of one layer by its rows: measured sizes, linear between them, in proportion beyond the largest, and
+    a factor that follows what live slices took."""
+
+    def __init__(self, anchors):
+        self.anchors, self.factor = sorted(anchors), 1.0
+
+    def layer(self, rows: int) -> float:
+        first, last = self.anchors[0], self.anchors[-1]
+        if rows <= first[0]:
+            ms = first[1]
+        elif rows >= last[0]:
+            ms = last[1] * rows / last[0]
+        else:
+            ms = next(a[1] + (b[1] - a[1]) * (rows - a[0]) / (b[0] - a[0])
+                      for a, b in zip(self.anchors, self.anchors[1:]) if rows <= b[0])
+        return max(ms * self.factor, 1e-3)
+
+    def measured(self, predicted: float, took: float) -> None:
+        if predicted > 0 and took > 0:
+            self.factor = min(4.0, max(0.25, self.factor * (0.8 + 0.2 * took / predicted)))
+
+
+class Request:
+    """A caller's inputs of one kind, answered together."""
+
+    def __init__(self, part: int, sequences):
+        self.part, self.sequences = part, sequences
+        self.results: list = [None] * len(sequences)
+        self.left, self.error, self.cancelled = len(sequences), None, False
+        self.done = threading.Event()
+        self.queued = time.perf_counter()
+
+    def fail(self, error: BaseException) -> None:
+        self.error = error
+        self.done.set()
+
+
+@dataclass
+class _Item:
+    request: Request
+    index: int
+
+    @property
+    def sequence(self):
+        return self.request.sequences[self.index]
+
+
+class Work:
+    """Rank 0's queue. ``submit`` on any thread; ``step`` and ``close`` on the thread that runs the main model."""
+
+    def __init__(self, companions: Companions, announce=None, *, share: float = SHARE, wake=None):
+        self.companions, self.announce = companions, announce or companions.run
+        self.share, self.wake = share, wake
+        self.queues = {part: deque() for part in (EMBED, RERANK) if part in companions.parts}
+        self.lock = threading.Lock()
+        self.waiting_tokens = 0
+        self.closed: BaseException | None = None
+        self.current, self.last = None, None            # the running batch's generator, the kind that ran last
+        self.batch: list[_Item] = []
+        self.left = self.spent = 0.0                    # GPU ms still allowed in, and launched by, this slice
+        self.resume = 0.0                               # when the main model's part of the time is made up
+        self.landing: deque = deque()                   # (event, host rows, items) of finished batches
+        self.timed: deque = deque()                     # (cost, predicted ms, start, end) of launched slices
+        self.counts = {NAMES[part]: dict(requests=0, inputs=0, tokens=0, batches=0, gpu_ms=0.0) for part in self.queues}
+
+    # ---- any thread
+    def submit(self, part: int, sequences) -> Request:
+        request = Request(part, sequences)
+        tokens = sum(len(s) for s in sequences)
+        with self.lock:
+            if self.closed is not None:
+                raise CapacityError("the server is stopping") from self.closed
+            if self.waiting_tokens and self.waiting_tokens + tokens > WAITING_TOKENS:
+                raise CapacityError("too much embedding and reranking work is waiting; retry later")
+            self.waiting_tokens += tokens
+            self.queues[part].extend(_Item(request, i) for i in range(len(sequences)))
+            count = self.counts[NAMES[part]]
+            count["requests"] += 1
+            count["inputs"] += len(sequences)
+            count["tokens"] += tokens
+        if self.wake is not None:
+            self.wake()
+        return request
+
+    def snapshot(self) -> dict:
+        with self.lock:
+            waiting = {NAMES[part]: len(queue) for part, queue in self.queues.items()}
+            return {"share": self.share, "waiting_inputs": waiting, "waiting_tokens": self.waiting_tokens,
+                    **{name: dict(count, gpu_ms=round(count["gpu_ms"], 1)) for name, count in self.counts.items()}}
+
+    # ---- the main model's thread
+    def pending(self) -> bool:
+        return self.current is not None or bool(self.landing) or any(self.queues.values())
+
+    def step(self, busy: bool) -> bool:
+        """At most one slice, and the finished results. ``busy``: replies are being decoded. Whether work remains."""
+        self._settle()
+        if self.current is None:
+            self._next()
+        if self.current is not None and (not busy or time.perf_counter() >= self.resume):
+            self.left, self.spent = SLICE_MS if busy else IDLE_SLICE_MS, 0.0
+            if next(self.current, self) is self:
+                self.current, self.batch = None, []
+            self.resume = time.perf_counter() + self.spent * (1 / self.share - 1) / 1000
+            if not busy and len(self.timed) > 2:
+                self.timed[-3][3].synchronize()
+        elif not busy and self.landing:
+            self.landing[0][0].synchronize()
+            self._settle()
+        return self.pending()
+
+    def close(self, error: BaseException | None = None) -> None:
+        """No more work: every waiting caller gets ``error``."""
+        error = error or RuntimeError("the server stopped before this request ran")
+        with self.lock:
+            self.closed = error
+            items = [item for queue in self.queues.values() for item in queue]
+            for queue in self.queues.values():
+                queue.clear()
+            self.waiting_tokens = 0
+        items += self.batch + [item for _, _, batch in self.landing for item in batch]
+        self.current, self.batch = None, []
+        self.landing.clear()
+        for request in {id(item.request): item.request for item in items}.values():
+            if not request.done.is_set():
+                request.fail(error)
+
+    def _next(self) -> None:
+        """The next batch: the kinds take turns, inputs of a kind in order of arrival, with others of about the first
+        one's length beside it."""
+        with self.lock:
+            parts = [part for part in self.queues if self.queues[part]]
+            if not parts:
+                return
+            part = next((p for p in parts if p != self.last), parts[0])
+            queue, self.last = self.queues[part], part
+            batch, kept = [], []
+            near = first = 0
+            while queue and len(kept) < 512:
+                item = queue.popleft()
+                size = len(item.sequence)
+                if item.request.cancelled:
+                    self.waiting_tokens -= size
+                    continue
+                if not batch:
+                    batch, first, near = [item], size, size
+                    if item.sequence.media:
+                        break
+                    continue
+                longest = max(near, size)
+                if item.sequence.media or abs(size - first) > max(16, first // 4) or longest * (len(batch) + 1) > BATCH_TOKENS:
+                    kept.append(item)
+                    continue
+                batch.append(item)
+                near = longest
+            queue.extendleft(reversed(kept))
+            self.waiting_tokens -= sum(len(item.sequence) for item in batch)
+        if batch:
+            self.batch, self.current = batch, self._run(part, batch)
+
+    def _run(self, part: int, batch):
+        """One batch as a generator that yields where the slice is used up."""
+        media = []
+        for row, item in enumerate(batch):
+            for piece in item.sequence.media:
+                kind, handle = (IMAGE if piece.kind == "image" else AUDIO), 1 + len(media)
+                data = piece.data.contiguous()
+                if self.companions.device.type == "cuda":
+                    data = data.pin_memory()
+                self.announce(BEGIN, kind, handle, 0, (*data.shape, *(piece.grid if kind == IMAGE else ())), data)
+                yield from self._layers(part, kind, handle, len(data))
+                self.announce(FINISH, kind, handle)
+                media.append((row, piece.first, handle))
+        rows = [item.sequence.ids for item in batch]
+        self.announce(BEGIN, part, 0, 0, batch_words(rows, media))
+        yield from self._layers(part, part, 0, len(rows) * max(map(len, rows)))
+        out = self.announce(FINISH, part, 0)
+        event = None
+        if out.device.type == "cuda":
+            host = torch.empty(out.shape, dtype=out.dtype, pin_memory=True)
+            host.copy_(out, non_blocking=True)
+            event = torch.cuda.Event()
+            event.record()
+            out = host
+        with self.lock:
+            self.counts[NAMES[part]]["batches"] += 1
+        self.landing.append((event or _Landed(), out, batch))
+
+    def _layers(self, part: int, kind: int, handle: int, rows: int):
+        cost, layers = self.companions.costs[kind], self.companions.parts[kind].layers
+        done, timed = 0, self.companions.device.type == "cuda"
+        while done < layers:
+            if self.left <= 0:
+                yield
+            each = cost.layer(rows)
+            stop = min(layers, done + max(1, int(self.left / each)))
+            predicted = each * (stop - done)
+            if timed:
+                start, end = (torch.cuda.Event(enable_timing=True) for _ in range(2))
+                start.record()
+            self.announce(RUN, kind, handle, stop)
+            if timed:
+                end.record()
+                self.timed.append((cost, predicted, start, end))
+            self.left -= predicted
+            self.spent += predicted
+            with self.lock:
+                self.counts[NAMES[part]]["gpu_ms"] += predicted
+            done = stop
+
+    def _settle(self) -> None:
+        while self.timed and self.timed[0][3].query():
+            cost, predicted, start, end = self.timed.popleft()
+            cost.measured(predicted, start.elapsed_time(end))
+        while self.landing and self.landing[0][0].query():
+            _, rows, batch = self.landing.popleft()
+            values = rows.numpy()
+            for value, item in zip(values, batch):
+                request = item.request
+                if not np.isfinite(value).all():
+                    request.fail(RuntimeError(f"the {NAMES[request.part]} model produced a value that is not finite"))
+                    continue
+                request.results[item.index] = value.copy()
+                request.left -= 1
+                if not request.left:
+                    request.done.set()
+
+
+class _Landed:
+    """The completion event of a CPU result."""
+
+    def query(self) -> bool:
+        return True
+
+    def synchronize(self) -> None:
+        return None
