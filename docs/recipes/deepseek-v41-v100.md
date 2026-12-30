@@ -157,7 +157,7 @@ and the largest request that fits now.
 
 Each stream also costs fixed memory (window rings, draft state, decode graphs), so more streams leave a smaller pool. The planner takes
 the smallest free memory of the eight GPUs after the model, vision tower, drafter and expert workspace are loaded. It subtracts the
-rings, an allowance for the graphs and the prompt reserve (1,824 MiB at ETP4, 1,984 at ETP2, 2,208 at ETP1). Startup fails if one full
+rings, an allowance for the graphs and the prompt reserve (1,856 MiB at ETP4, 1,984 at ETP2, 2,208 at ETP1). Startup fails if one full
 window does not fit, or if the captured graphs take more than their allowance. `limits.lanes` and `capacity_plan` in `/v1/stats` show
 the result.
 
@@ -311,7 +311,7 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
   (`src/tensorfold/families/deepseek_v4/cuda/engine.py`). Every other combination gets the general one, 128 MiB plus 16 MiB for each
   capture. Give the 16 GiB host tier explicitly: it is part of the profile.
 - ETP4 text with RotorQuant and a context of at most 128K, without `--kv-full-windows`, reserves 2.5 GiB on each GPU for prompts
-  instead of the 1,824 MiB of the other ETP4 profiles.
+  instead of the 1,856 MiB of the other ETP4 profiles.
 - `TENSORFOLD_DS41_EXPERIMENT_W576_FP32=1` and `TENSORFOLD_DS41_EXPERIMENT_SP_FP32=1` start only with this profile on RotorQuant KV.
   With the native cache format they have no effect.
 - `shape_keys` in `graphs.py` owns the list of captures. After a change there the general allowance applies until `H64_128K_GRAPH_KEYS`

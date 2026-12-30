@@ -83,7 +83,7 @@ SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
 # bytes left free per rank for prompt transients after the KV pool, per ETP degree (measured worst cases below)
-RESERVE = {4: 1824 << 20, 2: 1984 << 20, 1: 2208 << 20}
+RESERVE = {4: 1856 << 20, 2: 1984 << 20, 1: 2208 << 20}
 H64_TEXT_RESERVE = 5 << 29
 # Decode graph memory per captured key (sizing bound, per expert tensor parallel size), and the graphs' shared torch pool:
 # 548 MiB at ETP4 for the 42 keys of 16 lanes. Measured there on 8x V100 (kv.memory.graph_measured_bytes): 490 MiB
@@ -140,7 +140,8 @@ def prompt_room_bytes() -> int:
 # then the private teacher-forced score's full-size log-sum-exp / top-k temporaries; scored 2,048 rows at a time
 # (2026-12-08) the same worst case at 2,208 MiB left 1,408-1,428 (ETP4), 1,272 (ETP2) and 1,016 MiB (ETP1): the
 # reserve drops by the smaller gain against every earlier run, rounded down to 32 MiB (ETP4 -384, ETP2 -224 MiB;
-# ETP1, bound elsewhere, unchanged).
+# ETP1, bound elsewhere, unchanged). 2026-12-30: 1,838 MiB at ETP4 with both embedding and rerank models beside a like worst case
+# (680 MiB of a GPU stayed free, 1,736 MiB before their packed batches): 1,824 -> 1,856.
 # DSpark drafting (--mtp-drafts 5 or omitted): the verify rows of a vector of 1, 2, ... streams in ``verify_shapes``'
 # notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
 # run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
