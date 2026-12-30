@@ -235,15 +235,18 @@ def bench(comm, rank, wide=False):
 
     made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
     base = timed(reads)
-    if wide:            # the 1M class at long contexts; at 100K and 200K also beside the classes that hold them
+    if wide:            # the 1M class at long contexts, at 100K and 200K also beside the classes that hold them; then those classes
+        cells = [*itertools.product((1024 * K,), (8 * K, 100_000, 200_000, 300_000, 500_000, 1_000_000), (1, 6, 12, 16, 24, 32, 40)),
+                 *((c, c - 3000, rows) for c in (32 * K, 128 * K, 256 * K) for rows in (8, 16, 32, 52, 64))]
         for kind, ratio in (("rows", 2), ("publish", 1)):
-            for tokens, rows in itertools.product((8 * K, 100_000, 200_000, 300_000, 500_000, 1_000_000), (1, 6, 12, 16, 24, 32, 40)):
-                f = Frame(comm, rank, selection, made[ratio], rows, 1024 * K, ratio, kind, [tokens - i for i in range(rows)], 12)
-                forms, row = {"four": lambda f=f: f.run(False)}, {"kind": kind, "tokens": tokens, "rows": rows}
-                for most in (16, 13, 10, 8, 6, 5, 4, 3, 2):
-                    if ds41_indexer.admitted(comm, rows, f.width, wide=True, publishes=kind == "publish", most=most, least=2) and (
-                            rows * most <= 80):
-                        forms[f"wide {most}"] = lambda f=f, most=most: f.run("wide", None, most, 2)
+            for index_class, tokens, rows in cells:
+                f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind, [tokens - i for i in range(rows)], 12)
+                forms = {"four": lambda f=f: f.run(False)}
+                row = {"kind": kind, "class": f"{index_class // K}K", "tokens": tokens, "rows": rows}
+                parts = [most for most in (16, 13, 10, 8, 6, 5, 4, 3, 2, 1) if rows * most <= 80 and ds41_indexer.admitted(
+                    comm, rows, f.width, wide=True, publishes=kind == "publish", most=most, least=2)]
+                for most in parts[:3]:
+                    forms[f"wide {most}"] = lambda f=f, most=most: f.run("wide", None, most, 2)
                 holds = next(c for c in (32 * K, 128 * K, 256 * K, 1024 * K) if c >= tokens)
                 if holds < 1024 * K and ds41_indexer.admitted(comm, rows, holds // ratio):
                     g = Frame(comm, rank, selection, made[ratio], rows, holds, ratio, kind, [tokens - i for i in range(rows)], 12)
