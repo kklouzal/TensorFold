@@ -38,8 +38,9 @@ BIN_TOKENS = 512                # rows of a bin of an unrecorded batch, or its l
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
 QUEUE_SEEN = 512                # waiting inputs looked at for one batch
 # The (tokens of a bin, bins, parts) of the recorded passes: any inputs that fit. A part fits a time slice.
-RECORDED_SHAPES = {EMBED: ((32, 1, 1), (128, 1, 1), (512, 1, 1), (512, 4, 2)),
-                   RERANK: ((128, 1, 1), (256, 1, 1), (512, 1, 1), (512, 4, 3))}
+RECORDED_SHAPES = {EMBED: ((32, 1, 1), (64, 1, 1), (128, 1, 1), (256, 1, 1), (512, 1, 1), (1024, 1, 1), (512, 4, 2), (1024, 2, 2),
+                           (2048, 1, 2)),
+                   RERANK: ((64, 1, 1), (128, 1, 1), (256, 1, 1), (512, 1, 1), (1024, 1, 2), (512, 4, 3), (1024, 2, 3), (2048, 1, 3))}
 
 
 class Companions:

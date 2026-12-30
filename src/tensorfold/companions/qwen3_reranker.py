@@ -27,7 +27,7 @@ class Qwen3Reranker:
         answer = json.loads((root / "1_LogitScore" / "config.json").read_text())
         self.layers, self.hidden, self.head_dim = c["num_hidden_layers"], c["hidden_size"], c["head_dim"]
         self.context, self.theta, self.eps = c["max_position_embeddings"], float(c["rope_theta"]), c["rms_norm_eps"]
-        self.reduce = reduce or (lambda partial: partial)
+        self.reduce = reduce or (lambda part, dtype: part)
         self.split = split = A.HeadSplit.of(c["num_attention_heads"], c["num_key_value_heads"], rank, world)
         heads, groups = A.spread(split.heads, self.head_dim), A.spread(split.kv, self.head_dim)
         mlp = A.share(c["intermediate_size"], rank, world)
@@ -74,9 +74,9 @@ class Qwen3Reranker:
             del h
             part = A.split_attention(self.split, q, k, v, scale=self.head_dim ** -0.5, causal=True, table=state["table"])
             del q, k, v
-            x.add_(self.reduce(A.linear(part, b["o"])))
+            x.add_(self.reduce(A.linear(part, b["o"]), A.OPERANDS))
             del part
-            x.add_(self.reduce(A.by_rows(lambda rows: self._mlp(b, rows), x)))
+            x.add_(self.reduce(A.by_rows(lambda rows: self._mlp(b, rows), x), A.OPERANDS))
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def _mlp(self, b, x):

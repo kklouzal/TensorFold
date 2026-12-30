@@ -93,10 +93,10 @@ class TextModel:
             k = fused.heads(A.linear(h, b["k"]), b["dim"], A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], turn=turn)
             v = fused.heads(A.linear(h, b["v"]), b["dim"], A.OPERANDS, eps=eps)
             part = A.split_attention(b["split"], q, k, v, window=b["window"], table=state["table"])
-            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(part, b["o"]), A.OPERANDS), norms["post_attention_layernorm"], eps=eps, add=x)
             h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
             h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
-            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(h, b["down"]), A.OPERANDS), norms["post_feedforward_layernorm"], eps=eps, add=x)
             gate = fused.norm(A.linear(embedded, b["ple"]), self.ple_norm, eps=eps, scale=self.hidden ** -0.5)
             h = A.linear(fused.gated(A.linear(x, b["ple_gate"]), gate, A.OPERANDS), b["ple_out"])
             x = fused.norm(h, norms["ple_block.post_per_layer_input_norm"], eps=eps, add=x, after=b["scalar"])
@@ -167,10 +167,10 @@ class ImageEncoder:
             k = fused.heads(A.linear(h, b["k"]), self.dim, A.OPERANDS, eps=eps, weight=norms["self_attn.k_norm"], **turn)
             v = fused.heads(A.linear(h, b["v"]), self.dim, A.OPERANDS, eps=eps)
             part = A.split_attention(self.split, q, k, v)
-            x = fused.norm(self.reduce(A.linear(part, b["o"])), norms["post_attention_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(part, b["o"]), torch.float32), norms["post_attention_layernorm"], eps=eps, add=x)
             h = fused.norm(x, norms["pre_feedforward_layernorm"], eps=eps, dtype=A.OPERANDS)
             h = fused.gated(A.linear(h, b["gate"]), A.linear(h, b["up"]), A.OPERANDS)
-            x = fused.norm(self.reduce(A.linear(h, b["down"])), norms["post_feedforward_layernorm"], eps=eps, add=x)
+            x = fused.norm(self.reduce(A.linear(h, b["down"]), torch.float32), norms["post_feedforward_layernorm"], eps=eps, add=x)
         state["x"], state["next"] = x, max(state["next"], stop)
 
     def finish(self, state: dict):
@@ -258,7 +258,7 @@ class AudioEncoder:
         """A linear of the checkpoint's input and output limits; ``whole``: the ranks' parts are summed first."""
         weight, (low, high, least, most) = part
         y = A.linear(x.clamp(low, high), weight)
-        return (self.reduce(y) if whole else y).clamp(least, most)
+        return (self.reduce(y, torch.float32) if whole else y).clamp(least, most)
 
     def _bounded(self, x):
         return x.clamp(-self.clip, self.clip)
@@ -301,7 +301,7 @@ class AudioEncoder:
         h = F.conv1d(F.pad(h.t(), (self.kernel - 1, 0))[None], b["depthwise"], groups=h.shape[1])[0].t()
         h = self._bounded(h)
         # The norm runs over all channels, of which this rank has its own.
-        square = self.reduce(h.square().sum(-1, keepdim=True)) / self.hidden
+        square = self.reduce(h.square().sum(-1, keepdim=True), torch.float32) / self.hidden
         h = F.silu(h * (square + self.eps).rsqrt() * b["conv_norm"])
         return x + self._clipped(h, b["end"], whole=True)
 
@@ -335,7 +335,7 @@ class EmbeddingGemma2:
         _check(pooling, dict(pooling_mode="mean", include_prompt=True), "pooling")
         if world > 1 and reduce is None:
             raise ValueError("an embedding model split over several GPUs needs their sum")
-        reduce = reduce or (lambda partial: partial)
+        reduce = reduce or (lambda part, dtype: part)
         w = A.Weights(root, device)
         self.config = c
         self.text = TextModel(c["text_config"], w, rank, world, reduce)

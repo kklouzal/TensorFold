@@ -193,6 +193,15 @@ class Collectives:
         self._all_reduce(total)
         return total.to(dtype)
 
+    def sum_parts(self, partial: torch.Tensor, dtype) -> torch.Tensor:
+        """``sum(partial, dtype)``, except that NCCL sums FP16 parts where ``dtype`` is FP16: half the bytes, and a rounding of
+        every part and partial sum, which must be in FP16's range (the small models beside this one: ``companions``)."""
+        if dtype != torch.float16 or self.path(partial.numel(), partial.shape[-1]) != "nccl":
+            return self.sum(partial, dtype).view(partial.shape)
+        total = partial.half().contiguous()
+        self._all_reduce(total)
+        return total
+
     def sum_half(self, partial: torch.Tensor) -> torch.Tensor:
         """``sum(partial, torch.float16)`` with the NCCL path's rounding left to the consumer: [rows, dims] whose
         values rounded to FP16 (round to nearest even) are that sum's: the FP16 sum on the mailbox paths,

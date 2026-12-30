@@ -30,11 +30,11 @@ class Ranks:
         self.models = [make(rank, world, self._reduce(rank) if world > 1 else None) for rank in range(world)]
 
     def _reduce(self, rank):
-        def reduce(part):
+        def reduce(part, dtype):
             assert part.dtype == torch.float32
-            self.parts[rank] = part
+            self.parts[rank] = part.to(dtype)
             self.gate.wait()
-            total = sum(self.parts[1:], self.parts[0].clone())
+            total = sum(self.parts[1:], self.parts[0].clone())      # rounded as NCCL rounds: after every part
             self.gate.wait()
             return total
         return reduce
@@ -259,7 +259,7 @@ def test_no_length_needs_a_kernel_that_startup_did_not_build(embedder, reranker,
     for name in ("_norm", "_heads", "_gated", "_weights", "_merge"):
         monkeypatch.setattr(fused, name, Launch(name))
     monkeypatch.setattr(fused, "compiled", lambda x: True)
-    options = dict(rank=rank, world=8, reduce=lambda part: part)
+    options = dict(rank=rank, world=8, reduce=lambda part, dtype: part)
     model, pairs = EmbeddingGemma2(embedder[0], **options), Qwen3Reranker(reranker[0], **options)
     own = object.__new__(Companions)
     own.device, own.parts = torch.device("cpu"), {EMBED: model.text, RERANK: pairs, PICTURE: model.image}

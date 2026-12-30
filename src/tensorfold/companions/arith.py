@@ -1,11 +1,14 @@
 """Tensor-parallel arithmetic of the companion models.
 
 Precision: matrices are FP16 (BF16 checkpoints convert exactly in FP16's normal range), every product accumulates and
-returns FP32, and residuals, norms, RoPE, softmax and the sums over the ranks are FP32. V100 tensor cores take FP16
-operands only. EmbeddingGemma 2's card warns of overflow with FP16 activations: here only a product's operands are FP16.
+returns FP32, and residuals, norms, RoPE and softmax are FP32. V100 tensor cores take FP16 operands only. EmbeddingGemma 2's
+card warns of overflow with FP16 activations: here only a product's operands are FP16, and the parts of a text layer's block
+output that the ranks add up. Those stay in range: over 123 texts and passages (empty, repeated, many scripts, code, up to 2,192
+tokens) no part or sum exceeded 50 in EmbeddingGemma 2 and 8,102 in Qwen3-Reranker, whose first position has the same large
+value in every input; FP16 ends at 65,504. FP16 sums changed no order of 24 ranked lists and 24 searches.
 
 Placement: every rank holds an equal share of each split matrix and the same residual rows. A rank computes its part of
-an attention or MLP block, and one FP32 sum over the ranks completes it."""
+an attention or MLP block, and one sum over the ranks completes it: ``reduce(part, dtype)``, in ``dtype`` or wider."""
 
 from __future__ import annotations
 
