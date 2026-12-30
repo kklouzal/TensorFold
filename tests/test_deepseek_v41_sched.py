@@ -313,8 +313,9 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     seen = {}
 
     class Engram:
-        def lookup(self, hashes, channel, out):
+        def lookup(self, hashes, channel, out, comm, raw):
             assert out.shape[0] == hashes.shape[0] == tokens and out.is_contiguous()
+            assert comm is t.c.world and raw is None        # shared from ENGRAM_SHARE_MIN rows on
             out.copy_(hashes[:, 0, :1].to(out.dtype).expand_as(out))      # row r carries r
             return out
 
@@ -327,7 +328,7 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.g = SimpleNamespace(engram_layers=(1,))
     t.engram = Engram()
     t.engram_rows = torch.empty(tokens, 6, dtype=torch.float16)
-    t.c = SimpleNamespace(gather=lambda x: x)
+    t.c = SimpleNamespace(gather=lambda x: x, world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)

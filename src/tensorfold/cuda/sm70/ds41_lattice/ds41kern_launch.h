@@ -1,44 +1,29 @@
 // SPDX-License-Identifier: Apache-2.0
-// TensorFold: the torch-free launch interface of the ds41kern lattice GEMM wrappers (ds41kern_op.cu). The tensor
-// checks, device guard and current stream live in ds41kern_op.cpp; ds41kern_op.cu owns the per-device TurboMind
-// kernel cache and the launches on raw pointers. Callers validate decoder (16, 17, 29), variant range and device
-// index before calling.
+// TensorFold: the torch-free launch interface of the grouped expert GEMMs (ds41kern_op.cu). The tensor checks, device
+// guard and current stream live in ds41kern_op.cpp; ds41kern_op.cu owns the per-device TurboMind kernel cache and the
+// launch on raw pointers.
 #pragma once
 
 #include <cuda_runtime_api.h>
 
 #include <cstdint>
-#include <string>
 
 namespace ds41kern {
 
 constexpr int kMaxDevices = 16;
-constexpr int kVariants = 5;      // canonical-bank variants
-constexpr int kRowVariants = 2;   // gate|up variants that decode the GGUF fields
-constexpr int kDownVariants = 6;  // GGUF down variants (0-2 ETP4 fragments, 3-5 whole-block rows)
+constexpr int kMaxTile = 48;  // rows; the tiles are 8, 16, 24, 32 and 48 rows high (ds41kern_variants.cuh)
+
+// The weights a GEMM decodes (gguf_rows.cuh): gate and up of an expert as interleaved columns, or down from an ETP4
+// rank's fragments, both in the order of ../ds41_expert_planes.cuh, or down from whole-block GGUF rows (ETP2 / ETP1).
+enum class Weights : int { gate_up, fragments, rows };
 
 enum class Status : int { kOk = 0, kNotBuilt, kLaunchFailed };
 
-// The canonical-bank grouped GEMM: out[m, n] (FP32 for variants 0/1, else FP16) of input rows (or input[a_indices]).
-Status lattice_gemm(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int n, int k,
-                    int num_experts, int group_size, bool float_out, const void* input, int input_stride,
-                    const int* a_indices, const int* offsets, const void* weight_ptrs, const void* stats_ptrs,
-                    void* out, int out_stride, cudaStream_t stream);
-
-// The gate|up GEMM over the experts' GGUF fields: FP32 out[m, n]; second: int64 [E] up banks.
-Status lattice_gemm_rows(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int n, int k,
-                         int num_experts, int group_size, const void* input, int input_stride, const int* a_indices,
-                         const int* offsets, const void* rows, const int64_t* second, void* out, int out_stride,
-                         cudaStream_t stream);
-
-// The down GEMM straight from the GGUF fields: FP16 out[m, 5120] of contiguous input [m, k].
-Status lattice_gemm_down(int device, int64_t decoder, int64_t variant, int64_t swizzle, int m, int k,
-                         int num_experts, int group_size, const void* input, const int* offsets, const void* table,
-                         void* out, cudaStream_t stream);
-
-// Kernel descriptions (name, tiles, smem, occupancy, registers) of one built variant.
-Status variant_name(int device, int64_t decoder, int64_t variant, std::string* name);
-Status row_variant_name(int device, int64_t decoder, int64_t variant, std::string* name);
-Status down_variant_name(int device, int64_t decoder, int64_t variant, std::string* name);
+// For every expert e: out[r, :] = x[rows ? rows[r] : r, :] @ weights(e)^T for r in [offsets[e], offsets[e + 1]), FP32 for
+// gate_up, else FP16. type: 16, 17 or 29; device below kMaxDevices. table: per expert 16 bytes, the bank's address and an
+// int64 that says where in it the weights are (gguf_rows.cuh); second: per expert the address of up (gate_up only).
+Status grouped_gemm(int device, int type, Weights from, int tile, int m, int n, int k, int experts, const void* x,
+                    int x_stride, const int* rows, const int* offsets, const void* table, const int64_t* second,
+                    void* out, cudaStream_t stream);
 
 }  // namespace ds41kern

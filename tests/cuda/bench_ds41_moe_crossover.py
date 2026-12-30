@@ -118,7 +118,7 @@ def wall_ms(fn):
 em.prepare() if hasattr(em, "prepare") else em.extension()
 lat.prepare()
 WS_EM = em.Workspace("cuda")
-WS_LAT = lat.Workspace(torch.device("cuda"))
+TABLES = lat.Tables()
 results = {"pairs": {f"{g},{d}": n for (g, d), n in PAIRS.items()}, "rows": []}
 reps = {pair: next(l for l in range(40) if TYPES[l] == pair) for pair in PAIRS}
 log("pairs", PAIRS, "layers", reps)
@@ -127,12 +127,13 @@ for pair, layer in reps.items():
         (gate, up, down), gt, dt, left = banks(layer, half)
         for m in MS:
             x, ids, p, distinct = routing(layer, m, half, 91000 + 1000 * layer + 10 * m + half)
-            o_em, o_lat = torch.empty_like(x), torch.empty_like(x)
+            o_em = torch.empty_like(x)
             f_em = lambda: WS_EM.experts(x, ids, p, gate, up, down, gt, dt, left, out=o_em)
-            f_lat = lambda: lat.experts(x, ids, p, gate, up, down, gt, dt, left, WS_LAT, out=o_lat)
+            f_lat = lambda: lat.experts(x, ids, p, gate, up, down, gt, dt, left, TABLES)
             g_em, g_lat = gpu_ms(f_em), gpu_ms(f_lat)
             w_em, w_lat = wall_ms(f_em), wall_ms(f_lat)
             g_em2 = gpu_ms(f_em)                       # A B A drift check
+            o_lat = f_lat()
             torch.cuda.synchronize()
             rel = ((o_em.float() - o_lat.float()).norm() / o_lat.float().norm()).item()
             row = dict(layer=layer, half=half, types=[gt, dt], m=m, distinct=distinct, em3_gpu_ms=g_em,
@@ -142,7 +143,6 @@ for pair, layer in reps.items():
                 f"lattice {g_lat:.3f} ms | wall EM3 {w_em:.3f} lattice {w_lat:.3f} | rel_l2 {rel:.3g}")
         gate = up = down = None  # release the banks (a del here trips closure-scope lint)
         torch.cuda.empty_cache()
-WS_LAT.check()
 print("model totals (40 layers, layer-count weighted, mean of halves): M | EM3 GPU | lattice GPU | EM3 wall | "
       "lattice wall (ms)")
 for m in MS:
