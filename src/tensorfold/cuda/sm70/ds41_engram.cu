@@ -3,6 +3,10 @@
 // span. (Byte loads per value, the codes and both scale bytes apart, made the lookup's time proportional to requests:
 // 8192 prompt tokens' 28 MB took 9.5 ms on a V100's x16 link.) The loads bypass L1.
 //
+// The rows lie at random places of a 103 GiB table in 4 KiB pages, so nearly every one needs its own address translation:
+// past some 500 rows a launch gets 5.3 rows a microsecond, whatever the link could carry (8192 tokens: 37 ms). Hence
+// fetch and decode: each of eight GPUs reads its eighth, and the bytes go around between the two (engram.py).
+//
 // Values are llama.cpp's dequantize_block_iq4_nl: half(float(scale) * level[code]); value j < 16 of a block is the low
 // nibble of its byte j, value j + 16 the high nibble.
 #include "ds41_engram_launch.h"
@@ -20,7 +24,8 @@ __device__ __forceinline__ float level(uint32_t code) {
   return static_cast<float>(static_cast<int8_t>(words >> (code % 4 * 8)));
 }
 
-__global__ void __launch_bounds__(kThreads, kResident) lookup(Args a) {
+template <Work kWork>
+__global__ void __launch_bounds__(kThreads, kResident) rows(Args a) {
   __shared__ uint4 staged[kWarps][kVectors];
   const int warp = threadIdx.x / 32, lane = threadIdx.x % 32, half = lane % 4;
   const uint16_t* const row = reinterpret_cast<const uint16_t*>(staged[warp]);
@@ -30,9 +35,14 @@ __global__ void __launch_bounds__(kThreads, kResident) lookup(Args a) {
   for (long long i = static_cast<long long>(blockIdx.x) * kWarps + warp; i < lookups; i += step) {
     const int64_t id = a.ids[i / kHeads * a.stride + i % kHeads];
     const bool known = id >= 0 && id < a.rows;
+    const uint4* const source = reinterpret_cast<const uint4*>(a.table + (kWork == Work::decode ? i : id) * kRowBytes);
+    if constexpr (kWork == Work::fetch) {
+      if (lane < kVectors) reinterpret_cast<uint4*>(a.out)[i * kVectors + lane] = known ? __ldcg(source + lane) : uint4{};
+      continue;
+    }
     __half2 value[4] = {};
     if (known) {                                               // the same for the whole warp
-      if (lane < kVectors) staged[warp][lane] = __ldcg(reinterpret_cast<const uint4*>(a.table + id * kRowBytes) + lane);
+      if (lane < kVectors) staged[warp][lane] = __ldcg(source + lane);
       __syncwarp();
       __half bits;
       *reinterpret_cast<uint16_t*>(&bits) = block[0];
@@ -43,20 +53,21 @@ __global__ void __launch_bounds__(kThreads, kResident) lookup(Args a) {
         value[j] = __floats2half2_rn(__fmul_rn(scale, level(pair & 15u)), __fmul_rn(scale, level(pair >> 8 & 15u)));
       }
     }
-    *(reinterpret_cast<uint4*>(a.out + i * kRowValues) + lane) = *reinterpret_cast<const uint4*>(value);
+    reinterpret_cast<uint4*>(a.out)[i * (kRowValues / 8) + lane] = *reinterpret_cast<const uint4*>(value);
     __syncwarp();                                              // staged is read before the next row's loads land
   }
 }
 
 }  // namespace
 
-cudaError_t launch(const Args& args, cudaStream_t stream) {
+cudaError_t launch(Work work, const Args& args, cudaStream_t stream) {
   int device, sms;
   cudaError_t error = cudaGetDevice(&device);
   if (error == cudaSuccess) error = cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, device);
   if (error != cudaSuccess) return error;
   const long long blocks = (static_cast<long long>(args.tokens) * kHeads + kWarps - 1) / kWarps, most = sms * kResident;
-  lookup<<<static_cast<unsigned>(blocks < most ? blocks : most), kThreads, 0, stream>>>(args);
+  const auto kernel = work == Work::fetch ? rows<Work::fetch> : work == Work::decode ? rows<Work::decode> : rows<Work::lookup>;
+  kernel<<<static_cast<unsigned>(blocks < most ? blocks : most), kThreads, 0, stream>>>(args);
   return cudaGetLastError();
 }
 

@@ -239,6 +239,10 @@ class Pool:
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
+# Fewest rows whose Engram lookups the ranks share (``HostEngram.lookup``), the fewest measured. us a table on 8x V100-SXM2 of
+# every rank reading all rows / its eighth with the exchange and the decode, 2026-12-30: in graphs 6 rows 34 / 26, 16 79 / 31,
+# 32 150 / 43, 64 291 / 65; eager 384 1,716 / 324, 2,048 8,662 / 1,261, 8,192 34,575 / 4,809.
+ENGRAM_SHARE_MIN = 6
 
 
 def scratch_bytes(max_tokens: int) -> int:
@@ -924,7 +928,11 @@ class Target:
         tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
         channel = self.g.engram_layers.index(ly.index)
         buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
-        rows = self.engram.lookup(hashes, channel, buffer[:tokens])
+        if tokens < ENGRAM_SHARE_MIN:
+            rows = self.engram.lookup(hashes, channel, buffer[:tokens])
+        else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
+            rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
+                                      None if buffer is self.engram_rows else self.scratch)
         projected = self.c.gather(self._linear(rows, ly.engram_wkv))
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
             projected, valid = shard.take(projected), shard.take(valid)

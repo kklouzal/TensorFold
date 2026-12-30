@@ -32,13 +32,18 @@ from concurrent.futures import ThreadPoolExecutor
 
 import torch
 
-from tensorfold.cuda.sm70.ds41_engram import lookup
+from tensorfold.cuda.sm70.ds41_engram import decode, fetch, lookup
 
 ROW_BYTES = 144
 ROW_VALUES = 256
 HEADS = 24                    # hashed rows per token per table
 _CHUNK = 256 << 20
 _REGISTER_PORTABLE, _REGISTER_MAPPED, _REGISTER_READ_ONLY = 1, 2, 8
+
+
+def shared_bytes(tokens: int, world: int) -> int:
+    """Bytes of the raw rows of ``tokens`` tokens in equal parts of ``world`` ranks."""
+    return world * -(-tokens // world) * HEADS * ROW_BYTES
 
 
 class HostEngram:
@@ -112,18 +117,32 @@ class HostEngram:
 
     device_bytes = 0          # Engram table bytes resident in VRAM: none, by construction (verified in __init__)
 
-    def lookup(self, hashes: torch.Tensor, channel: int, out: torch.Tensor) -> torch.Tensor:
+    def lookup(self, hashes: torch.Tensor, channel: int, out: torch.Tensor, comm=None, raw=None) -> torch.Tensor:
         """Decoded rows [T, 24 * 256] FP16 of table ``channel`` for ``hashes`` [T, 2, 24] (table-local ids;
-        negative ids, i.e. padding tokens, decode as zeros)."""
+        negative ids, i.e. padding tokens, decode as zeros).
+
+        ``comm`` (every rank's, or no rank's): each rank reads its part of the tokens' rows from host memory, the parts'
+        bytes go around, and every rank decodes them all: the same bits. ``raw``: uint8 storage for ``shared_bytes(T)``
+        that nothing else uses until ``out`` is written; None allocates."""
         tokens = hashes.shape[0]
         if (hashes.ndim != 3 or hashes.shape[1:] != (2, HEADS) or hashes.dtype != torch.int64
                 or not hashes.is_contiguous() or out.shape != (tokens, HEADS * ROW_VALUES)
                 or out.dtype != torch.float16 or not out.is_contiguous() or channel not in (0, 1)):
             raise ValueError("Engram lookup needs contiguous int64 hashes [T, 2, 24] and FP16 rows [T, 6144]")
-        if tokens:
-            base = 0 if channel == 0 else self.rows[0]
-            lookup(hashes[:, channel], self.address + base * ROW_BYTES, self.rows[channel], out)
-        return out
+        if not tokens:
+            return out
+        ids, rows = hashes[:, channel], self.rows[channel]
+        table = self.address + (0 if channel == 0 else self.rows[0]) * ROW_BYTES
+        if comm is None:
+            return lookup(ids, table, rows, out)
+        size = shared_bytes(tokens, comm.world)
+        raw = torch.empty(size, dtype=torch.uint8, device=out.device) if raw is None else raw[:size]
+        parts = raw.view(comm.world, -1, HEADS, ROW_BYTES)
+        each = parts.shape[1]
+        own = ids[comm.rank * each:(comm.rank + 1) * each]
+        fetch(own, table, rows, parts[comm.rank, :own.shape[0]])
+        comm.all_gather(parts[comm.rank], parts)        # the last ranks' tokens past T are never decoded
+        return decode(ids, parts.view(-1, HEADS, ROW_BYTES)[:tokens], rows, out)
 
     def close(self):
         if self.registered:

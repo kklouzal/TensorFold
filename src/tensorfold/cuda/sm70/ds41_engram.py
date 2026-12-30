@@ -1,8 +1,9 @@
 """DeepSeek-V4.1 Engram rows from mapped host memory on SM70 (``ds41_engram.cu``): each 144-byte IQ4_NL row is read with
 one instruction, so a lookup costs the PCIe link its bytes and not a request per byte load.
 
-``lookup`` enqueues one kernel on the current stream; graph-capturable; no allocation and no state. The caller retains
-the operands, and the table's registration, until current-stream completion.
+``lookup``, or ``fetch`` and later ``decode`` of the same ids: each enqueues one kernel on the current stream;
+graph-capturable; no allocation and no state. The caller retains the operands, and the table's registration, until
+current-stream completion.
 """
 
 from functools import lru_cache
@@ -33,4 +34,16 @@ def lookup(ids, table, rows, out):
     """``out`` FP16 [T, 24 * 256]: the decoded rows ``ids`` int64 [T, 24] of the table of ``rows`` rows at address
     ``table``; zeros for an id outside [0, rows). Returns ``out``."""
     extension().lookup(ids, table, rows, out)
+    return out
+
+
+def fetch(ids, table, rows, out):
+    """``out`` uint8 [T, 24, 144]: the bytes of the same rows, not decoded; zeros for an id outside [0, rows)."""
+    extension().fetch(ids, table, rows, out)
+    return out
+
+
+def decode(ids, raw, rows, out):
+    """``lookup``'s ``out`` from ``raw``, what ``fetch`` wrote for ``ids``."""
+    extension().decode(ids, raw, rows, out)
     return out
