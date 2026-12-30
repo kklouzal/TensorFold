@@ -112,6 +112,18 @@ def test_the_reranker_scores_as_the_official_model_does(reranker, world, limit):
     assert torch.allclose(got, torch.stack(want), atol=limit, rtol=0)
 
 
+def test_a_long_input_is_computed_in_pieces(reranker, monkeypatch):
+    root, _ = reranker
+    monkeypatch.setattr(arith, "OPERANDS", torch.float32)
+    ids, scores = np.random.default_rng(5).integers(0, 9800, (2, 50)), []
+    for rows, elements in ((8192, 32 << 20), (14, 400)):                    # whole; seven rows of each, steps of a few
+        monkeypatch.setattr(arith, "PIECE_ROWS", rows)
+        monkeypatch.setattr(arith, "SCORE_ELEMENTS", elements)
+        ranks = Ranks(lambda rank, world, reduce: Qwen3Reranker(root, rank=rank, world=world, reduce=reduce), 8)
+        scores.append(ranks(lambda model: drive(model, model.begin(ids, [50, 31]))))
+    assert torch.allclose(*scores, atol=2e-6, rtol=0)
+
+
 @pytest.fixture(scope="module")
 def embedder(tmp_path_factory):
     root = tmp_path_factory.mktemp("embedder")

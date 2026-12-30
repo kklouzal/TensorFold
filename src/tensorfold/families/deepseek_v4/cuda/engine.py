@@ -984,6 +984,7 @@ class DS41Engine:
                 self.companion_work = self.scheduler.companions = Work(
                     self.companions, over_pipes(self.companions, self.pipes, _HEAD, OP_COMPANION),
                     share=companions.share, wake=self.scheduler.waiting.wake)
+                self.decoder.companion_ms = self.companion_work.slice_ms
             try:
                 self.scheduler.start()
             except BaseException as primary:
@@ -2011,6 +2012,7 @@ class Decoder(PrefixOwner):
 
     COHORT = "DeepSeek-V4.1 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     fencing = False
+    companion_ms = staticmethod(lambda: 0.0)    # ``companions.worker.Work.slice_ms``: a gap holds that slice too
     draft_room = 0                  # rows past a reply's last token its pages also hold (the deepest verify frame's)
 
     def __init__(self, engine: DS41Engine):
@@ -2467,7 +2469,7 @@ class Decoder(PrefixOwner):
             return GROUP_MS
         if s.background and self.turns.foreground(self.streams.values()):
             return BACKGROUND_GROUP_MS
-        return group_target(self.GAP_MS, self._prefill_round_ms())
+        return group_target(self.GAP_MS - self.companion_ms(), self._prefill_round_ms())
 
     def _stop(self, s, rows, at, marks) -> int:
         """The unit after which ``s``'s prompt chunk of ``rows`` rows a unit, now at unit ``at``, pauses next: the first of

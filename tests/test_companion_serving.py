@@ -110,6 +110,23 @@ def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monke
     assert request.done.is_set()
 
 
+def test_a_filling_prompt_leaves_room_for_the_next_slice():
+    from tensorfold.families.gemma4.sm70.engine import Decoder as Gemma4Decoder
+    from tests.test_deepseek_v41_sched import _decoder, _prompt
+
+    work = Work(companions())
+    deepseek, gemma = _decoder(), Gemma4Decoder.__new__(Gemma4Decoder)           # DeepSeek: a gap of 175 ms, rounds of 75
+    gemma.e = SimpleNamespace(layer_count=16)
+    gemma.streams, gemma.round_ms, gemma._absorb = {0: object()}, 60.0, lambda: None
+    gemma.prompt_costs = SimpleNamespace(predict=lambda rows: [12.5] * 16)       # 200 ms: two groups of 100
+    deepseek.companion_ms = gemma.companion_ms = work.slice_ms
+    assert deepseek._group_ms(_prompt()) == 100 and len(gemma._plan(1024)) == 2
+    work.submit(EMBED, [text(1)])
+    assert deepseek._group_ms(_prompt()) == 100 - worker.SLICE_MS and len(gemma._plan(1024)) == 3
+    finish(work)
+    assert deepseek._group_ms(_prompt()) == 100
+
+
 def test_media_are_encoded_first_and_placed_in_their_own_input():
     announce, log = recorded(own := companions())
     work = Work(own, announce)
@@ -401,6 +418,45 @@ def test_media_are_decoded_only_where_there_is_room(root, monkeypatch):
         inputs.many({"content": [picture()]})
     del held
     assert inputs.media_bytes == 0 and len(inputs.many({"content": [picture()]})[0].media) == 1
+
+
+def avi(frames, rate):
+    """RGB frames [n, height, width, 3] as an uncompressed AVI file (not every PyAV build has an encoder)."""
+    from struct import pack
+
+    def chunk(name, data):
+        return name + pack("<I", len(data)) + data + b"\0" * (len(data) % 2)
+
+    count, height, width, _ = frames.shape
+    size = height * width * 3
+    main = pack("<14I", 1_000_000 // rate, size * rate, 0, 0, count, 0, 1, size, width, height, 0, 0, 0, 0)
+    stream = pack("<4s4sIHHIIIIIIII4H", b"vids", b"DIB ", 0, 0, 0, 0, 1, rate, 0, count, size, 0, 0, 0, 0, width, height)
+    bitmap = pack("<IiiHHIIiiII", 40, width, height, 1, 24, 0, size, 0, 0, 0, 0)
+    streams = chunk(b"LIST", b"strl" + chunk(b"strh", stream) + chunk(b"strf", bitmap))
+    rows = b"".join(chunk(b"00db", frame[::-1, :, ::-1].tobytes()) for frame in frames)
+    return chunk(b"RIFF", b"AVI " + chunk(b"LIST", b"hdrl" + chunk(b"avih", main) + streams) + chunk(b"LIST", b"movi" + rows))
+
+
+def test_a_videos_frames_are_the_official_processors(root):
+    pytest.importorskip("av")
+    pytest.importorskip("torchvision")
+    from transformers import EmbeddingGemma2VideoProcessor
+    from transformers.video_utils import VideoMetadata
+
+    every = np.random.default_rng(3).integers(0, 255, (40, 6, 9, 3), np.uint8).repeat(16, 1).repeat(16, 2)
+    official, inputs = EmbeddingGemma2VideoProcessor(), prepare.EmbeddingInputs(root)
+    inputs._processor, inputs.context = SimpleNamespace(video_processor=official), 4000
+    value = {"content": [{"type": "input_video", "input_video": {"data": base64.b64encode(avi(every, 4)).decode(), "format": "avi"}}]}
+    meta = VideoMetadata(total_num_frames=40, fps=4.0, duration=10.0, height=96, width=144, frames_indices=list(range(40)))
+    want = official(videos=[every], video_metadata=[meta], do_sample_frames=True, return_tensors="pt")
+    pixels, places = (want[name].flatten(0, -3) for name in ("pixel_values_videos", "video_position_ids"))
+    media = inputs.many(value)[0].media
+    assert len(media) == 10 and not (places[10:] >= 0).any()                    # the rest is padding to 32 frames
+    for piece, frame, place in zip(media, pixels, places):
+        assert torch.equal(piece.data, frame[place[:, 0] >= 0].float())
+    inputs.context = 4 * (media[0].rows + 2) + 2                                # four frames fit: spread over the whole clip
+    few = inputs.many(value)[0].media
+    assert len(few) == 4 and torch.equal(few[0].data, media[0].data) and not torch.equal(few[1].data, media[1].data)
 
 
 def test_a_query_and_its_documents_become_prompts(root):

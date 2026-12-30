@@ -272,6 +272,10 @@ class Work:
     def pending(self) -> bool:
         return self.current is not None or bool(self.landing) or any(self.queues.values())
 
+    def slice_ms(self) -> float:
+        """What the next slice adds to a reply's gap: the main model plans a filling prompt's groups shorter by it."""
+        return SLICE_MS if self.pending() else 0.0
+
     def step(self, busy: bool) -> bool:
         """At most one slice, and the finished results. ``busy``: replies are being decoded. Whether work remains."""
         self._settle()

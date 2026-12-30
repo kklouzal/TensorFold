@@ -21,6 +21,7 @@ import torch
 
 OPERANDS = torch.float16        # of every product; its sums are FP32
 SCORE_ELEMENTS = 32 << 20       # attention scores held at once (FP32: 128 MiB), whatever the sequence length
+PIECE_ROWS = 8192              # rows an MLP works on at once: a longer input's hidden rows would take the most memory
 WINDOW_ROWS = 1024              # query rows of one step of windowed attention: its keys are these rows and both windows
 WEIGHT_SCALE = 4096.0           # softmax weights are scaled into FP16's normal range, their product scaled back in FP32
 
@@ -36,6 +37,20 @@ def product(a, b):
 def linear(x, weight):
     """``x`` [..., k] times ``weight`` [n, k]^T, FP32."""
     return product(x.reshape(-1, x.shape[-1]), weight.t()).view(*x.shape[:-1], weight.shape[0])
+
+
+def by_rows(run, x):
+    """``run(x)`` for [B, n, d] ``x`` whose rows do not depend on each other, at most ``PIECE_ROWS`` at a time."""
+    step = max(1, PIECE_ROWS // x.shape[0])
+    if x.shape[1] <= step:
+        return run(x)
+    out = None
+    for a in range(0, x.shape[1], step):
+        part = run(x[:, a:a + step])
+        if out is None:
+            out = torch.empty((*x.shape[:2], part.shape[-1]), dtype=part.dtype, device=x.device)
+        out[:, a:a + step] = part
+    return out
 
 
 def rms_norm(x, weight=None, eps=1e-6):
@@ -110,17 +125,18 @@ def attend(q, k, v, *, first=0, scale=1.0, window=None, causal=False, lengths=No
         scores = product(q[:, a:b], k[:, lo:hi].transpose(1, 2))
         if scale != 1.0:
             scores.mul_(scale)
-        distance = None
-        if (causal and b - a > 1) or (window is not None and hi - lo > window + 1):
-            distance = keys[lo:hi] - keys[first + a:first + b, None]
         # The least finite score, not -inf: a padding row may have no key left, and must stay finite.
         least = torch.finfo(torch.float32).min
-        if distance is not None:
-            scores.masked_fill_(distance > 0 if causal else distance.abs() > window, least)
+        if causal and b - a > 1:
+            scores.masked_fill_(keys[lo:hi] > keys[first + a:first + b, None], least)
+        elif window is not None and hi - lo > window + 1:
+            scores.masked_fill_((keys[lo:hi] - keys[first + a:first + b, None]).abs() > window, least)
         if lengths is not None:
             scores.masked_fill_(keys[None, None, lo:hi] >= lengths[:, None, None], least)
         weights = scores.softmax(-1).mul_(WEIGHT_SCALE)
+        del scores                                          # each is up to ``SCORE_ELEMENTS``: never two steps' at once
         out[:, a:b] = product(weights, v[:, lo:hi]).div_(WEIGHT_SCALE)
+        del weights
     return out
 
 

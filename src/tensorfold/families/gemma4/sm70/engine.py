@@ -452,6 +452,7 @@ class Gemma4SM70Engine:
                 self.companion_work = self.scheduler.companions = Work(
                     self.companions, over_pipes(self.companions, self.pipes, _HEAD, OP_COMPANION),
                     share=companions.share, wake=self.scheduler.waiting.wake)
+                self.decoder.companion_ms = self.companion_work.slice_ms
             try:
                 self.scheduler.start()
             except BaseException as primary:
@@ -1243,6 +1244,7 @@ class Decoder(PrefixOwner):
     # Target decode gap while a prompt fills (ms): one layer group of the prompt chunk plus one decode round. The
     # user's budget is a live-stream gap p99 <= 200 ms; the margin covers cost-estimate error and the p99 spread.
     GAP_MS = DECODE_GAP_MS
+    companion_ms = staticmethod(lambda: 0.0)        # ``companions.worker.Work.slice_ms``: a gap holds that slice too
 
     def __init__(self, engine: Gemma4SM70Engine):
         self.e = engine
@@ -1563,7 +1565,7 @@ class Decoder(PrefixOwner):
         if not todo:
             return True
         patches, ms = e.tower_ms
-        target = group_target(self.GAP_MS, self.round_ms) if self.streams else float("inf")
+        target = group_target(self.GAP_MS - self.companion_ms(), self.round_ms) if self.streams else float("inf")
         spent = 0.0
         for i in todo:
             frame = s.vision.frames[i]
@@ -1694,7 +1696,7 @@ class Decoder(PrefixOwner):
         self._absorb()
         if not self.streams or rows <= DECODE_ROWS:
             return [L]
-        return layer_groups(self.prompt_costs.predict(rows), group_target(self.GAP_MS, self.round_ms))
+        return layer_groups(self.prompt_costs.predict(rows), group_target(self.GAP_MS - self.companion_ms(), self.round_ms))
 
     def _timed(self) -> None:
         """The chunk in flight was launched to its end: its marks wait for ``_absorb`` (never waits on the GPU)

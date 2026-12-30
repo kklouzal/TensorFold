@@ -219,20 +219,36 @@ class EmbeddingInputs:
             value = {"url": f"data:video/{value.get('format', 'mp4')};base64,{value['data']}"}
         with self._lock_of_processor() as processor:
             component = processor.video_processor
+        import torch
+        from torchvision.transforms.v2.functional import InterpolationMode, resize
         from transformers.models.gemma4.image_processing_gemma4 import get_aspect_ratio_preserving_size
+        from transformers.video_utils import VideoMetadata
 
         def size(_frames, height, width):
             return get_aspect_ratio_preserving_size(height, width, component.patch_size,
                                                     component.max_soft_tokens * component.pooling_kernel_size ** 2,
                                                     component.pooling_kernel_size)
 
-        # One frame a second; a video too long for the context is sampled evenly over its whole length.
-        frames = max(1, room // (component.max_soft_tokens + 2))
-        limits = VideoLimits(fps=1.0, min_frames=1, max_frames=frames)
+        # Google's frame choice (one a second) and resize. Its limit of 32 frames is a default; the model takes as many as fit
+        # its context, and a longer video is sampled evenly over its whole length.
+        def choose(total, fps, height, width):
+            height, width = size(1, height, width)
+            tokens = height * width // (component.patch_size * component.pooling_kernel_size) ** 2 + 2
+            return component.sample_frames(VideoMetadata(total_num_frames=total, fps=fps, duration=total / fps), fps=1,
+                                           max_frames=max(1, room // tokens), overflow_strategy="uniform")
+
+        def scale(frame, height, width):
+            if frame.shape[:2] == (height, width):
+                return frame
+            resized = resize(torch.from_numpy(frame).permute(2, 0, 1), [height, width], InterpolationMode.BICUBIC, antialias=True)
+            return resized.permute(1, 2, 0).numpy()
+
+        limits = VideoLimits()
         video = load_videos([video_source(value, limits, self.allow_urls)], size, limits=limits, allow_urls=self.allow_urls,
-                            minimum_frames=1)[0]
+                            minimum_frames=1, choose=choose, scale=scale)[0]
         with self._lock_of_processor() as processor:
-            out = processor.video_processor(videos=[np.array(video.frames)], do_sample_frames=False, return_tensors="pt")
+            out = processor.video_processor(videos=[np.array(video.frames)], do_sample_frames=False, do_resize=False,
+                                             return_tensors="pt")
         return [("video", [frame]) for frame in self._frames(out["pixel_values_videos"], out["video_position_ids"])]
 
     @contextmanager

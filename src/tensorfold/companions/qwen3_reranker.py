@@ -63,11 +63,18 @@ class Qwen3Reranker:
             q = A.rotate(A.rms_norm(A.linear(h, b["q"]).view(shape), b["q_norm"], self.eps), cos, sin)
             k = A.rotate(A.rms_norm(A.linear(h, b["k"]).view(shape), b["k_norm"], self.eps), cos, sin)
             v = A.linear(h, b["v"]).view(shape)
+            del h
             part = A.split_attention(self.split, q, k, v, scale=self.head_dim ** -0.5, causal=True)
-            x = x + self.reduce(A.linear(part, b["o"]))
-            h = A.rms_norm(x, b["mlp_norm"], self.eps)
-            x = x + self.reduce(A.linear(F.silu(A.linear(h, b["gate"])) * A.linear(h, b["up"]), b["down"]))
+            del q, k, v
+            x.add_(self.reduce(A.linear(part, b["o"])))
+            del part
+            x.add_(self.reduce(A.by_rows(lambda rows: self._mlp(b, rows), x)))
         state["x"], state["next"] = x, max(state["next"], stop)
+
+    def _mlp(self, b, x):
+        """The rank's part of the MLP block's output."""
+        h = A.rms_norm(x, b["mlp_norm"], self.eps)
+        return A.linear(F.silu(A.linear(h, b["gate"])) * A.linear(h, b["up"]), b["down"])
 
     def finish(self, state: dict):
         """[B]: each prompt's P(yes)."""

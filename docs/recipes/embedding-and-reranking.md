@@ -40,8 +40,9 @@ replies: [API reference](../api.md#embeddings-and-reranking).
   Then the main model has the GPUs alone until their share of the time is back at `--companion-share`. A long document or
   a large batch is cut between layers. One layer is the smallest cut: for rerank pairs far beyond 8,192 tokens it may take
   longer than a slice, because the attention's work grows with the square of the length.
-- **Beside a prompt that is still being read,** a slice makes the gap between a reply's tokens longer by its own length:
-  the scheduler aims at 160 ms without a slice, so at about 176 ms with one. Not yet measured.
+- **Beside a prompt that is still being read,** the scheduler aims at a gap of 160 ms between a reply's tokens. While
+  embedding or reranking work waits, it cuts the prompt's part of that gap shorter by a slice, so the prompt is read a little
+  slower and the gap stays the same. Not yet measured.
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
@@ -75,8 +76,8 @@ About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its im
 reranker. The word tables stay in host RAM. The memory for chats shrinks by that much.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
-at its longest input and prints the peak. From the tensor sizes it should be about 1.3 GiB for a 40,960-token rerank pair and
-0.65 GiB for everything else. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
+at its longest input and prints the peak. From the tensor sizes it should be about 0.7 GiB for a 40,960-token rerank pair and
+0.5 GiB for everything else. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
 Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Without these models,
 DeepSeek-V4.1's worst measured case left about 1 GiB free on every GPU; both together are not yet measured.
 
