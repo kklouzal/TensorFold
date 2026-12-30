@@ -116,13 +116,15 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
     reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
     slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
-    if ds41_indexer.admitted(comm, tokens, slots):
+    one = ds41_indexer.admitted(comm, tokens, slots)
+    wide = not one and not reads and ds41_indexer.admitted(comm, tokens, slots, wide=True, publishes=hierarchy is not None)
+    if one or wide:
         _ratio, _rows, _c, offset = layout.regions[source]
         pool = _pool(hierarchy, publish=not reads)
         result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
         return ds41_indexer.select(packed, positions, valid, token_req, cache, block_table, result, comm=comm,
                                    scratch=selection.scratch, ratio=ratio, block_size=layout.block_size, offset=offset,
-                                   width=width, pool=pool if reads else None, blocks=None if reads else pool)
+                                   width=width, pool=pool if reads else None, blocks=None if reads else pool, wide=wide)
     # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather, read in place
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)

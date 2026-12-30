@@ -16,7 +16,12 @@ constexpr int kRanks = 8, kOwnHeads = 4;           // the ranks, and the indexer
 constexpr int kPacked = kOwnHeads * 129;           // values of a row's operand: the heads' 128-wide queries, then their weights
 constexpr int kChunk = 8, kGroup = 64;             // consecutive scores that move together; a group's slots on one rank
 constexpr int kLineChunks = 7, kQueryLines = 10;   // chunks in a 128-byte line; lines of a rank's queries of a row
-constexpr int kMaxTokens = 64, kMaxParts = 8;      // rows of a launch, CTAs of a row
+constexpr int kMaxTokens = 64, kMaxParts = 16;     // rows of a launch, CTAs of a row
+// Wide rows (Args::wide), whose scores of all ranks do not fit in shared memory: a CTA has an SM of its own.
+constexpr int kWideThreads = 512;
+constexpr int kMost = 512;                         // keys a row takes at most, and so a rank's candidates
+constexpr int kLineEntries = 4 * kLineChunks, kListLines = (kMost + kLineEntries - 1) / kLineEntries;
+constexpr int kLineBlocks = 8 * kLineChunks;       // blocks' largest scores in a line
 
 struct Args {
   tensorfold::small_gather::Gather128Params call;  // the mailbox, its generation and its routes; no payload
@@ -38,9 +43,13 @@ struct Args {
   int* histograms;          // [tokens][2][256], zero between launches
   int* counts;              // [tokens][ds41_index_select::kMaxParts][2]
   uint64_t* words;          // [tokens]: the parts' meetings
+  bool wide;                // the ranks exchange their own k largest scores, not all
 };
 
 constexpr int lines_of(int groups) { return (groups * (kGroup / kChunk) + kLineChunks - 1) / kLineChunks; }
+constexpr int block_lines_of(int groups) { return (groups * (kGroup / kChunk) + kLineBlocks - 1) / kLineBlocks; }
+// Lines of a wide row's part: its candidates, then, if the row publishes a pool, its blocks' largest scores.
+constexpr int wide_lines_of(int groups, bool blocks) { return kListLines + (blocks ? block_lines_of(groups) : 0); }
 constexpr int each_of(int groups, int parts) { return (groups + parts - 1) / parts; }
 // The CTAs that share a row's groups (> 0): up to `parts`, one per `least` groups, and only those that get any when the first
 // ones take each_of (9 groups for 4: 3, 3, 3), since the parts wait for each other.
@@ -61,7 +70,7 @@ static_assert(every_part_has_groups(), "a part without groups would never meet t
 
 constexpr int kMostShared = 95 * 1024;
 // Shared memory of a CTA whose row has up to `groups` groups.
-int64_t shared_bytes(int groups, int parts, int least);
+int64_t shared_bytes(int groups, int parts, int least, bool wide, bool blocks);
 cudaError_t prepare();      // once per process and device, before the first launch
 cudaError_t launch(const Args& args, int64_t shared, cudaStream_t stream);
 

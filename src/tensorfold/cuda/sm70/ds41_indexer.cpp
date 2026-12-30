@@ -28,8 +28,9 @@ struct Plan {
   int64_t lines, shared;     // of a mailbox slot; bytes of a CTA
 };
 
-// `slots`: keys that a row can have scores for. Up to `most` CTAs a row, one per `least` groups.
-Plan plan(int64_t tokens, int64_t slots, int64_t most, int64_t least) {
+// `slots`: keys that a row can have scores for. Up to `most` CTAs a row, one per `least` groups. wide: with `most_lines` in a slot
+// of the mailbox, for whole rows, which publish a pool or not (blocks).
+Plan plan(int64_t tokens, int64_t slots, int64_t most, int64_t least, bool wide = false, bool blocks = false, int64_t most_lines = 0) {
   constexpr int64_t kSpan = int64_t(kRanks) * kGroup;
   TORCH_CHECK(tokens >= 1 && slots >= 1 && slots <= (1 << 20) && slots % kSpan == 0 && most >= 1 && most <= kMaxParts &&
               least >= 1 && least <= 64, "ds41_indexer: rows, keys or parts");
@@ -38,24 +39,26 @@ Plan plan(int64_t tokens, int64_t slots, int64_t most, int64_t least) {
   const int groups = int(slots / kSpan);
   const cudaDeviceProp* p = at::cuda::getCurrentDeviceProperties();
   for (int parts = int(most); parts >= 1; --parts) {
-    const int64_t shared = shared_bytes(groups, parts, int(least));
+    const int64_t shared = shared_bytes(groups, parts, int(least), wide, blocks);
     if (shared > kMostShared) break;
-    const int64_t fit = std::min<int64_t>({ds41_meeting::kThreads / kThreads, ds41_meeting::kRegisters / (kThreads * kRegisters),
+    const int threads = wide ? kWideThreads : kThreads;
+    const int64_t fit = std::min<int64_t>({ds41_meeting::kThreads / threads, ds41_meeting::kRegisters / (threads * kRegisters),
                                            int64_t(p->sharedMemPerMultiprocessor) / (shared + ds41_meeting::kReserved)});
     if (tokens * parts > fit * p->multiProcessorCount) continue;
-    x.parts = parts, x.shared = shared;
+    int row_lines = 0;
     for (int n = 1; n <= groups; ++n) {
-      const int used = parts_of(n, parts, int(least));
-      x.row_lines = std::max(x.row_lines, used * lines_of(each_of(n, used)));
+      const int used = parts_of(n, parts, int(least)), each = each_of(n, used);
+      row_lines = std::max(row_lines, used * (wide ? wide_lines_of(each, blocks) : lines_of(each)));
     }
-    x.lines = tokens * (kQueryLines + x.row_lines);
-    return x;
+    const int64_t lines = tokens * (kQueryLines + row_lines);
+    if (wide && lines > most_lines) continue;
+    return {parts, row_lines, lines, shared};
   }
   return x;
 }
 
-std::pair<int64_t, int64_t> admission(int64_t tokens, int64_t slots, int64_t most, int64_t least) {
-  const Plan x = plan(tokens, slots, most, least);
+std::pair<int64_t, int64_t> admission(int64_t tokens, int64_t slots, int64_t most, int64_t least, bool wide, bool blocks, int64_t most_lines) {
+  const Plan x = plan(tokens, slots, most, least, wide, blocks, most_lines);
   return {x.parts, x.lines};
 }
 
@@ -67,7 +70,7 @@ std::pair<int64_t, int64_t> admission(int64_t tokens, int64_t slots, int64_t mos
 void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at::Tensor& valid, const at::Tensor& token_req,
             const at::Tensor& cache, const at::Tensor& table, int64_t ratio, int64_t block_size, int64_t offset, int64_t width,
             const std::optional<at::Tensor>& pool, at::Tensor out, const std::optional<at::Tensor>& blocks, at::Tensor scratch,
-            const std::string& call, int64_t most, int64_t least) {
+            const std::string& call, int64_t most, int64_t least, bool wide) {
   const auto on = [&](const at::Tensor& x, at::ScalarType type) { return x.device() == packed.device() && x.scalar_type() == type; };
   const auto aligned = [](const at::Tensor& x, uintptr_t bytes) { return reinterpret_cast<uintptr_t>(x.data_ptr()) % bytes == 0; };
   TORCH_CHECK(packed.is_cuda() && packed.scalar_type() == at::kHalf && packed.dim() == 2 && packed.size(1) == kPacked &&
@@ -96,10 +99,11 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
   TORCH_CHECK(on(scratch, at::kInt) && scratch.numel() == kScratch && scratch.is_contiguous() && aligned(scratch, 8) && tokens <= kScratchRows,
               "ds41_indexer: scratch");
   const c10::cuda::CUDAGuard guard(packed.device());
-  const Plan x = plan(tokens, pool ? pool->size(1) * kChunk : width, most, least);
-  TORCH_CHECK(x.parts, "ds41_indexer: ", tokens, " rows do not fit on the device together");
   TORCH_CHECK(call.size() == sizeof(a.call), "ds41_indexer: the gather's parameters");
   std::memcpy(&a.call, call.data(), sizeof(a.call));
+  TORCH_CHECK(!wide || (!pool && out.size(1) <= kMost), "ds41_indexer: a wide row is a whole one and takes ", kMost, " keys at most");
+  const Plan x = plan(tokens, pool ? pool->size(1) * kChunk : width, most, least, wide, blocks.has_value(), a.call.slot);
+  TORCH_CHECK(x.parts, "ds41_indexer: ", tokens, " rows do not fit on the device together");
   TORCH_CHECK(a.call.world == kRanks && a.call.rank >= 0 && a.call.rank < kRanks && x.lines <= a.call.slot,
               "ds41_indexer: a mailbox of 8 ranks with ", x.lines, " lines a slot");
   a.packed = static_cast<const __half*>(packed.data_ptr());
@@ -112,7 +116,7 @@ void select_rows(const at::Tensor& packed, const at::Tensor& positions, const at
   if (pool) a.pool = pool->data_ptr<int32_t>(), a.pool_stride = pool->stride(0), a.pool_columns = int(pool->size(1));
   if (blocks) a.blocks = blocks->data_ptr<int32_t>(), a.blocks_stride = blocks->stride(0), a.block_columns = int(blocks->size(1));
   a.out = out.data_ptr<int32_t>(), a.out_stride = out.stride(0), a.k = int(out.size(1));
-  a.tokens = int(tokens), a.parts = x.parts, a.least = int(least), a.row_lines = x.row_lines;
+  a.tokens = int(tokens), a.parts = x.parts, a.least = int(least), a.row_lines = x.row_lines, a.wide = wide;
   int32_t* const at = scratch.data_ptr<int32_t>();
   a.words = reinterpret_cast<uint64_t*>(at);
   a.histograms = at + 4 * kScratchRows;

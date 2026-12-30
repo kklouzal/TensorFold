@@ -21,6 +21,8 @@ import torch
 #   pool of 8K keys   6 rows 38.4 / 22.1 / 20.0, 22 rows 56.9 / 28.9 / 28.1, 44 rows 76.7 / 41.8 / 41.8
 #   with pool, 30K    6 rows 44.5 / 53.4 / 37.8, 22 rows 110.1 / 78.9 / 68.8, 44 rows 173.2 / 108.5 / 108.6
 PARTS, LEAST = 8, 2
+# The same of wide rows, whose CTAs have an SM each (not measured yet).
+WIDE_PARTS, WIDE_LEAST = 16, 2
 CUDA_FLAGS = ("-O3", "--fmad=false", "--expt-relaxed-constexpr")
 
 
@@ -51,26 +53,28 @@ def _ready(device):
     return extension()
 
 
-def admitted(comm, rows, slots, *, most=PARTS, least=LEAST):
+def admitted(comm, rows, slots, *, most=None, least=None, wide=False, publishes=False):
     """Whether ``select`` takes ``rows`` rows with scores for up to ``slots`` keys each (the width, or a pool's blocks times
-    8); the same on every rank."""
+    8); the same on every rank. ``wide``: as wide rows, which publish a pool or not."""
     small = getattr(comm, "small_gather", None)
     if small is None or slots % 512:
         return False
+    slot = small.gather128_slot()
     with torch.cuda.device(comm.device):
-        parts, lines = extension().admission(rows, slots, most, least)
-    return parts > 0 and lines <= small.gather128_slot()
+        parts, lines = extension().admission(rows, slots, most or (WIDE_PARTS if wide else PARTS),
+                                             least or (WIDE_LEAST if wide else LEAST), wide, publishes, slot)
+    return parts > 0 and lines <= slot
 
 
 def select(packed, positions, valid, token_req, cache, table, out, *, comm, scratch, ratio, block_size, offset, width, pool=None,
-           blocks=None, most=PARTS, least=LEAST):
+           blocks=None, most=None, least=None, wide=False):
     """``out`` INT32 [T, k]: the top k keys of each row under (score descending, key ascending), ascending, -1 padded, of its
     first min((positions + 1) // ratio, width) keys, on pages that ``table`` [requests, pages] must have, or of those in ``pool`` INT32 [T, blocks] (ascending blocks of 8 keys, -1
     padded: as many as the row's keys fill, or all, with the newest). ``packed`` FP16 [T, 516]: this rank's 4 heads' queries
     [T, 4, 128] and weights [T, 4]. ``blocks`` INT32 [T, blocks]: gets such a pool. ``scratch``:
-    ``ds41_index_select.Selection``'s."""
+    ``ds41_index_select.Selection``'s. ``wide``: the ranks exchange their own top k of each row instead of all scores."""
     native = _ready(packed.device)
     with comm.gather128_call() as call:
         native.select(packed, positions, valid, token_req, cache, table, ratio, block_size, offset, width, pool, out, blocks,
-                      scratch, call, most, least)
+                      scratch, call, most or (WIDE_PARTS if wide else PARTS), least or (WIDE_LEAST if wide else LEAST), wide)
     return out
