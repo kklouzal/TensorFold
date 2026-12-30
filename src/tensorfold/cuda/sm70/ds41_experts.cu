@@ -59,14 +59,20 @@ __device__ __forceinline__ uint32_t word(const uint2& v, int i) { return i == 0 
 //   IQ2_XXS  entry p, a copy a lane.
 //   IQ2_XS   entries p and 256 + p, 16 copies of each: 2 lanes share one.
 //   IQ1_M    entries p | high << 8 (high: the 3 high index bits and the delta's sign), 2 copies of each side by side.
-// Two types' books share the pages: IQ1_M's has the first halves, IQ2_XXS's the second, IQ2_XS's what the other one leaves.
-// The signs of 7 bits (IQ2) lie behind: 128 entries, a copy a lane.
+// The signs of 7 bits (IQ2): 128 entries, a copy a lane, in the pages' other halves if a kernel has one book, else behind.
 constexpr int kPage = 256, kHalf = kPage / 2, kPages = 256;
-constexpr int kSigns = kPages * kPage, kSignShift = 7, kSharedBytes = kSigns + (kHalf << kSignShift);
-static_assert(kHalf == 1 << kSignShift && kSharedBytes == kMaxShared);
-constexpr int half_of_page(int type, int other) {
-  return type == kM || (type == kXS && other == kXXS) ? 0 : kHalf;
-}
+template <int G, int D>
+struct Shared {
+  static constexpr bool kTwo = G != D, kSigns = G != kM || D != kM;
+  template <int T>
+  static constexpr int half() {
+    return T == kM || (T == kXS && (G == kXXS || D == kXXS)) ? 0 : kHalf;
+  }
+  static constexpr int signs() { return kTwo ? kPages * kPage : 0; }
+  static constexpr int sign_shift() { return kTwo ? 7 : 8; }
+  static constexpr int bytes = kPages * kPage + (kTwo ? 128 * kHalf : 0);
+  static_assert(!kTwo || half<G>() != half<D>());
+};
 
 // The low nibbles of 8 bytes, bits 4 k .. 4 k + 3 byte k's.
 __device__ __forceinline__ uint32_t nibbles(uint2 bytes) {
@@ -79,11 +85,11 @@ __device__ __forceinline__ uint32_t nibbles(uint2 bytes) {
 }
 
 // Entry i of the type's table: its book has the magnitudes 8, 25 and 43 or, of IQ1_M, 128 - 8, 128 and 128 + 8.
-__device__ __forceinline__ uint32_t entry_of(int type, const uint2* book, int i) {
-  const bool m = type == kM;
-  const uint2 e = __ldg(book + (m ? i & 2047 : i));
-  const uint32_t keep = m ? 0x03030303u : 0x0F0F0F0Fu;
-  return nibbles(make_uint2(e.x >> (m ? 3 : 4) & keep, e.y >> (m ? 3 : 4) & keep)) | (m && i >> 11 ? 0x44444444u : 0u);
+template <int T>
+__device__ __forceinline__ uint32_t entry_of(const uint2* book, int i) {
+  const uint2 e = __ldg(book + (T == kM ? i & 2047 : i));
+  if constexpr (T == kM) return nibbles(make_uint2(e.x >> 3 & 0x03030303u, e.y >> 3 & 0x03030303u)) | (i >> 11 ? 0x44444444u : 0u);
+  else return nibbles(make_uint2(e.x >> 4, e.y >> 4));
 }
 
 // Bytes of low, high (numbers 0 .. 7) by the selector's four low nibbles; bit 3 of one: eight times the byte's sign bit.
@@ -123,10 +129,11 @@ __device__ __forceinline__ void stage_pages(unsigned char* shared, F words) {
   }
 }
 
-__device__ __forceinline__ void stage_book(unsigned char* shared, int type, const uint2* book) {
+template <int T>
+__device__ __forceinline__ void stage_book(unsigned char* shared, const uint2* book) {
   stage_pages<kPages, kPage>(shared, [=](int page, int u) {
-    const int at = page | (type == kM ? u << 9 : type == kXS ? (u & 4) << 6 : 0);
-    const uint32_t e = entry_of(type, book, at), f = type == kM ? entry_of(type, book, at | 256) : e;
+    const uint32_t e = entry_of<T>(book, T == kM ? page | u << 9 : T == kXS ? page | (u & 4) << 6 : page);
+    const uint32_t f = T == kM ? entry_of<T>(book, page | u << 9 | 256) : e;
     return make_uint4(e, e, f, f);
   });
 }
@@ -173,14 +180,14 @@ __device__ __forceinline__ float half_bits(uint32_t bits) { return half_of(bits,
 struct Lane {
   uint32_t signs, book;
 };
-template <int T>
-__device__ __forceinline__ Lane lane_constants(int half) {
+template <int T, class S>
+__device__ __forceinline__ Lane lane_constants() {
   const int lane = threadIdx.x & 31;
-  const uint32_t copy = half | (lane & (T == kM ? 1 : T == kXS ? 15 : 31)) * 4;
+  const uint32_t copy = S::template half<T>() | (lane & (T == kM ? 1 : T == kXS ? 15 : 31)) * 4;
   return {__shfl_sync(kAll, uint32_t(lane) * 4, lane), __shfl_sync(kAll, copy * (T == kM ? 0x01010101u : T == kXS ? 0x00010001u : 1u), lane)};
 }
 
-template <int T>
+template <int T, class S>
 __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lane& own, const Raw& r, int sub) {
   // Where the entries are: byte 1 is a code, byte 0 has the lane's copy and the code's other bits, bytes 2 and 3 are 0: a
   // zero byte or, of IQ1_M, the sign (selector bit 3) of one below 128.
@@ -201,8 +208,8 @@ __device__ __forceinline__ Weights decode(const unsigned char* shared, const Lan
     const uint32_t c0 = r.c0, c1 = r.c1;
     const float scale = half_of(r.pair, r.upper);
     const auto sign = [&](uint32_t c, int bit) {  // the 7 bits from `bit` on
-      constexpr int kShift = kSignShift;
-      return look(shared + kSigns, ((bit < kShift ? c << (kShift - bit) : c >> (bit - kShift)) & 127u << kShift) | own.signs);
+      constexpr int kShift = S::sign_shift();
+      return look(shared + S::signs(), ((bit < kShift ? c << (kShift - bit) : c >> (bit - kShift)) & 127u << kShift) | own.signs);
     };
     uint32_t e[4], s[4];
     if constexpr (T == kXXS) {
@@ -253,13 +260,13 @@ __device__ __forceinline__ float add_dot(float sum, const Weights& v, const Acti
 // ---- gate and up: 4 rows of both, 160 groups, for N routes
 // Lanes hold groups 32 step + lane. value[j][2 r + m]: route j, row r, matrix m.
 // Unroll: the steps' loop, 1 or all 5.
-template <int T, int N, int Unroll = 1>
-__device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int half, int expert, int row,
+template <int T, class S, int N, int Unroll = 1>
+__device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char* shared, int expert, int row,
                                              const int (&route)[kChunk], float (&out)[kChunk]) {
   using P = GateUpPlanes<T>;
   constexpr int kValues = 2 * kTileRows, kLoads = T == kM ? 1 : 2;
   const int lane = threadIdx.x & 31, sub = lane & 7, block = lane >> 3, step0 = row / kTileRows * 5;
-  const Lane own = lane_constants<T>(half);
+  const Lane own = lane_constants<T, S>();
   const unsigned char *codes[2], *second[2], *scales[2];
 #pragma unroll
   for (int m = 0; m < 2; ++m) {
@@ -318,7 +325,7 @@ __device__ __forceinline__ void gate_up_sums(const Args& a, const unsigned char*
         raw.pair = word(scale[m], r >> 1);
         if constexpr (T == kXS) raw.fine = more[m].x;
       }
-      const Weights v = decode<T>(shared, own, raw, sub);
+      const Weights v = decode<T, S>(shared, own, raw, sub);
 #pragma unroll
       for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(sums[j][i], v, x[j]);
     }
@@ -378,27 +385,19 @@ __device__ __forceinline__ void finish_block(const Args& a, int first, int n, in
   }
 }
 
-template <int T>
-__device__ __forceinline__ void gate_up_of(const Args& a, const unsigned char* shared, int half, int expert, int row, int n, bool few,
-                                           const int (&route)[kChunk], float (&sums)[kChunk]) {
-  if (n == 1 && few) gate_up_sums<T, 1, 5>(a, shared, half, expert, row, route, sums);
-  else if (n == 1) gate_up_sums<T, 1>(a, shared, half, expert, row, route, sums);
-  else if (n == 2) gate_up_sums<T, 2>(a, shared, half, expert, row, route, sums);
-  else if (n == 3) gate_up_sums<T, 3>(a, shared, half, expert, row, route, sums);
-  else gate_up_sums<T, 4>(a, shared, half, expert, row, route, sums);
-}
-
-__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int type, int half, int unit, int tile,
-                                             bool few) {
+template <int T, class S>
+__device__ __forceinline__ void gate_up_tile(const Args& a, const unsigned char* shared, int unit, int tile, bool few) {
   const int lane = threadIdx.x & 31, row = tile * kTileRows;
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
   for (int j = 0; j < kChunk; ++j) route[j] = a.order[first + min(j, n - 1)];
   float sums[kChunk];
-  if (type == kM) gate_up_of<kM>(a, shared, half, expert, row, n, few, route, sums);
-  else if (type == kXS) gate_up_of<kXS>(a, shared, half, expert, row, n, few, route, sums);
-  else gate_up_of<kXXS>(a, shared, half, expert, row, n, few, route, sums);
+  if (n == 1 && few) gate_up_sums<T, S, 1, 5>(a, shared, expert, row, route, sums);
+  else if (n == 1) gate_up_sums<T, S, 1>(a, shared, expert, row, route, sums);
+  else if (n == 2) gate_up_sums<T, S, 2>(a, shared, expert, row, route, sums);
+  else if (n == 3) gate_up_sums<T, S, 3>(a, shared, expert, row, route, sums);
+  else gate_up_sums<T, S, 4>(a, shared, expert, row, route, sums);
   const int block = row / kBlockRows, value = lane >> 2;
   if ((lane & 3) == 0)
 #pragma unroll
@@ -424,13 +423,13 @@ __device__ __forceinline__ Active load_active(const Args& a, int route, int grou
   return {fresh(q), fresh(q + 1), fresh(a.down_d + route * kScaleStride + group)};
 }
 
-template <int T, int N>
-__device__ __forceinline__ void down_item(const Args& a, const unsigned char* shared, int half, int expert, int row,
+template <int T, class S, int N>
+__device__ __forceinline__ void down_item(const Args& a, const unsigned char* shared, int expert, int row,
                                           const int (&route)[kChunk]) {
   using P = DownPlanes<T>;
   constexpr int kSteps = kDownTile / 2, kLoads = P::codes / 512, kScaleBytes = P::scales / 48;
   const int lane = threadIdx.x & 31, side = lane >> 4, group = lane & 15, group2 = 16 + (lane & 1);
-  const Lane own = lane_constants<T>(half);
+  const Lane own = lane_constants<T, S>();
   const int step2 = lane >> 1 & 7;  // the step whose row this lane's sum ends with, and whose last groups it computes
   const int source = a.left_groups + group, source2 = a.left_groups + group2;
   const unsigned char* const bank = a.down + expert * P::at(P::kPlanes, P::kTiles);
@@ -485,14 +484,14 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
         raw.pair = word(halves, i >> 1);
         if constexpr (T == kXS) raw.fine = word(bytes, i >> 2);
       }
-      const Weights v = decode<T>(shared, own, raw, source & 7);
+      const Weights v = decode<T, S>(shared, own, raw, source & 7);
 #pragma unroll
       for (int j = 0; j < N; ++j) sums[j][i] = add_dot<T>(0.f, v, x[j]);
     }
     Active y[N];
 #pragma unroll
     for (int j = 0; j < N; ++j) y[j] = load_active(a, route[j], group2);
-    const Weights v = decode<T>(shared, own, last, source2 & 7);
+    const Weights v = decode<T, S>(shared, own, last, source2 & 7);
 #pragma unroll
     for (int j = 0; j < N; ++j) {
 #pragma unroll
@@ -512,16 +511,8 @@ __device__ __forceinline__ void down_item(const Args& a, const unsigned char* sh
   }
 }
 
-template <int T>
-__device__ __forceinline__ void down_of(const Args& a, const unsigned char* shared, int half, int expert, int row, int n,
-                                        const int (&route)[kChunk]) {
-  if (n == 1) down_item<T, 1>(a, shared, half, expert, row, route);
-  else if (n == 2) down_item<T, 2>(a, shared, half, expert, row, route);
-  else if (n == 3) down_item<T, 3>(a, shared, half, expert, row, route);
-  else down_item<T, 4>(a, shared, half, expert, row, route);
-}
-
-__device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* shared, int type, int half, int unit, int item) {
+template <int T, class S>
+__device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* shared, int unit, int item) {
   const int expert = a.units[unit], first = a.units[kMaxRoutes + unit], n = a.units[2 * kMaxRoutes + unit];
   int route[kChunk];
 #pragma unroll
@@ -530,9 +521,10 @@ __device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* s
     while (ds41_meeting::load_acquire(a.done + unit) != kBlocks) {
     }
   __syncwarp();
-  if (type == kM) down_of<kM>(a, shared, half, expert, item * kDownItem, n, route);
-  else if (type == kXS) down_of<kXS>(a, shared, half, expert, item * kDownItem, n, route);
-  else down_of<kXXS>(a, shared, half, expert, item * kDownItem, n, route);
+  if (n == 1) down_item<T, S, 1>(a, shared, expert, item * kDownItem, route);
+  else if (n == 2) down_item<T, S, 2>(a, shared, expert, item * kDownItem, route);
+  else if (n == 3) down_item<T, S, 3>(a, shared, expert, item * kDownItem, route);
+  else down_item<T, S, 4>(a, shared, expert, item * kDownItem, route);
 }
 
 // ---- before the meeting: x as INT8 (512 columns a warp), the plan (CTA 0)
@@ -644,20 +636,16 @@ __device__ __forceinline__ void plan(const Args& a, PlanSpace* s) {
   if (t < a.tokens * kPicks) a.kept[t] = at >= 0 ? a.weights[t] : 0.f;
 }
 
-struct Types {
-  int gate, down, gate_half, down_half;  // ggml types and their books' halves of a page: launch constants, no registers
-};
-
-__device__ __forceinline__ void stage(const Args& a, unsigned char* shared, const Types& types) {
-  if (types.gate != kM || types.down != kM)  // bytes of ones where a weight is negative
-    stage_pages<128, kHalf>(shared + kSigns, [&](int i, int) {
+template <class S, int G, int D>
+__device__ __forceinline__ void stage(const Args& a, unsigned char* shared) {
+  if constexpr (S::kSigns)  // bytes of ones where a weight is negative
+    stage_pages<128, 1 << S::sign_shift()>(shared + S::signs(), [&](int i, int) {
       const uint2 mask = __ldg(a.signs + i);
       const uint32_t e = nibbles(make_uint2(mask.x & 0x04040404u, mask.y & 0x04040404u));
       return make_uint4(e, e, e, e);
     });
-#pragma unroll 1
-  for (int k = 0; k < (types.gate == types.down ? 1 : 2); ++k)
-    stage_book(shared + (k ? types.down_half : types.gate_half), k ? types.down : types.gate, k ? a.down_book : a.gate_book);
+  stage_book<G>(shared + S::template half<G>(), a.gate_book);
+  if constexpr (G != D) stage_book<D>(shared + S::template half<D>(), a.down_book);
 }
 
 // The next piece of work: a launch's warps start with one each, the rest goes to whoever is free.
@@ -667,34 +655,32 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
   return warps + __shfl_sync(kAll, t, 0);
 }
 
-// One kernel for the nine pairs of types. A round runs eight of them; a kernel for each, 200 KB of machine code that differs
-// in what it was compiled for, took more than half of what a round's code needs of the 6 MB L2.
-__global__ __launch_bounds__(kThreads, 1) void experts(Args a, Types types) {
+template <int G, int D>
+__global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
+  using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
   const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
-  const bool planner = blockIdx.x == 0;
-  if (planner) plan(a, reinterpret_cast<PlanSpace*>(shared));
+  if (blockIdx.x == 0) {
+    plan(a, reinterpret_cast<PlanSpace*>(shared));
+  } else {  // a task a CTA before a second for any
+    stage<S, G, D>(a, shared);
 #pragma unroll 1
-  for (int after = 0; after < 2; ++after) {  // the planner stages behind the meeting, the others before it
-    if (planner == (after == 1)) {
-      stage(a, shared, types);
-      __syncthreads();
-    }
-    if (after) break;
-    if (!planner)  // a task a CTA before a second for any
-#pragma unroll 1
-      for (int task = blockIdx.x - 1 + (threadIdx.x >> 5) * (gridDim.x - 1); task < a.tokens * 10;
-           task += (gridDim.x - 1) * kWarps)
-        quantize(a, task);
-    ds41_meeting::meet(a.word);
+    for (int task = blockIdx.x - 1 + (threadIdx.x >> 5) * (gridDim.x - 1); task < a.tokens * 10;
+         task += (gridDim.x - 1) * kWarps)
+      quantize(a, task);
+  }
+  ds41_meeting::meet(a.word);
+  if (blockIdx.x == 0) {
+    stage<S, G, D>(a, shared);
+    __syncthreads();
   }
   const int units = a.count[0];
 #pragma unroll 1
   for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
-    gate_up_tile(a, shared, types.gate, types.gate_half, t / kTiles, t % kTiles, units <= kFewUnits);
+    gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
 #pragma unroll 1
   for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
-    down_tiles(a, shared, types.down, types.down_half, t / kDownItems, t % kDownItems);
+    down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
 }
 
 int sms() {
@@ -707,17 +693,44 @@ int sms() {
   return n;
 }
 
+// f(kernel, shared bytes) of the pair's instantiation; an unknown type is an error.
+template <int G, class F>
+cudaError_t with_down(int down_type, F f) {
+  switch (down_type) {
+    case kXXS: return f(experts<G, kXXS>, Shared<G, kXXS>::bytes);
+    case kXS: return f(experts<G, kXS>, Shared<G, kXS>::bytes);
+    case kM: return f(experts<G, kM>, Shared<G, kM>::bytes);
+  }
+  return cudaErrorInvalidValue;
+}
+template <class F>
+cudaError_t with_kernel(int gate_type, int down_type, F f) {
+  switch (gate_type) {
+    case kXXS: return with_down<kXXS>(down_type, f);
+    case kXS: return with_down<kXS>(down_type, f);
+    case kM: return with_down<kM>(down_type, f);
+  }
+  return cudaErrorInvalidValue;
+}
+
 }  // namespace
 
-cudaError_t prepare() { return cudaFuncSetAttribute(experts, cudaFuncAttributeMaxDynamicSharedMemorySize, kSharedBytes); }
+cudaError_t prepare() {
+  for (int g : {kXXS, kXS, kM})
+    for (int d : {kXXS, kXS, kM}) {
+      const cudaError_t e = with_kernel(g, d, [](auto kernel, int bytes) {
+        return cudaFuncSetAttribute(kernel, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes);
+      });
+      if (e != cudaSuccess) return e;
+    }
+  return cudaSuccess;
+}
 
 cudaError_t launch(const Args& a, int gate_type, int down_type, cudaStream_t stream) {
-  for (int type : {gate_type, down_type})
-    if (type != kXXS && type != kXS && type != kM) return cudaErrorInvalidValue;
-  const int bytes = gate_type == kM && down_type == kM ? kSigns : kSharedBytes;  // no signs
-  const Types types{gate_type, down_type, half_of_page(gate_type, down_type), half_of_page(down_type, gate_type)};
-  experts<<<sms(), kThreads, bytes, stream>>>(a, types);
-  return cudaGetLastError();
+  return with_kernel(gate_type, down_type, [&](auto kernel, int bytes) {
+    kernel<<<sms(), kThreads, bytes, stream>>>(a);
+    return cudaGetLastError();
+  });
 }
 
 }  // namespace ds41_experts
