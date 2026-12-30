@@ -1029,9 +1029,7 @@ def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
 
     assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
     assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
-    assert [verify_classes(width, 1 << 20) for width in (1, 4)] == [[32_768, 131_072, 262_144, 1 << 20]] * 2
-    assert verify_classes(5, 1 << 20) == [32_768, 1 << 20] and verify_classes(1, 131_072) == [32_768, 131_072]
-    assert verify_classes(1, 32_768) == [32_768]
+    assert verify_classes(1 << 20) == [32_768, 1 << 20] and verify_classes(32_768) == [32_768]
     assert [smallest_class([8192, 32_768], need) for need in (1, 8192, 8193, 32_768)] == [8192, 8192, 32_768, 32_768]
     with pytest.raises(ValueError, match="past every captured index class"):
         smallest_class([8192, 32_768], 32_769)
@@ -1117,19 +1115,13 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import (DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES,
-                                                               DRAFT_LONG_FORWARDS, draft_graph_bytes)
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
     forwards = lambda count, etp=4: DRAFT_GRAPH_BYTES[etp] + count * DRAFT_GRAPH_FORWARD_BYTES
     assert draft_graph_bytes(table, 8192, 4) == draft_graph_bytes(table, 32_768, 4) == forwards(5)     # one class: the context
-    assert draft_graph_bytes(table, 32_769, 4) == draft_graph_bytes(table, 131_072, 4) == forwards(10)     # 32K and the context
-    # the first DRAFT_LONG_FORWARDS at the long classes, here 4 and 8, are in the constant: no less than without those classes
-    assert draft_graph_bytes(table, 131_073, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)
+    assert draft_graph_bytes(table, 32_769, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)     # 32K and the context
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)     # a menu's counts
-    menus = tuple((width, 5, 4 * width, ((2 * width, 3 * width), 0.2)) for width in range(1, 5))
-    assert draft_graph_bytes(menus, 262_144, 4) == forwards(2 * 12) and DRAFT_LONG_FORWARDS == 18           # 12 long ones
-    assert draft_graph_bytes(menus, 1 << 20, 4) == forwards(2 * 12 + 24 - DRAFT_LONG_FORWARDS)
     # copied drafts that share the counts of the drafter's own add none; a count only they fill has a twin without it
     assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
@@ -1145,7 +1137,7 @@ def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
     assert GRAPH_BYTES + GRAPH_EACH_BYTES[4] * len(shape_keys(16, 1 << 20)) >= 490 << 20
     for forwards, took in ((24, 422), (32, 664), (46, 868), (42, 334)):
         assert DRAFT_GRAPH_BYTES[4] + forwards * DRAFT_GRAPH_FORWARD_BYTES >= took << 20
-    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 496 << 20
+    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 334 << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1620,7 +1612,7 @@ def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_
     assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 8
     assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
     assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1]     # one more capture, for one stream
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 1000 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 880 << 20
     assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1336 << 20
 
 

@@ -94,31 +94,24 @@ GRAPH_BYTES = 128 << 20
 # own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
 # widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
 # classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
-# 838-868; 2026-12-24, 42 forwards to 40 rows 334, and 456 with 18 more at ``graphs.VERIFY_LONG_CLASSES``. DRAFT_GRAPH_BYTES
-# holds the pool, a margin first sized for a 680K-token cold prefill, and the first DRAFT_LONG_FORWARDS at those classes (the
-# built-in table's). 2026-12-30, ETP4 only: 296 MiB instead of 632, above every measurement here (the built-in table's 60
-# forwards are sized 1,000 MiB and take 477 to 496, 46-48 to 64 rows at least 1,032 and take 868).
+# 838-868; 2026-12-24, 42 forwards to 40 rows (the built-in table's) 334. DRAFT_GRAPH_BYTES holds the pool and a margin first
+# sized for a 680K-token cold prefill. 2026-12-30, ETP4 only: 176 MiB instead of 632, above every measurement here (46-48
+# forwards to 64 rows are sized at least 912 MiB and take 868).
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
-DRAFT_GRAPH_BYTES = {4: 296 << 20, 2: 632 << 20, 1: 632 << 20}
-DRAFT_LONG_FORWARDS = 18
+DRAFT_GRAPH_BYTES = {4: 176 << 20, 2: 632 << 20, 1: 632 << 20}
 
 
 def draft_graph_bytes(shapes, context, etp):
     """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), each captured at every
-    index class of its width (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
+    index class of a vector (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
     can fill is captured without them too (``dspark_serving.own_rows``)."""
     from .dspark_serving import own_rows
-    from .graphs import VERIFY_LONG_CLASSES, verify_classes
+    from .graphs import verify_classes
 
     counts = lambda menu: 1 + len(menu[0] if menu else ())
-    forwards = long = 0
-    for width, depth, rows, menu in shapes:
-        each = counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
-        classes = verify_classes(width, context)
-        at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
-        forwards += each * (len(classes) - at_long)
-        long += each * at_long
-    return DRAFT_GRAPH_BYTES[etp] + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
+    forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+                   for width, depth, rows, menu in shapes)
+    return DRAFT_GRAPH_BYTES[etp] + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(verify_classes(context))
 
 
 def prompt_room_bytes() -> int:

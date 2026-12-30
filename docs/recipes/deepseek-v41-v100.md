@@ -280,9 +280,8 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
 its own captured forward, at the context and at each [index class](#decode) of that width. They share one memory pool, which the KV
-pool pays for: at ETP4 296 MiB plus 16 MiB for each captured forward, 1,000 MiB for the built-in table with a context above 32,768 (it
-takes about 500). ETP2 and ETP1 set aside 336 MiB more, because their worst case has not run since. The 296 MiB hold the pool, the margin
-of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes.
+pool pays for: at ETP4 176 MiB plus 16 MiB for each captured forward, 880 MiB for the built-in table with a context above 32,768. ETP2
+and ETP1 set aside 456 MiB more, because their worst case has not run since. The 176 MiB hold the pool and the margin of cold prefills.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with an independent PyTorch version (`dspark_reference.py`) on
 one rank. It finds kernel errors that only lower the acceptance and would otherwise stay hidden. Each stage runs on the reference's
@@ -644,7 +643,7 @@ GPUs.
 
 - **Graphs.** Rounds without drafts replay CUDA graphs for 1 to 16, 24 and 32 streams, captured at startup. From four streams on there
   is one graph for each index class (8,192, 32,768 and `--context` positions), chosen by the longest stream; below four, one for the
-  whole context. Verify frames have the classes 32,768 and `--context`, up to four streams also 131,072 and 262,144.
+  whole context. Verify frames have the classes 32,768 and `--context`.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From

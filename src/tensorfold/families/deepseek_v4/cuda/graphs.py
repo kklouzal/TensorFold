@@ -49,14 +49,8 @@ CLASS_MIN = 4
 # 1.012x (1.009-1.015) and took 212 MiB more capture memory; the 8K class's ~100 MiB (~1,900 KV pages) bought no measured
 # gain, since only frames whose rows end below position 8192 replay it.
 VERIFY_INDEX_CLASSES = (32768,)
-# Vectors of up to VERIFY_LONG_WIDTH streams also take these. Of the eight indexer layers the three of ratio 2 and the pool's
-# source rank whole rows of keys. At the 1M class each of the four takes four launches, whatever the rows' lengths; here one
-# (``ds41_indexer``) where the frame's rows fit: up to 14 rows at the 128K class and 7 at the 256K class, or 27 and 14 at
-# ratio 2. 8x V100, 200 W, ETP4, 2026-12-24, a round of ~100K-token chats against the 1M class's: 128K class -1.55 +-.16% at
-# one stream, -1.47 +-.16 at two, -1.02 +-.28 at four; 256K class -1.57, -.97, -.26; of ~200K-token chats, which the 128K
-# class does not cover, the 256K class -.80 +-.14% at one stream and -.40 +-.39 at two.
-VERIFY_LONG_CLASSES = (131_072, 262_144)
-VERIFY_LONG_WIDTH = 4
+# Longer classes gain nothing since the indexer takes wide rows in one launch too (``ds41_indexer``): its time follows a row's
+# length, not its class.
 
 
 def buckets(streams: int) -> tuple[int, ...]:
@@ -68,9 +62,9 @@ def index_classes(context: int, classes=INDEX_CLASSES) -> list[int]:
     return [*(c for c in classes if c < context), context]
 
 
-def verify_classes(width: int, context: int) -> list[int]:
-    """The ascending index contexts at which a verify vector of ``width`` streams is captured."""
-    return index_classes(context, VERIFY_INDEX_CLASSES + (VERIFY_LONG_CLASSES if width <= VERIFY_LONG_WIDTH else ()))
+def verify_classes(context: int) -> list[int]:
+    """The ascending index contexts at which a verify vector is captured."""
+    return index_classes(context, VERIFY_INDEX_CLASSES)
 
 
 def smallest_class(classes, need: int) -> int:

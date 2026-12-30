@@ -21,7 +21,12 @@ import torch
 #   pool of 8K keys   6 rows 38.4 / 22.1 / 20.0, 22 rows 56.9 / 28.9 / 28.1, 44 rows 76.7 / 41.8 / 41.8
 #   with pool, 30K    6 rows 44.5 / 53.4 / 37.8, 22 rows 110.1 / 78.9 / 68.8, 44 rows 173.2 / 108.5 / 108.6
 PARTS, LEAST = 8, 2
-# The same of wide rows, whose CTAs have an SM each (not measured yet).
+# The same of wide rows, whose CTAs have an SM each. 2026-12-30, as above, six rows a chat, us, four launches / one:
+#   rows of 150K keys (300K tokens at ratio 2)   6 rows 99 / 63, 16 rows 147 / 105, 40 rows 276 / 217
+#   with pool, 300K keys                         6 rows 209 / 105, 16 rows 318 / 200
+#   with pool, 1M keys                           6 rows 353 / 232, 16 rows 680 / 524
+# One row of 1M keys takes 5 us longer. At 64K keys a row and more they also beat the whole form where its rows fit (6 rows of
+# 100K keys with pool 70 instead of 100), at 32K keys the whole form is faster (8 rows 49 instead of 59).
 WIDE_PARTS, WIDE_LEAST = 16, 2
 CUDA_FLAGS = ("-O3", "--fmad=false", "--expt-relaxed-constexpr")
 

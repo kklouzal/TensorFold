@@ -21,11 +21,9 @@ ROOT = Path(__file__).resolve().parents[3]
 K = 1024
 ROWS = (1, 5, 6, 11, 16, 22, 33, 40, 44, 50, 51, 64)
 PARTS = ((1, 1), (2, 3), (4, 1), (4, 2), (8, 1))        # (most, least)
-FORMS = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1),
-         ("rows", 128 * K, 2), ("publish", 128 * K, 1), ("rows", 256 * K, 2), ("publish", 256 * K, 1))
-WIDE = {64 * K: 22, 128 * K: 11, 256 * K: 6}            # keys a row -> rows that must be admitted; more may be
+FORMS = (("rows", 32 * K, 2), ("publish", 32 * K, 1), ("rows", 32 * K, 1), ("pool", 32 * K, 1), ("pool", 1024 * K, 1))
 # Wide rows, also of lengths that the whole form takes, and the rows that must be admitted.
-WIDE_FORMS = {("rows", 1024 * K, 2): 40, ("publish", 1024 * K, 1): 11, ("rows", 1024 * K, 1): 20, ("rows", 32 * K, 2): 40,
+WIDE_FORMS = {("rows", 1024 * K, 2): 40, ("publish", 1024 * K, 1): 16, ("rows", 1024 * K, 1): 20, ("rows", 32 * K, 2): 40,
               ("publish", 32 * K, 1): 40, ("publish", 256 * K, 1): 16}
 WIDE_PARTS = ((1, 1), (3, 1), (5, 2), (13, 1), (16, 1))
 
@@ -63,7 +61,7 @@ def test_one_launch_selects_what_four_do():
     assert [r["errors"] for r in reports] == [[]] * len(reports)
     assert [r["clean"] for r in reports] == [True] * len(reports)       # the launch leaves the shared scratch as it found it
     # key modes, forms, rows, lengths
-    assert {(r["cases"], r["calls"]) for r in reports} == {(5 * (len(FORMS) + len(WIDE_FORMS)) * len(ROWS) * 3, 10 * 50 * 20)}
+    assert {(r["cases"], r["calls"]) for r in reports} == {(5 * (len(FORMS) + len(WIDE_FORMS)) * len(ROWS) * 3, 9 * 50 * 20)}
 
 
 class Frame:
@@ -84,14 +82,15 @@ class Frame:
         self.pool = torch.empty(rows, 2048, dtype=torch.int32, device="cuda")
 
     def run(self, one, pool=None, most=None, least=None):
-        """``one``: False, the four launches; True, the whole form; "wide", wide rows."""
+        """``one``: False, the four launches; True, the whole form; "wide", wide rows, whatever form the width takes."""
         from tensorfold.cuda.sm70 import ds41_indexer
 
         hierarchy = None if self.kind == "rows" else (self.pool if pool is None else pool, 8, self.kind == "publish")
         keep = ds41_indexer.admitted, ds41_indexer.select
-        ds41_indexer.admitted = lambda *a, wide=False, **k: (
-            bool(one) and wide == (one == "wide") and keep[0](*a, wide=wide, most=most, least=least, **k))
-        ds41_indexer.select = lambda *a, **k: keep[1](*a, **k, most=most, least=least)
+        form = dict(wide=one == "wide", most=most, least=least)
+        ds41_indexer.admitted = lambda *a, wide, publishes: (
+            bool(one) and keep[0](*a, **form, publishes=form["wide"] and self.kind == "publish"))
+        ds41_indexer.select = lambda *a, wide, **k: keep[1](*a, **k, **form)
         try:
             return self.shard.select_decode(self.packed, self.pos, self.valid, self.req, self.cache, self.table,
                                             layout=self.layout, source=0, ratio=self.ratio, width=self.width, rank=self.rank,
@@ -135,8 +134,6 @@ def check(comm, rank):
                                              publishes=kind == "publish")
                 if form == "wide":
                     expected = fits or rows > WIDE_FORMS[kind, index_class, ratio]
-                elif f.width in WIDE and kind != "pool":
-                    expected = fits or rows > WIDE[f.width]
                 else:
                     expected = fits == (rows <= 50 or kind == "pool" or ratio == 2)
                 if not expected:
@@ -158,7 +155,7 @@ def check(comm, rank):
     wrong, side = torch.zeros((), dtype=torch.int64, device="cuda"), torch.cuda.Stream()
     made = {ratio: keys_for(ratio, "random", ratio) for ratio in (1, 2)}
     for (kind, index_class, ratio), rows, form in [*((*x, True) for x in itertools.product(FORMS[:2] + FORMS[3:4], (6, 44))),
-                                                   (FORMS[6], 6, True), (("rows", 1024 * K, 2), 6, "wide"),
+                                                   (("rows", 1024 * K, 2), 6, "wide"),
                                                    (("rows", 1024 * K, 2), 24, "wide"), (("publish", 1024 * K, 1), 6, "wide")]:
         most = index_class // ratio
         f = Frame(comm, rank, selection, made[ratio], rows, index_class, ratio, kind,
@@ -244,7 +241,8 @@ def bench(comm, rank, wide=False):
         return f
 
     if wide:            # the 1M class at long contexts, at 100K and 200K also beside the classes that hold them; then those classes
-        cells = [*itertools.product((1024 * K,), (8 * K, 100_000, 200_000, 300_000, 500_000, 1_000_000), (1, 6, 8, 12, 16, 24, 32, 40)),
+        cells = [*itertools.product((1024 * K,), (8 * K, 40_000, 50_000, 64_000, 100_000, 200_000, 300_000, 500_000, 1_000_000),
+                                     (1, 6, 8, 12, 16, 24, 32, 40)),
                  *((c, c - 3000, rows) for c in (32 * K, 128 * K, 256 * K) for rows in (8, 16, 32, 52, 64))]
         for kind, ratio in (("rows", 2), ("publish", 1)):
             for index_class, tokens, rows in cells:
@@ -291,8 +289,7 @@ def rank_main(rank, world, port, mode):
     from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
 
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120),
-              gather128=max(GATHER_BYTES, 6400 * 120) if mode == "bench-wide" else GATHER_BYTES)
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120), gather128=GATHER_BYTES)
     lines = comm.small_gather is not None and comm.small_gather.gather128_slot() > 0
     report = {"lines": lines, **({"check": check, "bench": bench, "bench-wide": partial(bench, wide=True)}[mode](comm, rank) if lines else {})}
     torch.cuda.synchronize()
