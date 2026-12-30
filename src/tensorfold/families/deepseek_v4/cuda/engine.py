@@ -733,8 +733,9 @@ class DS41Engine:
                 draft_weights.packed = PackedDraft(draft_weights, self.w.dense_scratch)
                 torch.cuda.synchronize()
                 torch.cuda.empty_cache()
-        # Sample after both optional model companions are resident. Tower warm-up uses the prompt reserve.
-        free = torch.cuda.mem_get_info()[0]
+        # Sample after both optional model companions are resident. Tower warm-up uses the prompt reserve, and so does the code
+        # that loads at first use: what the embedding model and the reranker have loaded of it already is the reserve's too.
+        free = torch.cuda.mem_get_info()[0] + (self.companions.loaded_bytes if self.companions is not None else 0)
         sizing_inputs = []
         if full_windows_auto:
             sizing_inputs = [self.context, slots, -1 if guaranteed_windows is None else guaranteed_windows]

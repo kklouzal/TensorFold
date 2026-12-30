@@ -46,8 +46,8 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
 - **Batches.** Inputs of about the same length run together, up to 8,192 tokens with padding. The two models take turns.
-- **Short inputs are recorded.** Startup records the whole computation for a few small sizes as CUDA graphs: up to 1, 4 or 16 texts
-  of 32 tokens, 4 texts of 128, and 8 rerank pairs of 128 or 256 tokens. A batch that fits one is padded to its size and replayed, where that
+- **Short texts are recorded.** Startup records the whole computation for a few small sizes as CUDA graphs: up to 1, 4 or 16 texts
+  of 32 tokens, 1 or 4 texts of 128, and one of 512. A batch that fits one is padded to its size and replayed, where that
   is measured to take less time than launching the layers one operation at a time, and fits a slice.
 - `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
 

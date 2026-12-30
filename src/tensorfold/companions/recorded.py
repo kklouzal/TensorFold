@@ -26,16 +26,21 @@ class Recorded:
         self.graph = self.out = None
 
     def record(self, pool, stream) -> None:
-        """Every rank at once: the pass sums over the ranks."""
+        """Every rank at once: the pass sums over the ranks. After ``rehearse`` on the same stream."""
         stream.wait_stream(torch.cuda.current_stream())
-        with torch.cuda.stream(stream):
-            self._pass()                    # compiles the kernels and grows every library's scratch outside the recording
-        torch.cuda.current_stream().wait_stream(stream)
         graph = torch.cuda.CUDAGraph()
         with torch.cuda.graph(graph, pool=pool, stream=stream):
             self.out = self._pass()
         torch.cuda.current_stream().wait_stream(stream)
         self.graph = graph
+
+    def rehearse(self, stream) -> None:
+        """The pass unrecorded, every rank at once: compiles the kernels and grows every library's scratch, neither of which
+        a recording may do."""
+        stream.wait_stream(torch.cuda.current_stream())
+        with torch.cuda.stream(stream):
+            self._pass()
+        torch.cuda.current_stream().wait_stream(stream)
 
     def _pass(self):
         # On a copy: a model may add to its input in place, and what lies in the padding must stay finite.

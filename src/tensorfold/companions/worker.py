@@ -34,8 +34,9 @@ SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
 BATCH_TOKENS = 8192             # rows of one batch, padding included; one longer input runs alone
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
-# The (inputs, tokens) of the recorded passes: searches and other sizes whose launches take longer than their arithmetic.
-RECORDED_SHAPES = {EMBED: ((1, 32), (4, 32), (16, 32), (4, 128)), RERANK: ((8, 128), (8, 256))}
+# The (inputs, tokens) of the recorded passes: searches and other sizes whose launches take longer than their arithmetic. No
+# rerank pairs: their prompt alone fills most of a short one, and a longer one's pass does not fit a slice.
+RECORDED_SHAPES = {EMBED: ((1, 32), (4, 32), (16, 32), (1, 128), (1, 512), (4, 128))}
 
 
 class Companions:
@@ -61,31 +62,39 @@ class Companions:
         self.features: dict[int, torch.Tensor] = {}
         self.costs: dict[int, Cost] = {}
         self.recorded: dict[int, list[int]] = {}        # a text model's kinds of recorded passes
-        self.recorded_bytes = 0
+        self.loaded_bytes = self.recorded_bytes = 0
 
     def record(self) -> None:
-        """Record the short inputs' passes. Every rank at once, before the main model's KV pool takes the free memory: what
-        they keep is then no longer free."""
+        """Build every kernel and record the short inputs' passes. Every rank at once, before the main model's KV pool takes
+        the free memory: what they keep (``recorded_bytes``) is then no longer free. Nor is the code this loads
+        (``loaded_bytes``: the kernels and the libraries' own), some of which the main model would load later."""
         cuda = self.device.type == "cuda"
-        pool = stream = None
-        if cuda:
+
+        def free() -> int:
             torch.cuda.synchronize()
             torch.cuda.empty_cache()
-            before = torch.cuda.mem_get_info()[0]
-            pool, stream = torch.cuda.graph_pool_handle(), torch.cuda.Stream()
-        shapes = [(part, *shape) for part in RECORDED_SHAPES if part in self.parts for shape in RECORDED_SHAPES[part]]
+            return torch.cuda.mem_get_info()[0]
+
+        shapes = sorted(((part, *shape) for part in RECORDED_SHAPES if part in self.parts for shape in RECORDED_SHAPES[part]),
+                        key=lambda shape: -shape[1] * shape[2])         # the largest first: the others lie in its memory
         with torch.inference_mode():
-            for part, count, length in sorted(shapes, key=lambda shape: -shape[1] * shape[2]):
-                recorded = Recorded(self.parts[part], count, length)
+            if cuda:
+                at_first = free()
+                pool, stream = torch.cuda.graph_pool_handle(), torch.cuda.Stream()
+                self._build()
+                for part, *shape in shapes:
+                    Recorded(self.parts[part], *shape).rehearse(stream)
+                before = free()
+                self.loaded_bytes = at_first - before
+            for part, *shape in shapes:
+                recorded = Recorded(self.parts[part], *shape)
                 if cuda:
                     recorded.record(pool, stream)
                 kind = RECORDED + sum(map(len, self.recorded.values()))
                 self.recorded.setdefault(part, []).append(kind)
                 self.parts[kind] = recorded
         if cuda:
-            torch.cuda.synchronize()
-            torch.cuda.empty_cache()
-            self.recorded_bytes = before - torch.cuda.mem_get_info()[0]
+            self.recorded_bytes = before - free()
 
     def fastest(self, part: int, count: int, length: int) -> int:
         """The kind that takes ``count`` inputs of up to ``length`` tokens in the least time: a recorded pass, which cannot be
@@ -171,12 +180,11 @@ class Companions:
                 fused.build_softmax(self.device, OPERANDS, causal=True)
 
     def warm(self) -> int:
-        """Build every kernel, and run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices
-        by it) and the largest transient memory of any input, returned."""
+        """Run every part at a small and at its largest size: its layers' GPU time (rank 0 plans slices by it) and the largest
+        transient memory of any input, returned. After ``record``."""
         if self.device.type != "cuda":
             self.costs = {part: Cost([(1, 1.0)]) for part in self.parts}
             return 0
-        self._build()
         torch.cuda.synchronize()
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
