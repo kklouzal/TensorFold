@@ -310,7 +310,7 @@ using tensorfold::ds41_planes::iq1_fine;
 // (resolve() supplies it through MatrixParam::idxs); the table's stride is the bank's tiles (rows / 4).
 // Down at ETP4 (kBlocked): column n is row n of the per-expert table's bank, the 18 chunks of the rank's 576-column input
 // window; the table's stride is the chunks before it in the first source block (even: a stage lies in one block).
-template <int Type, class Planes, int CTA_N, int CTA_K, int THREADS, bool Ahead = false, bool L2 = false>
+template <int Type, class Planes, int CTA_N, int CTA_K, int THREADS, bool Ahead = false, bool L2 = false, bool OwnLane = false>
 struct PlanesIterator: ChunkStats<Type> {
   using typename ChunkStats<Type>::Stat;
   using ChunkStats<Type>::kStats;
@@ -342,13 +342,19 @@ struct PlanesIterator: ChunkStats<Type> {
   bool active_;
 
   __device__ PlanesIterator(const MatrixData& mat, int2 offset, int2 extent):
-      smem_data_{(char*)nullptr}, bank_(bank(mat, offset.x + int(threadIdx.x)))
+      smem_data_{(char*)nullptr}, bank_(bank(mat, offset.x + tile_column()))
   {
-    const int column = offset.x + int(threadIdx.x);
+    const int column = offset.x + tile_column();
     row_ = kGateUp ? column >> 1 : column;
     if constexpr (!kGateUp) before_ = mat.ptr.stride;
-    active_ = int(threadIdx.x) < extent.x;
+    active_ = tile_column() < extent.x;
     fetch_stage_ = store_stage_ = offset.y / CTA_K;
+  }
+
+  // OwnLane: the column this thread multiplies (a permutation of its warp's 32), else the one it stores.
+  __device__ static int tile_column()
+  {
+    return OwnLane ? SmemCopy_MMA_884_B<uint2_t>::unique(threadIdx.x, threadIdx.x / 32).x : int(threadIdx.x);
   }
 
   __device__ static Planes bank(const MatrixData& mat, int column)
@@ -476,11 +482,11 @@ struct HeldIterator : Base {
   __device__ void Store(typename Base::Fragments& f) { Base::hold_stage(f, held_); }
 };
 template <int Type, int CTA_N, int CTA_K, int THREADS>
-using GateUpHeld = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS>>;
+using GateUpHeld = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, false, false, true>>;
 template <int Type, int CTA_N, int CTA_K, int THREADS>
-using GateUpHeldStage = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true>>;
+using GateUpHeldStage = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true, false, true>>;
 template <int Type, int CTA_N, int CTA_K, int THREADS>
-using DownHeld = HeldIterator<PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS>>;
+using DownHeld = HeldIterator<PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS, false, false, true>>;
 
 template <int Type, int CTA_N, int CTA_K, int THREADS>
 using GateUpAhead = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true>;
