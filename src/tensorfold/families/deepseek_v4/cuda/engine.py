@@ -85,23 +85,25 @@ MAX_STREAMS = 32
 # bytes left free per rank for prompt transients after the KV pool, per ETP degree (measured worst cases below)
 RESERVE = {4: 1824 << 20, 2: 1984 << 20, 1: 2208 << 20}
 H64_TEXT_RESERVE = 5 << 29
-GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
-GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
-                            # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
+# Decode graph memory per captured key (sizing bound, per expert tensor parallel size), and the graphs' shared torch pool:
+# 548 MiB at ETP4 for the 42 keys of 16 lanes. Measured there on 8x V100 (kv.memory.graph_measured_bytes): 490 MiB
+# 2026-11-29, 50 to 245 since 2026-12-08. ETP2 and ETP1 keep the older bounds: their worst case has not run since.
+GRAPH_EACH_BYTES = {4: 10 << 20, 2: 16 << 20, 1: 16 << 20}
+GRAPH_BYTES = 128 << 20
 # DSpark verify captures (sizing bound): every captured forward (one row count of a width at one index class) keeps its
 # own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
 # widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
 # classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
 # 838-868; 2026-12-24, 42 forwards to 40 rows 334, and 456 with 18 more at ``graphs.VERIFY_LONG_CLASSES``. DRAFT_GRAPH_BYTES
 # holds the pool, a margin first sized for a 680K-token cold prefill, and the first DRAFT_LONG_FORWARDS at those classes (the
-# built-in table's), so they left its KV pool as it was and gave no table a larger one. The prompt reserve's worst case
-# (RESERVE below) covers the smaller margin.
+# built-in table's). 2026-12-30, ETP4 only: 296 MiB instead of 632, above every measurement here (the built-in table's 60
+# forwards are sized 1,000 MiB and take 477 to 496, 46-48 to 64 rows at least 1,032 and take 868).
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
-DRAFT_GRAPH_BYTES = 632 << 20
+DRAFT_GRAPH_BYTES = {4: 296 << 20, 2: 632 << 20, 1: 632 << 20}
 DRAFT_LONG_FORWARDS = 18
 
 
-def draft_graph_bytes(shapes, context):
+def draft_graph_bytes(shapes, context, etp):
     """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), each captured at every
     index class of its width (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
     can fill is captured without them too (``dspark_serving.own_rows``)."""
@@ -116,7 +118,7 @@ def draft_graph_bytes(shapes, context):
         at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
         forwards += each * (len(classes) - at_long)
         long += each * at_long
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
+    return DRAFT_GRAPH_BYTES[etp] + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
 
 
 def prompt_room_bytes() -> int:
@@ -748,9 +750,9 @@ class DS41Engine:
         page_bytes = layout.page_bytes
         ring_bytes_per_slot = g.layers * window_ring_bytes(rotorquant)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too
-        # (GRAPH_BYTES + GRAPH_EACH_BYTES per captured key; see their measurements).
+        # (GRAPH_BYTES + GRAPH_EACH_BYTES[etp] per captured key; see their measurements).
         compact_128k = compact_profile and slab.per_rank == 2 << 30
-        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
+        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES[etp] * len(graph_keys) if capture else 0
         prompt_reserve = RESERVE[etp]
         funding = None
         draft_budget = {}
@@ -766,7 +768,7 @@ class DS41Engine:
                                                       max(MAX_ROWS, *(depth + 1 for _, depth, *_ in draft_shapes)))
 
             draft_budget = dict(draft_state_bytes=draft_state,      # no vector is wider than the funded lanes
-                                draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context))
+                                draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context, etp))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -775,7 +777,7 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on full-window sizing inputs")
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, None,
                                        layout, ring_bytes_per_slot, c2_sources,
-                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
+                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES[etp],
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots

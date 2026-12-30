@@ -280,8 +280,9 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
 its own captured forward, at the context and at each [index class](#decode) of that width. They share one memory pool, which the KV
-pool pays for: 632 MiB plus 16 MiB for each captured forward, 1,336 MiB for the built-in table with a context above 32,768. The 632 MiB
-hold the pool, the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes.
+pool pays for: at ETP4 296 MiB plus 16 MiB for each captured forward, 1,000 MiB for the built-in table with a context above 32,768 (it
+takes about 500). ETP2 and ETP1 set aside 336 MiB more, because their worst case has not run since. The 296 MiB hold the pool, the margin
+of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with an independent PyTorch version (`dspark_reference.py`) on
 one rank. It finds kernel errors that only lower the acceptance and would otherwise stay hidden. Each stage runs on the reference's
