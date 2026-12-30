@@ -400,7 +400,11 @@ def test_chunk_splits_rules():
     assert chunk_splits([300, 400, 900], 400, 1000, 8192) == [900]             # resumed: the last point only
     assert chunk_splits([300], 0, 20000, 8192) == [300, 300 + 8192, 300 + 2 * 8192]
     assert chunk_splits([300, 900], 950, 20000, 8192) == [950 + 8192, 950 + 2 * 8192]
-    assert chunk_end([300, 900], 0, 1000) == 300 and chunk_end([300, 900], 900, 1000) == 1000
+    assert chunk_end([300, 900], 0, 1000) == 300 and chunk_end([300, 900], 300, 1000) == 900
+    # The rows before a split or the prompt's end: up to 192 of them run 64 at a time.
+    assert [chunk_end([300, 900], start, 1000) for start in (900, 964)] == [964, 1000]
+    assert [chunk_end([300], start, 1000) for start in (107, 108, 172, 236)] == [300, 172, 236, 300]
+    assert chunk_end([], 0, 64) == 64 and chunk_end([], 0, 65) == 64 and chunk_end([], 64, 65) == 65
 
 
 U, A, T, E = 9000, 9001, 9002, 9003           # toy controls: message start, assistant, think token, EOS
@@ -472,18 +476,18 @@ def test_owner_thinking_turn_without_tools_resumes_at_its_rerendered_header():
         p3 = p2[:-1] + [T + 10] + _msg(6, 7) + [E, U] + [7, A, T]            # 20,424
         c3, s3 = _serve(o, p3)
         assert (n1, len(p2), len(p3)) == (20312, 20412, 20424)
-        assert s3.chunks == [c3]
+        assert s3.chunks == [c3, c3 + 64]                                     # 112 or 113 rows, in steps of 64
         assert o.held == sum(o._bytes(st) for st in o.slots) + len(o.snap_ids) * o.snap_bytes
         assert set(o.e.snaps) == o.snap_ids
         return (c1, c2, c3), (s1.chunks, s2.chunks)
 
     # without it: no message point below the first turn's end
     cached, chunks = session(None)
-    assert cached == (0, 0, 20312) and chunks == ([0, 8192, 16384], [0, 8192, 16384, 20312])
+    assert cached == (0, 0, 20312) and chunks == ([0, 8192, 16384], [0, 8192, 16384, 20312, 20376])
     cached, chunks = session(_toy_rerendered)
     # turn 2 resumes at n1 - 1; its own n - 1 is under MIN_CHUNK past that start (no split), so turn 3 resumes at
     # turn 1's n - 1 (turn 2's split at 20,312 is gone: its chunk starts at 20,311)
-    assert cached == (0, 20311, 20311) and chunks == ([0, 8192, 16384, 20311], [20311])
+    assert cached == (0, 20311, 20311) and chunks == ([0, 8192, 16384, 20311], [20311, 20375])
 
 
 def test_owner_gated_continuation_resumes_the_reply_and_keeps_nothing():

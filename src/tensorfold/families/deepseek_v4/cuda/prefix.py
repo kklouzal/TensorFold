@@ -129,6 +129,8 @@ MIN_CHUNK = 256          # rows: no split closer than this to the previous one (
 EARLY_ROWS = 32768       # the early part of a prompt: conversations (agent sub-sessions) share long preambles here
 EARLY_POINTS = 8         # message points kept there (the system prompt's end among them), MIN_CHUNK apart
 TAIL_POINTS = 3          # the last message points of a prompt (a regenerated or re-rendered turn resumes there)
+STEP_ROWS = 64           # rows that the reply kernels take in one forward. It costs ~25 ms, half as much as one of 65 to 128 rows
+STEPS_ROWS = 192         # with the prompt kernels adds to it: up to so many rows are faster in steps (first token -8 to -34 ms)
 POINT_ROWS = 65536       # rows without a message point after which a chunk cap keeps one
 
 
@@ -181,9 +183,11 @@ def kept_splits(splits, points, start: int, n: int, header: int | None = None) -
 
 
 def chunk_end(bounds, start: int, n: int) -> int:
-    """Where the prompt chunk at ``start`` ends: the next split, or the prompt end."""
+    """Where the prompt chunk at ``start`` ends: the next split or the prompt end, or ``STEP_ROWS`` rows on when up to
+    ``STEPS_ROWS`` rows are left before it."""
     k = bisect_right(bounds, start)
-    return bounds[k] if k < len(bounds) else n
+    end = bounds[k] if k < len(bounds) else n
+    return start + STEP_ROWS if STEP_ROWS < end - start <= STEPS_ROWS else end
 
 
 def default_keep_slots(streams: int) -> int:
