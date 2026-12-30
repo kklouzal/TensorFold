@@ -14,7 +14,7 @@ namespace ds41kern {
 
 constexpr int kMaxDevices = 16;
 constexpr int kVariants = 5;      // canonical-bank variants
-constexpr int kRowVariants = 12;   // gate|up variants that decode the GGUF fields
+constexpr int kRowVariants = 16;   // gate|up variants that decode the GGUF fields
 constexpr int kDownVariants = 16;  // GGUF down variants (0-2 ETP4 fragments, 3-5 whole-block rows)
 
 enum class Status : int { kOk = 0, kNotBuilt, kLaunchFailed };

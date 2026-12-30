@@ -53,6 +53,55 @@ struct Transform_HMMA_SM70_LatticeExact {
     return {reinterpret_cast<const uint32_t&>(low), reinterpret_cast<const uint32_t&>(high)};
   }
 
+  // The same from a column's GGUF fields in its thread's registers (gguf_rows.cuh, Fields): packet k of a stage.
+  struct FieldState { uint32_t low, high, signs; };
+
+  // Bit 7 of each byte of x = the parity of its low seven, IQ2's eighth sign.
+  __device__ static uint32_t with_parity(uint32_t x) {
+    uint32_t p = x ^ (x >> 1);
+    p ^= p >> 2;
+    p ^= p >> 4;
+    return x | ((p << 7) & 0x80808080U);
+  }
+
+  template<class F, int Nf, int K, class H>
+  __device__ static void apply_fields(Array<F,Nf> (&frag)[K][1], int k, const H& held, const uint8_t* shared, FieldState& state) {
+    const int chunk = k / 4, q = k % 4, half = q % 2;
+    uint32_t offset;  // of the packet's selectors: 8 * index
+    if constexpr (Type == 16) {
+      if (q == 0) {
+        const uint32_t w = held.w1[chunk];
+        const State m = magnitudes(shared, (w >> 25) & 0x78U, held.scale);
+        state = {m.low, m.high, with_parity((w & 0x7fU) | ((w << 1) & 0x7f00U) | ((w << 2) & 0x7f0000U) | ((w << 3) & 0x7f000000U))};
+      }
+      offset = (q ? held.w0[chunk] >> (8 * q - 3) : held.w0[chunk] << 3) & 0x7f8U;
+    }
+    else if constexpr (Type == 17) {
+      const uint32_t w = q < 2 ? held.w0[chunk] : held.w1[chunk];
+      if (half == 0) {
+        const State m = magnitudes(shared, (q ? held.sub[chunk] >> 1 : held.sub[chunk] << 3) & 0x78U, held.scale);
+        state = {m.low, m.high, with_parity((w >> 9) & 0x007f007fU)};
+      }
+      offset = (half ? w >> 13 : w << 3) & 0xff8U;
+    }
+    else {
+      const uint32_t nibble = held.w1[chunk] >> (4 * q);  // three high index bits, the delta's sign
+      const uint32_t l = q < 2 ? held.sub[chunk] << 3 : held.sub[chunk];
+      const State m = magnitudes(shared, (l & 0x38U) | ((nibble << 4) & 0x80U), held.scale);
+      state.low = m.low, state.high = m.high;
+      offset = ((q ? held.w0[chunk] >> (8 * q - 3) : held.w0[chunk] << 3) & 0x7f8U) | ((nibble << 11) & 0x3800U);
+    }
+    const uint2 select = *reinterpret_cast<const uint2*>(shared + offset);
+    const uint32_t signs = Type == 16 ? (state.signs >> (8 * q)) & 255U : (state.signs >> (16 * half)) & 255U;
+    auto* const out = reinterpret_cast<uint32_t*>(&frag[k][0]);
+    PRAGMA_UNROLL
+    for (int p = 0; p < 4; ++p) {
+      const uint32_t word = p < 2 ? select.x : select.y;
+      out[p] = __byte_perm(state.low, state.high, p & 1 ? word >> 16 : word);
+      if constexpr (!kTernary) out[p] ^= (signs * ((1U << (15 - 2 * p)) + (1U << (30 - 2 * p)))) & 0x80008000U;
+    }
+  }
+
   template<class F, int Nf, int Mf, int K, class D, int Nd, int Md, class S, int Ns, int Ms, int Ks>
   __device__ static void apply(Array<F,Nf> (&frag)[K][Mf], int k, Array<D,Nd> (&data)[K][Md],
                                Array<S,Ns> (&stat)[Ks][Ms], int div, const uint8_t* shared, State (&state)[Md]) {

@@ -410,6 +410,38 @@ struct PlanesIterator: ChunkStats<Type> {
     }
   }
 
+  // The stage's fields a chunk (Transform_HMMA_SM70_LatticeExact::apply_fields).
+  struct Fields {
+    uint32_t w0[kChunks], w1[kChunks], sub[Type == 16 ? 1 : kChunks];
+    uint32_t scale;
+  };
+  template <int Own>
+  __device__ void hold(const Fragments& f, int group, Fields& held)
+  {
+    PRAGMA_UNROLL
+    for (int j = 0; j < kChunks; ++j) {
+      constexpr int first = Own * kChunks;
+      held.w0[j] = f.w0[first + j], held.w1[j] = f.w1[first + j];
+      if constexpr (Type == 17) held.sub[j] = f.fine[first + j];
+      if constexpr (Type == 29) held.sub[j] = iq1_fine(f.scale, group + j);
+    }
+    if constexpr (Type == 29) held.scale = f.scale.x; else held.scale = f.scale;
+  }
+  __device__ void hold_stage(const Fragments& f, Fields& held)
+  {
+    const int stage = store_stage_++, group = (before_ + stage * kChunks) % 8;
+    switch (stage % kStages) {
+      case 0: hold<0>(f, group, held); break;
+      case 1: if constexpr (kStages > 1) hold<1>(f, group, held); break;
+      case 2: if constexpr (kStages > 2) hold<2>(f, group, held); break;
+      case 3: if constexpr (kStages > 3) hold<3>(f, group, held); break;
+      case 4: if constexpr (kStages > 4) hold<4>(f, group, held); break;
+      case 5: if constexpr (kStages > 5) hold<5>(f, group, held); break;
+      case 6: if constexpr (kStages > 6) hold<6>(f, group, held); break;
+      default: if constexpr (kStages > 7) hold<7>(f, group, held); break;
+    }
+  }
+
   // Paired Store: the stage's packets into the weight tile and its stats into the stats tile.
   __device__ void Store(Fragments& f, Stat* stats_tile)
   {
@@ -435,6 +467,20 @@ using GateUpIterator = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, TH
 
 template <int Type, int CTA_N, int CTA_K, int THREADS>
 using DownIterator = PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS>;
+
+template <class Base>
+struct HeldIterator : Base {
+  using Base::Base;
+  using Held = typename Base::Fields;
+  Held held_;
+  __device__ void Store(typename Base::Fragments& f) { Base::hold_stage(f, held_); }
+};
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using GateUpHeld = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS>>;
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using GateUpHeldStage = HeldIterator<PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true>>;
+template <int Type, int CTA_N, int CTA_K, int THREADS>
+using DownHeld = HeldIterator<PlanesIterator<Type, DownPlanes<Type>, CTA_N, CTA_K, THREADS>>;
 
 template <int Type, int CTA_N, int CTA_K, int THREADS>
 using GateUpAhead = PlanesIterator<Type, GateUpPlanes<Type>, CTA_N, CTA_K, THREADS, true>;
@@ -510,6 +556,12 @@ using DownRowConfig = ConfigFor<Type, Group, Operand_B_From<Type, RowsIterator>,
 template <int Type, int Group>
 using FragmentConfig = ConfigFor<Type, Group, Operand_B_From<Type, DownIterator>, half>;
 
+template <int Type, int Group, class Tc>
+using ConfigHeld = ConfigFor<Type, Group, Operand_B_From<Type, GateUpHeld>, Tc>;
+template <int Type, int Group, class Tc>
+using ConfigHeldStage = ConfigFor<Type, Group, Operand_B_From<Type, GateUpHeldStage>, Tc>;
+template <int Type, int Group>
+using FragmentHeld = ConfigFor<Type, Group, Operand_B_From<Type, DownHeld>, half>;
 template <int Type, int Group, class Tc>
 using ConfigAhead = ConfigFor<Type, Group, Operand_B_From<Type, GateUpAhead>, Tc>;
 template <int Type, int Group>
