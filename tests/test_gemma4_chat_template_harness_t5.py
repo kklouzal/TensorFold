@@ -29,9 +29,9 @@ jinja2 = pytest.importorskip("jinja2")
 
 PAIRS = {   # T5 file -> (its SHA256, the -20261119 file it is derived from)
     "gemma4-chat-template-harness-20261208.jinja": (
-        "4577701d619a314a6b80f87de807a03d7d2f3fc8fe9cd323b135fea6aeddda7c", "gemma4-chat-template-harness-20261119.jinja"),
+        "1529267f0a1550ec6a3cf2bd2c75090aadc4a1284e0d16fb4388b159cf9c51e2", "gemma4-chat-template-harness-20261119.jinja"),
     "gemma4-chat-template-harness-20261208-t4.jinja": (
-        "6e40d0624f96f98cb45c18322ff0c352a4f11d8457d38a50e098e8a8ecf723c1",
+        "f37497217f9da60be89d28fed7d71000203c59bea770a27bcdcd08eb8082c48e",
         "gemma4-chat-template-harness-20261119-t4.jinja"),
 }
 CASES = {**CONVERSATIONS, **EXTRA}

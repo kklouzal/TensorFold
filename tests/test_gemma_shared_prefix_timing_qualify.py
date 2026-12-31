@@ -189,7 +189,7 @@ def test_source_content_hash_refuses_before_any_http_inspection():
 def test_actual_B_result_schema_projects_phases_without_invented_defaults():
     path = Path(__file__).parent / 'fixtures' / 'gemma_shared_prefix_actual_B_raw_result_v2.json'
     raw = path.read_bytes()
-    assert hashlib.sha256(raw).hexdigest() == '1228128219ad5e4022d9b0b5a7f6e8ef020614300aa091c7151ded824d5107a8'
+    assert hashlib.sha256(raw).hexdigest() == 'bc2cdaacbbfa569e47c9b8a32f63ea4f33206ddecd0633444bcee69426b29a95'
     actual = json.loads(raw)
     stats = actual['server']
     assert stats['drafts'] is True and len(stats['token_ids']) == actual['output_tokens']

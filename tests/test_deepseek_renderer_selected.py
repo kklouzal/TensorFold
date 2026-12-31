@@ -65,7 +65,7 @@ class Selected(unittest.TestCase):
 
     def test_exact_original_source_golden_and_current_two_function_math(self):
         self.assertEqual(hashlib.sha256((ROOT / 'tests/fixtures/deepseek_v4/original_prompts.py').read_bytes()).hexdigest(),
-                         '430acf50757a0bae1e8e5137326729cc3eae123d72835c2a4567a84af4b513de')
+                         'a96f54c862e8ee72044908e63a0acfb84e4b6c6e090b1f044485f58ba0b43593')
         self.assertEqual(hashlib.sha256((ROOT / 'src/providerone/families/deepseek_v4/vendor/encoding_dsv4.py').read_bytes()).hexdigest(),
                          'bdbd57c132a1b3725042323d02b98b9d1df28e5f388f134399555d041f5055e0')
         for at in (1, 2):

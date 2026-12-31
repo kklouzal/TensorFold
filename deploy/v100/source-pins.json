@@ -96,7 +96,7 @@
     "release_notes": "https://docs.nvidia.com/datacenter/tesla/tesla-release-notes-580-196-07/index.html",
     "kernel_support": "https://download.nvidia.com/XFree86/Linux-x86_64/580.196.07/README/kernel_open.html"
   },
-  "source_apt_bundle_sha256": "38c105e4f6ddf45ea1fddaa879c1f6da8329f6493bc24cd37b64e41a0737e3ca",
+  "source_apt_bundle_sha256": "959284e99cb6db814161a495f8b5320b5436fd75c0a25edae3315d6a3e43884a",
   "lint_python": {
     "version": "3.15.2",
     "build": "20261110",

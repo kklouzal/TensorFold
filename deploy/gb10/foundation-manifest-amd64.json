@@ -78,7 +78,7 @@
     "sys_platform": "linux"
   },
   "resolver_report_hash_format": "raw-file",
-  "resolver_report_sha256": "7d2370184f17f9f3d2f0b8dfb5dd210c8e726bf26558976a76736f2245366c4d",
+  "resolver_report_sha256": "a5512ab57ee19359443ab5eb88918a3c7148069c132453457210a6c6513d5112",
   "roles": {
     "build": {
       "apache-tvm-ffi": {
