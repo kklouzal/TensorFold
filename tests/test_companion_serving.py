@@ -226,17 +226,16 @@ def test_small_requests_overtake_a_long_pass_in_every_other_slice(monkeypatch):
     assert documents.results[0][0] == 600 and search.results[0][0] == 7 and pairs.results == [31, 32]
     assert not own.states and work.snapshot()["waiting_tokens"] == 0
 
-    documents = work.submit(EMBED, [text(*[1] * 3000), text(*[1] * 2000)])      # a layer takes most of a slice, and two inputs run one by one
+    documents = work.submit(EMBED, [text(*[1] * 3000), text(*[1] * 2000)])      # a layer of 25 ms does not fit behind them: it has its own slice
     order = []
-    for i in range(40):
+    for i in range(20):
         clock.now += 1.0
         log.clear()
         if i < 12:
             work.submit(EMBED, [text(i)])
         work.step(True)
         order.append([part for op, part, *_ in log if op == RUN])
-    assert documents.results[0][0] == 3000 and documents.results[1][0] == 2000
-    assert [16, EMBED] in order and all(len(kinds) <= 2 for kinds in order) and not any(a[:1] == b[:1] == [16] for a, b in zip(order, order[1:]) if len(a) == len(b) == 2)
+    assert [row[0] for row in documents.results] == [3000, 2000] and order[:12] == [[16], [EMBED]] * 6
 
 
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():

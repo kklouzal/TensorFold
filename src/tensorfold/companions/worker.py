@@ -471,18 +471,19 @@ class Work:
                 for item in islice(queue, QUEUE_SEEN):
                     if item.request.small and not item.request.cancelled:
                         rows += len(item.sequence) - (item.sequence.shared if item.request is last else 0)
-                        if rows > SMALL_ROWS:
+                        if rows > SMALL_ROWS or len(small) == SMALL_ROWS // 8:      # no more than a recorded pass of as many rows takes
                             break
                         small.append(item)
                         last = item.request
                 if not small:
                     continue
                 kind, packing, places = self.companions.pack(part, [item.sequence for item in small], [item.request for item in small])
-                if kind == part:                            # nothing recorded holds them
+                if kind == part or self.companions.parts[kind].layers > 1:      # it must end in this slice
                     continue
                 batch = [small[place] for place in places]
                 taken = set(map(id, batch))
-                self.queues[part] = deque(item for item in queue if id(item) not in taken)
+                seen = [queue.popleft() for _ in range(min(len(queue), QUEUE_SEEN))]
+                queue.extendleft(item for item in reversed(seen) if id(item) not in taken)
                 self.waiting_tokens -= sum(len(item.sequence) for item in batch)
                 break
             else:
@@ -525,7 +526,7 @@ class Work:
         done, timed = 0, self.companions.device.type == "cuda"
         while done < layers:
             each = cost.layer(rows)
-            if self.spent and self.left < each:             # no layer fits any more; a slice's first runs whatever it takes
+            while self.spent and self.left < each:          # no layer fits any more; a slice's first runs whatever it takes
                 yield
                 each = cost.layer(rows)
             stop = min(layers, done + max(1, int(self.left / each)))
