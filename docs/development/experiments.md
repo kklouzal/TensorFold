@@ -386,6 +386,25 @@ number of streams, and the streams share them by the drafter's confidence.
 | the drafter's shared expert on a second stream (#130) | -0.165% (0.085) | [recipe][r-l2] |
 | the embedding's sum in the first transition, up to 6 rows (#130) | one stream -0.30% (0.09) | [recipe][r-l2] |
 | the context rows stored in one launch (`379722ee`) | 113 to 53 us at 1 or 2 requests | - |
+| ordinary rounds of up to 12 streams store the drafter's rows | beside prompts tokens/s +1.55% (0.54) | below |
+
+**Ordinary rounds store the drafter's rows** (2026-12-31, eight GPUs at 150 W, 1M context). One server took turns of 10 s without and with it, and with
+drafting on beside the prompt, while a 20K chat got a new prompt of 1,500 to 12,000 tokens every 2.5 s: 70 groups of three turns at 5, 6 and 8 replies, 36 at 11. Against without
+(one standard error in brackets):
+
+| replies | tokens/s | first token of the prompts |
+|---|---|---|
+| 5 | +1.45% (1.09) | -17 ms (9) |
+| 6 | +0.72% (1.02) | +10 ms (12) |
+| 8 | +1.73% (1.00) | +3 ms (9) |
+| 11 | +2.99% (1.22) | -10 ms (15) |
+| all | +1.55% (0.54) | -2 ms (6) |
+
+An ordinary round takes at most 0.02 ms longer. An earlier run with fewer turns had shown +2.26% (1.29), which missed its rule. The fault that a
+window start left behind by an earlier turn could hide the new rows was fixed after this run. The fixed code (`b7d65833`) then ran against `7d5a45b4` in whole sessions, A B B A:
+steady decoding without prompts -0.50% (0.29) over 1 to 12 streams, **at six streams -2.2% (1.1)**, though no ordinary round ran in those windows, so the change was idle; `sessions.py` x1.002; no other
+measure past its limit twice. One of about 130 did once, the 99th percentile gap of four streams beside a 2,000-token prompt (166 to 177 ms); in a second A B B A
+it was 174 to 170. The least free memory of one build differs by up to 360 MiB between sessions, so it cannot show the 0.35 MiB.
 
 ### Did not work, or open
 
@@ -510,7 +529,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   **Rejected.** Rounds x1.003, prompt x1.005, and the largest gap went from 190 to 241 ms.
 * **Draft beside a prompt at more streams** (fill bypass width 7 or 13 instead of 6). **Not adopted.** At 7, six
   sessions took 459.3 against 461.8 s, but a first token took 6.5 instead of 3.7 s. At 13 the prompt lost 22 to 24% of
-  its speed beside 8 streams.
+  its speed beside 8 streams. **Tried again at 13** (2026-12-31, the turns described under [the drafter](#drafter-and-draft-depth)): tokens/s +1.97% (0.54), but the first
+  token of a prompt of 1,500 to 12,000 tokens comes 101 ms later (6). Against ordinary rounds that store the drafter's rows it gains 0.42% (0.52), so those were adopted instead.
 * **The 99th percentile gap beside prompts.** **Closed.** It sits at the scheduler's own limit of 160 ms.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
   700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
