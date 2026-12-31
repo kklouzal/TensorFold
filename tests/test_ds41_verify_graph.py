@@ -15,7 +15,7 @@ from providerone.families.deepseek_v4.cuda.dspark_graph import (
     extended_drafts, refuse_poisoned,
 )
 from providerone.families.deepseek_v4.cuda.graphs import SlotPages
-from providerone.families.deepseek_v4.cuda.schedule import PromptTurns
+from providerone.families.deepseek_v4.cuda.schedule import PromptTurns, RoundCosts
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
@@ -1186,7 +1186,7 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
     lanes = [first, second]
     entries = [decoder._draft_entry(stream) for stream in lanes]
     assert entries == [(0, 10, 5), (1, 10, 6)]
-    assert decoder._fixed_round(lanes, entries) == lanes
+    assert decoder._fixed_round(lanes, entries, _TimingEvent()) == lanes
     # The clean vector publishes; its ending lanes then settle it with the acknowledged commit.
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 7, 2, (0, 10, 5, 1, 10, 6)),
                     (OP_DRAFT_COMMIT_BATCH, 7, 2, (0, 2, 1, 0))]
@@ -1318,7 +1318,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
     owner = SimpleNamespace(head=_RING_HEAD, next_sequence=5, depth=3, depth_for=lambda _count: 3, pending=(5, (0, 1, 2)),
                             drafts=lambda event: None)
     decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, announce=announce, settle_draft=deferred(owner, announce))
-    assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)]) == streams
+    assert decoder._fixed_round(streams, [(0, 10, 5), (1, 10, 6), (2, 10, 7)], _TimingEvent()) == streams
     # no full rows; a grammar without a constrained row sends no masks
     assert sent == [(OP_DRAFT_VERIFY_BATCH, 5, 3, 0, (0, 10, 5, 1, 10, 6, 2, 10, 7)),
                     (OP_DRAFT_COMMIT_BATCH, 5, 3, 0, (0, 1, 1, 1, 2, 0 if cancel else 1))]
@@ -1333,14 +1333,14 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
+    _timed(decoder)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=4), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = None
     decoder.streams, decoder.paused, decoder.turns = {}, {}, PromptTurns()
     decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10], background=False)
                        for i in range(3)]
     first, second, third = decoder.filling
-    decoder.finishing = (first, ())
+    decoder.finishing, decoder.grouped = (first, ()), True
 
     def filled(stream, _result):
         decoder.filling.remove(stream)
@@ -1351,6 +1351,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     def fill():
         stream = decoder.filling[0]
         calls.append(("one-prompt-group", stream.sid))
+        decoder.grouped = True
         if stream is second and not decoder.paused:
             decoder.paused = {second.sid: (second, (), 6, None)}
             return []
@@ -1358,7 +1359,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
         decoder.finishing = (stream, ())
         return []
 
-    def fixed(live, entries, end=None):
+    def fixed(live, entries, end):
         assert entries == tuple(s.sid for s in live)
         calls.append(("verify-and-commit", len(live)))
         return []
@@ -1367,7 +1368,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     decoder._fill = fill
     decoder._draft_entry = lambda s: s.sid
     decoder._fixed_round = fixed
-    monkeypatch.setattr(Decoder, "round", lambda _self: calls.append("ordinary") or [])
+    monkeypatch.setattr(Decoder, "_round", lambda _self: calls.append("ordinary") or [])
 
     for _ in range(4):
         assert decoder.round() == []
@@ -1375,11 +1376,12 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
                      ("verify-and-commit", 1), ("one-prompt-group", second.sid),
                      ("publish-first", second.sid), ("verify-and-commit", 2), ("one-prompt-group", third.sid),
                      ("publish-first", third.sid), ("verify-and-commit", 3)]
-    # A fourth filling request does not invalidate any ready draft rings.
+    # A fourth filling request does not invalidate any ready draft rings, and with no group behind the last verify its own
+    # goes before the next one.
     decoder.filling.append(SimpleNamespace(sid=3, draft_seed=True,
                                           done=False, cancel=None, out=[10], background=False))
     assert decoder.round() == []
-    assert calls[-2:] == [("verify-and-commit", 3), ("one-prompt-group", 3)]
+    assert calls[-4:] == [("verify-and-commit", 3), ("one-prompt-group", 3), ("publish-first", 3), ("verify-and-commit", 4)]
 
 
 @pytest.mark.parametrize("stored", [False, True])
@@ -1395,11 +1397,10 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         F_AHEAD, F_COMPACT, F_DRAFT_ROWS, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
         LoadAdaptiveDraftDecoder,
     )
-    from providerone.families.deepseek_v4.cuda.schedule import RoundCosts
 
     calls = []
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
-    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
+    _timed(decoder)
     decoder._broken = decoder.inflight = decoder.ahead = decoder.finishing = None
     decoder.paused, decoder.turns = {}, PromptTurns()
     decoder._draft_round_ms = None
@@ -1475,7 +1476,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     def fill():
         decoder.e.settle_draft()          # a prompt group's announce settles a decided vector first
         assert owner.pending is None
-        decoder.paused = {prompt.sid: (prompt, (), 8, None)}
+        decoder.paused, decoder.grouped = {prompt.sid: (prompt, (), 8, None)}, True
         calls.append("prompt group")
         return []
 
@@ -1498,7 +1499,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
     calls.clear()
     assert decoder.round() == []
     assert decoder.round() == []
-    assert calls == [("commit", 0), ("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
+    assert calls == [("commit", 0), "prompt group", ("ordinary", ((0, 13, 1), (1, 12, 1)), (11, 30)), "prompt group",
                      ("ahead", ((0, 14, 1), (1, 13, 1)), (12, 31)), "drain",
                      ("emit", 0, (12,)), ("emit", 1, (31,)), "prompt group"]
     assert first.draft_stale == second.draft_stale == (not stored) and decoder.draft_bypass_rounds == 2
@@ -1537,10 +1538,11 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     decoder.draft_bypass_width = decoder.draft_fill_bypass_width = 2
     decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
+    decoder.grouped = True                                  # no group goes first
     decoder.streams = {0: SimpleNamespace(sid=0, done=False, cancel=None, background=False)}
     decoder.filling = [SimpleNamespace(sid=1, done=False, cancel=cancelled, prompt=[0] * 100, pos=0, background=False)]
-    monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
-    monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
+    monkeypatch.setattr(Decoder, "_round", lambda self: ["ordinary"])
+    monkeypatch.setattr(FixedDraftDecoder, "_round", lambda self: ["draft"])
     assert decoder.round() == ["draft"] and decoder.draft_bypass_rounds == 0
     cancelled.clear()
     assert decoder.round() == ["ordinary"] and decoder.draft_bypass_rounds == 1
@@ -1553,12 +1555,13 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
     decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
+    decoder.grouped = True                                  # no group goes first
     lane = lambda sid=7, background=False: SimpleNamespace(                          # noqa: E731
         sid=sid, done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=background)
     decoder.streams = {i: lane(i) for i in range(2)}
     decoder.filling = [lane()]
-    monkeypatch.setattr(Decoder, "round", lambda self: ["ordinary"])
-    monkeypatch.setattr(FixedDraftDecoder, "round", lambda self: ["draft"])
+    monkeypatch.setattr(Decoder, "_round", lambda self: ["ordinary"])
+    monkeypatch.setattr(FixedDraftDecoder, "_round", lambda self: ["draft"])
     assert decoder.round() == ["draft"]                     # a prompt whose chunk has not paused: steady width 6
     decoder.paused = {7: "paused"}
     assert decoder.round() == ["ordinary"]                  # 3 admitted while a chunk is paused across turns
@@ -1662,7 +1665,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
+    _timed(decoder)
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = decoder.finishing = None
     decoder.paused, decoder.turns = {}, PromptTurns()
@@ -1677,7 +1680,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder.streams, decoder.filling = {0: text}, [image]
     calls = []
     decoder._draft_entry = lambda s: s.sid
-    decoder._fixed_round = lambda active, entries, end=None: (
+    decoder._fixed_round = lambda active, entries, end: (
         calls.append(("verify", active, entries)) or [])
     decoder._fill = lambda: calls.append(("prefill", decoder.filling[:])) or []
 
@@ -1685,9 +1688,9 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
         assert active is decoder and active.filling == [image]
         return ["ordinary target result"]
 
-    monkeypatch.setattr(Decoder, "round", ordinary)
+    monkeypatch.setattr(Decoder, "_round", ordinary)
     assert decoder.round() == []
-    assert calls == [("verify", (text,), (0,)), ("prefill", [image])]
+    assert calls == [("prefill", [image]), ("verify", (text,), (0,)), ("prefill", [image])]
     assert text.draft_seed
     text.done = True
     assert decoder.round() == ["ordinary target result"]
@@ -1701,7 +1704,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
-    decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
+    _timed(decoder)
     decoder._broken = decoder.ahead = decoder._draft_round_ms = None
     decoder.paused, decoder.turns = {}, PromptTurns()
     decoder.eos = (99,)
@@ -1729,7 +1732,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
     filling = stream(4, [], background=True)
     decoder.streams = {1: ordinary, 2: tail, 3: cancelled}
     decoder.filling = [joining, filling]
-    decoder.finishing = (joining, "finished prompt")
+    decoder.finishing, decoder.grouped = (joining, "finished prompt"), True
     packet = torch.tensor([[[1., 11., 0.], [1., 12., 0.]]])
     started = SimpleNamespace(elapsed_time=lambda _end: 10)
     ended = SimpleNamespace(synchronize=lambda: calls.append("drain"))
@@ -1743,7 +1746,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
         calls.append("finish_prompt")
         return []
 
-    def verify(live, entries, end=None):
+    def verify(live, entries, end):
         assert live == (joining,) and entries == ((0, 12, 6),)
         assert end is decoder._draft_round_events[1]       # the round's device time ends at its launch
         calls.append("verify")
@@ -2296,7 +2299,7 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
                                 announce=announce)
     lanes = [greedy, sampled]
     entries = [decoder._draft_entry(stream) for stream in lanes]
-    decoder._fixed_round(lanes, entries)
+    decoder._fixed_round(lanes, entries, _TimingEvent())
     op, _, _, grammar, device, ids = sent[0]
     assert (op, grammar, device) == (OP_DRAFT_VERIFY_BATCH, 0, 0b10)
     assert list(ids[6:]) == row_words(policy) and len(ids) == 6 + WORDS
@@ -2353,10 +2356,11 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     decoder.e = SimpleNamespace(readback=Readback("cpu"), _draft_verify=owner, context=64, settle_draft=deferred(owner, announce),
                                 target=SimpleNamespace(pool=SimpleNamespace(owned={0: [0]})), announce=announce)
     decoder.turns = PromptTurns(clock=lambda: 0.0)
+    _timed(decoder)
     if waiting != "none":
         decoder.filling = [SimpleNamespace(background=waiting != "foreground", done=False)]
         decoder.turns.credit = 0.0 if waiting == "background held back" else 400.0
-        decoder._fill, decoder._draft_round_events = lambda: [], (_TimingEvent(), _TimingEvent())
+        decoder._fill = lambda: []
         if waiting != "background held back":           # a prompt's group runs next: nothing ahead of it
             assert decoder.round() == [] and decoder.vector is None
             assert [op for op, _, _ in sent] == [OP_DRAFT_VERIFY_BATCH]
@@ -2404,6 +2408,7 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
     for slot, lane in enumerate((free, ruled)):
         lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
     decoder.streams = {0: free, 1: ruled}
+    _timed(decoder)
     sent, at = [], [10, 10]
 
     def block(accepted=None, full=None):
@@ -2542,7 +2547,7 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
 
 
 class _TimingEvent:
-    """A CUDA timing event stand-in: drafted rounds that run beside a prompt fill time themselves on the device."""
+    """A CUDA timing event stand-in: drafted rounds time themselves on the device."""
 
     def record(self):
         pass
@@ -2552,6 +2557,10 @@ class _TimingEvent:
 
     def elapsed_time(self, other):
         return 30.0
+
+
+def _timed(decoder):
+    decoder._draft_round_events, decoder.verifies = (_TimingEvent(), _TimingEvent()), RoundCosts()
 
 
 def _cached_resume(**fields):
@@ -2716,9 +2725,6 @@ def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_ho
     end = SimpleNamespace(record=lambda: order.append("end"))
     assert decoder._fixed_round(("lane",), ((0, 1, 2),), end) == ["done"]
     assert order == ["launch", "end", ("collect and decide", "vector")]
-    order.clear()
-    assert decoder._fixed_round(("lane",), ((0, 1, 2),)) == ["done"]
-    assert order == ["launch", ("collect and decide", "vector")]
 
 
 def _serial_rows(confidence, live, budget):
@@ -3059,6 +3065,19 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
     owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
+    late, stage_copy, behind = random.Random(1), owner.stage_copy, Counter()
+    if copying:                                             # what a frame posts, in time or not: copies searched behind it
+        def posted(event, patience=None):
+            if patience is None or late.random() < 0.3:
+                return None
+            return owner._pending_output.drafts[:len(owner.pending[1])].tolist()
+
+        def staged(slot, position, matched, tokens):
+            lane = decoder.streams[slot]
+            behind[list(tokens) != lane.copies.drafts(COPY_TOKENS)] += len(tokens) > 0
+            stage_copy(slot, position, matched, tokens)
+
+        owner.drafts, owner.stage_copy = posted, staged
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.parts, engine.context, engine.target = 0, 1, {}, parts.context, target
     engine.vocab, gathered = VOCAB, []
@@ -3072,6 +3091,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
             [0] * (owner.depth + 1) for _ in range(3)]
         decoder.inflight = decoder.finishing = None
         decoder.paused, decoder.turns = {}, PromptTurns()
+        _timed(decoder)
         decoder.copied_slots = owner.copying if copying else None
         decoder.filling, decoder.streams, want = [], {}, {}
         for slot, room in ((0, 100), (2, 90), (3, 80)) if copying else ((0, 60), (2, 40), (3, 20)):
@@ -3124,6 +3144,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     assert {*masked} & {*gathered}                          # vectors with masks and a lane that reads its full rows
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
+    assert not copying or min(behind[True], behind[False]) > 5      # copies searched behind a vector's drafts and without
     if any(menus) and not copying:
         assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
@@ -3278,6 +3299,76 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     for _ in range(2):
         decoder._stage_copies([stream([1, 2, 3], [4])])     # the slot's next streams copy nothing
     assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, 0, [])] and copying == set()
+
+
+def test_a_copy_is_searched_behind_the_drafts_in_flight_and_holds_only_if_they_are_kept():
+    from providerone.cuda.copy_ahead import CopySource
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    sent, passage = [], list(range(200, 800))
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.copied_slots = copying = set()
+
+    def announce(op, slot, position, matched, ids):
+        sent.append((position, matched, list(ids)))
+        (copying.add if ids else copying.discard)(slot)
+
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=31), announce=announce)
+    prompt = [7, *passage, 8, *passage[40:49], 9, 9]        # passage[40:49] goes on in two ways
+    lane = Stream(prompt, 400, out=passage[:5])
+    lane.slot, lane.copied, lane.copies = 1, None, CopySource(array.array("i", prompt), 400, 8)
+    lane.copies.index()
+    decoder._stage_copies([lane], [[*passage[5:9], 1]])     # neither with the drafts nor without
+    assert sent == [] and lane.copies.n == len(prompt) + 5
+    decoder._stage_copies([lane], [passage[5:10]])
+    assert sent.pop() == (len(prompt) + 5, 5, passage[5:261]) and lane.copies.n == len(prompt) + 5
+    lane.out += passage[5:11]                               # all five kept: the copy goes on, with the next drafts too
+    decoder._stage_copies([lane], [passage[11:16]])
+    decoder._stage_copies([lane], [[*passage[11:14], 1, 2]])                # and where they leave it for nowhere
+    assert sent == []
+    lane.out += [*passage[11:13], 1]                        # refused: nothing repeats
+    decoder._stage_copies([lane], [[2, 3, 4, 5, 6]])
+    assert sent.pop() == (len(prompt) + 14, 0, []) and copying == set()
+    lane.out += passage[20:28]
+    decoder._stage_copies([lane], [passage[28:33]])
+    assert sent.pop() == (len(prompt) + 22, 8, passage[28:284])
+    lane.out += [passage[28], 1]                            # behind one kept draft
+    decoder._stage_copies([lane])
+    assert sent.pop() == (len(prompt) + 24, 0, []) and copying == set()
+    lane.out += passage[40:48]                              # the drafts go another way than the copy of the text
+    decoder._stage_copies([lane])
+    assert sent.pop()[2][:3] == [passage[48], 9, 9]
+    decoder._stage_copies([lane], [[passage[48], *passage[49:53]]])
+    assert sent.pop() == (len(prompt) + 32, 8, passage[48:304])
+    lane.out += [passage[48], 3]
+    decoder._stage_copies([lane], [[1, 2, 3, *passage[100:108]]])           # what repeats began in the drafts alone
+    assert sent.pop() == (len(prompt) + 34, 0, []) and sent == []
+
+
+def test_the_copies_of_a_vector_wait_for_the_drafts_before_it_only_so_long(monkeypatch):
+    from providerone.families.deepseek_v4.cuda.engine import COPY_PATIENCE, FixedDraftDecoder
+
+    decoder, asked = FixedDraftDecoder.__new__(FixedDraftDecoder), []
+    lanes = [[1, 2, 3, -1, -1, -1], [4, 5, 6, 7, 8, 9], [-1] * 6]
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(drafts=lambda *args: asked.append(args) or lanes))
+    assert decoder._posted(SimpleNamespace(depth=6, event="done")) == [[1, 2, 3], [4, 5, 6, 7, 8, 9], []]
+    assert asked == [("done", COPY_PATIENCE)]
+    assert decoder._posted(SimpleNamespace(depth=5, event="done")) is None and len(asked) == 1     # none copies
+    lanes = None
+    assert decoder._posted(SimpleNamespace(depth=6, event="done")) is None
+
+    posted, clock = PostedDrafts.__new__(PostedDrafts), [0.0]
+    posted.host, posted.sent = torch.zeros(4, dtype=torch.int64), 1
+    monkeypatch.setattr("providerone.families.deepseek_v4.cuda.dspark_graph.time", SimpleNamespace(
+        perf_counter=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    running = SimpleNamespace(query=lambda: False)
+    assert posted.wait(running, 0.002) is None and clock[0] == pytest.approx(0.002, abs=1e-4)
+    posted.host[:] = torch.tensor([5, 6, -1, 1])
+    assert posted.wait(running, 0.0).tolist() == [5, 6, -1, 1]
+    posted.sent = 2
+    with pytest.raises(RuntimeError, match="without posting"):
+        posted.wait(SimpleNamespace(query=lambda: True), 0.002)
 
 
 @pytest.mark.parametrize("made", [False, True], ids=["tuple", "compact"])

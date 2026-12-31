@@ -12,7 +12,8 @@ Serving (``serve=True``, the family's ``cuda_engine``): rank 0 owns the shared C
 ``Decoder`` (the Gemma 4 SM70 Decoder's round structure): one batched decode forward over every decoding stream a
 round, and between rounds a group of a filling stream's prompt chunk: units (each layer's attention, then its
 experts) cut every round from measured costs, so a decoding stream waits about ``DECODE_GAP_MS`` (160 ms), not a
-chunk, and a prompt that arrives waits for the groups launched, not for the prompts before it (``PromptTurns``).
+chunk, and a prompt that arrives waits for the groups launched, not for the prompts before it (``PromptTurns``); where
+none is, its first group goes before the next decode batch (``Decoder._lead``).
 """
 
 from __future__ import annotations
@@ -182,6 +183,10 @@ FIXED_WIDTH, FIXED_ROWS = 5, 12
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
 COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 31, 31
 COPY_LONGEST = 512      # tokens a copy is followed back for, to judge how far it goes on (``dspark_graph.COPY_BREAK``)
+# Seconds for which rank 0 holds a run-ahead launch back, at most, for the drafts that the vector in flight verifies: the next
+# copy is searched behind them. In traces of one to four streams (2026-12-24) that vector posted them 1.0 to 1.5 ms after it began,
+# .1 to .25 ms after the host launched the next one, and ended after 11 to 17 ms: only then does the next one have to be there.
+COPY_PATIENCE = 0.002
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -2024,6 +2029,8 @@ class Decoder(PrefixOwner):
     A round decides the batch in flight, launches the next batch over every decoding stream (one row each), then
     delivers the decided tokens and runs one group of a filling request's prompt chunk (chunks split at most
     ``prompt_rows`` apart and at the prompt's kept message boundaries: a prompt's arithmetic never depends on load).
+    So the device runs groups and batches in turn, and where no group is behind the last batch, the group of a prompt that
+    arrived meanwhile goes before the next one (``_lead``).
     A group is some of the chunk's units (a unit is a layer's attention or its experts, half a layer, so the groups
     fit the gap where whole layers of an 8192-row chunk do not), cut when it starts from the measured costs
     (``schedule``), so a decoding stream waits one group plus its round (about ``GAP_MS``), not the whole chunk (the
@@ -2040,6 +2047,7 @@ class Decoder(PrefixOwner):
 
     COHORT = "DeepSeek-V4.1 SM70"   # the fail-closed log line's lane (``PrefixOwner.broken``)
     fencing = False
+    grouped = False                 # a prompt group was launched behind the last decode batch
     companion_ms = staticmethod(lambda: 0.0)    # ``companions.worker.Work.slice_ms``: a gap holds that slice too
     draft_room = 0                  # rows past a reply's last token its pages also hold (the deepest verify frame's)
 
@@ -2284,6 +2292,33 @@ class Decoder(PrefixOwner):
 
     # ------------------------------------------------------------------------------------------ rounds
     def round(self) -> list:
+        """One turn of the Scheduler: a prompt group that goes first (``_lead``), then the decode batches and the next
+        group (``_round``); under ``fencing`` a ``fence`` instead. Returns the streams that ended."""
+        if self.fencing:
+            return self.fence()
+        self._check()
+        return self._lead() + self._round()
+
+    def _leads(self) -> bool:
+        """Whether a prompt's group goes before the next decode batch: a prompt waits, streams decode, and no group is
+        behind their last batch. So at most one group runs between two batches, whatever arrives."""
+        return (not self.grouped and bool(self.filling) and any(not s.done for s in self.streams.values())
+                and not self._held())
+
+    def _lead(self) -> list:
+        """Launch the group that the last round would have ended with, had its prompt been here (``_leads``): it does not
+        wait for one more batch. ``_round`` then goes on as after any round that ended with a group."""
+        if not self._leads():
+            return []
+        import torch
+        try:
+            with torch.inference_mode():
+                return self._fill()
+        except BaseException as error:
+            self.broken = error
+            raise
+
+    def _round(self) -> list:
         """Wait for the batch in flight and decide its tokens, launch the next batch at once, then (while it runs)
         deliver the decided tokens and run the next prompt group (``_fill``). Run-ahead: when the batch in flight
         can only continue unchanged (``_can_run_ahead``), its successor is launched before the wait, its token ids
@@ -2293,10 +2328,7 @@ class Decoder(PrefixOwner):
         decided tokens are delivered: reading its result waits for that unit, which runs behind the batch just
         decided, so a decoding stream's token never waits for the chunk's last group as well (two groups and a
         round). The next batch launches after it, with the stream that just filled."""
-        if self.fencing:
-            return self.fence()
         import torch
-        self._check()
         done = []
         with torch.inference_mode():
             try:
@@ -2320,6 +2352,7 @@ class Decoder(PrefixOwner):
                     live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
                     if live and self.inflight is None:
                         self._launch(live, {})          # every decided token is delivered: none pending
+                self.grouped = False
                 if self.filling:
                     done += self._fill()
             except BaseException as error:
@@ -2397,8 +2430,9 @@ class Decoder(PrefixOwner):
 
     def _launched(self, s, chunk, at, stop, timing, out) -> None:
         """Units [at, stop) of ``s``'s ``chunk`` were launched: it pauses there, or (its last unit) its result ``out``
-        is read next round, after that round's decided tokens (``round``)."""
+        is read in the next ``_round``, after the tokens that one decides first."""
         self.e.layer_marks = None
+        self.grouped = True
         if timing[1]:
             self.groups.append(timing[1][-1][1][-1])
         self.turns.ran(s, sum(self.costs.predict(timing[0])[at:stop]), self.filling, self.streams.values())
@@ -2463,6 +2497,7 @@ class Decoder(PrefixOwner):
             block = e.tower_block_ms * (frame.n_vit_h * frame.n_vit_w) / e.tower_patches
             end = min(LAYERS, done + max(1, int(self._group_ms(s) // max(block, 1e-3))))
             self.groups.append(e.tower_run(handle, end))
+            self.grouped = True
             self.turns.ran(s, block * (end - done), self.filling, self.streams.values())
             if end < LAYERS:
                 s.encoding = (i, handle, end)
@@ -2759,6 +2794,7 @@ class FixedDraftDecoder(Decoder):
         self.accepted_by_active = [[]] + [[0] * (owner.depth_for(w) + 1) for w in range(1, owner.bucket + 1)]
         self.copied_slots = None if getattr(owner, "copies", None) is None else owner.copying
         self._draft_round_ms = None
+        self.verifies = RoundCosts()        # GPU time of a verify vector per width (CUDA events)
         # Host counters for /stats: request admissions by outcome (full window, partial window, undrafted), lanes
         # of drafting requests that decoded in ordinary rounds, and window restarts announced to the ranks.
         self.draft_counts = {"admitted_full": 0, "admitted_partial_window": 0, "admitted_undrafted": 0,
@@ -2925,10 +2961,27 @@ class FixedDraftDecoder(Decoder):
             for s, _ in ready:
                 s.draft_stale, s.draft_window_from = False, None
 
-    def round(self):
-        if self.fencing:
-            return self.fence()
-        self._check()
+    def _next_round_ms(self) -> float:
+        """The device time to expect of a round over the streams that decode now."""
+        live = [s for s in self.streams.values() if not s.done]
+        drafted = min(sum(s.draft_seed for s in live), self.e._draft_verify.bucket)
+        ordinary = len(live) - drafted
+        return ((self.verifies.estimate(drafted) if drafted else 0.0)
+                + (self.rounds.estimate(self._bucket(ordinary)) if ordinary else 0.0))
+
+    def _lead(self) -> list:
+        """``Decoder._lead`` behind the collection of a run-ahead vector still in flight: its tokens never wait for the
+        group. The group leaves room for the round that follows it (``_group_ms``), which has not run yet."""
+        if not self._leads():
+            return []
+        done = self._settle()
+        self._draft_round_ms = self._next_round_ms()
+        try:
+            return done + super()._lead()
+        finally:
+            self._draft_round_ms = None
+
+    def _round(self):
         finishing = self.finishing
         joining = finishing[0] if finishing is not None else None
         if self.vector is None and not ((joining is not None and joining.draft_seed)
@@ -2936,7 +2989,7 @@ class FixedDraftDecoder(Decoder):
             # Preserve the target-only run-ahead path when no draft lane can
             # join this turn.
             done = self._settle()
-            return done + super().round()
+            return done + super()._round()
         import torch
 
         try:
@@ -2965,22 +3018,22 @@ class FixedDraftDecoder(Decoder):
                 if ready:
                     self._restart_windows(ready)
                     live, entries = zip(*ready, strict=True)
-                    timing = self._draft_events() if filling else None
-                    if timing is not None:
-                        timing[0].record()
+                    started, ended = self._draft_events()
+                    started.record()
                     # The round's own device time, as ordinary rounds measure theirs (``_collect``'s events
                     # bracket the step's launch): its verify queues behind the prompt group launched last turn, so
                     # host time around it would count that group too and shrink the next one (``_stop``), cutting
                     # prefill throughput by about a fifth. Its end is recorded at the launch (``_fixed_round``), not
                     # after the collect's host decisions, which the device idles through.
-                    done += self._fixed_round(live, entries, None if timing is None else timing[1])
-                    if timing is not None:
-                        timing[1].synchronize()     # the forward ended before the copies the collect waited for
-                        self._draft_round_ms = timing[0].elapsed_time(timing[1])
-                        if ordinary:
-                            self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
+                    done += self._fixed_round(live, entries, ended)
+                    ended.synchronize()             # the forward ended before the copies the collect waited for
+                    self._draft_round_ms = started.elapsed_time(ended)
+                    self.verifies.add(len(live), self._draft_round_ms)
+                    if ordinary:
+                        self._draft_round_ms += self.rounds.estimate(self._bucket(len(ordinary)))
                 if ordinary:
                     self._launch(ordinary, {})
+                self.grouped = False
                 if filling:
                     done += self._fill()
                 return done
@@ -3041,43 +3094,62 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _stage_copies(self, live):
+    def _stage_copies(self, live, drafts=None):
         """Before a vector of ``live``: on every rank, stage what may follow each stream's text (OP_DRAFT_COPY) where
         its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
         staged last and these reach past every draft of the next two vectors. Tokens the reply no longer follows, or
-        an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies."""
+        an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies.
+
+        ``drafts``: by lane, those that the vector in flight verifies (``_posted``). The text is then searched as if all of them
+        were kept, and they are staged too, before what follows them; where that finds nothing, the text alone. Once one is
+        refused, the anchor behind it differs from what was staged there, and the next vector goes without a copy or, where its
+        own drafts agree with the tokens further on, uses these like any others."""
         if self.copied_slots is None:           # copy-ahead is off
             return
         from .dspark_graph import COPY_TOKENS
 
         reach = 3 * (self.e._draft_verify.depth + 1)
-        for s in live:
+        for s, ahead in zip(live, drafts or ((),) * len(live), strict=True):
             source = getattr(s, "copies", None)
             if source is None:
                 continue
             base, staged = s.copied if s.copied is not None else (source.n, ())
             start = source.n - base
             source.extend(s.out[source.n - len(s.prompt):])
-            at = source.n - base
-            if staged and staged[start:at] == source.ids[base + start:base + at].tolist() and len(staged) - at >= reach:
-                continue
-            found = source.drafts(COPY_TOKENS)
-            if found is None:
-                if s.slot not in self.copied_slots:
-                    s.copied = source.n, ()
-                    continue
-                found = ()
-            s.copied, s.copy_matched = (source.n, found), source.matched(COPY_LONGEST) if found else 0
-            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, s.copy_matched, ids=found)       # updates ``copied_slots``
+            text = source.n
+            for tail in (ahead, ()) if ahead else ((),):
+                with source.behind(tail):
+                    at = source.n - base
+                    if (staged and staged[start:at] == source.ids[base + start:base + at].tolist()
+                            and len(staged) - at >= reach):
+                        break
+                    found, matched = source.drafts(COPY_TOKENS - len(tail)), source.matched(COPY_LONGEST) - len(tail)
+                if found is not None and matched >= 0:          # else the match begins inside the drafts
+                    s.copied, s.copy_matched = (text, [*tail, *found]), matched
+                    self.e.announce(OP_DRAFT_COPY, s.slot, text, matched, ids=s.copied[1])      # updates ``copied_slots``
+                    break
+            else:
+                s.copied, s.copy_matched = (text, ()), 0
+                if s.slot in self.copied_slots:
+                    self.e.announce(OP_DRAFT_COPY, s.slot, text, 0, ids=())
 
-    def _fixed_round(self, live, entries, end=None):
+    def _posted(self, vector):
+        """By lane, the drafts that ``vector``, in flight, verifies. None: no lane of its width copies, or the frame has not
+        posted them within COPY_PATIENCE; its successor's copies are then those of the text alone."""
+        from .dspark_weights import BLOCK as DRAFT_BLOCK
+
+        if vector.depth <= DRAFT_BLOCK:
+            return None
+        posted = self.e._draft_verify.drafts(vector.event, COPY_PATIENCE)
+        return posted and [lane[:lane.index(-1)] if lane[-1] < 0 else lane for lane in posted]
+
+    def _fixed_round(self, live, entries, end):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
         a timing event, is recorded behind the vector's device work (its results are copied beside the forward's
         stream, ``Readback``), before the collect."""
         self._stage_copies(live)
         vector = self._launch_vector(live, entries)
-        if end is not None:
-            end.record()
+        end.record()
         return self._continue(vector)
 
     def _launch_vector(self, live, entries):
@@ -3117,7 +3189,7 @@ class FixedDraftDecoder(Decoder):
         """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
         self._mask(vector)
         if self._can_run_ahead_vector(vector):
-            self._stage_copies(vector.live)
+            self._stage_copies(vector.live, self._posted(vector))
             self.vector = self._launch_vector_ahead(vector)
         return self._collect_vector(vector)
 
@@ -3358,9 +3430,8 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         self.draft_fill_bypass_width = bypass_width if fill_bypass_width is None else fill_bypass_width
         self.draft_bypass_rounds = 0
 
-    def round(self):
-        if self.fencing:
-            return self.fence()
+    def _bypasses(self) -> bool:
+        """Whether the round over the streams and prompts here now runs without drafts."""
         # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
         # admission; background prompts beside a foreground stream count as none: their few short groups leave the
         # rounds as they are. The scheduler owns both collections, with no pending verify across turns.
@@ -3371,14 +3442,18 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         filling = [s for s in self.filling if not (beside and s.background)]
         long_fill = any(s.sid in self.paused or len(s.prompt) - s.pos > self.e.prompt_rows for s in filling)
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
-        if len(self.streams) + len(filling) >= limit:
-            width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
-                        for s in chain(self.streams.values(), filling))
-            if width >= limit:
-                # Their rows go into the draft ring (``_stored``): the windows go on. Run-ahead uses those same lanes.
-                done = self._settle()
-                done += Decoder.round(self)
-                self.draft_bypass_rounds += 1
-                return done
+        return limit <= sum(not s.done and (s.cancel is None or not s.cancel.is_set())
+                            for s in chain(self.streams.values(), filling))
+
+    def _next_round_ms(self) -> float:
+        return Decoder._prefill_round_ms(self) if self._bypasses() else super()._next_round_ms()
+
+    def _round(self):
+        if self._bypasses():
+            # Their rows go into the draft ring (``_stored``): the windows go on. Run-ahead uses those same lanes.
+            done = self._settle()
+            done += Decoder._round(self)
+            self.draft_bypass_rounds += 1
+            return done
         # The fixed scheduler collects any ordinary replay before restarting windows and verifying.
-        return super().round()
+        return super()._round()

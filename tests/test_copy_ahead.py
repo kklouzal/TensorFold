@@ -28,7 +28,7 @@ def test_drafts_continue_the_latest_earlier_occurrence(match):
     for _ in range(300):
         words = rng.choice((2, 5, 40))
         prompt = [rng.randrange(words) for _ in range(rng.randrange(0, 40))]
-        source = CopySource(array.array("i", prompt), 64, match)
+        source = CopySource(array.array("i", prompt), 72, match)
         source.index()
         tokens = list(prompt)
         assert source.drafts(5) == direct(tokens, match, 5)
@@ -38,6 +38,11 @@ def test_drafts_continue_the_latest_earlier_occurrence(match):
             tokens += block
             assert source.drafts(7) == direct(tokens, match, 7)
             found += source.drafts(7) is not None
+            maybe = [rng.randrange(words) for _ in range(rng.randrange(0, 9))]      # refused later: no trace of them stays
+            ends = dict(source._ends)
+            with source.behind(maybe):
+                assert source.drafts(7) == direct(tokens + maybe, match, 7)
+            assert (source.n, source._ends) == (len(tokens), ends) and source.drafts(7) == direct(tokens, match, 7)
     assert found > 1000
 
 

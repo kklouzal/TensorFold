@@ -193,9 +193,11 @@ or probability output do not draft. The target then verifies the drafts of all s
   [2026-12-31](../records/deepseek-v41-v100-diary.md#longer-copies-and-smaller-rounds-2026-12-31)). It was not run at ETP2 and ETP1.
 - **Copied drafts.** In frames of up to four streams, a reply that repeats text of its own request drafts up to 31 tokens at a
   time, the ones behind the drafter's five from that text. A host thread indexes the prompt at admission. Where the last 8 tokens of a
-  stream occurred before, the host stages the 256 tokens that followed them there. If all five DSpark drafts agree with that text, the
-  stream drafts on from it. The longer the reply has followed the text, the likelier it goes on: after `n` equal tokens the next one is
-  counted as kept with a chance of 1 - 1.2 / `n`. A wrong copy costs only the rows it takes.
+  stream occurred before, the host stages the 256 tokens that followed them there. It does so while a round runs, and searches as if
+  the drafts of that round were already kept, so a copy that begins with them serves the next round. Where that finds nothing, or the
+  round does not show its drafts within 2 ms, it searches behind the text it has. If all five DSpark drafts of a round agree with the
+  staged text, the stream drafts on from it. The longer the reply has followed the text, the likelier it goes on: after `n` equal
+  tokens the next one is counted as kept with a chance of 1 - 1.2 / `n`. A wrong copy costs only the rows it takes.
 - **When drafting stops.** From 13 admitted requests on, rounds are ordinary. While a prompt fills over several turns the limit is six
   requests, the prompt included ([why](../records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22)). A prompt chunk
   that runs within one turn, such as a short tool result on a cached chat, does not count as a long fill. Background prompts beside a
@@ -677,7 +679,9 @@ GPUs.
 ### Prompts
 
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
-  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
+  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. A prompt that arrives beside
+  replies has its first group launched before their next round, unless another prompt's group just ran; there is one group at most
+  between two rounds.
 - **The last 20 layers** run only the rows that a later forward reads
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities

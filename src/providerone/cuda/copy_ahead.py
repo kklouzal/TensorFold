@@ -3,6 +3,8 @@ text of an edit) continues as that text did. Host only, no model: the target ver
 
 from __future__ import annotations
 
+from contextlib import contextmanager
+
 import numpy as np
 
 _BASE, _MASK = 0x9E3779B97F4A7C15, (1 << 64) - 1
@@ -57,6 +59,24 @@ class CopySource:
                 self._hash = (self._hash - self._drop * (int(self.ids[self.n - self.match]) + 1)) & _MASK
             self.ids[self.n] = token
             self.n += 1
+
+    @contextmanager
+    def behind(self, tokens):
+        """The same searches as if ``tokens``, which may yet be refused, stood behind the text. They need room there."""
+        n, last, ends = self.n, self._hash, {}
+        try:
+            for token in tokens:
+                if self.n >= self.match:
+                    ends.setdefault(self._hash, self._ends.get(self._hash))
+                self.extend((token,))
+            yield
+        finally:
+            self.n, self._hash = n, last
+            for key, end in ends.items():
+                if end is None:
+                    self._ends.pop(key, None)
+                else:
+                    self._ends[key] = end
 
     def _end(self) -> int | None:
         """Where the last ``match`` tokens ended before most recently (None: nowhere)."""
