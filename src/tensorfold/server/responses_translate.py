@@ -279,7 +279,7 @@ def translate(body: Any, store: Store, *, principal=None, history=None, allow_vi
     include = body.get("include")
     if include is not None and (not isinstance(include, list) or not all(isinstance(name, str) for name in include)):
         raise RequestError("include must be a list of strings")
-    # clients that keep no state here ask for this in every request: the reasoning is text already, so there is nothing to add
+    # Clients that keep no state here ask for this in every request: the reasoning is text already, so there is nothing to add.
     lacking = [name for name in include or () if name != "reasoning.encrypted_content"]
     if lacking:
         raise RequestError(f"include is not supported ({', '.join(lacking)})")
@@ -370,10 +370,7 @@ def usage(chat: dict[str, Any] | None) -> dict[str, Any] | None:
     prompt = chat["prompt_tokens"]
     details = chat.get("prompt_tokens_details") or {}
     cached = min(prompt, max(0, details.get("cached_tokens", 0)))
-    # TensorFold's prefix cache is automatic: prompt tokens not read from a
-    # cached prefix are prefilled and written into the prompt-end cache state
-    # for the next turn, so those misses are OpenAI's cache-write tokens. With
-    # input_tokens = cached + cache_write + ordinary input, ordinary input is 0.
+    # The prefix cache is automatic: a prompt token not read from it is prefilled and offered to it, so it counts as written.
     written = prompt - cached
     thought = (chat.get("completion_tokens_details") or {}).get("reasoning_tokens", 0)
     return {"input_tokens": prompt,

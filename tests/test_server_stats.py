@@ -973,6 +973,8 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     deepseek.vision = SimpleNamespace(image_cache=ImageCache(1))      # --vision's frontend
     from tensorfold.server.gc_pauses import GcPauses
     deepseek.gc_pauses = GcPauses()             # the CLI attaches it on the serving rank
+    from tensorfold.companions.worker import EMBED, RERANK, Work
+    deepseek.companions = SimpleNamespace(work=Work(SimpleNamespace(parts=(EMBED, RERANK), run=None)))    # both models
     reading = Decoder().usage()                 # DeepSeek-V4.1's shared-pool token figures (``Decoder.usage``)
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
                          free_tokens=40, available_tokens=60, max_request_tokens=60,

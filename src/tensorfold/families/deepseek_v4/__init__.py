@@ -10,8 +10,9 @@ MODEL_TYPES = (V41,)
 TITLE = "DeepSeek-V4.1-Flash"
 CUDA_TP8 = True              # DeepSeek-V4.1 GGUF on eight V100s with TP8 attention and dense layers
 KV_PERSIST_TP8 = True        # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
+CUDA_COMPANIONS = (8,)       # the --tp values that serve --embedding-model and --rerank-model beside it
 CUDA_DRAFT_METHODS = ("none", "dspark")
-CUDA_DRAFTER = ""            # CUDA DSpark requires an explicit local FT bundle or DSpark GGUF.
+CUDA_DRAFTER = ""            # no repository: --drafter, or the DSpark GGUF beside the model (``_drafter_beside``)
 DS41_CUDA_DSPARK_DEPTH = 5   # the drafter's block: the drafts of each stream (cuda.engine.DRAFT_ROWS)
 ROTOR_KV_DTYPE = "rotorquant-iso64-norm4-h64"
 NATIVE_KV_DTYPE = "fp8-window+fp4-compressed"
@@ -19,6 +20,7 @@ CUDA_KV_DTYPES = (NATIVE_KV_DTYPE, "bf16", ROTOR_KV_DTYPE)
 QUANT_METHODS = ("gguf",)
 RETAIN = 0.0                 # seconds: default --prefix-host-retain (0: off; ``cuda.prefix.HostTier``'s idle retention)
 RETAIN_TOKENS = 25000        # default --prefix-host-retain-tokens: shorter conversations re-prefill in seconds
+HOST_BYTES = 128 << 30       # default --prefix-host-bytes, over all ranks (``cuda.prefix.default_host_bytes`` may lower it)
 
 
 def checked_retain(seconds, tokens=None) -> tuple[float, int]:
@@ -79,6 +81,52 @@ def check_cuda_dspark_depth(mtp_drafts: int | None, fixed_depth: int | None) -> 
         raise ValueError("--dspark-fixed-depth cannot be combined with --mtp-drafts")
     elif type(fixed_depth) is not int or not 1 <= fixed_depth <= DS41_CUDA_DSPARK_DEPTH:
         raise ValueError(f"--dspark-fixed-depth requires an integer from 1 through {DS41_CUDA_DSPARK_DEPTH}")
+
+
+def _drafter_beside(model_dir: Path) -> Path | None:
+    """The one DSpark GGUF file in the model's folder or beside its GGUF shards, where the published download puts it."""
+    from tensorfold.families import read_config
+
+    shards = (model_dir / (read_config(model_dir).get("gguf_file") or "")).parent
+    # One entry a file, under its own name: a Hugging Face cache snapshot links to a blob without the .gguf suffix.
+    found = {path.resolve(): path for root in (model_dir, shards) for path in root.glob("*DSpark*.gguf") if path.is_file()}
+    return next(iter(found.values())) if len(found) == 1 else None
+
+
+def cuda_serve_defaults(args, model_dir: str | Path) -> dict[str, Any]:
+    """The options that this launch left out, with the values in daily use on eight V100s (docs/recipes/deepseek-v41-v100.md,
+    "Flags"). The shared KV pool and drafting need the model's whole context, its own YaRN, graphs and the RotorQuant format:
+    a launch that asks for something else goes without them."""
+    if getattr(args, "tp", 1) != 8:
+        return {}
+    from tensorfold.checkpoint_metadata import read_json
+
+    model_dir = Path(model_dir)
+    left_out = {"prefix_pin_ttl": 300.0, "prefix_pin_slots": 16}
+    if (read_json(model_dir, "generation_config.json") or {}).get("max_new_tokens") is None:    # the checkpoint's own goes first
+        left_out["max_tokens"] = 262144
+    chosen = {name: value for name, value in left_out.items() if getattr(args, name, None) is None}
+    if not getattr(args, "_kv_dtype_explicit", False):
+        chosen["kv_dtype"] = ROTOR_KV_DTYPE
+    pool = (chosen.get("kv_dtype", args.kv_dtype) == ROTOR_KV_DTYPE and not args.no_graphs and args.yarn_factor is None
+            and args.context in (None, 0, rope_parameters(model_dir).context_limit))
+    windows = args.kv_full_windows
+    if pool and windows is None:
+        windows = chosen["kv_full_windows"] = 1
+    if type(windows) is int and str(args.parallel).strip().lower() == "auto":
+        chosen["parallel"] = str(max(16, windows))
+    if (args.no_drafts or args.mtp_drafts == 0 or args.draft_method not in ("auto", "dspark")
+            or args.drafter in ("", "none")):
+        return chosen
+    if args.drafter != "auto":                # asked for by name: where it cannot draft, the options' check says why and refuses
+        chosen["draft_method"] = "dspark"
+    elif pool and (drafter := _drafter_beside(model_dir)) is not None:
+        chosen.update(draft_method="dspark", drafter=str(drafter))
+    elif args.rank == 0:
+        why = ("no draft model: not exactly one *DSpark*.gguf lies beside the model's GGUF shards. Give --drafter the file" if pool else
+               "drafting needs the model's whole --context, its own YaRN, graphs and --kv-dtype " + ROTOR_KV_DTYPE)
+        print(f"[tensorfold] WARNING: replies are slower than they could be: {why} (--no-drafts: this is wanted)", flush=True)
+    return chosen
 
 
 def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: int = 0, master: str = "",

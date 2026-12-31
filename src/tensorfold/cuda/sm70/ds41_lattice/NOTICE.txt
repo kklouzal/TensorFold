@@ -3,48 +3,33 @@ DeepSeek-V4.1 TurboMind lattice prefill MoE component (vendored for TensorFold's
 Sources:
 - 1Cat-vLLM (https://github.com/1CatAI/1Cat-vLLM) revision 4d57473db67eb77a13018d179e4d95169e82044f, Apache-2.0:
   the SM70 TurboMind GEMM templates under csrc/sm70_turbomind/lmdeploy/src/turbomind (TurboMind / LMDeploy,
-  Copyright (c) OpenMMLab, Apache-2.0, as forked by 1Cat with the GGUF lattice quant types), the prefill transcode
-  csrc/sm70_turbomind/ops/gguf_prefill_transcode{.cuh,_sm70.cu} and csrc/sm70_tile_runtime_signal.cuh.
+  Copyright (c) OpenMMLab, Apache-2.0, as forked by 1Cat with the GGUF lattice quant types) and
+  csrc/sm70_tile_runtime_signal.cuh.
   turbomind/kernels/gemm/lattice_codebooks.h carries GGML / llama.cpp tables under MIT (its own header;
   LICENSES/GGML-MIT.txt).
 - The friend's 1Cat overlay patch 340 (ds41_kern340, rev 1; kern340/src/ds41kern_*.{cu,cuh}, SPDX Apache-2.0):
-  the tile-variant instantiations and the fixed-kernel launch op; its measured rule
-  (misc/ds41-knobs/kern340-rule.json, enabled in his production runtime) is the RULE table in ds41_lattice_moe.py.
+  the tile-variant instantiations and the fixed-kernel launch op.
 - The glue kernels in ../ds41_lattice_moe.cu port patch 140 (ds41_pf_moe, local_ds41_pf_moe.py Triton kernels).
 
 TensorFold changes to the vendored files ("modified" rows below):
 - every quoted #include is rewritten to a path relative to the including file (TensorFold's SM70 JIT admits no
   extra include roots); applies to all files that include another vendored file;
 - ds41kern_op.cu: the TORCH_LIBRARY(ds41kern) registration and <torch/library.h> are replaced by the
-  ds41kern::lattice_gemm_op / variant_name_op entry points for the pybind module.
-- exact weight decode (ds41-lattice2): gguf_prefill_transcode.cuh adds the exact-sub-scale stats encoding
-  (GroupExact, transcode_kernel<Type, Exact>), the TurboMind lattice transform an Exact decode, ds41kern_variants.cuh
-  the exact instantiations (FP32-output gate|up, FP16 down) of the rule's tilings;
-- the friend's FP16 lattice arithmetic is removed (R2, 2.6x the operator error): ds41kern_variants.cuh builds only
-  the five exact variants (kVariants 5), ds41kern_op.cu selects FP32 output for variants 0/1, and
-  gguf_prefill_transcode_sm70.cu launches only the exact encoding of IQ2_XXS / IQ2_XS / IQ1_M (no `exact` argument).
-- GGUF expert staging uses the strides of the owned contiguous device banks. TensorFold no longer materializes
-  per-expert address tables for the transcode launch. The packet and statistic encodings are unchanged.
-- IQ1_M exact GEMM staging copies the unchanged codebook in 16-byte vectors. The source and dynamic shared
-  base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`). The first operand barrier publishes
-  the staged table (`lattice_transform.h`, `mainloop_sm70.h`).
-- GGUF-byte prefill GEMMs (2026-12-05/06): ds41kern_variants.cuh adds the row (gate|up) and down (compact ETP4
-  fragments, or whole-block rows of the rank's input window) instantiations over the TensorFold-owned operand
-  iterators in gguf_rows.cuh (new file, not vendored), and ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu
-  define them; ds41kern_op.cu adds the lattice_gemm_rows / lattice_gemm_down launch ops and their variant-name
-  entry points; gguf_prefill_transcode_sm70.cu adds the bank-only FP16 overflow check; mainloop_sm70.h's Store hands
-  the stats tile to a weight iterator that writes it (a two-argument Store), otherwise unchanged.
-- experts' weights as planes (2026-12-23): gate|up and the ETP4 down fragments lie in the order of
-  ../ds41_expert_planes.cuh. gguf_rows.cuh, transcode_kernel<Type, Source> (before: <Type, Exact>) and the overflow
-  check (one check_kernel) take the addresses from there; whole-block GGUF rows remain a Source (down at ETP2 / ETP1).
-  The other encodings of the transcode header, which nothing launched, are removed. Packets and statistics are
-  unchanged.
-- torch-free kernel sources (2026-12-07, C2): ds41kern_op.cu and gguf_prefill_transcode_sm70.cu keep the kernels,
-  kernel cache and launches on raw pointers and include no torch headers; their tensor checks (same conditions,
-  order and messages), device guards and streams moved to ds41kern_op.cpp / gguf_prefill_transcode_sm70.cpp (new
-  files derived from them) over ds41kern_launch.h / gguf_prefill_transcode_launch.h (new). The unbound
-  ds41kern max_swizzle / num_variants ops are not carried; the variant counts moved from ds41kern_variants.cuh to
-  ds41kern_launch.h.
+  ds41kern::gemm_gate_up / gemm_down entry points for the pybind module (ds41kern_op.cpp).
+- exact weights, decoded in registers: the operand iterators of gguf_rows.cuh (new file, not vendored) load the GGUF
+  fields of a rank's experts (planes of ../ds41_expert_planes.cuh, or whole-block rows of down at ETP2 / ETP1) into the
+  threads that multiply them, and lattice_exact.h (new file; from the fork's lattice_transform.h) turns them into the
+  exact FP16 weights. mainloop_sm70.h takes a decoder that holds its weights (``kHeldWeights``: no B tile in shared
+  memory). config_sm70_s884.h includes lattice_exact.h and drops the fork's packet configuration.
+- ds41kern_variants.cuh instantiates one tiling per height (8 to 48 rows) for gate|up with FP32 output and down with
+  FP16 output; ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them for a format each; ds41kern_op.cu keeps
+  the kernel cache and one grouped launch.
+- removed: the fork's packets and statistics with their transcode (gguf_prefill_transcode{.cuh,_sm70.cu},
+  lattice_transform.h) and the friend's FP16 lattice arithmetic (2.6x the operator error).
+- the codebook tables and the dynamic shared base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`).
+  The first operand barrier publishes what the decoder stages there (`mainloop_sm70.h`).
+- torch-free kernel sources: ds41kern_op.cu keeps the kernels, kernel cache and launch on raw pointers and includes no
+  torch headers; the tensor checks, device guard and stream are in ds41kern_op.cpp over ds41kern_launch.h (new files).
 
 Files (vendored path <- origin, upstream sha256):
 ds41kern_op.cu  <-  friend overlay patch 340 kern340/src/ds41kern_op.cu  sha256 067542e57919f0495ae314720d6ad8e3be5fce7bd53f5fb7f67bccf20d551d2f  modified (see above)
@@ -52,8 +37,6 @@ ds41kern_t16.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t16.cu  sha25
 ds41kern_t17.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t17.cu  sha256 5e4591981d96ae2b9cfd8ee72b4bb415d3a6851a5be183920ebce505d96d1e42  modified (see above)
 ds41kern_t29.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t29.cu  sha256 f895fb98ddbee95247ef3a15af37afc0f1ff569de2524bf3f094643370b57df0  modified (see above)
 ds41kern_variants.cuh  <-  friend overlay patch 340 kern340/src/ds41kern_variants.cuh  sha256 e0368846d36a1f7d42dd485196d45d0db1fe28b7174672406ba17abe132dab6b  modified (see above)
-gguf_prefill_transcode.cuh  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/ops/gguf_prefill_transcode.cuh  sha256 aea18320050d1f31774f7d544bb62bcb96357c4eff7fb6db30ae2d51d28a4360  modified (see above)
-gguf_prefill_transcode_sm70.cu  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/ops/gguf_prefill_transcode_sm70.cu  sha256 0ef1f0788715d5585c4103584fb77a947e7669569a93d05c321374f3ea3e04ed  modified (see above)
 sm70_tile_runtime_signal.cuh  <-  1Cat-vLLM 4d57473d csrc/sm70_tile_runtime_signal.cuh  sha256 91f2977cbdd206c7bbf37f40330fcd99a1266f04da585b713f1c4e514982c350  identical
 turbomind/core/check.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/core/check.h  sha256 830fdf749d3b4b86f7802dd5bb01d65c09ca7a877381977f52884c469de60038  identical
 turbomind/core/data_type.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/core/data_type.h  sha256 49adb973b870bb89e7572da307e196edb9b9cbfd5f17a941c940faa19b34ba6a  modified (see above)
@@ -86,7 +69,6 @@ turbomind/kernels/gemm/kernel.cu  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmd
 turbomind/kernels/gemm/kernel.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/kernel.h  sha256 b477aff18366692b98889ab73078f516a9810001a98a43f0a5729c5f7f9e3390  modified (see above)
 turbomind/kernels/gemm/kernel_impl.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/kernel_impl.h  sha256 f73d3064a31045c921f7154d27fd11712c43cb17597498e36e53b340074b67bd  modified (see above)
 turbomind/kernels/gemm/lattice_codebooks.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/lattice_codebooks.h  sha256 f5b8962a7a2722a44d0a209a9fbafee4f1482fd2ad7953a8d61c9212ececa22c  modified (see above)
-turbomind/kernels/gemm/lattice_transform.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/lattice_transform.h  sha256 9cab95b6918f42504b4a0b73831cdff052a25749b9f97344ab372f8541d224d1  modified (see above)
 turbomind/kernels/gemm/mainloop_sm70.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/mainloop_sm70.h  sha256 45fc6801338ab706a2e8393e4d8cda24416ae0cc1101061771a8eaeccdb449ec  modified (see above)
 turbomind/kernels/gemm/matrix_ptr.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/matrix_ptr.h  sha256 71184e0e4529902b48cc3edf50c08c53d518024849a86262f78c4018173a6b6e  modified (see above)
 turbomind/kernels/gemm/operand.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/operand.h  sha256 4f68b196a997b3ca4187b31c3a831b6ce20937883e0ebb374bf4d48e97d84fb1  modified (see above)

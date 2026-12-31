@@ -1,16 +1,17 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_tile_lists,
-// _pf_swiglu, _pf_combine) with the same expressions and rounding points; TensorFold changes for the EP2 x ETP4
-// layout: routes outside this rank's expert half (probability 0) are sorted behind a sentinel expert E, so
-// offsets[E] = valid routes; the SwiGLU skips rows >= offsets[E] and the combine skips their positions (they
-// contribute exactly +/-0 in the reference). No host synchronization.
+// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_swiglu, _pf_combine) with
+// the same expressions and rounding points; TensorFold changes for the EP2 x ETP4 layout: routes outside this rank's
+// expert half (probability 0) are sorted behind a sentinel expert E, so offsets[E] = valid routes; the SwiGLU skips
+// rows >= offsets[E] and the combine skips their positions (they contribute exactly +/-0 in the reference). No host
+// synchronization.
 // Launches on raw pointers (ds41_lattice_moe_launch.h); tensor checks, guard and stream: ds41_lattice_moe.cpp.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <cstdint>
 #include <type_traits>
+#include "ds41_expert_planes.cuh"
 #include "ds41_lattice_moe_launch.h"
 
 namespace {
@@ -22,20 +23,6 @@ __global__ void rows_kernel(const int64_t* order, int32_t* rows, int32_t* invers
   const int64_t o = order[p];
   rows[p] = int32_t(o / top);
   inverse[o] = int32_t(p);
-}
-
-// Per tile of `tile` experts: the local indices of its experts that have routes, ascending (patch 140
-// _pf_tile_lists). One warp-sized sequential scan per tile (<= 384 experts).
-__global__ void tile_lists_kernel(const int32_t* offsets, int32_t* lists, int32_t* counts, int experts, int tile) {
-  const int t = blockIdx.x;
-  if (threadIdx.x != 0) return;
-  int used = 0;
-  for (int local = 0; local < tile; ++local) {
-    const int e = t * tile + local;
-    if (e >= experts) break;
-    if (offsets[e + 1] > offsets[e]) lists[t * tile + used++] = local;
-  }
-  counts[t] = used;
 }
 
 // hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * w[order[p]]) for p < offsets[E]; proj rows are gate|up
@@ -98,18 +85,89 @@ __global__ void combine_kernel(const half* down, const int32_t* inverse, const i
   }
 }
 
+// ---- TensorFold: the check of loaded banks ----
+
+using tensorfold::ds41_lattice_moe::Bank;
+
+// GGUF IQ1_M's scale bytes of a block (four words: four 3-bit sub-scales and a nibble of the FP16 scale each) in the planes'
+// form: the FP16 scale, then the sixteen sub-scales.
+__device__ uint2 iq1_scales(const uint8_t* words) {
+  uint32_t scale = 0;
+  uint64_t fine = 0;
+  for (int i = 0; i < 4; ++i) {
+    const uint32_t word = words[2 * i] | words[2 * i + 1] << 8;
+    scale |= word >> 12 << 4 * i;
+    fine |= uint64_t(word & 0xfff) << 12 * i;
+  }
+  const uint64_t all = scale | fine << 16;
+  return {uint32_t(all), uint32_t(all >> 32)};
+}
+
+// Whether every weight that chunk `group` (32 values) of block `block` of a row can hold is finite in FP16: its largest grid
+// value (IQ2: 43 eighths, IQ1_M: 1.125) under its larger sub-scale l, times 2 l + 1 and the block's FP16 scale.
+template <int Type, Bank From>
+__device__ bool finite(const uint8_t* bank, int rows, int row_bytes, int row, int chunk, int block, int group) {
+  using namespace tensorfold::ds41_planes;
+  const uint8_t *code, *fine, *scale;
+  if constexpr (From == Bank::rows) {
+    constexpr int bytes = Type == 16 ? 66 : Type == 17 ? 74 : 56;
+    const uint8_t* const b = bank + int64_t(row) * row_bytes + block * bytes;
+    code = b + 2 + 8 * group, fine = b + 66 + group, scale = Type == 29 ? b + 48 : b;
+  } else {
+    using Planes = std::conditional_t<From == Bank::gate_up, GateUpPlanes<Type>, DownPlanes<Type>>;
+    const Planes planes(bank, rows / Planes::kTileRows);
+    code = planes.code(row, chunk), fine = planes.fine(row, chunk), scale = planes.scale(row, block);
+  }
+  uint32_t d, l;
+  if constexpr (Type == 29) {
+    const uint2 scales = From == Bank::rows ? iq1_scales(scale) : *reinterpret_cast<const uint2*>(scale);
+    const uint32_t two = iq1_fine(scales, group);
+    d = scales.x & 0xffff, l = max(two & 7, two >> 3);
+  } else {
+    d = scale[0] | scale[1] << 8;
+    l = Type == 16 ? code[7] >> 4 : max(*fine & 15, *fine >> 4);
+  }
+  const float most = __half2float(__ushort_as_half(uint16_t(d))) * float(2 * l + 1) * (Type == 29 ? 1.125f : 5.375f);
+  return isfinite(__half2float(__float2half_rn(most)));
+}
+
+// Sets *error if a weight of the 32-value chunks [0, chunks) of a row is not: chunk 0 starts 32 * before values into the row's
+// first block.
+template <int Type, Bank From>
+__global__ void check_kernel(const uint8_t* banks, int64_t experts, int rows, int row_bytes, int before, int chunks,
+                             int32_t* error) {
+  const int64_t items = experts * rows * chunks;
+  for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < items; at += int64_t(gridDim.x) * blockDim.x) {
+    const int chunk = int(at % chunks), source = before + chunk;
+    const int64_t row = at / chunks;
+    if (!finite<Type, From>(banks + row / rows * rows * row_bytes, rows, row_bytes, int(row % rows), chunk, source / 8, source % 8))
+      *error = 1;
+  }
+}
+
+template <int Type>
+void check_type(Bank from, unsigned grid, cudaStream_t stream, const uint8_t* banks, int64_t experts, int rows, int row_bytes,
+                int before, int chunks, int32_t* error) {
+  const auto kernel = from == Bank::gate_up     ? check_kernel<Type, Bank::gate_up>
+                      : from == Bank::fragments ? check_kernel<Type, Bank::fragments>
+                                                : check_kernel<Type, Bank::rows>;
+  kernel<<<grid, 256, 0, stream>>>(banks, experts, rows, row_bytes, before, chunks, error);
+}
+
 }  // namespace
 
 namespace tensorfold::ds41_lattice_moe {
 
-cudaError_t rows(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top, cudaStream_t stream) {
-  rows_kernel<<<unsigned((routes + 255) / 256), 256, 0, stream>>>(order, rows, inverse, routes, top);
+cudaError_t check(int type, Bank from, const uint8_t* banks, int64_t experts, int rows, int row_bytes, int before, int chunks,
+                  int32_t* error, cudaStream_t stream) {
+  const auto run = type == 16 ? check_type<16> : type == 17 ? check_type<17> : check_type<29>;
+  run(from, unsigned(std::min<int64_t>((experts * rows * chunks + 255) / 256, 4096)), stream, banks, experts, rows, row_bytes,
+      before, chunks, error);
   return cudaGetLastError();
 }
 
-cudaError_t tile_lists(const int32_t* offsets, int32_t* lists, int32_t* counts, int64_t tiles, int experts, int tile,
-                       cudaStream_t stream) {
-  tile_lists_kernel<<<unsigned(tiles), 32, 0, stream>>>(offsets, lists, counts, experts, tile);
+cudaError_t rows(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top, cudaStream_t stream) {
+  rows_kernel<<<unsigned((routes + 255) / 256), 256, 0, stream>>>(order, rows, inverse, routes, top);
   return cudaGetLastError();
 }
 

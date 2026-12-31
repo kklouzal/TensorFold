@@ -304,7 +304,7 @@ replay them. `--no-graphs` turns that off.
 | `--queue-timeout-s S` | Unset: requests wait without a limit. Gemma 4 `--tp 8`, and Flash Next on eight V100s: a request that got no slot by then gets HTTP 503. |
 | `--shutdown-drain-s S` | `45`. The first SIGTERM starts a drain: new generation requests get HTTP 503 with `Retry-After`, admitted ones may finish for `S` seconds, then the rest end with an error event. A second signal closes at once. Give `docker stop -t` at least `S` + 15; more with [`--kv-persist-dir`](#cache-memory-and-vision). |
 | `--context N` | Unset or `0`: the largest window up to the model's own that fits into memory. A number that does not fit stops the start. Prompt plus reply ([context](#context-rope-and-yarn)). |
-| `--max-tokens N` | `max_new_tokens` of the checkpoint's `generation_config.json`, else 4,096. The reply limit of a request that names none. |
+| `--max-tokens N` | `max_new_tokens` of the checkpoint's `generation_config.json`, else 4,096; DeepSeek-V4.1 262,144. The reply limit of a request that names none. |
 | `--eos-token-id ID` | The end tokens of model, generation and tokenizer metadata. Repeat it to replace that set. |
 | `--chat-template FILE`, `--chat-template-name NAME` | The checkpoint's template; with several, `default` or `tool_use` is chosen for each request. Give one of the two flags, not both. |
 | `--tokenizer FILE` | The checkpoint's `tokenizer.json`. Uses FILE if its vocabulary, merges and added tokens are equal, for a fine-tune with an altered pre-tokenizer ([example](recipes/qwen3.8-27b.md#aeon-mixed-nvfp4-export)). One GPU, not with `--vision`. |
@@ -324,13 +324,13 @@ The limits count requests and connections, not bytes. Flash Next on eight V100s 
 
 | Flags | Default and rule |
 | --- | --- |
-| `--parallel N\|auto` | `auto`: one request at a time. Exceptions: Flash Next GGUF on V100 computes how many full contexts fit, and DeepSeek-V4.1 takes 4, or up to 32 with `--kv-full-windows`. A number is the limit of requests decoded together ([which family takes how many](#gpus-and-streams)). |
+| `--parallel N\|auto` | `auto`: one request at a time. Exceptions: Flash Next GGUF on V100 computes how many full contexts fit, DeepSeek-V4.1 takes 16 (4 where its shared pool is off, up to 32 with `--kv-full-windows auto`), and Gemma 4 on V100 `--tp 8` takes 8. A number is the limit of requests decoded together ([which family takes how many](#gpus-and-streams)). |
 | `--decode-share F` | `0`: whole prompt passes. Flash Next only: a positive share makes prompt passes smaller so that replies decode inside them. The eight-V100 path ignores it and always splits prompt passes into groups of layers. |
 | `--draft-method auto\|none\|mtp\|dspark\|dflash2` | `auto`: from the drafter's files. `none` loads no drafter. `dspark` is for DeepSeek-V4.1 and Flash Next GGUF. `dflash2` as a method needs Flash Next GGUF at `--tp 8` and an [execution profile](components/execution-profile-manifest.md). |
 | `--no-drafts` | Off. One token a round: the serial reference. |
-| `--drafter auto\|none\|MODEL` | `auto`: the family's drafter if it has been downloaded. MODEL is a repository, a directory or a `.gguf` file. Qwen3.8-27B needs its drafter or `--no-drafts`; DSpark for DeepSeek-V4.1 always needs a local MODEL. |
-| `--drafter-bits N` | The drafter's precision: `16` (BF16, also `0`), `8` or `4`. It changes drafts, never which reply is correct. Defaults: Gemma 4 16, on V100 `--tp 8` 8 (INT8, or 16); Qwen3.6 CT NVFP4 16 (or 8, 4). Gemma 4 takes 8 only with a BF16 output head, E4B only 16. |
-| `--draft-rows N` | The most tokens checked for each stream and round. Gemma 4 26B: 2 to 128, default 16; on V100 `--tp 8` 2 to 16, default 6, and with more streams less (3 to 6 rows at 1 or 2 streams, 3 at 3 to 6, 2 from 7 on). E2B: 2 to 8, default 8. E4B: assistant 2 to 8, default 7; EAGLE3 2 to 4, default 4. Qwen3.6 CT NVFP4: the drafter's block size; at most 16 with `--parallel`. |
+| `--drafter auto\|none\|MODEL` | `auto`: the family's drafter if it has been downloaded. MODEL is a repository, a directory or a `.gguf` file. Qwen3.8-27B needs its drafter or `--no-drafts`; DeepSeek-V4.1 takes the one `*DSpark*.gguf` in the model's folder or beside its GGUF shards, and warns when there is none. |
+| `--drafter-bits N` | The drafter's precision: `16` (BF16, also `0`), `8` or `4`. It changes drafts, never which reply is correct. Defaults: Gemma 4 16, the 26B NVFP4 with DFlash 8, on V100 `--tp 8` 8 (INT8, or 16); Qwen3.6 CT NVFP4 16 (or 8, 4). Gemma 4 takes 8 only with a BF16 output head, E4B only 16. |
+| `--draft-rows N` | The most tokens checked for each stream and round. Gemma 4 26B: 2 to 128, default 5 for NVFP4 with DFlash, else 16; on V100 `--tp 8` 2 to 16, default 6, and with more streams less (3 to 6 rows at 1 or 2 streams, 3 at 3 to 6, 2 from 7 on). E2B: 2 to 8, default 8. E4B: assistant 2 to 8, default 7; EAGLE3 2 to 4, default 4. Qwen3.6 CT NVFP4: the drafter's block size; at most 16 with `--parallel`. |
 | `--mtp-drafts N` | The most drafts a round. Flash Next 4, Nemotron 3, DeepSeek-V4.1 DSpark always 5. `0` starts without drafting. |
 | `--mtp-confidence P` | Flash Next `0.70`, Nemotron `0.20`. Stops a chain of drafts before one that is less likely than P. |
 | `--dspark-fixed-depth N` | Unset: DeepSeek-V4.1 chooses the depth from the number of streams. 1 to 5 fixes it, for calibration. Not with `--mtp-drafts`. |
@@ -353,22 +353,26 @@ speed.
 | `--vram-experts GIB\|auto` | Unset: all experts in GPU memory. Flash Next (affine, EXL3, NVFP4) and Qwen3.6 CT NVFP4 can keep them in system memory with a cache on the GPU ([below](#ram-backed-expert-cache)). |
 | `--vram-experts-pin off\|auto\|on` | `off`. `auto` registers the experts' memory with the GPU driver if it fits, `on` insists on it. |
 | `--ple-on-ssd` | Off. Flash Next reads its n-gram table from the SSD instead of holding it in RAM. Affine, BF16, FP8 and NVFP4 tables; EXL3 keeps its own mapped table and refuses the flag. |
-| `--kv-dtype FORMAT` | `bf16`; Flash Next on V100 `fp16`. Which model takes which: [KV cache formats](#kv-cache-formats). |
+| `--kv-dtype FORMAT` | `bf16`; Flash Next on V100 `fp16`; DeepSeek-V4.1 `rotorquant-iso64-norm4-h64`. Which model takes which: [KV cache formats](#kv-cache-formats). |
 | `--kv-key-dtype FORMAT`, `--kv-value-dtype FORMAT` | Unset. Flash Next: another format for keys or values than `--kv-dtype`. |
-| `--kv-full-windows N\|auto` | Unset. Flash Next on V100: the number of slots with the full context. Flash Next with `--vram-experts auto` on one GPU and `--parallel` 2 or more: N slots are planned with the full context, more experts go to the GPU ([recipe](recipes/ram-experts.md)). DeepSeek-V4.1 with RotorQuant 4-bit at its native context: `auto` opens only as many slots as have a full window; `N` keeps all `--parallel` slots, guarantees N full windows and lets the others share the pool ([recipe](recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)). |
+| `--kv-full-windows N\|auto` | Unset; DeepSeek-V4.1 `1` where the pool works (native context and YaRN, graphs, RotorQuant). Flash Next on V100: the number of slots with the full context. Flash Next with `--vram-experts auto` on one GPU and `--parallel` 2 or more: N slots are planned with the full context, more experts go to the GPU ([recipe](recipes/ram-experts.md)). DeepSeek-V4.1 with RotorQuant 4-bit at its native context: `auto` opens only as many slots as have a full window; `N` keeps all `--parallel` slots, guarantees N full windows and lets the others share the pool ([recipe](recipes/deepseek-v41-v100.md#experimental-native-context-window-funding)). |
 | `--kv-short-window TOKENS\|auto` | `auto`, when `--parallel` is above `--kv-full-windows` on Flash Next/V100: the other slots get one shorter window, the largest multiple of 1,024 that fits. A longer request waits for a full slot; meanwhile shorter ones may overtake it. Not with retention, DSpark, DFlash2 or images. |
 | `--yarn-factor F` | The checkpoint's factor. Stretches RoPE by F, at least 1: Flash Next, Qwen3.8-27B, Qwen3.6, DeepSeek-V4.1 ([context](#context-rope-and-yarn)). |
 | `--checkpoint-slots N` | `3`. Qwen3.8-27B with `--parallel` 2 or more: prompt states kept for reuse. |
 | `--prefix-cache-bytes N` | From the context. Gemma 4 26B on one GPU: size of the [shared-prefix cache](components/gemma-shared-prefix-cache.md); `0` turns it off. |
 | `--prefix-value-halflife S` | `120`. V100 `--tp 8`: how fast an unused kept prompt loses its value ([prefix cache](components/deepseek-v41-prefix-cache.md)). |
-| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | `30`, half of the kept slots, `0.25`. V100 `--tp 8`: a session's kept prompt is dropped last for S seconds after its last request (`0`: never pinned), for at most N sessions and F of the KV memory. A session is the `user` field or the `X-Session-Id` header. A pin never refuses room to a request. |
-| `--prefix-host-bytes BYTES` | 64 GiB for all ranks together, but at most a quarter of the available memory. Pinned host memory for prompts that the GPUs drop, on V100 `--tp 8` and Flash Next/V100 with MTP. `0` turns it off. Flash Next's spills cost about 1-2% of throughput when no prompt repeats. |
+| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | `30`, half of the kept slots, `0.25`; DeepSeek-V4.1 `300`, `16`, `0.25`. V100 `--tp 8`: a session's kept prompt is dropped last for S seconds after its last request (`0`: never pinned), for at most N sessions and F of the KV memory. A session is the `user` field or the `X-Session-Id` header. A pin never refuses room to a request. |
+| `--prefix-host-bytes BYTES` | 64 GiB for all ranks together, but at most a quarter of the available memory; DeepSeek-V4.1 128 GiB, at most three fifths of what its Engram table leaves. Pinned host memory for prompts that the GPUs drop, on V100 `--tp 8` and Flash Next/V100 with MTP. `0` turns it off. Flash Next's spills cost about 1-2% of throughput when no prompt repeats. |
 | `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | `0` (off), `25000`. DeepSeek-V4.1: chats of T or more tokens used in the last S seconds leave host memory last ([idle retention](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)). Not measured on the V100s. |
 | `--prefix-host-shared` | Off. DeepSeek-V4.1: one copy of the host memory for all ranks instead of one each, so it holds eight times the chats ([one copy](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)). Speed not measured on the V100s. |
 | `--kv-persist-dir DIR` | Off. V100 `--tp 8` and Flash Next/V100: a clean stop writes the kept chats to DIR and the next start reads them back. See [below](#chats-on-disk). |
 | `--kv-persist-max-bytes BYTES` | The size of the host memory above. The most that each rank writes. |
 | `--vision` | Off. [Image input](vision.md), and video or audio where the model has it. |
 | `--vision-urls` | Off: images as data URLs only. Also fetch public HTTPS URLs. Gemma 4 26B refuses it. |
+| `--embedding-model [DIR]`, `--rerank-model [DIR]` | Off. Also serve EmbeddingGemma 2 at `/v1/embeddings` and Qwen3-Reranker at `/v1/rerank`, beside DeepSeek-V4.1 or Gemma 4 on eight V100s. Without DIR the tested model is downloaded from Hugging Face once ([recipe](recipes/embedding-and-reranking.md)). |
+| `--embedding-name ID`, `--rerank-name ID` | The directory's name; downloaded: `embeddinggemma-2`, `qwen3-reranker-0.6b`. Their model ids. |
+| `--embedding-image-tokens N` | 1120. The most tokens of an embedded image: 70, 140, 280, 560 or 1120. |
+| `--companion-share F` | `0.33`. The part of the GPUs' time both may take while the main model replies. |
 | `--vision-max-images N` | 4 images in the whole chat history, Flash Next 50. DeepSeek-V4.1 is limited by the context instead. |
 | `--vision-image-tokens N` | 4,096 image tokens a request, Flash Next 16,384; at most 65,536. Not on DeepSeek-V4.1. |
 | `--vision-offload` | Off. Keeps the image encoder in host memory and copies it to the GPU for each image: frees about 5 GiB at startup. Not on Gemma 4 or DeepSeek-V4.1. |
@@ -382,8 +386,8 @@ speed.
   match is deleted.** The recipes list what must be equal: [DeepSeek-V4.1](recipes/deepseek-v41-v100.md), [Gemma
   4](recipes/gemma-4.md), [Flash Next](recipes/qwen3.8-flash-next.md).
 - A stop needs time to write. `tools/launch_cuda_tp.py` waits for the drain, 45 seconds more, and 1.25 times the largest image of
-  a rank at 100 MiB/s, and logs the sum. Set `docker stop -t` above it: 305 with a 16 GiB share for each rank, 203 with the
-  default 8 GiB.
+  a rank at 100 MiB/s, and logs the sum. Set `docker stop -t` above it: 305 with a 16 GiB share for each rank, DeepSeek-V4.1's
+  default, and 203 with 8 GiB, the others'.
 - DeepSeek-V4.1 uses it in production. Gemma 4's restart was tested on the V100s on 2026-12-09. Flash Next's first restart there
   discarded every image; the fix is tested on the CPU only ([records](records/performance-history.md)).
 
@@ -450,6 +454,7 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 | `TENSORFOLD_FAILURE_CAPTURE_DIR` | A directory for requests whose reply [ended inside its reasoning](api.md#context-and-errors), media removed: at most 32 files and 256 MiB. It holds users' text. |
 | `TENSORFOLD_IMAGE_TOKENS`, `TENSORFOLD_VIDEO_TOKENS` | Flash Next's image and video token limits, 16,384 each ([images](recipes/flash-next-vision.md)). |
 | `TENSORFOLD_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
+| `OMP_NUM_THREADS` | CPU threads of each process. `tools/launch_cuda_tp.py` sets 1 for its ranks if it is unset. |
 | `TF_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
 | `TF_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
 | `TF_SMALL_ALLREDUCE`, `TF_SMALL_ALLREDUCE_BYTES` | Work only with the small all-gather. `TF_SMALL_ALLREDUCE=0` turns off the all-reduce kernels for the partial sums of decode rounds. `TF_SMALL_ALLREDUCE_BYTES` sets how many bytes a rank the one for large rounds takes: a multiple of 16 x ranks up to 8388608, `0` turns it off, default 1638400. For comparisons; every rank needs the same values. |
@@ -552,7 +557,7 @@ saved.
 
 | Model | Formats | Default |
 | --- | --- | --- |
-| DeepSeek-V4.1 | `rotorquant-iso64-norm4-h64` (4-bit pages, 8-bit [sliding window](recipes/deepseek-v41-v100.md#the-sliding-windows-rows)); the native `fp8-window+fp4-compressed` | `bf16`, which selects the native format. Production uses the RotorQuant one. |
+| DeepSeek-V4.1 | `rotorquant-iso64-norm4-h64` (4-bit pages, 8-bit [sliding window](recipes/deepseek-v41-v100.md#the-sliding-windows-rows)); the native `fp8-window+fp4-compressed` | the RotorQuant one. `bf16` selects the native format. |
 | Flash Next on newer GPUs | The 16 formats of the next table without an "SM70" mark, for keys and values separately | `bf16` |
 | Flash Next GGUF on V100 | `fp16`, `int8`, `rotorquant-signed128-4`, `rotorquant-signed64-norm4`, the two `-sm70-v1` formats. On eight GPUs also `rotorquant8`, `rotorquant8-norm`, `rotorquant-planar4`, `rotorquant-iso4`, `rotorquant-iso64-norm4` and `rotorquant-iso64-norm4-h64`, the same for keys and values | `fp16` |
 | Gemma 4 26B on eight V100s | `bf16` (stored as FP16), `rotorquant8-norm`, `rotorquant-iso64-norm4-h64`; the sliding windows and the drafter stay FP16 | `bf16`; the Compose file sets `rotorquant8-norm` |

@@ -18,6 +18,7 @@ from tensorfold.server.decisions import DecisionError
 from tensorfold.server.anthropic_translate import error as anthropic_error
 from tensorfold.server.errors import (CapacityError, RequestError, error_body, invalid_request, retry_headers, server_error, status_of,
                                      unknown_route)
+from tensorfold.server import companion_routes
 from tensorfold.server.http import Server, model_route, models_reply, requested_model, wants_usage_chunk
 from tensorfold.server.request_body import loads, read_body
 from tensorfold.server.request_ids import RequestIds
@@ -171,7 +172,7 @@ def make_handler(app: App):
             anthropic_route = anthropic.route(self.path) and not path.endswith("/count_tokens")
             begin = getattr(self.server, "begin_generation", None)
             if begin is None or not (anthropic_route or responses.route(self.path) == ""
-                                     or path.endswith("/completions")):
+                                     or path.endswith("/completions") or path in companion_routes.ROUTES):
                 return self._post()
             if not begin():
                 if self._discard_body():
@@ -201,6 +202,8 @@ def make_handler(app: App):
                     _log_error(error)
                     return self._json(500, {"error": server_error(_error_message(error))})
                 return self._json(200, reply)
+            if path in companion_routes.ROUTES:
+                return companion_routes.post(self, app, path, limit=GENERATION_BODY_LIMIT, failed=_log_error)
             if path.endswith("/decisions"):
                 return self._post_decisions()
             if path == "/v1/tensorfold/score" and os.environ.get("TENSORFOLD_PRIVATE_SCORE") == "1":

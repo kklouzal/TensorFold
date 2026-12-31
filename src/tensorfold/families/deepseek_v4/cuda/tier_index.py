@@ -4,7 +4,7 @@
 That is a few hundred points on most owners and up to ten thousand here (3,000 entries in 48 GiB), about 10 ms a turn
 on the scheduler thread, which every decoding stream waits for. This index is told when the tier takes a point
 (``hold``) and when it gives it up (``drop``), and finds by block hash the points and nodes a prompt can extend: one
-dictionary probe per 64 tokens of the prompt, however many points there are. Every lookup, value and forgotten node is
+probe per block hash filed here or per 64 tokens of the prompt, whichever are fewer. Every lookup, value and forgotten node is
 the one ``PrefixIndex`` gives for the same points (tests/test_ds41_tier_index.py).
 
 What is true between calls: a key or node is loose when the tier holds no point of it, and only a loose one can be
@@ -55,7 +55,8 @@ class TierIndex(PrefixIndex):
 
     def _along(self, path) -> list:
         """The filed keys that ``path`` (a ``PromptHash``) may extend, in no order. (0: points of less than a block.)"""
-        found = {0, *filter(self._by_hash.__contains__, path.chain)}
+        found = self._by_hash.keys() & path.blocks()        # walks the smaller of the two
+        found.add(0)
         return [key for h in found for key in self._by_hash.get(h, ()) if path.extends(key)]
 
     # ------------------------------------------------------------------------------------------ the tier's points

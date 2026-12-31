@@ -144,6 +144,7 @@ DeepSeek lane uses the first one.
 | `cuda/` | Engine-independent CUDA serving code (next table) |
 | `cuda/sm70/` | V100 kernels: native `.cu`/`.cpp`, Triton and their Python wrappers |
 | `cuda/kernels/`, `cuda/exl3/`, `cuda/nvfp4/` | Kernels for newer GPUs and their weight formats |
+| `companions/` | The embedding model and the reranker beside a main model: `prepare.py` (requests to tokens), `worker.py` (queue, time slices, rank operations), one file a model, `arith.py` (their FP16/FP32 arithmetic), `fused.py` (its kernels: everything between two matrix products in one launch), `packed.py` (batches without padding), `recorded.py` (passes of common sizes as CUDA graphs), `frontend.py` (what the routes call) |
 | `drafters/` | Shared metadata of DFlash draft models |
 | `control/` | The read-only terminal monitor. It never imports a GPU runtime |
 | `cleanup.py` | Helpers that run every cleanup step and keep the first error |
@@ -431,8 +432,7 @@ What makes a captured graph invalid:
 More rules:
 
 - **Copied drafts.** Where a reply repeats earlier text, more drafts come from that text (`cuda/copy_ahead.py`,
-  `COPY_MATCH`, `COPY_SHORTER`, `COPY_WIDTH`, `COPY_DEPTH`). The latest place with the last 8 tokens is taken; if there is none, the latest
-  with the last 4.
+  `COPY_MATCH`, `COPY_WIDTH`, `COPY_DEPTH`).
 - **Bypass.** With many requests, plain rounds are faster. `LoadAdaptiveDraftDecoder` stops drafting at
   `DRAFT_BYPASS_WIDTH` requests, and at `DRAFT_FILL_BYPASS_WIDTH` while a long prompt runs.
 - **Requests that never draft.** `engine.draft_blockers` lists the reasons, for example penalties.
@@ -697,7 +697,8 @@ This rule is different for each part. Read the docstring of the kernel before yo
 ### 5.6 Add a launch flag
 
 - **Files:** `cli_args.py` (the flag), `serve_options.py` (checks before weights load), `cli.py` (passes it on), the
-  family's `cuda_engine`, the engine's constructor.
+  family's `cuda_engine`, the engine's constructor. A default that depends on the launch: the family's
+  `cuda_serve_defaults`.
 - **Watch:** if the flag changes work on the GPU, add it to the settings that `DS41Engine._initialize` compares.
 - **Tests:** `test_cuda_cli.py`, `test_ds41_d3_cli.py`, `test_deepseek_v41_startup.py`.
 - **Docs:** `README.md`; recipe, "Launch"; the Compose files in `deploy/` if they should use the flag.

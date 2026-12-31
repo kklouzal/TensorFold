@@ -47,11 +47,8 @@ Ordered by expected value. "Unmeasured" means that nobody knows yet; it is not a
 
 | Idea | What is known | Next step |
 | --- | --- | --- |
-| Draft at 13 to 16 streams | steady decode +11 to 22 % at 14 and 16 streams in an earlier test, but 16 whole sessions tied (+0.1 to +0.3 % time). The prompt order has changed since | sessions at 16 streams with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` extended by 48, 52, 52, 52 rows and `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=17` |
 | Decode on a second GPU stream beside a running prompt | only an estimate from 2026-12: +0.4 to 2 % decode, +1 to 3 % prefill. Large change: second communicator, second mailbox | held by project decision; ask before starting |
-| Prompt points without cutting the chunk | each kept point now ends a chunk. With three points, a prompt of 700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s, one of 32K at 8,189 instead of 9,978 | design: ring rows, compressor partial sums and Engram history at a row inside the chunk |
 | Placement of hot kernels in the L2 cache | a kernel's code address alone changed its time by about ±0.5 % | bounded gain; needs a method that survives every rebuild |
-| Memory reserved for draft graphs | about 800 MiB a GPU of the allowance is unused | more KV pages, not speed. Run the worst case before lowering it |
 | `--prefix-host-retain` | tested on the CPU only | measure on eight V100s |
 | `--prefix-host-shared` | right answers under pressure on eight V100s (2026-12-26) | measure its speed |
 | Image encoding in the first-token breakdown of `/stats` | its time is not shown separately | small host change |

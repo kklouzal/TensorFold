@@ -35,10 +35,10 @@ State of 2026-12-25, release `9fcee292`:
 | --- | --- |
 | Checkpoint | 1214, GSQ-RCO IQ2_XXS with IQ4_NL Engram; the 1214 DSpark drafter. The 1017 checkpoint loads too |
 | Layout | attention, dense layers and shared experts split over all eight GPUs (TP8); each routed expert over the four GPUs of a group (ETP4, two groups) |
-| Streams, context | 16 at once, 1,048,576 tokens, KV pool of 161,045 pages (10.3 million tokens) |
+| Streams, context | 16 at once, 1,048,576 tokens, KV pool of 170,982 pages (10.9 million tokens) with the embedding model and the reranker loaded |
 | KV format | RotorQuant 4-bit pages, 8-bit window rows |
 | Drafting | five tokens a stream, rows shared by confidence, up to 12 streams. While a long prompt fills: up to five requests, the prompt included |
-| Speed | 11.6 ms a round at one stream, 31.0 at twelve; a 30K prompt at 9,900 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
+| Speed | 11.3 ms a round at one stream, 18.6 at eight; a 16K prompt at 10,600 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
 | Not tuned | ETP2 and ETP1 ([what was run there](#expert-split-etp)) |
 
 ## Launch
@@ -63,16 +63,28 @@ DeepSeek's coding-agent results used 1.0 and 0.95
 
 ### Flags
 
+**What is left out gets the value in daily use.** With the DSpark file beside the GGUF shards, as in the published download,
+
+```sh
+python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-1214
+```
+
+runs with the speed settings of the command above: 16 streams, the shared pool, RotorQuant, ETP4, drafting, the session pins, the reply
+limit and one CPU thread a rank. Rank 0 prints the values that it filled in. Not switched on by themselves, because they are features or
+need a place: `--vision`, `--kv-persist-dir`, `--embedding-model` and `--rerank-model`. `--expert-balance-state` is needed if the model
+folder is read-only. A smaller `--context`, `--yarn-factor`, `--no-graphs` or another `--kv-dtype` turns the pool and drafting off; the
+server warns.
+
 | Flag | On this lane |
 | --- | --- |
-| `--parallel N` | 1 to 32 streams at once. More requests wait in the queue |
+| `--parallel N` | 1 to 32 streams at once (default: 16; 4 without the shared pool). More requests wait in the queue |
 | `--context N` | the most prompt and reply tokens of one request (default: the model's maximum) |
-| `--kv-full-windows N` or `auto` | the shared pool at the native context; needed for drafting. See [streams and the shared pool](#streams-and-the-shared-pool) |
-| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; [the window's rows](#the-sliding-windows-rows)). The learned index rows keep their own format |
-| `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache: FP8 window values and packed FP4 compressed latents. `bf16`, the server's general default, selects the same path here |
+| `--kv-full-windows N` or `auto` | the shared pool at the native context; needed for drafting (default: 1). See [streams and the shared pool](#streams-and-the-shared-pool) |
+| `--kv-dtype rotorquant-iso64-norm4-h64` | default. RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; [the window's rows](#the-sliding-windows-rows)). The learned index rows keep their own format |
+| `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache: FP8 window values and packed FP4 compressed latents. `bf16` selects the same path here |
 | `--expert-tensor-parallel-size` | 4 (default), 2 or 1: [expert split](#expert-split-etp) |
 | `--expert-balance-state`, `--expert-placement`, `--no-expert-balance` | [routed expert placement](#routed-expert-placement) |
-| `--draft-method dspark`, `--drafter`, `--mtp-drafts`, `--dspark-fixed-depth` | [drafting](#drafting-with-dspark) |
+| `--draft-method dspark`, `--drafter`, `--mtp-drafts`, `--dspark-fixed-depth` | on by default if the drafter is found: [drafting](#drafting-with-dspark) |
 | `--vision` | [image input](#image-input---vision). Needs `mmproj_file` and `vision_bias_file` in `config.json` |
 | `--yarn-factor F` | replaces the checkpoint's YaRN factor on compressed layers. Window-only layers keep plain RoPE. Refused with `--kv-full-windows` |
 | `--queue-timeout-s S` | the longest wait in the queue; a request that waits longer gets HTTP 503 |
@@ -82,8 +94,8 @@ Kept prompts (how they work: [kept prompts](#kept-prompts) and the [prefix cache
 
 | Flag | What it does |
 | --- | --- |
-| `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 64 GiB, at most a quarter of the available memory. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
-| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 30; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: half the keep slots). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
+| `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 128 GiB, at most three fifths of the memory that the Engram table leaves. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
+| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 300; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: 16). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
 | `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | off by default. Host copies of whole conversations with T or more tokens (default 25000) that were used in the last S seconds are evicted after everything else that is not pinned. Not measured on this host. [Details](../components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain) |
 | `--prefix-host-shared` | off by default. One copy of the host tier for all eight ranks instead of one in each, so the same memory holds eight times the conversations. `--prefix-host-bytes` is then the size of that copy, and `--kv-persist-max-bytes` limits the whole image. Its speed is **not measured on this host**. [Details, and how to convert a saved image](../components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared) |
 | `--kv-persist-dir DIR` | off by default. Saves the kept prompts on a graceful stop and loads them at the next start: [below](#saved-chats---kv-persist-dir) |
@@ -134,7 +146,7 @@ next start. This is users' conversation data: protect the folder. It is not a ca
   mode 0700 and must belong to the server's user; files have 0600. On btrfs it is marked no-copy-on-write.
 - **Time to stop:** the launcher waits for the drain (45 s by default) + 15 s + 30 s + 1.25 x the image's bound for each rank at 100
   MiB/s. The bound is `--kv-persist-max-bytes`, at most `--prefix-host-bytes` / 8. For `--prefix-host-bytes 137438953472` that is 295
-  s, so stop with `docker stop -t 305`; for the default 64 GiB tier it is 192 s (`-t 203`). The rate is the slowest that was
+  s, so stop with `docker stop -t 305`; this is also the bound without the flag. The rate is the slowest that was
   [measured with the older image format](../records/deepseek-v41-v100-diary.md#startup-and-host-pinning); the present one was not
   measured.
 
@@ -157,7 +169,7 @@ and the largest request that fits now.
 
 Each stream also costs fixed memory (window rings, draft state, decode graphs), so more streams leave a smaller pool. The planner takes
 the smallest free memory of the eight GPUs after the model, vision tower, drafter and expert workspace are loaded. It subtracts the
-rings, an allowance for the graphs and the prompt reserve (1,824 MiB at ETP4, 1,984 at ETP2, 2,208 at ETP1). Startup fails if one full
+rings, an allowance for the graphs and the prompt reserve (1,856 MiB at ETP4, 1,984 at ETP2, 2,208 at ETP1). Startup fails if one full
 window does not fit, or if the captured graphs take more than their allowance. `limits.lanes` and `capacity_plan` in `/v1/stats` show
 the result.
 
@@ -167,9 +179,10 @@ What was run with nine full windows and no drafting: [diary](../records/deepseek
 
 <a id="experimental-dspark-at-native-context"></a>
 
-`--draft-method dspark --drafter PATH` needs `--kv-full-windows`. `PATH` is a llama.cpp DSpark GGUF file, as AtomicChat's
-`DeepSeek-V4.1-Flash-1214-DSpark.gguf`, or a folder with an FT bundle (`official` and `ft`). `--mtp-drafts` may be 5 or left out. To
-run without drafts, use `--no-drafts` in place of the three flags.
+The drafter is a llama.cpp DSpark GGUF file, as AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf`. The server finds it by itself if it
+is the only `*DSpark*.gguf` in the model's folder or beside the GGUF shards. `--drafter PATH` names another place or a folder with an FT
+bundle (`official` and `ft`). Drafting needs the shared pool. `--mtp-drafts` may be 5 or left out. `--no-drafts` or
+`--mtp-drafts 0` turns drafting off.
 
 Every stream drafts five tokens in each round, greedy or sampled, with or without a grammar, images included. Requests with penalties
 or probability output do not draft. The target then verifies the drafts of all streams in one frame:
@@ -178,7 +191,7 @@ or probability output do not draft. The target then verifies the drafts of all s
   the likeliest ones take the rows. The row table is built in, measured at ETP4
   ([how](../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). It was not run at ETP2 and ETP1.
 - **Copied drafts.** In frames of up to four streams, a reply that repeats text of its own request drafts up to 15 tokens from it. A
-  host thread indexes the prompt at admission. Where the last 8 tokens of a stream (or, if they never did, the last 4) occurred before, the host stages the 128 tokens that
+  host thread indexes the prompt at admission. Where the last 8 tokens of a stream occurred before, the host stages the 128 tokens that
   followed them there. If all five DSpark drafts agree with that text, the stream drafts on from it. A wrong copy costs only the rows
   it takes.
 - **When drafting stops.** From 13 admitted requests on, rounds are ordinary. While a prompt fills over several turns the limit is six
@@ -233,7 +246,7 @@ With block verification the drafter also draws from a slightly different distrib
 long as the scores kept for the verification are those of the distribution the drafts came from; both are changed together, on the GPU:
 
 - **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN`).
-- **Drawn to the copy.** While a round's drafts follow the stream's staged copy (below: copied drafts), the copy's next token gets 4.0
+- **Drawn to the copy.** While a round's drafts follow the stream's staged copy (above: copied drafts), the copy's next token gets 4.0
   more in the scores (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
 
 A factor of `1` and a bonus of `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.
@@ -272,7 +285,7 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 | Setting | Built in | Meaning |
 | --- | --- | --- |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,24,24/32@.34,16/24/32@.42,32,32,32,40` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
 | an entry `r/s/t@p` | | a menu of 2 to 8 ascending row counts, at most 32. Each round the GPU runs the count whose drafts add the most expected tokens, after `p` tokens (below 1, up to four decimals) are taken off for every draft row |
 | `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` | 15 | the most drafts with copied ones: 0 for none, or 6 to 15. A copied draft counts as kept with a chance of 0.924 given the one before it. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` | 13 | admitted requests from which rounds are ordinary (1 to 32) |
@@ -281,8 +294,8 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
 its own captured forward, at the context and at each [index class](#decode) of that width. They share one memory pool, which the KV
-pool pays for: 632 MiB plus 16 MiB for each captured forward, 1,304 MiB for the built-in table with a context above 32,768. The 632 MiB
-hold the pool, the margin of cold prefills and the first 18 forwards at the 131,072 and 262,144 classes.
+pool pays for: at ETP4 176 MiB plus 16 MiB for each captured forward, 880 MiB for the built-in table with a context above 65,536. ETP2
+and ETP1 set aside 456 MiB more, because their worst case has not run since. The 176 MiB hold the pool and the margin of cold prefills.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with an independent PyTorch version (`dspark_reference.py`) on
 one rank. It finds kernel errors that only lower the acceptance and would otherwise stay hidden. Each stage runs on the reference's
@@ -312,7 +325,7 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
   (`src/tensorfold/families/deepseek_v4/cuda/engine.py`). Every other combination gets the general one, 128 MiB plus 16 MiB for each
   capture. Give the 16 GiB host tier explicitly: it is part of the profile.
 - ETP4 text with RotorQuant and a context of at most 128K, without `--kv-full-windows`, reserves 2.5 GiB on each GPU for prompts
-  instead of the 1,824 MiB of the other ETP4 profiles.
+  instead of the 1,856 MiB of the other ETP4 profiles.
 - `TENSORFOLD_DS41_EXPERIMENT_W576_FP32=1` and `TENSORFOLD_DS41_EXPERIMENT_SP_FP32=1` start only with this profile on RotorQuant KV.
   With the native cache format they have no effect.
 - `shape_keys` in `graphs.py` owns the list of captures. After a change there the general allowance applies until `H64_128K_GRAPH_KEYS`
@@ -330,8 +343,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
   largest known difference to the original model. It is a property of the file, not of the engine, and it was not measured against
   the original weights here. The output head rounds its logits to FP16 (estimated effect: at most 1e-5 nats).
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
-  uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through a buffer that the routed experts
-  need anyway. `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
+  uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
+  rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
+  limit (one address translation a row). `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
   four shards and a separate Engram file. Shards that repeat a metadata key must agree on its value.
@@ -644,7 +658,7 @@ GPUs.
 
 - **Graphs.** Rounds without drafts replay CUDA graphs for 1 to 16, 24 and 32 streams, captured at startup. From four streams on there
   is one graph for each index class (8,192, 32,768 and `--context` positions), chosen by the longest stream; below four, one for the
-  whole context. Verify frames have the classes 32,768 and `--context`, up to four streams also 131,072 and 262,144.
+  whole context. Verify frames have the classes 65,536 and `--context`.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
@@ -664,9 +678,9 @@ GPUs.
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
-- **Routed experts.** From 128 rows on they are matrix products grouped by expert (1Cat's TurboMind lattice), with TensorFold's exact
-  weight decoding and FP32 gate and up. The decode kernels would be faster up to about 320 rows, but their Q8_1 activations are less
-  accurate.
+- **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. TensorFold's
+  kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
+  rows high, by the rows of the chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients.
 
 ### Order of prompts
@@ -741,8 +755,8 @@ Environment variables, read at startup:
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER=X` | what the staged copy's next token gains in the drafter's scores while the drafts follow the copy, for drafts tested by rejection sampling. Default 4; `0`: none | from 0 to 16 |
 | `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
-| `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
-| `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |
+| `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, which the shared pool needs: add `--no-graphs`, or the start is refused |
+| `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`, and `--kv-dtype bf16` or `--no-graphs`: the shared pool refuses it |
 | `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` | moves one pair of experts of layer 0 about once a minute under load, up to epoch N | saves test placements: give it its own `--expert-balance-state` |
 
 The settings that change drafting are under [test settings](#test-settings), those of the 128K experiment

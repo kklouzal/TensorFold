@@ -411,13 +411,16 @@ def models_reply(app: Any, model_id: str, max_model_len: int | None) -> tuple[in
     ``max_model_len`` (the served context length, null where none is known); ``created`` is this server's start, so a
     listing is stable while it runs. An id this endpoint does not serve is 404 ``model_not_found``."""
 
+    beside = getattr(app, "companions", None)
+    lengths = {**({} if beside is None else beside.models()), **{name: max_model_len for name in app.model_ids}}
+
     def entry(name: str) -> dict[str, Any]:
         return {"id": name, "object": "model", "created": int(stats.STARTED_UNIX_S), "owned_by": "tensorfold",
-                "max_model_len": max_model_len}
+                "max_model_len": lengths[name]}
 
     if not model_id:
-        return 200, {"object": "list", "data": [entry(name) for name in app.model_ids]}
-    if model_id not in app.model_ids:
+        return 200, {"object": "list", "data": [entry(name) for name in (*app.model_ids, *(n for n in lengths if n not in app.model_ids))]}
+    if model_id not in lengths:
         return 404, {"error": error_body(ModelNotFound(f"The model `{_shown(model_id)}` does not exist on this "
                                                        "server (GET /v1/models)"))}
     return 200, entry(model_id)

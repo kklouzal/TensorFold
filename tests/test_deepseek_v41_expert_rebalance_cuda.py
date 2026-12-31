@@ -57,18 +57,18 @@ def _fixture(monkeypatch, rank=0):
                             gate_up_type=16, down_type=29, down_left=(rank % 2) * 2)
     weights=SimpleNamespace(rank=rank, expert_tensor_parallel_size=2, layers=[layer],
                             geometry=SimpleNamespace(layers=1, experts=8, hidden=4, moe_inter=4))
-    workspace=SimpleNamespace(scratch=_Bytes(torch.zeros((24,), dtype=torch.uint8)))
+    scratch=_Bytes(torch.zeros((24,), dtype=torch.uint8))
     comm=SimpleNamespace(rank=rank, world=8, device=_Bytes.device)
-    return move, weights, workspace, comm
+    return move, weights, scratch, comm
 
 
 def test_local_movement_keeps_storage_and_does_not_reapply(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
-    move, weights, workspace, comm = _fixture(monkeypatch)
+    move, weights, scratch, comm = _fixture(monkeypatch)
     current = (tuple(range(8)),)
     plan = plan_expert_transfers(current, ((1, 0, *range(2, 8)),), etp=2)
-    movement = move.prepare_movement(weights, workspace, comm, plan, current=current)
+    movement = move.prepare_movement(weights, scratch, comm, plan, current=current)
     layer = weights.layers[0]
     banks = layer.exp_gate, layer.exp_up, layer.exp_down
     pointers = [bank.data_ptr() for bank in banks]
@@ -86,7 +86,7 @@ def test_local_movement_keeps_storage_and_does_not_reapply(monkeypatch):
 def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch, lane):
     from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
-    move, weights, workspace, comm = _fixture(monkeypatch, rank=lane)
+    move, weights, scratch, comm = _fixture(monkeypatch, rank=lane)
     current = (tuple(range(8)),)
     plan = plan_expert_transfers(current, ((4, 1, 2, 3, 0, 5, 6, 7),), etp=2)
     calls = []
@@ -94,14 +94,14 @@ def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch
         assert peer == 4 + lane
         assert [row.value.flatten()[0].item() for row in sends] == [10, 20, 30]
         assert [row.numel() for row in recvs] == [6, 6, 12]
-        base = workspace.scratch.data_ptr()
+        base = scratch.data_ptr()
         assert [row.data_ptr() for row in recvs] == [base, base + 6, base + 12]
         for row, value in zip(recvs, (60, 70, 80), strict=True):
             row.value.fill_(value)
         calls.append(peer)
 
     comm.exchange = exchange
-    movement = move.prepare_movement(weights, workspace, comm, plan, current=current)
+    movement = move.prepare_movement(weights, scratch, comm, plan, current=current)
     movement.enqueue()
     bank = weights.layers[0].exp_down.value
     assert calls == [4 + lane] and (bank[0] == 80).all() and (bank[1] == 31).all()
@@ -110,17 +110,16 @@ def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch
 def test_preflight_rejects_stale_incoherent_and_borrowed_storage(monkeypatch):
     from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
-    move, weights, workspace, comm = _fixture(monkeypatch)
+    move, weights, scratch, comm = _fixture(monkeypatch)
     current = (tuple(range(8)),)
     plan = plan_expert_transfers(current, ((1, 0, *range(2, 8)),), etp=2)
     with pytest.raises(ValueError, match="active placement"):
-        move.prepare_movement(weights, workspace, comm, plan, current=plan.proposed)
+        move.prepare_movement(weights, scratch, comm, plan, current=plan.proposed)
     with pytest.raises(ValueError, match="schedule"):
-        move.prepare_movement(weights, workspace, comm, replace(plan, rounds=()), current=current)
-    workspace.scratch = workspace.scratch[:23]
+        move.prepare_movement(weights, scratch, comm, replace(plan, rounds=()), current=current)
     with pytest.raises(ValueError, match="cannot fit"):
-        move.prepare_movement(weights, workspace, comm, plan, current=current)
-    workspace.scratch = _Bytes(weights.layers[0].exp_down.value.flatten())
+        move.prepare_movement(weights, scratch[:23], comm, plan, current=current)
+    borrowed = _Bytes(weights.layers[0].exp_down.value.flatten())
     with pytest.raises(ValueError, match="must be disjoint"):
-        move.prepare_movement(weights, workspace, comm, plan, current=current)
+        move.prepare_movement(weights, borrowed, comm, plan, current=current)
     assert (weights.layers[0].exp_down.value[0] == 30).all()

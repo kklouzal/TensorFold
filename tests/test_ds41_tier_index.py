@@ -13,6 +13,7 @@ from tensorfold.families.deepseek_v4.cuda import prefix
 from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
 from tensorfold.families.deepseek_v4.cuda.tier_index import TierIndex
 from tensorfold.families.gemma4.sm70 import prefix_host
+from tensorfold.families.qwen4_exp.cuda import prefix_index
 from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, compact
 from tests.test_deepseek_v41_prefix import A, T, U, _Head, _host_owner
 
@@ -165,8 +166,13 @@ def _restart(o, new):
     return new
 
 
-@pytest.mark.parametrize("mib,seed", [(mib, seed) for mib in (4, 6, 10, 24, 64, 200) for seed in range(6)])
-def test_every_decision_is_the_one_the_walks_made(monkeypatch, mib, seed):
+@pytest.mark.parametrize("mib,seed,hashes", [*((mib, seed, None) for mib in (4, 6, 10, 24, 64, 200) for seed in range(6)),
+                                             *((mib, seed, 1) for mib in (6, 24, 64) for seed in range(4))])
+def test_every_decision_is_the_one_the_walks_made(monkeypatch, mib, seed, hashes):
+    """``hashes``: only so many block hashes, so that points of different texts collide at every lookup."""
+    if hashes:
+        chained = prefix_index._chain
+        monkeypatch.setattr(prefix_index, "_chain", lambda values, blocks: [h % hashes for h in chained(values, blocks)])
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     monkeypatch.setattr(prefix.HostArena, "offset_of", lambda arena, head: 0)
     monkeypatch.setattr(_Head, "dtype", "torch.float16", raising=False)
@@ -184,6 +190,7 @@ def test_every_decision_is_the_one_the_walks_made(monkeypatch, mib, seed):
     def chat():
         return [*rng.choice(PREAMBLES), *text(rng.randrange(1, 3)), *text(rng.choice((5, 300, 900, 2500)))]
     chats, seen = [chat() for _ in range(5)], {"best": 0, "drop": 0}
+    collided = 0
     for turn in range(160):
         step = rng.choice((0.0, 1.0, 5.0, 60.0, 400.0))
         clock[0], wall[0] = clock[0] + step, wall[0] + step
@@ -210,11 +217,13 @@ def test_every_decision_is_the_one_the_walks_made(monkeypatch, mib, seed):
         for kind in seen:
             seen[kind] += sum(e[0] == kind and e[1] is not None for e in now.host_tier.log)
         now.host_tier.log.clear(), before.host_tier.log.clear()
+        collided = max(collided, now.prefix_index.collisions)
         if turn in (60, 120):
             now, before = _restart(now, build(False)), _restart(before, build(True))
             assert _state(now) == _state(before)
             _sound(now)
     assert seen["best"] and seen["drop"] or mib in (4, 200)
+    assert collided or not hashes
 
 
 def test_the_index_alone_agrees_with_the_linear_one_whatever_calls_it_gets():

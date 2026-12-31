@@ -489,7 +489,7 @@ What it selects, and how to change it:
 | streams | 8; more requests wait, at most 900 s, then get HTTP 503 | `GEMMA4_PARALLEL`, `GEMMA4_QUEUE_TIMEOUT_S` |
 | context | 262,144 tokens, the model's own | `GEMMA4_CONTEXT` |
 | KV format | RotorQuant Q8 (`rotorquant8-norm`); `bf16` selects FP16 | `GEMMA4_KV_DTYPE` |
-| drafter | INT8 copies, 3 draft rows | `GEMMA4_DRAFT_ROWS` |
+| drafter | INT8 copies, up to 6 draft rows | `GEMMA4_DRAFT_ROWS` |
 | address | | `GEMMA4_BIND_ADDRESS`, `GEMMA4_PORT` |
 | thinking, prompt-prefix reuse | on | |
 | host prefix tier | 64 GiB over the ranks, at most a quarter of the available memory; `--prefix-host-bytes 0` in the command turns it off | |

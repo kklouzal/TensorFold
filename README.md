@@ -65,6 +65,9 @@ What all lanes on eight V100s share:
   reads them back ([flags](docs/fork-reference.md#configuration)).
 - **Images** with `--vision` on DeepSeek-V4.1 and Gemma 4. The server refuses inputs above fixed limits for time, bytes and pixels
   ([DeepSeek](docs/recipes/deepseek-v41-v100.md#image-input---vision), [Gemma](docs/recipes/gemma-4.md#eight-v100s-tp8etp4)).
+- **Embeddings and reranking** beside DeepSeek-V4.1 and Gemma 4: EmbeddingGemma 2 (text, images, sounds, videos) at
+  `/v1/embeddings` and Qwen3-Reranker at `/v1/rerank`, split over the same GPUs, in the pauses of the main model.
+  `--embedding-model --rerank-model` without a path download both once ([recipe](docs/recipes/embedding-and-reranking.md)).
 - **Prompt formats are part of the server.** DeepSeek-V4.1 uses [its own renderer](docs/recipes/deepseek-v41-v100.md#the-prompt).
   Gemma 4 should be started with
   [`gemma4-chat-template-tensorfold-20261218.jinja`](deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
@@ -79,21 +82,24 @@ What all lanes on eight V100s share:
 
 **DeepSeek-V4.1-Flash 1214 on eight V100-SXM2-32GB** (NVLink, 200 W each), TP8/ETP4, RotorQuant KV, 1,048,576-token context:
 
-| Requests at once | 1 | 2 | 4 | 6 | 8 | 12 |
+| Requests at once | 1 | 2 | 4 | 8 | 12 | 16 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Time of one decode round, ms | 11.6 | 12.5 | 16.5 | 21.3 | 23.2 | 31.0 |
-| Tokens/s of all requests, sampled | 490 | 460 | 680 | 780 | 910 | 1,020 |
-| Tokens/s of all requests, greedy | 420 | 560 | 790 | 920 | 1,020 | 1,110 |
+| Prompt tokens/s, 4K tokens each | 7,390 | 7,160 | 6,900 | 6,950 | 6,840 | 6,760 |
+| 8K | 9,390 | 9,150 | 8,810 | 8,880 | 8,780 | 8,660 |
+| 16K | 10,590 | 10,210 | 9,700 | 9,840 | 9,610 | 9,560 |
+| 64K | 11,020 | 10,780 | 10,330 | 10,460 | - | - |
+| 128K | 10,720 | 10,490 | 10,200 | - | - | - |
+| Reply tokens/s of all requests, 8K prompts, greedy | 230 | 450 | 670 | 800 | 850 | 930 |
+| the same, sampled | 250 | 430 | 630 | 810 | 850 | 920 |
+| Time of one decode round, 8K chats, ms | 11.3 | 12.3 | 17.1 | 18.6 | - | - |
 
-| One prompt alone, tokens | 4K | 30K | 90K |
-| --- | ---: | ---: | ---: |
-| Prompt tokens/s | 6,560 | 9,900 | 10,110 |
-
-- Decode: 2026-12-24, 8K-token prompts, one text set, 12 s of steady decoding for each value, mean of two servers
-  (`eef2e297`, whose decode code the release `9fcee292` uses). Prompts: `9fcee292`'s release test.
-- **Tokens/s depend on the text**, because drafts are accepted more or less often: with other texts one request ran at 295 to 490. Compare
+- Measured 2026-12-30 (`eef5e8ce`) with the embedding model and the reranker loaded: requests sent together, prompts of project documentation and source
+  code, 512 reply tokens each. Prompt speed is all prompt tokens over the time to the last first token, the mean of greedy and sampled.
+  Reply speed starts when every prompt is done. Round time: stories, greedy, the mean of two servers.
+- **Tokens/s depend on the text**, because drafts are accepted more or less often: with other texts one request ran at 420 to 490. Compare
   versions by the time of a round, never by tokens/s of different replies ([why](docs/testing-methodology.md#5-decode-speed)).
-- The KV pool holds 161,045 pages: 10.3 million tokens over all conversations.
+- Up to twelve requests draft; from 13 on a round writes one token a request.
+- The KV pool holds 170,982 pages: 10.9 million tokens over all conversations. Without the two small models it is larger.
 
 How it got there, and results of other models and hardware: [performance and status history](docs/records/performance-history.md),
 [measurement archive](docs/records/measurement-archive.md),
@@ -101,8 +107,9 @@ How it got there, and results of other models and hardware: [performance and sta
 
 ### Current DeepSeek-V4.1 deployment
 
-[`deploy/v100/ds41/serve.sh`](deploy/v100/ds41/serve.sh) starts a server with the settings in use. No tuning variables are needed: the code's
-defaults are the measured ones, and the startup log prints them.
+[`deploy/v100/ds41/serve.sh`](deploy/v100/ds41/serve.sh) starts a server with the settings in use. No tuning flags or
+variables are needed: a launch that names only the model gets the same speed settings
+([what is filled in](docs/recipes/deepseek-v41-v100.md#flags)), and the startup log prints them.
 
 - TP8 for attention and dense layers, ETP4 for the experts. ETP1 and ETP2 work but are not tuned further.
 - Up to 16 requests at once, each up to 1,048,576 tokens, as long as the KV pool has room.

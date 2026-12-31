@@ -130,7 +130,7 @@ def test_actual_fifo_scheduler_cold_prefill_and_first_window_entry(tmp_path, mon
             raise AssertionError('runnable cold cohort must not wait for another control')
     scheduler = object.__new__(Scheduler)
     scheduler.decoder, scheduler.waiting = decoder, NoNewArrival()
-    scheduler._retiring, scheduler.held = [], None
+    scheduler._retiring, scheduler.held, scheduler.companions = [], None, None
     scheduler._stopping = scheduler._media_held_wait = False
     scheduler._serving_profile_available = True
     scheduler._worker_maintenance = None

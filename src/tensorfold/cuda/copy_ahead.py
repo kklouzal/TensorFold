@@ -18,17 +18,11 @@ class CopySource:
 
     Built for long prompts (one CPU core, 2026-12-21): ``drafts`` takes 2-6 us from 8K to 1M tokens. A scan of the whole
     context (``gemma4.sm70.lookup.CopyLookup``) takes 0.05-0.23 ms a round at 200K tokens and 0.3-1.6 ms at 1M; an index
-    built inside the first proposal (``qwen3_5.cuda.decode.CopyIndex``) stalls that round for 38 ms and 245 ms.
+    built inside the first proposal (``qwen3_5.cuda.decode.CopyIndex``) stalls that round for 38 ms and 245 ms."""
 
-    ``shorter``: where the last ``match`` tokens never occurred before, so many of them may point to a place instead. The
-    longer match goes first: the latest place of a short one is often another line that only begins alike.
-    Its runs take the same memory again."""
-
-    def __init__(self, prompt, room: int, match: int, shorter: int = 0):
+    def __init__(self, prompt, room: int, match: int):
         if match < 1 or room < 0:
             raise ValueError("copy-ahead needs a positive match length and a nonnegative reply room")
-        if not 0 <= shorter < match:
-            raise ValueError("copy-ahead's second match length must be below the first")
         self.match, self.n = match, len(prompt)
         self.ids = np.empty(self.n + room, dtype=np.int32)
         self.ids[:self.n] = np.frombuffer(prompt, dtype=np.int32) if self.n else 0
@@ -39,14 +33,9 @@ class CopySource:
         self._hash = 0
         for token in self.ids[max(0, self.n - match):self.n].tolist():
             self._hash = (self._hash * _BASE + token + 1) & _MASK
-        self.shorter = CopySource(prompt, room, shorter) if shorter else None
-        if shorter:
-            self.shorter.ids = self.ids         # one table: both write the same tokens to it
 
     def index(self) -> None:
         """Index the prompt's runs, its last one excluded (it is the reply's first search)."""
-        if self.shorter is not None:            # first: until the longer runs are there, nothing is found
-            self.shorter.index()
         m, n = self.match, self._prompt
         if n <= m:
             self._sorted = np.empty(0, np.uint64), np.empty(0, np.int64)
@@ -60,8 +49,6 @@ class CopySource:
         self._sorted = hashes[order], order + m
 
     def extend(self, tokens) -> None:
-        if self.shorter is not None:
-            self.shorter.extend(tokens)
         for token in tokens:
             if self.n >= self.match:
                 self._ends[self._hash] = self.n
@@ -72,15 +59,9 @@ class CopySource:
             self.n += 1
 
     def _end(self) -> int | None:
-        """Where the last ``match`` tokens, or else the last ``shorter.match``, ended before most recently (None: nowhere)."""
-        if self._sorted is None:
-            return None
-        end = self._last()
-        return self.shorter._last() if end is None and self.shorter is not None else end
-
-    def _last(self) -> int | None:
+        """Where the last ``match`` tokens ended before most recently (None: nowhere)."""
         m, n = self.match, self.n
-        if n <= m:
+        if n <= m or self._sorted is None:
             return None
         end = self._ends.get(self._hash)
         if end is None:
@@ -96,14 +77,14 @@ class CopySource:
         end, n = self._end(), self.n
         if end is None:
             return 0
-        same = self.shorter.match if self.shorter is not None else self.match
+        same = self.match
         while same < min(most, end) and self.ids[end - same - 1] == self.ids[n - same - 1]:
             same += 1
         return same
 
     def drafts(self, count: int) -> list[int] | None:
-        """The ``count`` tokens that followed the last ``match`` tokens (or ``shorter``) where they ended before most
-        recently, or None if they never did. A copy that reaches the present repeats its period."""
+        """The ``count`` tokens that followed the last ``match`` tokens where they ended before most recently, or None
+        if they never did. A copy that reaches the present repeats its period."""
         end, n = self._end(), self.n
         if end is None:
             return None

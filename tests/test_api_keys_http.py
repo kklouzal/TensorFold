@@ -58,7 +58,8 @@ def test_gated_health_has_no_model_details():
 @pytest.mark.parametrize("path", ["/v1/models", "/v1/chat/completions", "/v1/completions", "/v1/responses",
                                  "/v1/decisions", "/tokenize", "/detokenize", "/metrics", "/v1/new-route",
                                  "/chat/completions", "/decisions", "/messages", "/models",
-                                 "/alternative/chat/completions", "/alternative/decisions", "/alternative/models"])
+                                 "/alternative/chat/completions", "/alternative/decisions", "/alternative/models",
+                                 "/v1/embeddings", "/embeddings", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking"])
 def test_every_inference_route_refuses_before_parsing(path):
     from tensorfold.server.authentication import KeyStore
 

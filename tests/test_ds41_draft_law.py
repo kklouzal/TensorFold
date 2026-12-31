@@ -1,5 +1,7 @@
 """Drafts from another law than the drafter's (sharper, and leaning to the staged copy) leave the reply's law alone: every
-outcome of a block of three drafts over a few tokens, enumerated in exact order for block verification (``ds41_reject.cu``)."""
+outcome of a block of three drafts over a few tokens, enumerated in exact order for block verification.
+The rule itself, written out here: no code of the engine runs. That ``ds41_draft_tokens.cu`` keeps the scores it drew from is
+tested on a GPU (``tests/cuda/deepseek_v41/test_ds41_draft_tokens.py``)."""
 
 import itertools
 

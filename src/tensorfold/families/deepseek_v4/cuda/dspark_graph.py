@@ -271,7 +271,7 @@ class SpecShape:
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
                 or bucket not in buckets(engine.streams) or index_context not in
-                {*index_classes(engine.context), *verify_classes(bucket, engine.context)}
+                {*index_classes(engine.context), *verify_classes(engine.context)}
                 or not 0 <= depth <= (DRAFT_BLOCK if copies is None else spec.max_rows - 1)):
             raise ValueError("DSpark requires an admitted bucket, depth and index class")
         rows = depth + 1
@@ -800,7 +800,7 @@ class FixedVerifyOwner:
     by ``commit_device`` under rank 0's rooms. A failed CUDA submission poisons
     the cohort.
 
-    Every vector width is prepared at its index classes (``graphs.verify_classes``: some below the context, then the
+    Every vector width is prepared at the index classes of ``graphs.verify_classes`` (one below the context, then the
     context), and a frame replays its width's smallest class covering every row it verifies (``graphs.smallest_class``). A
     run-ahead frame's rows are staged on the device, so its class covers the furthest rows its lanes can reach
     (``ahead_end``), which rank 0 computes from the located positions and the frame carries to every rank.

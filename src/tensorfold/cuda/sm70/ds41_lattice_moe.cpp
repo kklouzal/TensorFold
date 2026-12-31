@@ -7,25 +7,13 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <cstdint>
 #include <initializer_list>
-#include <optional>
-#include <string>
 #include "ds41_lattice_moe_launch.h"
 
 namespace ds41kern {
-void lattice_gemm_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t,
-                     int64_t, int64_t, std::optional<torch::Tensor>, int64_t, int64_t);
-std::string variant_name_op(int64_t, int64_t);
-void lattice_gemm_rows_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t,
-                          int64_t, int64_t, torch::Tensor, int64_t, int64_t);
-std::string row_variant_name_op(int64_t, int64_t);
-void lattice_gemm_down_op(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor, int64_t, int64_t, int64_t,
-                          int64_t, int64_t);
-std::string down_variant_name_op(int64_t, int64_t);
+void gemm_gate_up(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
+                  const torch::Tensor&, int64_t, int64_t);
+void gemm_down(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t, int64_t);
 }  // namespace ds41kern
-void gguf_prefill_transcode_sm70(torch::Tensor, torch::Tensor, int64_t, int64_t, const std::string&, torch::Tensor,
-                                 std::optional<torch::Tensor>, torch::Tensor, torch::Tensor, int64_t, int64_t,
-                                 int64_t, int64_t, int64_t, torch::Tensor);
-void gguf_check_sm70(torch::Tensor, const std::string&, int64_t, int64_t, int64_t, torch::Tensor);
 namespace {
 
 namespace launch = tensorfold::ds41_lattice_moe;
@@ -48,20 +36,6 @@ void ds41_lattice_rows(const torch::Tensor& order, torch::Tensor rows, torch::Te
   const c10::cuda::CUDAGuard guard(order.device());
   C10_CUDA_CHECK(launch::rows(order.data_ptr<int64_t>(), rows.data_ptr<int32_t>(), inverse.data_ptr<int32_t>(), routes,
                               int(top), at::cuda::getCurrentCUDAStream()));
-}
-
-void ds41_lattice_tile_lists(const torch::Tensor& offsets, torch::Tensor lists, torch::Tensor counts, int64_t experts,
-                             int64_t tile) {
-  same_device(offsets, lists);
-  same_device(offsets, counts);
-  const int64_t tiles = (experts + tile - 1) / tile;
-  TORCH_CHECK(offsets.scalar_type() == torch::kInt && lists.scalar_type() == torch::kInt &&
-                  counts.scalar_type() == torch::kInt && offsets.numel() >= experts + 1 &&
-                  lists.numel() == tiles * tile && counts.numel() == tiles && tile > 0,
-              "ds41 lattice MoE tile lists: geometry");
-  const c10::cuda::CUDAGuard guard(offsets.device());
-  C10_CUDA_CHECK(launch::tile_lists(offsets.data_ptr<int32_t>(), lists.data_ptr<int32_t>(), counts.data_ptr<int32_t>(),
-                                    tiles, int(experts), int(tile), at::cuda::getCurrentCUDAStream()));
 }
 
 void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights, const torch::Tensor& order,
@@ -129,17 +103,38 @@ void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor
                                       tokens, hidden, top, at::cuda::getCurrentCUDAStream()));
 }
 
+// Sets the int32 error word if input columns [left, left + columns) of the uint8 banks [E, rows, bytes] hold a weight that
+// is not finite in FP16. The banks are gate or up (left 0, 5120 columns), an ETP4 rank's down fragments (rows of 5120, left in
+// 0 / 64 / 128 / 192, 576 columns) or else whole-block GGUF rows holding those columns.
+void ds41_lattice_check(const torch::Tensor& banks, int64_t type, int64_t left, int64_t columns, torch::Tensor error) {
+  using launch::Bank;
+  same_device(banks, error);
+  TORCH_CHECK((type == 16 || type == 17 || type == 29) && banks.dim() == 3 && banks.scalar_type() == torch::kByte &&
+                  banks.is_contiguous() && banks.size(1) <= 1 << 20 && banks.size(2) <= 1 << 16 &&
+                  error.scalar_type() == torch::kInt && error.numel() == 1 && left >= 0 && columns > 0,
+              "ds41 expert bank check: contiguous uint8 [E, rows, bytes] of GGUF type 16, 17 or 29 and an int32 error word");
+  const int64_t rows = banks.size(1), bytes = banks.size(2), block = type == 16 ? 66 : type == 17 ? 74 : 56;
+  const int64_t fragment = type == 16 ? 150 : type == 17 ? 168 : 132;
+  const Bank from = bytes == fragment ? Bank::fragments : rows == 5120 ? Bank::rows : Bank::gate_up;
+  const bool holds = from == Bank::fragments ? rows == 5120 && left < 256 && left % 64 == 0 && columns == 576
+                     : from == Bank::rows    ? bytes % block == 0 && left % 32 == 0 && columns % 32 == 0 &&
+                                                left + columns <= bytes / block * 256
+                                          : rows % 4 == 0 && bytes == 20 * block && left == 0 && columns == 5120;
+  TORCH_CHECK(holds, "ds41 expert bank check: [", rows, ", ", bytes, "] rows of type ", type, " do not hold columns [", left,
+              ", ", left + columns, ")");
+  TORCH_CHECK(reinterpret_cast<uintptr_t>(banks.data_ptr()) % 8 == 0 && rows * bytes % 8 == 0,
+              "ds41 expert bank check: banks must be 8-byte aligned");
+  if (!banks.numel()) return;
+  const c10::cuda::CUDAGuard guard(banks.device());
+  C10_CUDA_CHECK(launch::check(int(type), from, banks.data_ptr<uint8_t>(), banks.size(0), int(rows), int(bytes), int(left / 32),
+                               int(columns / 32), error.data_ptr<int32_t>(), at::cuda::getCurrentCUDAStream()));
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
-  m.def("lattice_gemm", &ds41kern::lattice_gemm_op);
-  m.def("variant_name", &ds41kern::variant_name_op);
-  m.def("lattice_gemm_rows", &ds41kern::lattice_gemm_rows_op);
-  m.def("row_variant_name", &ds41kern::row_variant_name_op);
-  m.def("lattice_gemm_down", &ds41kern::lattice_gemm_down_op);
-  m.def("down_variant_name", &ds41kern::down_variant_name_op);
-  m.def("transcode", &gguf_prefill_transcode_sm70);
-  m.def("check", &gguf_check_sm70);
+  m.def("gemm_gate_up", &ds41kern::gemm_gate_up);
+  m.def("gemm_down", &ds41kern::gemm_down);
+  m.def("check", &ds41_lattice_check);
   m.def("rows", &ds41_lattice_rows);
-  m.def("tile_lists", &ds41_lattice_tile_lists);
   m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
   m.def("combine_fp32_sp", &ds41_lattice_combine_fp32_sp);

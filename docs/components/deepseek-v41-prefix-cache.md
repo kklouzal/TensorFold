@@ -38,8 +38,8 @@ invalidation hooks. There is no radix tree: with at most a few hundred points, o
 
 DeepSeek-V4.1's host tier can hold thousands of entries (about 3,000 in 48 GiB), and reading them all took several
 milliseconds of each turn on the scheduler thread. Its index (`tier_index.TierIndex`) is told when the tier takes or drops a
-point and finds the tier's points and all nodes by block hash, one dictionary probe per 64 prompt tokens. The decisions
-are the same: `tests/test_ds41_tier_index.py` runs random conversations against the walks it replaced.
+point and finds the tier's points and all nodes by block hash: one probe per block hash it holds or per 64 prompt tokens, whichever are
+fewer. The submitting thread prepares the prompt's side. The decisions are the same: `tests/test_ds41_tier_index.py` runs random conversations against the walks it replaced.
 
 The selection rules are those of the plain scans, which `tests/test_prefix_index.py` keeps as its oracle: `_best` (busy, principal,
 resident-window filters), DeepSeek `prefix_reach` and `_resume_at` landing (state at length, exact and demoted ends, `next` extension),
@@ -128,7 +128,7 @@ without a GPU. Tables and limits: [diary](../records/deepseek-v41-v100-diary.md#
 
 Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
 finishes (after DeepSeek's `keep_reply`, in `retire_slot`) and its slot still keeps points, that slot chain is pinned
-for `--prefix-pin-ttl` seconds (default 30; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
+for `--prefix-pin-ttl` seconds (default 300, Gemma 4 30; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
 field or the `X-Session-Id` header (which wins), carried on the stream (`Stream.session`); without one, by the slot
 chain itself. Only chat and text completions carry a session id; Responses and Anthropic Messages requests get
 the implicit chain pin. A later finish of the same session (or, implicitly, on the same chain) refreshes it; a session that
@@ -148,8 +148,8 @@ Pins only reorder the single eviction order, value within each group:
   pinned point first; a stale entry is never pinned.
 
 An eviction that must take a pinned victim does so and counts `pin_overrides`: pins never cause `NoRoom`, never hold a request and
-never change which point a prompt resumes (lookup does not read pins). Bounds: at most `--prefix-pin-slots` pins (default keep_slots //
-2); the VRAM chains of pins whose slot still keeps them (ledger bytes: slot pages plus snapshots) at most `--prefix-pin-fraction`
+never change which point a prompt resumes (lookup does not read pins). Bounds: at most `--prefix-pin-slots` pins (default
+16, Gemma 4 keep_slots // 2); the VRAM chains of pins whose slot still keeps them (ledger bytes: slot pages plus snapshots) at most `--prefix-pin-fraction`
 (default 0.25) of the KV budget; and the host-tier entries of host-only pins (the chain left VRAM, its spilled copy remains: snapshot
 blocks plus referenced row extents, each shared extent once) at most the same fraction of the host tier's capacity per rank
 (`--prefix-host-bytes` 137438953472 on eight ranks: 4 GiB of each rank's 16 GiB at the default fraction). Past a cap the least valuable
@@ -208,7 +208,7 @@ What changes:
   process tree, one user) and page-locks its mapping (`cudaHostRegister`). Each chunk is two collectives (rank 0's
   descriptor, then every rank's outcome); a failure on any rank releases the chunk on every rank, and no descriptor
   outlives the step (the mappings keep the pages). `--prefix-host-bytes` is then that one copy's size (the default is
-  the same total: 64 GiB, at most a quarter of MemAvailable), so the same host RAM holds eight times the rows.
+  the same total: 128 GiB, at most three fifths of what the Engram table leaves), so the same host RAM holds eight times the rows.
 - **Spill and restore.** Rank 0 alone copies a spill into the shared pages; every rank restores from them
   (`SlotState._writes`). An extra collective (`SlotState._settle`) runs before a restore that follows a spill, and after
   each restore: rank 0's device-to-host copies are in host memory before any rank reads them, and every rank's

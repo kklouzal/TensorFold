@@ -19,6 +19,9 @@ One page per model family: which checkpoints load, how to start the server, whic
 | [GLM-5.3-Flash](glm-5.3-flash.md) | MLX 4-bit, EXL3 4-bit | two | own MTP head, DFlash2 | no | no | works |
 | [Nemotron 3.5 Lightning](nemotron-3.5.md) | MLX 4-bit | one or two | own MTP head | no | no | works |
 
+Beside DeepSeek-V4.1 or Gemma 4 on eight V100s, the same server can run [an embedding model and a
+reranker](embedding-and-reranking.md).
+
 "Works" means: the lane was checked on real weights at the date given in its recipe. It is not in daily use here.
 
 ## Which GPU is new enough

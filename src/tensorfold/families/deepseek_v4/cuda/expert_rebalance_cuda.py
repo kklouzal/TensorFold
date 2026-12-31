@@ -26,7 +26,7 @@ class PreparedMovement:
     """A one-shot submission owned by the quiescent CUDA actor.
 
     Preparing moves does not write any tensor. Before submission, the caller
-    must obtain all peers' matching readiness and retire every workspace and
+    must obtain all peers' matching readiness and retire every scratch and
     weight reader. It must hold this object and its storage until the current
     stream completes, including on failure. Routing and epoch publication
     belong to the caller and must wait for confirmed completion on all ranks.
@@ -69,8 +69,8 @@ class PreparedMovement:
                     row.copy_(temp)
 
 
-def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, current):
-    """Check the immutable plan and established workspace and bank spans without device writes."""
+def prepare_movement(weights, scratch, comm, plan: ExpertTransferPlan, *, current):
+    """Check the immutable plan and the spans of the reusable ``scratch`` and the banks without device writes."""
     if not isinstance(plan, ExpertTransferPlan) or current != plan.current:
         raise ValueError("expert movement requires a plan matching the active placement")
     rank, world, etp = comm.rank, comm.world, weights.expert_tensor_parallel_size
@@ -82,10 +82,9 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
     if (len(plan.current) != geometry.layers or len(weights.layers) != geometry.layers
             or plan.group_slots * (world // etp) != geometry.experts):
         raise ValueError("expert movement cannot change layer or expert geometry")
-    scratch = workspace.scratch
     spans = [_byte_span(scratch, comm.device)]
     if scratch.ndim != 1:
-        raise ValueError("expert movement requires a flat reusable lattice bank")
+        raise ValueError("expert movement requires a flat reusable scratch")
     layers, layout = [], []
     for index, layer in enumerate(weights.layers):
         banks = (layer.exp_gate, layer.exp_up, layer.exp_down)
@@ -100,7 +99,7 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
                        tuple(tuple(bank.shape[1:]) for bank in banks)))
     spans.sort()
     if any(end > first for (_, end), (first, _) in zip(spans, spans[1:])):
-        raise ValueError("expert movement weight banks and reusable workspace must be disjoint")
+        raise ValueError("expert movement weight banks and reusable scratch must be disjoint")
 
     owner, lane = divmod(rank, etp)
     moves = []
@@ -117,7 +116,7 @@ def prepare_movement(weights, workspace, comm, plan: ExpertTransferPlan, *, curr
             moves.append(_Move(banks, slot, other, peer))
             scratch_bytes = max(scratch_bytes, sum(bank.numel() // plan.group_slots for bank in banks))
     if scratch_bytes > scratch.numel():
-        raise ValueError("expert movement cannot fit an expert in the reusable lattice bank")
+        raise ValueError("expert movement cannot fit an expert in the reusable scratch")
     if any(move.peer is not None for move in moves) and not callable(getattr(comm, "exchange", None)):
         raise ValueError("cross-group expert movement requires native paired exchange")
     return PreparedMovement(tuple(moves), scratch[:scratch_bytes], comm, tuple(layout))

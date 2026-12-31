@@ -147,6 +147,22 @@ def test_dry_run_prints_the_launch_and_starts_nothing(stub):
     assert states(stub) == {"old": "running"}
 
 
+@pytest.mark.parametrize("env, options, passed, offline", [
+    ({}, (), [], "1"),
+    ({"DS41_EMBEDDING_MODEL": "default", "DS41_RERANK_MODEL": "default"}, (), ["--embedding-model", "--rerank-model"], "0"),
+    ({"DS41_EMBEDDING_MODEL": "/models/e", "DS41_RERANK_MODEL": "/models/r"}, (),
+     ["--embedding-model", "/models/e", "--rerank-model", "/models/r"], "1"),
+    ({"DS41_EMBEDDING_MODEL": "/models/e"}, ("--rerank-model",), ["--embedding-model", "/models/e", "--rerank-model"], "0"),
+    ({}, ("--embedding-model", "--parallel", "8"), ["--embedding-model", "--parallel", "8"], "0"),
+])
+def test_only_a_companion_without_a_folder_may_be_downloaded(stub, env, options, passed, offline):
+    result = run(stub, "serve.sh", "test", "image", *options, DS41_DRY_RUN="1", **env)
+    assert result.returncode == 0, result.stderr
+    words = result.stdout.splitlines()
+    assert words[words.index("--port") + 2:] == passed
+    assert f"HF_HUB_OFFLINE={offline}" in words and "HF_HOME=/state/huggingface" in words      # kept with the server's state
+
+
 def test_serve_refuses_a_port_in_use(stub):
     result = run(stub, "serve.sh", "test", "image")
     assert result.returncode == 2 and "already answers" in result.stderr

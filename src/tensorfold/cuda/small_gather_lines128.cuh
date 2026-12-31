@@ -237,14 +237,39 @@ __device__ __forceinline__ void send_partial(const Hier128Params& q, long long u
   if (at.live) send_pair(q, at, generation, q.rank - member + j, parity + member * q.slot, a, b);
 }
 
+// The stage-1 part of sum_unit: the unit's partials, loaded before the generation; this rank's own (a, b) is kept, the others
+// (split: none) are sent.
+template <int Terms, class Generation>
+__device__ __forceinline__ void first_lines(const Hier128Params& q, const UnitPlace& here, Generation next, bool split,
+                                            uint64_t& generation, float4& a, float4& b) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const int half = q.world / 2, member = q.rank % half;
+  const unsigned used = used_terms<Terms>(q, here);
+  Partial<Terms> parts[kHalf];
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
+  generation = next();
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+#pragma unroll
+  for (int j = 0; j < kHalf; ++j) {
+    if (j >= half || (split && j != member)) continue;
+    float4 x, y;
+    partial_value<Terms>(q, here, parts[j], used, x, y);
+    if (j == member) a = x, b = y;
+    else if (here.live) send_pair(q, here, generation, q.rank - member + j, parity + member * q.slot, x, y);
+  }
+}
+
 // Unit u of a call, by one warp: false once the communicator aborts (its rows are then undefined). next() is the call's
 // generation; a warp that loads it does so behind the partials, not one memory latency before them. meanwhile() runs when the
 // warp has sent its stage-1 lines and before it waits for its peers' first. `released` keeps the loads that mark the
 // consumed lines for eviction: the kernel must use it.
 // kLand false (FP16 sums): the unit ends when it has sent its stage-3 lines, one to its own mailbox too; the launch's warps
 // take the sums from the lines themselves (sum_place), whose flags show each one's arrival.
+// Terms: 0, kTerms (weighted rows) or kAnyTerms: whichever the call's `weights` say, in one kernel.
 // split: other warps send the unit's stage-1 lines (send_partial). A warp that adds up kTerms rows for every half-member
 // needs some 2 us for its instructions alone.
+constexpr int kAnyTerms = -1;
 template <bool F32, int Terms, bool kLand = true, class Generation, class Meanwhile>
 __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Generation next, uint32_t& released,
                                          Meanwhile meanwhile, bool split = false) {
@@ -256,24 +281,13 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   const bool tail = here.tail, live = here.live, in0 = here.in0, in1 = here.in1;
   const long long l0 = here.l0, l1 = here.l1, l3 = here.l3, row = here.token * q.dims;
   const int c0 = here.c0, c1 = here.c1;
-  const unsigned used = used_terms<Terms>(q, here);
-  Partial<Terms> parts[kHalf];
-#pragma unroll
-  for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
-  const uint64_t generation = next();
+  uint64_t generation;
+  float4 a = {}, b = {};
+  if (Terms == kAnyTerms ? q.weights != nullptr : Terms != 0) first_lines<kTerms>(q, here, next, split, generation, a, b);
+  else first_lines<0>(q, here, next, split, generation, a, b);
   const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
   const long long stage2 = parity + half * q.slot, stage3 = stage2 + q.slot;
   auto line = [&](int peer, long long index) { return line_at(q, here, peer, index); };
-  // Stage 1
-  float4 a = {}, b = {};
-#pragma unroll
-  for (int j = 0; j < kHalf; ++j) {
-    if (j >= half || (split && j != member)) continue;
-    float4 x, y;
-    partial_value<Terms>(q, here, parts[j], used, x, y);
-    if (j == member) a = x, b = y;
-    else if (live) send_pair(q, here, generation, first_rank + j, parity + member * q.slot, x, y);
-  }
   meanwhile();
   const unsigned char* at[2 * kHalf];
   ulonglong2 v[2 * kHalf];

@@ -367,6 +367,7 @@ class Scheduler:
         self.waiting = Waiting(policy=admission_policy, max_input_bytes=maximum_bytes,
                                max_principal_bytes=principal_bytes, queue_timeout_s=self.queue_timeout_s)
         self._media_wake = self.waiting.wake
+        self.companions = None                       # the embedding model's and reranker's queue (``companions.worker.Work``)
         self.held: tuple | None = None               # a request waiting for memory, admitted before any other
         self._media_held_wait = False
         self._retiring: list[Stream] = []            # completed device work whose CPU consumers still retire
@@ -1398,6 +1399,8 @@ class Scheduler:
                 if retirement_primary is not None:
                     restore_chain(retirement_primary, prior)
             finally:
+                if self.companions is not None:
+                    self.companions.close(self._failure)
                 self._worker_done.set()
 
     def _worker(self) -> None:
@@ -1477,8 +1480,11 @@ class Scheduler:
             if execute:
                 done += self.decoder.round()
                 ran = True
+                self._companion_turn(busy=self.decoder.live() > 0)
         except Exception as error:
             primary = error
+            if self.companions is not None:
+                self.companions.close(error)        # after a failed round the ranks may be out of step
             dropped = (self.decoder.drop(error) if only_runnable and getattr(self.decoder, "retention_catalog", None) is not None
                        else self.decoder.drop())
             if self.serving_profiles is not None:
@@ -1505,6 +1511,11 @@ class Scheduler:
                 raise
         self._finish_ready(done, finish_empty=not only_runnable)
         return ran
+
+    def _companion_turn(self, *, busy: bool) -> bool:
+        """At most one time slice of embedding and reranking work; whether some remains. A failure is a failed round's:
+        its callers learn it where the main model's do, or, with no round, when the worker ends."""
+        return self.companions is not None and self.companions.pending() and self.companions.step(busy)
 
     def _run_fifo(self) -> None:
         """Oldest eligible ticket owns admission; deferred work remains in the same queue."""
@@ -1546,6 +1557,8 @@ class Scheduler:
             if self._stopping and not waiting and not live and not self._retiring and not backend_claims:
                 if drained:
                     return
+            if self._companion_turn(busy=False):
+                continue
             deadlines = [stream.admission_status.deadline for _priority, _ticket, (stream, _box) in waiting
                          if stream.error is None and not stream.cancel.is_set()
                          and not stream.admission_status.gpu_admitted
@@ -1593,6 +1606,8 @@ class Scheduler:
             idle = not self.decoder.live() and self.held is None
             if idle and self._stopping and not self._retiring:
                 return
+            if idle and self._companion_turn(busy=False) and not self.waiting.qsize():
+                continue
             runnable = getattr(self.decoder, "media_runnable", None)
             media_wait = runnable is not None and not runnable() and (
                 self.decoder.live() or self._media_held_wait or self._retiring)

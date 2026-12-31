@@ -9,20 +9,24 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
-- **DeepSeek-V4.1 on V100: sampled replies are about 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
+- **DeepSeek-V4.1 on V100: six replies at a time are about 1% faster.** A round of six streams now verifies 16 or 24 rows, whichever its
+  drafts are worth; before, always 24. New text gains 1.5% sampled and 0.8% greedy (standard error 0.3 each), rewriting nothing. The KV pool
+  is 0.4% smaller. [Drafting](docs/recipes/deepseek-v41-v100.md#drafting-with-dspark)
+- **DeepSeek-V4.1 on V100: one to four sampled replies are 1 to 3% faster, most where a reply rewrites text.** The drafter draws a little sharper than
   the request's temperature and towards text that repeats; block verification accounts for both, so every token still follows the model's
-  distribution. Copied text is found by its last 8 tokens before its last 4. Two runs gave +4.2% (standard error 1.0) and +0.7% (1.3);
-  rewriting +7.5% (1.1) and new text +2.6% (1.3) in the first of them. A seed gives another reply than before.
+  distribution. At 1 to 4 streams rewriting gains 3.4% (standard error 0.35; 7.8% at one stream) and new text 1.1% (0.4); with more streams
+  nothing is gained or lost. A seed gives another reply than before.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
-  step reads only the drafts already in the round, so replies follow the target at every number of streams. No gain in speed is shown (+0.4%,
-  standard error 0.34). `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
+  step reads only the drafts already in the round, so replies follow the target at every number of streams, as before. Sampled replies are
+  0.55% faster (standard error 0.18) on average at 2, 3, 5, 7 and 8 streams, where a round has a choice. `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
   `TENSORFOLD_DS41_DRAFT_DETAIL=1` also counts what copied text would have given.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1: starting and finishing a turn holds up the other streams for less time.** Image prompts are keyed and
   hashed before they are queued, as text prompts are, and a large host prefix cache is searched by hash instead of entry by
-  entry. Looking up a conversation's last prompt digests its messages in a third of the time or less. What the
-  cache keeps, evicts and serves is the same. The `done` line shows `image=True`, `host_entries` and
+  entry. Looking up a conversation's last prompt digests its messages in 35 to 50% of the time. What the
+  cache keeps, evicts and serves is the same, but for one fix: a spill skipped for lack of room after it had evicted the newest entry no
+  longer marks an older chat's copy as partial, which made that copy the first to be evicted. The `done` line shows `image=True`, `host_entries` and
   `host_scan`. The next turn of a chat of 286,000 tokens is
   prepared in 16.7 ms, before 23.2 (medians of 30 turns). The effect on a server's speed is not measured.
   [Lookup index](docs/components/deepseek-v41-prefix-cache.md#lookup-index-prefix_indexprefixindex)

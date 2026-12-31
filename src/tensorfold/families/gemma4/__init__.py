@@ -152,6 +152,7 @@ def check_cuda_prefix_cache_metadata(config, *, flag="--prefix-cache-bytes"):
 
 
 CUDA_TP8 = True   # --tp 8: the eight-V100 TP8/ETP4 provider (families/gemma4/sm70)
+CUDA_COMPANIONS = (8,)   # the --tp values that serve --embedding-model and --rerank-model beside it
 KV_PERSIST_TP8 = True   # --tp 8: --kv-persist-dir writes and restores the host prefix tier (cuda.kv_persist)
 # --kv-dtype: bf16 is the default (FP16 caches on SM70). The RotorQuant formats quantize the target's full-attention
 # caches only (sliding rings and the drafter keep their formats): --tp 8 serves rotorquant8-norm and
@@ -161,7 +162,33 @@ CUDA_KV_DTYPES = ("bf16", "rotorquant8-norm", "rotorquant-iso64-norm4", "rotorqu
 SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "eos_token_ids", "chat_template_file",
                 "chat_template_name", "vision", "vision_urls", "vision_offload", "kv_dtype", "expert_tensor_parallel_size", "graphs", "prefix_host_bytes",
                 "prefix_value_halflife", "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
-                "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes"}
+                "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes", "companions"}
+
+
+def cuda_serve_defaults(args, model_dir) -> dict[str, Any]:
+    """The options that this launch left out, where the measured value depends on the launch (docs/recipes/gemma-4.md)."""
+    if getattr(args, "tp", 1) == 8:         # one request decodes as fast as with 1, and eight whole contexts fit
+        return {"parallel": "8"} if str(args.parallel).strip().lower() == "auto" else {}
+    from tensorfold import hub
+    from tensorfold.families import quant_method, read_config
+
+    from .cuda.e2b_metadata import is_dense_gemma
+    raw = read_config(model_dir)
+    if (is_dense_gemma(raw) or quant_method(raw) != "compressed-tensors" or args.no_drafts or args.draft_method == "none"
+            or args.drafter in ("", "none")):
+        return {}
+    if args.drafter == "auto":
+        found = hub.cached(CUDA_DRAFTER)
+        dflash = found is not None and hub._cached_weights_complete(found)
+    elif args.drafter == CUDA_DRAFTER:
+        dflash = True
+    else:
+        from .cuda.capacity import companion_kind
+        path = Path(args.drafter).expanduser()
+        dflash = path.is_dir() and companion_kind(path) == "dflash"
+    # Measured on a GB10 with the 26B's DFlash drafter; the engine's own values are 16 and 16.
+    measured = {"drafter_bits": 8, "draft_rows": 5} if dflash else {}
+    return {name: value for name, value in measured.items() if getattr(args, name, None) is None}
 
 
 def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, context, **options):
@@ -195,7 +222,8 @@ def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, co
                                                        "chat_template_file", "chat_template_name",
                                                        "prefix_host_bytes", "prefix_value_halflife",
                                                        "prefix_pin_ttl", "prefix_pin_slots", "prefix_pin_fraction",
-                                                       "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes")
+                                                       "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes",
+                                                       "companions")
                                                    if k in options})
 
 

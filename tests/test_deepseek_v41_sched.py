@@ -2,6 +2,7 @@
 forward runs the same operations on the same values as an unpaused one), the cost estimates the Decoder cuts
 groups from (``schedule``) and its per-round cut."""
 
+import inspect
 from collections import deque
 from types import SimpleNamespace
 
@@ -308,7 +309,19 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float32 and not send[tokens:].any()
 
 
-def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch):
+def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
+    """The raw rows that the ranks exchange take the restore chunk at the scratch's head, the decoded rows what is behind it."""
+    from tensorfold.cuda.sm70.ds41_dense import RESTORE_BYTES
+    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS
+    from tensorfold.families.deepseek_v4.cuda.engram import HEADS, ROW_BYTES, ROW_VALUES, shared_bytes
+    from tensorfold.families.deepseek_v4.cuda.target import scratch_bytes
+    assert shared_bytes(MAX_TOKENS, 8) == MAX_TOKENS * HEADS * ROW_BYTES <= RESTORE_BYTES
+    assert scratch_bytes(MAX_TOKENS) == RESTORE_BYTES + MAX_TOKENS * HEADS * ROW_VALUES * 2 == 136 << 20
+    assert shared_bytes(9, 8) == 16 * HEADS * ROW_BYTES         # equal parts of whole tokens
+
+
+@pytest.mark.parametrize("prompt", [False, True])
+def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch, prompt):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
     from tensorfold.families.deepseek_v4.cuda import target as T
     from tensorfold.families.deepseek_v4.cuda.kernels import engram as kengram
@@ -317,8 +330,10 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     seen = {}
 
     class Engram:
-        def lookup(self, hashes, channel, out):
+        def lookup(self, hashes, channel, out, comm, raw):
             assert out.shape[0] == hashes.shape[0] == tokens and out.is_contiguous()
+            assert comm is t.c.world                        # shared from ENGRAM_SHARE_MIN rows on
+            assert raw is (t.scratch if prompt else None)   # more rows than the small buffer's: a prompt's
             out.copy_(hashes[:, 0, :1].to(out.dtype).expand_as(out))      # row r carries r
             return out
 
@@ -330,8 +345,10 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t = object.__new__(T.Target)
     t.g = SimpleNamespace(engram_layers=(1,))
     t.engram = Engram()
-    t.engram_rows = torch.empty(tokens, 6, dtype=torch.float16)
-    t.c = SimpleNamespace(gather=lambda x: x)
+    t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
+    t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
+    t.scratch = object()
+    t.c = SimpleNamespace(gather=lambda x: x, world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
@@ -640,7 +657,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     monkeypatch.setattr(attention_ops, "warm_rank_in_blocks", lambda device: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e = object.__new__(E.DS41Engine)
-    e.rank, e.tower, e.geometry, e.layer_marks = 0, None, SimpleNamespace(bos=0), None
+    e.rank, e.tower, e.companions, e.geometry, e.layer_marks = 0, None, None, SimpleNamespace(bos=0), None
     e.target = SimpleNamespace(device="cuda")
     from tensorfold.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
@@ -915,3 +932,19 @@ def test_cancelling_one_of_two_paused_prompts_leaves_the_other(monkeypatch):
     assert set(d.paused) == set(d.e.chunks) == {1}
     _serve(d, [])
     assert second.done and not first.out and not d.e.chunks
+
+
+@pytest.mark.parametrize("context,rows", ((1 << 20, 8192), (6000, 3000)))
+def test_startup_runs_full_prompt_chunks_once_every_graph_is_recorded(monkeypatch, context, rows):
+    from tensorfold.families.deepseek_v4.cuda import engine as E
+
+    monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
+    e, log = object.__new__(E.DS41Engine), []
+    e.prompt_rows, e.context, e.geometry = 8192, context, SimpleNamespace(bos=0)
+    e._attach, e._detach = lambda slot, tokens: log.append(tokens), lambda slot: log.append("detached")
+    e._step = lambda entries, ids, scored: log.append((*entries[0], len(ids), scored))
+    e._warm_full_chunks()
+    assert log == [2 * rows, (0, 0, rows, rows, [rows - 1]), (0, rows, rows, rows, [rows - 1]), "detached"]
+    # A capture empties the allocator's cache: the chunks behind the last one, or their memory is mapped again while replies wait.
+    source = inspect.getsource(E.DS41Engine._initialize)
+    assert source.index("self._warm_full_chunks()") > max(source.rindex("_capture_draft_graphs("), source.rindex("DecodeGraphs("))

@@ -163,7 +163,7 @@ class PromptHash:
     validation copy), else converted here (~9 ms per 285K tokens from a list). Pure: any thread may build one (a
     request's own, before its admission: ``PrefixIndex.offer``)."""
 
-    __slots__ = ("tokens", "length", "chain", "ids", "array")
+    __slots__ = ("tokens", "length", "chain", "ids", "array", "_blocks")
 
     def __init__(self, tokens, values=None) -> None:
         self.tokens, self.length = tokens, len(tokens)
@@ -178,6 +178,13 @@ class PromptHash:
             narrow = _int32(values)
             self.ids = None if narrow is None else array("i", narrow.tobytes())
         self.array = None if self.ids is None else _view(self.ids)
+        self._blocks = None
+
+    def blocks(self) -> set:
+        """``chain`` as a set, for an index keyed by block hash; made at the first call (0.25 ms per 326K tokens)."""
+        if self._blocks is None:
+            self._blocks = set(self.chain)
+        return self._blocks
 
     def extends(self, key) -> bool:
         """Whether a point keyed ``key`` may be a prefix of this prompt (hash equality; ``longest`` verifies)."""
