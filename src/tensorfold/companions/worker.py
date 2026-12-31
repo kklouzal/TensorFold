@@ -35,7 +35,9 @@ RECORDED = 16                                           # the first kind of reco
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
 BATCH_TOKENS = 8192             # rows of one batch; one longer input runs alone
-BIN_TOKENS = 512                # rows of a bin of an unrecorded batch, or its longest input's: attention looks at whole bins
+# Rows of a bin of an unrecorded batch: one of these or its longest input's. Attention looks at whole bins, so that 8,192 rows
+# take 8 to 18% longer in bins of 2,048 than of 512; but of texts of 280 tokens a bin of 512 holds one, of 2,048 seven.
+BINS = (512, 1024, 2048, 4096, 8192)
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
 QUEUE_SEEN = 512                # waiting inputs looked at for one batch
 SMALL_ROWS = 512                # rows of the small requests that overtake a long pass together
@@ -122,9 +124,10 @@ class Companions:
 
         def offers(left):
             """Every pass that could run the inputs ``left`` next: (kind, batch, places, ms)."""
-            longest = max(BIN_TOKENS, max(len(sequences[place]) for place in left))
-            batch, places = filled(left, longest, max(1, BATCH_TOKENS // longest), len(left))
-            found = [(part, batch, places, self.costs[part].layer(batch.rows) * self.parts[part].layers)]
+            longest, found = max(BINS[0], max(len(sequences[place]) for place in left)), []
+            for length in (longest, *(length for length in BINS if length > longest)):
+                batch, places = filled(left, length, max(1, BATCH_TOKENS // length), len(left))
+                found.append((part, batch, places, self.costs[part].layer(batch.rows, batch.width) * self.parts[part].layers))
             for kind in self.recorded.get(part, ()):
                 recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
                 if len(sequences[left[0]]) <= recorded.length and each <= SLICE_MS:
@@ -193,8 +196,8 @@ class Companions:
                 f"working memory up to {peak >> 20} MiB")
 
     # ---- startup, every rank at once
-    def _sample(self, part: int, rows: int):
-        """A full-size BEGIN of about ``rows`` rows: (ids, rank 0's data, rows)."""
+    def _sample(self, part: int, rows: int, length: int = 0):
+        """A full-size BEGIN of about ``rows`` rows, a text's in bins of ``length``: (ids, rank 0's data, rows)."""
         if part == IMAGE:
             side = max(1, int(rows ** 0.5) // 3) * 3
             width = rows // side // 3 * 3
@@ -202,7 +205,7 @@ class Companions:
             return (*shape, width, side), torch.zeros(shape), shape[0]
         if part == AUDIO:
             return (rows, 128), torch.zeros((rows, 128)), rows
-        packing = Packing(self.parts[part].length, self.parts[part].bins) if part >= RECORDED else Packing(rows)
+        packing = Packing(self.parts[part].length, self.parts[part].bins) if part >= RECORDED else Packing(length, rows // length)
         while packing.rows < rows:
             packing.add(np.full(packing.length, 5, np.int32))
         return packing.words(), None, rows
@@ -225,14 +228,15 @@ class Companions:
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
         longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
-        recorded = [(kind, (self.parts[kind].rows,)) for kinds in self.recorded.values() for kind in kinds]
-        for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, min(BATCH_TOKENS, longest), longest)),
-                            (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999)), *recorded):
+        recorded = [(kind, [(self.parts[kind].rows, 0)]) for kinds in self.recorded.values() for kind in kinds]
+        texts = [(32, 32), (1024, BINS[0]), (4096, BINS[0]), *((BATCH_TOKENS, length) for length in BINS)]
+        for part, sizes in ((EMBED, texts), (RERANK, [*texts, (longest, longest)]),
+                            (IMAGE, [(1260, 0), (9 * self.config.encoder_rows, 0)]), (AUDIO, [(100, 0), (2999, 0)]), *recorded):
             if part not in self.parts:
                 continue
-            anchors = []
-            for size in sorted(set(sizes)):
-                ids, data, rows = self._sample(part, size)
+            anchors, wide = [], []
+            for size, length in sizes:
+                ids, data, rows = self._sample(part, size, length)
                 # The first run also loads code and grows the pool, which the longest pair's seconds hide.
                 for _ in range(1 if size == longest else 2):
                     self.run(BEGIN, part, 0, 0, ids, data if self.rank == 0 else None)
@@ -246,8 +250,8 @@ class Companions:
                     end.synchronize()
                     if not bool(finite):
                         raise RuntimeError(f"the {NAMES.get(part, 'recorded pass')} produced values that are not finite at startup")
-                anchors.append((rows, start.elapsed_time(end) / self.parts[part].layers))
-            self.costs[part] = Cost(anchors)
+                (wide if length > BINS[0] else anchors).append((rows, length, start.elapsed_time(end) / self.parts[part].layers))
+            self.costs[part] = Cost([(rows, ms) for rows, _, ms in anchors], wide)
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - before
 
@@ -277,12 +281,14 @@ def over_pipes(companions: Companions, pipes, head, code: int):
 
 class Cost:
     """GPU time (ms) of one layer by its rows: measured sizes, linear between them, in proportion beyond the largest, and
-    a factor that follows what live slices took."""
+    a factor that follows what live slices took. ``wide``: measured (rows, tokens of a bin, ms) with larger bins than the
+    others': what they take longer is in proportion to the rows and linear between the bins' sizes."""
 
-    def __init__(self, anchors):
-        self.anchors, self.factor = sorted(anchors), 1.0
+    def __init__(self, anchors, wide=()):
+        self.anchors, self.factor, self.more = sorted(anchors), 1.0, [(BINS[0], 0.0)]
+        self.more += sorted((length, max(0.0, ms - self.layer(rows)) / rows) for rows, length, ms in wide)
 
-    def layer(self, rows: int) -> float:
+    def layer(self, rows: int, length: int = 0) -> float:
         first, last = self.anchors[0], self.anchors[-1]
         if rows <= first[0]:
             ms = first[1]
@@ -291,6 +297,8 @@ class Cost:
         else:
             ms = next(a[1] + (b[1] - a[1]) * (rows - a[0]) / (b[0] - a[0])
                       for a, b in zip(self.anchors, self.anchors[1:]) if rows <= b[0])
+        if length > BINS[0]:
+            ms += rows * float(np.interp(length, *zip(*self.more)))
         return max(ms * self.factor, 1e-3)
 
     def measured(self, predicted: float, took: float) -> None:
@@ -503,11 +511,11 @@ class Work:
             if self.companions.device.type == "cuda":
                 data = data.pin_memory()
             self.announce(BEGIN, encoder, handle, 0, (*data.shape, *(piece.grid if encoder == IMAGE else ())), data)
-            yield from self._layers(part, encoder, handle, len(data))
+            yield from self._layers(part, encoder, handle, len(data), 0)
             self.announce(FINISH, encoder, handle)
             media.append((0, piece.first, handle))
         self.announce(BEGIN, kind, own, 0, packing.words(media))
-        yield from self._layers(part, kind, own, packing.rows)
+        yield from self._layers(part, kind, own, packing.rows, packing.width)
         out = self.announce(FINISH, kind, own)
         event = None
         if out.device.type == "cuda":
@@ -521,14 +529,14 @@ class Work:
             self.counts[NAMES[part]]["replayed"] += kind != part
         self.landing.append((event or _Landed(), out, batch))
 
-    def _layers(self, part: int, kind: int, handle: int, rows: int):
+    def _layers(self, part: int, kind: int, handle: int, rows: int, length: int):
         cost, layers = self.companions.costs[kind], self.companions.parts[kind].layers
         done, timed = 0, self.companions.device.type == "cuda"
         while done < layers:
-            each = cost.layer(rows)
+            each = cost.layer(rows, length)
             while self.spent and self.left < each:          # no layer fits any more; a slice's first runs whatever it takes
                 yield
-                each = cost.layer(rows)
+                each = cost.layer(rows, length)
             stop = min(layers, done + max(1, int(self.left / each)))
             predicted = each * (stop - done)
             if timed:

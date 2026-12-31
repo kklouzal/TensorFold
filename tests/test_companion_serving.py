@@ -97,6 +97,27 @@ def recorded(own, part, passes):
         own.recorded.setdefault(part, []).append(kind)
 
 
+def test_a_long_pass_takes_the_bins_that_get_most_done():
+    """Of texts of 280 tokens a bin of 512 holds one, of 2,048 seven: worth the wider bins' longer attention."""
+    own = companions(EMBED)
+    own.costs[EMBED] = cost = Cost([(32, 1.0), (4096, 1.0), (8192, 1.4)], [(8192, 1024, 1.45), (8192, 2048, 1.5), (8192, 8192, 1.8)])
+    assert cost.layer(8192, 512) == cost.layer(8192) == pytest.approx(1.4)
+    assert cost.layer(8192, 2048) == pytest.approx(1.5) and cost.layer(4096, 2048) == pytest.approx(1.05)
+    assert cost.layer(8192, 1536) == pytest.approx(1.475) and cost.layer(8192, 5120) == pytest.approx(1.65)
+
+    def shape(*lengths):
+        texts = [text(*[7] * length) for length in lengths]
+        kind, packing, places = own.pack(EMBED, texts, texts)
+        return kind, packing.opened, packing.width, len(places)
+
+    assert shape(*[280] * 60) == (EMBED, 4, 2048, 28)
+    assert shape(*[250] * 60) == (EMBED, 16, 512, 32)                   # two a bin: the narrow ones are as full
+    assert shape(5000, 3000, 100) == (EMBED, 1, 8100, 3)                # beside a long text too
+    assert shape(9000, 100) == (EMBED, 1, 9000, 1)                      # one beyond every bin runs alone
+    cost.more[1:] = [(length, 9.0) for length, _ in cost.more[1:]]
+    assert shape(*[280] * 60) == (EMBED, 16, 512, 16)                   # where they cost too much, one a bin
+
+
 def test_a_packed_batch_tells_every_token_its_position_and_keys():
     owner, other = object(), object()
     packing = Packing(8, 2)
