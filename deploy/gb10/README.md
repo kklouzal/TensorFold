@@ -181,7 +181,7 @@ once and went down once when that memory ran out. Watch the host's `MemAvailable
   `compose.yaml` takes 17.47 GiB of cache
   ([record](history/deployments-2026-10.md#last-flash-next-yarn-4--rotorquant8-norm-configuration)).
 - A larger YaRN factor can change quality in short contexts, too ([context and
-  YaRN](../../docs/fork-reference.md#context-rope-and-yarn)).
+  YaRN](../../docs/reference.md#context-rope-and-yarn)).
 
 ### Kernel cache
 

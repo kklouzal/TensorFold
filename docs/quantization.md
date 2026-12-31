@@ -8,9 +8,9 @@ providerone info ./model-8bit
 providerone serve ./model-8bit
 ```
 
-[Supported models and formats](fork-reference.md#supported-models-and-formats) lists what each family reads: affine (MLX), EXL3,
+[Supported models and formats](reference.md#supported-models-and-formats) lists what each family reads: affine (MLX), EXL3,
 NVFP4, FP8 and GGUF. Every other combination is refused before the weights load. To choose the arithmetic for stored weights, see
-[`--precision`](fork-reference.md#drafts-parallelism-and-precision).
+[`--precision`](reference.md#drafts-parallelism-and-precision).
 
 ## Affine checkpoints of the dense Qwen family
 

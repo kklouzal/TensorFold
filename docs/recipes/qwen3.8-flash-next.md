@@ -180,7 +180,7 @@ How the formats work:
 - The indexer's keys stay BF16. If a value cannot be represented, the affected request stops; the server never changes the format on its own.
 
 Measured quality and speed: [optimization validation](../records/optimization-validation.md),
-[format matrix over all families](../fork-reference.md#kv-cache-formats).
+[format matrix over all families](../reference.md#kv-cache-formats).
 
 <a id="static-yarn-text-context-extension"></a>
 ### Longer context with YaRN

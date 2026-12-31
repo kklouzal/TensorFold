@@ -51,7 +51,6 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "providerone" = ["*.c"]
-"providerone.control.assets" = ["*.json"]
 "providerone.cuda" = ["*.cu", "*.cuh", "*.cpp", "*.h"]
 "providerone.cuda.kernels" = ["*.cu", "*.cuh", "*.cpp"]
 "providerone.cuda.sm70" = ["*.cu", "*.cuh", "*.cpp", "*.h", "onecat_LICENSE.txt", "onecat_NOTICE.txt", "flash_v100_LICENSE.txt", "flash_v100_NOTICE.txt", "gdn_chunk64_LICENSE.txt", "gdn_chunk64_provenance.json", "ds41_lattice/**/*.h", "ds41_lattice/**/*.cuh", "ds41_lattice/**/*.cu", "ds41_lattice/**/*.cpp", "ds41_lattice/*.txt"]

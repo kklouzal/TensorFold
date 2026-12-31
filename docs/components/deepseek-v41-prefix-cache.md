@@ -2,7 +2,7 @@
 
 When a prompt starts like an earlier one, the server continues from a saved state (a *point*) instead of computing the start again.
 This page describes how it finds the point, which points it throws away first, and what holds a conversation longer. It is for people
-who change this code; the flags with their defaults are in the [command reference](../fork-reference.md).
+who change this code; the flags with their defaults are in the [command reference](../reference.md).
 
 It applies to the caches built on `families/qwen4_exp/cuda/prefixes.py`: DeepSeek-V4.1 `--tp 8`
 (`families/deepseek_v4/cuda/prefix.py`), Gemma 4 `--tp 8` (`families/gemma4/sm70/prefix.py`) and Flash Next's concurrent decoder

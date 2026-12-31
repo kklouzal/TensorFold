@@ -8,7 +8,7 @@ supported NVIDIA GPU.
 3. Check disk space and free memory, download the checkpoint, start the server.
 4. [Check the endpoint](#check-the-endpoint).
 
-Every option is in the [reference](docs/fork-reference.md#configuration).
+Every option is in the [reference](docs/reference.md#configuration).
 
 ## Check the endpoint
 
@@ -38,11 +38,11 @@ Use the ID that `/v1/models` returns if the server was started without `--name l
 | Eight V100s, Flash Next or Gemma 4 | [V100 guide](deploy/v100/README.md) |
 
 - The first start compiles kernels and takes minutes. Keep the container, or its cache directory, so that the next start does not.
-- [Which model runs on how many GPUs, with how many requests at once](docs/fork-reference.md#gpus-and-streams).
+- [Which model runs on how many GPUs, with how many requests at once](docs/reference.md#gpus-and-streams).
 - Most models draft tokens to decode faster. If a checkpoint has no draft head or you did not download its drafter, the start says
   so; `--no-drafts` runs without one.
 - An installation without the container needs matching versions of CUDA, Torch, Triton and a compiler. There is no
-  `providerone[cuda]` extra that would bring them ([source installation](docs/fork-reference.md#source-installation)).
+  `providerone[cuda]` extra that would bring them ([source installation](docs/reference.md#source-installation)).
 
 ### Two hosts
 
@@ -108,16 +108,15 @@ PROVIDERONE_CUDA_MEMORY_LIMIT_GB=31 providerone serve nvidia/Qwen3.8-27B-NVFP4
 With too little left free, requests can end with CUDA errors in the middle of a reply, and on a unified GPU the whole host can
 freeze. Lower a reserve only with room to spare. The size of the model's files is not the
 size of the process: KV cache, workspace and compiled kernels come on top
-([context](docs/fork-reference.md#context-rope-and-yarn), [KV formats](docs/fork-reference.md#kv-cache-formats)). Measured sizes
+([context](docs/reference.md#context-rope-and-yarn), [KV formats](docs/reference.md#kv-cache-formats)). Measured sizes
 are in the [archive](docs/records/measurement-archive.md).
 
 ## Updating
 
 Build an image from the newer commit, replace the container, and keep the old image until the new one has answered a real request
-([update](docs/fork-reference.md#update)). A `git pull` or a package installation changes nothing in a container that runs.
+([update](docs/reference.md#update)). A `git pull` or a package installation changes nothing in a container that runs.
 
-`providerone update --check` looks for published releases of this fork only. Upstream's changes are merged as
-[CONTRIBUTING.md](CONTRIBUTING.md#pulling-upstream-changes) describes.
+`providerone update --check` looks for published releases of ProviderOne.
 
 ## Troubleshooting
 
@@ -126,7 +125,7 @@ Build an image from the newer commit, replace the container, and keep the old im
 | Command not found | Is the installation's environment active? |
 | Download fails | Repository ID, access rights, free disk space |
 | `info` works but `serve` downloads | `info` reads only the configuration |
-| Checkpoint rejected | [Weight format, family and draft head](docs/fork-reference.md#supported-models-and-formats). An unknown architecture needs [a new family](docs/recipes/adding-a-cuda-family.md); it cannot be forced to load |
+| Checkpoint rejected | [Weight format, family and draft head](docs/reference.md#supported-models-and-formats). An unknown architecture needs [a new family](docs/recipes/adding-a-cuda-family.md); it cannot be forced to load |
 | Out of memory at the start | [Memory and context](#memory-and-context) |
 | Client cannot connect | Is the process running, does `/health` answer, are address, port and model ID right? In a container: `--host 0.0.0.0` and a published port |
 | HTTP 401 | The server has [API keys](docs/api.md#api-keys) |

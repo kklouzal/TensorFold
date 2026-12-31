@@ -22,7 +22,7 @@ hardware: [GB10](../gb10/README.md), [V100](../v100/README.md).
 | Requests at once | 2 run, 6 more can wait; further ones get HTTP 503. At most 32 HTTP connections |
 | Context | 262,144 tokens for prompt and reply together; the checkpoint's own RoPE, no YaRN |
 | Reply length | 32,768 tokens by default |
-| KV cache | `rotorquant-iso3`, three bits for keys and values: a trade of accuracy for memory; output can change ([formats](../../docs/fork-reference.md#kv-cache-formats)) |
+| KV cache | `rotorquant-iso3`, three bits for keys and values: a trade of accuracy for memory; output can change ([formats](../../docs/reference.md#kv-cache-formats)) |
 | Experts | `--vram-experts auto`: weights, slot state and workspace first, then the expert cache takes the remaining GPU memory less a safety margin ([how it works](../../docs/recipes/ram-experts.md)) |
 | Drafting | off (`--mtp-drafts 0`) |
 | Prompt arithmetic | BF16 activations (`--no-prefill-fp8`) |

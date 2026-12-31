@@ -1925,7 +1925,7 @@ then adds the final Dense EXL3 cleanup-fixture rerun. Each retains its actual so
 identity; earlier failed receipts are preserved. Native UID-1000 checks verified all 1,033
 qualified fixture files before and after the final rerun. This closes the scoped Linux CPU lane;
 current baseline model generation and CLI/API results are recorded separately. The selected Rotor7 decoder and new maintained native GPU test are not blanket-certified by this earlier CPU snapshot; their native/model evidence and completed frozen shipping-image/packaging qualification are separate.
-See [verification and development](../fork-reference.md#verification-and-development).
+See [verification and development](../reference.md#verification-and-development).
 
 ## Completed current installed CLI/API qualification
 
@@ -1957,7 +1957,7 @@ The initial same-serving-image GPU probe reported 15,868,952,576 free bytes/16,5
 ## Final release checks
 
 The service-limit inventory in this section records the earlier Linux and MLX
-integration checkpoint. See the [current Linux configuration](../fork-reference.md#service-generation-and-admission)
+integration checkpoint. See the [current Linux configuration](../reference.md#service-generation-and-admission)
 for the maintained serving flags.
 
 Serving can optionally bound CPU request ownership with three positive integer

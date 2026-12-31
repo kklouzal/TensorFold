@@ -186,7 +186,7 @@ With `pip install 'providerone[grammar]'` (xgrammar), serving on one or two GPUs
 
 ## Measurements with the public benchmark
 
-MLX 4-bit in NVIDIA's `pytorch:26.07-py3` container on GB10, decode medians from the original project. This fork has not repeated them.
+MLX 4-bit in NVIDIA's `pytorch:26.07-py3` container on GB10, decode medians from the original project. ProviderOne has not repeated them.
 
 | Ranks | Code sampled | Chat sampled | Code greedy | Chat greedy |
 | --- | ---: | ---: | ---: | ---: |

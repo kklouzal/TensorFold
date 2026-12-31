@@ -1,6 +1,6 @@
 # Testing methodology
 
-This is the authoritative guide for testing a change to this fork. It applies to every contributor and every agent.
+This is the authoritative guide for testing a change to ProviderOne. It applies to every contributor and every agent.
 It says which tests a change needs, how each one is run and judged, and which mistakes have already been made.
 The governing policy is in [`AGENTS.md`](../AGENTS.md); the way from an idea to a merged change is in
 [CONTRIBUTING.md](../CONTRIBUTING.md); building, releasing and rolling back is in

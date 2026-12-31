@@ -58,7 +58,7 @@ def cmd_tui(args) -> int:
         return 1
     try:
         from .app import ControlApp
-        from .view import console_frame, use_truecolor
+        from .view import console_frame
     except ImportError as exc:
         missing = (exc.name or "prompt_toolkit").split(".", 1)[0]
         print(f"providerone tui needs {missing}.", file=sys.stderr)
@@ -79,7 +79,7 @@ def cmd_tui(args) -> int:
                 import asyncio
                 asyncio.run(app.refresh())
             _, console = console_frame(app.view, args.width, args.height, record=True,
-                                       color=args.color != "mono", truecolor=use_truecolor(args.color))
+                                       color=args.color != "mono")
             suffix = args.snapshot.suffix.lower()
             if suffix == ".svg":
                 from rich.terminal_theme import TerminalTheme

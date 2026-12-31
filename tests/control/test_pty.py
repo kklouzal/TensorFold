@@ -1,4 +1,4 @@
-"""Real POSIX pseudo-terminal smoke: alternate screen, user logo, keyboard exit and terminal restoration."""
+"""Real POSIX pseudo-terminal smoke: alternate screen, header, keyboard exit and terminal restoration."""
 import os
 import select
 import subprocess

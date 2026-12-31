@@ -2,7 +2,7 @@
 
 Every route, request field and reply of the ProviderOne server. It speaks OpenAI's Chat Completions, Completions and Responses APIs
 and Anthropic's Messages API. The base URL is `http://127.0.0.1:8080/v1` with the default server settings; the server's own flags
-are in the [reference](fork-reference.md#configuration).
+are in the [reference](reference.md#configuration).
 
 | Topic | Sections |
 | --- | --- |
@@ -406,7 +406,7 @@ unless a stop string or a tool call ended the reply.
 
 ### Concurrency, keepalive and disconnects
 
-`--parallel` sets how many requests decode together; [the reference](fork-reference.md#gpus-and-streams) lists what each family
+`--parallel` sets how many requests decode together; [the reference](reference.md#gpus-and-streams) lists what each family
 supports. GLM and Nemotron serve one request at a time.
 
 A stream gets an SSE comment line (`: keepalive`) while it waits for the engine's turn, while its prompt fills (at most one a
@@ -1298,10 +1298,10 @@ These are server flags; a request chooses only `draft`, `priority` and its sampl
 
 - `--draft-method auto|none|mtp|dspark|dflash2` and `--drafter` select where drafts come from. The target model checks every
   draft, whatever the source.
-- `--kv-dtype` and its variants select the cache formats ([formats](fork-reference.md#kv-cache-formats)). On V100, raw FP16 and
+- `--kv-dtype` and its variants select the cache formats ([formats](reference.md#kv-cache-formats)). On V100, raw FP16 and
   INT8 and the owned RotorQuant 4-bit formats resume kept prompts, for greedy and sampled requests alike. With
   `rotorquant-signed128-4` and `rotorquant-signed64-norm4` every prompt starts cold and replies report `providerone.cached` 0.
-- `--kv-full-windows N|auto` reserves whole context windows ([V100 options](fork-reference.md#cache-memory-and-vision)).
+- `--kv-full-windows N|auto` reserves whole context windows ([V100 options](reference.md#cache-memory-and-vision)).
 
 A resumed prompt computes its last part in other pieces than a cold one and rounds differently. How this changes the quality was
 [measured](records/measurement-archive.md#prompt-reuse-with-positive-temperature-on-flash-next-eight-v100s).

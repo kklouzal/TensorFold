@@ -73,7 +73,7 @@ and top-p 0.95. It sends `ignore_eos: true`, so every reply has the full length.
 Keep with a result: checkpoint and tokenizer revisions, runtime versions, number of GPUs, launch command and output hashes. Record cold, resumed and
 post-restart requests separately. More: [benchmarking](../benchmarking.md), [testing methodology](../testing-methodology.md).
 
-Many tables in the recipes come from the original project's releases. They describe that code and that hardware, not this fork; each table says so
+Many tables in the recipes come from the original project's releases. They describe that code and that hardware, not ProviderOne; each table says so
 or gives its date.
 
 ## Kernel checks

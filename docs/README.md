@@ -10,8 +10,8 @@ Pick by what you want to do. Pages in this folder, in `recipes/` and in `develop
 | Does my model work on my GPU, and with which command? | [Recipes](recipes/README.md) |
 | How do I build and start the container? | [GB10](../deploy/gb10/README.md), [discrete GPU](../deploy/discrete-gpu/README.md), [V100](../deploy/v100/README.md), [DeepSeek-V4.1 on eight V100s](../deploy/v100/ds41/README.md) |
 | How do I check the server, and what do common errors mean? | [Runbook](../RUNBOOK.md) |
-| What does each flag do? | [Reference](fork-reference.md#configuration) |
-| Which KV format, which context length? | [KV formats](fork-reference.md#kv-cache-formats), [context and RoPE](fork-reference.md#context-rope-and-yarn) |
+| What does each flag do? | [Reference](reference.md#configuration) |
+| Which KV format, which context length? | [KV formats](reference.md#kv-cache-formats), [context and RoPE](reference.md#context-rope-and-yarn) |
 | My model does not fit into GPU memory | [Experts in host memory](recipes/ram-experts.md) |
 | Which weight formats can be read? | [Quantized checkpoints](quantization.md), [checkpoint metadata and overrides](model-metadata.md) |
 | How do I switch settings of Flash Next without a restart? | [Serving profiles](serving-profiles.md) |

@@ -45,8 +45,7 @@ class ControlApp:
     def _text(self):
         size = self.application.output.get_size()
         frame, _ = console_frame(self.view, size.columns, size.rows,
-                                 color=self.color != "mono" and "NO_COLOR" not in os.environ,
-                                 truecolor=use_truecolor(self.color))
+                                 color=self.color != "mono" and "NO_COLOR" not in os.environ)
         return ANSI(frame)
 
     async def refresh(self) -> None:

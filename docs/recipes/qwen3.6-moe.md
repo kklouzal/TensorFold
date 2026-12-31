@@ -105,7 +105,7 @@ on the label requests at `--parallel 8`, as a lone stream replays the graphs.
 
 ## Measurements
 
-These are the numbers of the original project for the MLX checkpoint; this fork has not repeated them.
+These are the numbers of the original project for the MLX checkpoint; ProviderOne has not repeated them.
 
 One DGX Spark (GB10) in NVIDIA's `pytorch:26.07-py3` container, checkpoint revision 81169a9, against vLLM serving
 `nvidia/Qwen3.6-35B-A3B-NVFP4` with MTP=3 on the same Spark (`vllm/vllm-openai`, prefix caching, chunked prefill,

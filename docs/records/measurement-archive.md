@@ -17,7 +17,7 @@ settings. A later image or configuration requires its own qualification.
 #### GB10 Gemma 4 26B-A4B deployment checkpoints
 
 Current production on port `8888` is container `0aa83b4b`, runtime `e0bdd6b4` /
-source UID `1c166686`, from the [2026-11-11 foundation refresh](../fork-reference.md#pinned-container-stack)
+source UID `1c166686`, from the [2026-11-11 foundation refresh](../reference.md#pinned-container-stack)
 with the [shared-prefix cache replacement](#gemma-shared-prefix-cache). It keeps the
 same fixed profile: the accepted W4A16 DFlash D4 policy with sampled-verification
 clipping (`production-current` selects `deploy-w4-clipping-20261105-v1`). Comparative
@@ -1938,7 +1938,7 @@ independent close failure. Thirteen targeted host checks passed; the same
 
 ## Results from the reference page (October to December 2026)
 
-These paragraphs stood in the [reference](../fork-reference.md) between its instructions until 2026-12-25. They are results of the named
+These paragraphs stood in the [reference](../reference.md) between its instructions until 2026-12-25. They are results of the named
 sources and images, not a description of today's build.
 
 ### Small all-gathers on eight V100s

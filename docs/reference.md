@@ -315,7 +315,7 @@ replay them. `--no-graphs` turns that off.
 | `--thinking-budget N` | `0`: no limit. A positive number closes the reasoning after N tokens. |
 | `--thinking-loop-guard` | Off. Closes the reasoning once its text repeats itself ([thinking loop guard](api.md#thinking-loop-guard)). |
 | `--api-record-store PATH`, `--api-record-limits FILE` | Unset. Keep Responses and Conversations in a database, with quotas from a JSON file. Give both, and `--max-http-connections` ([durable conversations](api.md#durable-conversations-and-quotas)). |
-| `--no-update-check` | Off: the start asks GitHub for a newer release of this fork. |
+| `--no-update-check` | Off: the start asks GitHub for a newer release. |
 
 The limits count requests and connections, not bytes. Flash Next on eight V100s cannot start without `--max-pending-requests` and
 `--max-http-connections`; its [Compose profile](../deploy/v100/README.md#production-launch-compose-default) sets both.
@@ -475,7 +475,7 @@ are in the [archive](records/measurement-archive.md#small-all-gathers-on-eight-v
 | `providerone info MODEL` | Names the family that serves a checkpoint. Reads its configuration, not its weights |
 | `providerone quantize plan MODEL` | Plans an [NVFP4 export](quantization.md#offline-nvfp4-planning) of a local Gemma 4 E4B checkpoint |
 | `providerone tui` | The [terminal dashboard](control.md) |
-| `providerone update --check` | Looks for a release of this fork; see [Update](#update) |
+| `providerone update --check` | Looks for a newer release; see [Update](#update) |
 | `providerone --version` | Prints the version |
 
 ## RAM-backed expert cache
@@ -684,9 +684,8 @@ A container is updated by building an image from a newer commit and replacing th
 the old image until the new one answered: going back means starting the old one again. Never patch installed packages in a running
 container.
 
-`providerone update --check` looks for a published release of this fork; `providerone update` installs it into an environment of
-your own. It refuses a managed image and a checkout with changes. Merging upstream's changes is described in
-[CONTRIBUTING.md](../CONTRIBUTING.md#pulling-upstream-changes).
+`providerone update --check` looks for a published release; `providerone update` installs it into an environment of
+your own. It refuses a managed image and a checkout with changes.
 
 ## License
 

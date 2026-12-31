@@ -9,7 +9,7 @@ measurements a change needs and what decides; this page has the workloads, the m
 | The matrix on eight V100s | [DeepSeek-V4.1](#deepseek-v41-production-matrix), [Gemma 4](#running-it-on-gemma-4-sm70) |
 | Agents with long chats and tool calls | [Agent-session replay](#agent-session-replay) |
 | One GPU: speed by depth, functional gates, KL against a reference, a trace | [Campaign tools](#campaign-tools-for-one-gpu) |
-| A quick look at one server | [Reference](fork-reference.md#measure-your-deployment) |
+| A quick look at one server | [Reference](reference.md#measure-your-deployment) |
 
 The trials of Qwen3.8 Flash Next SC117 on eight V100s have [a record of their own](records/trials/sc117-benchmark-trials.md).
 

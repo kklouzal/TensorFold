@@ -2,12 +2,9 @@
 from __future__ import annotations
 
 import io
-import json
 import math
 import os
 from dataclasses import dataclass, field
-from functools import lru_cache
-from importlib.resources import files
 from typing import Any
 
 from rich import box
@@ -31,8 +28,6 @@ PINK = "#f27dce"
 VIOLET = "#ac9aff"
 GREEN = "#78e6b0"
 AMBER = "#f1c784"
-# A narrower header turns the ribbon into blocks, so the wordmark replaces it.
-MIN_LOGO_COLUMNS = 24
 WORDMARK = "ProviderOne"
 
 
@@ -60,7 +55,7 @@ class View:
 
 
 def use_truecolor(mode: str = "auto") -> bool:
-    """24-bit logo only when the terminal says it can show it, or the flag asks for it."""
+    """24-bit colors only when the terminal says it can show them, or the flag asks for them."""
     if "NO_COLOR" in os.environ or mode in {"mono", "256"}:
         return False
     if mode == "truecolor":
@@ -70,35 +65,6 @@ def use_truecolor(mode: str = "auto") -> bool:
 
 def _wordmark() -> Text:
     return Text(WORDMARK, style=f"bold {FG}", no_wrap=True, justify="center")
-
-
-@lru_cache(maxsize=1)
-def _logo_table() -> dict:
-    return json.loads(files("providerone.control.assets").joinpath("logo-pixels.json").read_text("utf-8"))
-
-
-def _half_blocks(image: dict) -> Text:
-    """One cell, two pixel rows: upper half block, foreground on top, background underneath."""
-    text = Text(no_wrap=True, overflow="crop")
-    rows = image["pixels"]
-
-    def color(pixel: list[int]) -> str:
-        return "#" + "".join(f"{int(v):02x}" for v in pixel)
-
-    for row in range(0, image["height"], 2):
-        if row:
-            text.append("\n")
-        below = rows[row + 1]
-        for top, bottom in zip(rows[row], below):
-            text.append("▀", f"{color(top)} on {color(bottom)}")
-    return text
-
-
-def logo(columns: int, *, truecolor: bool) -> Text:
-    table = _logo_table()["versions"]
-    if not truecolor or columns < MIN_LOGO_COLUMNS or str(columns) not in table:
-        return _wordmark()
-    return _half_blocks(table[str(columns)])
 
 
 def number(value: float | None, suffix: str = "", places: int = 1) -> str:
@@ -148,16 +114,9 @@ def chart(node: Node | None, width: int):
     return panel(Group(*rows), "OUTPUT HISTORY", subtitle="decode tokens/s · gaps = unknown")
 
 
-def sidebar(view: View, width: int, *, truecolor: bool):
-    # Rounded border plus one column of padding on each side.
-    columns = width - 4
-    mark = logo(columns, truecolor=truecolor)
-    brand = Text("T E N S O R F O L D", style=f"bold {FG}", justify="center")
+def sidebar(view: View, width: int):
     label = Text("CONTROL ROOM", style=f"bold {PINK}", justify="center")
-    elements: list[Any] = [Align.center(mark)]
-    if "▀" in mark.plain:
-        elements.append(brand)
-    elements += [label, Text(""), Text(" ENDPOINTS", style=MUTED)]
+    elements: list[Any] = [Align.center(_wordmark()), label, Text(""), Text(" ENDPOINTS", style=MUTED)]
     if not view.nodes:
         elements += [Text(" No endpoints", style=MUTED), Text(" Add one with --url", style=CYAN)]
     else:
@@ -207,7 +166,7 @@ def help_panel() -> Panel:
                        Text("Unknown metrics are shown as —.", style=MUTED)), "CONTROL ROOM", border=PINK)
 
 
-def render(view: View, width: int, height: int, *, truecolor: bool = False) -> Layout | Panel:
+def render(view: View, width: int, height: int) -> Layout | Panel:
     if width < 72 or height < 23:
         return panel(Group(Text("PROVIDERONE", style=f"bold {CYAN}"),
                            Text("This dashboard needs at least 72 × 23 terminal cells."),
@@ -224,7 +183,7 @@ def render(view: View, width: int, height: int, *, truecolor: bool = False) -> L
     header.add_row(title, Text(mode + "  ", style=AMBER if view.demo or view.paused else CYAN))
     root["header"].update(Panel(header, box=box.HORIZONTALS, border_style=EDGE, style=f"on {BG}"))
     side = 34 if width >= 112 else 28
-    root["body"].split_row(Layout(sidebar(view, side, truecolor=truecolor), size=side), Layout(name="main"))
+    root["body"].split_row(Layout(sidebar(view, side), size=side), Layout(name="main"))
     if view.help:
         root["main"].update(Align.center(help_panel(), vertical="middle"))
     else:
@@ -256,13 +215,10 @@ def render(view: View, width: int, height: int, *, truecolor: bool = False) -> L
     return root
 
 
-def console_frame(view: View, width: int, height: int, *, color: bool = True,
-                  truecolor: bool | None = None, record: bool = False) -> tuple[str, Console]:
-    if truecolor is None:
-        truecolor = bool(color) and use_truecolor("auto")
+def console_frame(view: View, width: int, height: int, *, color: bool = True, record: bool = False) -> tuple[str, Console]:
     output = io.StringIO()
     console = Console(file=output, width=width, height=height, force_terminal=True,
                       color_system="truecolor" if color else None, record=record,
                       style=f"{FG} on {BG}", markup=False, highlight=False, legacy_windows=False)
-    console.print(render(view, width, height, truecolor=bool(truecolor)), end="")
+    console.print(render(view, width, height), end="")
     return output.getvalue(), console

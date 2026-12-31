@@ -35,7 +35,7 @@ KV storage, several GPUs.
 
 The modern CUDA path defaults to compute capability 8.9 or newer. Some
 operators and checkpoints require newer hardware. V100 uses a separate
-source-built stack. The [NVIDIA build walkthrough](docs/fork-reference.md#build-and-run-the-nvidia-container)
+source-built stack. The [NVIDIA build walkthrough](docs/reference.md#build-and-run-the-nvidia-container)
 covers the pinned inputs, and the [CUDA recipe](docs/recipes/cuda.md) maps
 checkpoint formats to their hardware requirements.
 
@@ -50,19 +50,19 @@ The most work goes into these lanes:
 | Qwen3.8 Flash Next (SC117), GGUF, MTP drafter | eight V100 32 GB | tuned in November 2026, paused | [recipe](docs/recipes/qwen3.8-flash-next.md) |
 
 The [recipe index](docs/recipes/README.md) lists all families: DeepSeek, Gemma, Qwen, Nemotron, GLM and others. The
-[compatibility table](docs/fork-reference.md#supported-models-and-formats) records what was tested for each combination. CUDA
+[compatibility table](docs/reference.md#supported-models-and-formats) records what was tested for each combination. CUDA
 loaders read compatible MLX-affine checkpoint files.
 
-For service tuning, see [configuration and flags](docs/fork-reference.md#configuration),
+For service tuning, see [configuration and flags](docs/reference.md#configuration),
 [expert caching](docs/recipes/ram-experts.md),
-[context sizing and RoPE](docs/fork-reference.md#context-rope-and-yarn),
-[KV formats](docs/fork-reference.md#kv-cache-formats), and
+[context sizing and RoPE](docs/reference.md#context-rope-and-yarn),
+[KV formats](docs/reference.md#kv-cache-formats), and
 [vision requirements](docs/vision.md).
 
 What all lanes on eight V100s share:
 
 - **Chats survive a restart** with `--kv-persist-dir DIR`: a graceful stop writes the kept conversations to disk, the next start
-  reads them back ([flags](docs/fork-reference.md#configuration)).
+  reads them back ([flags](docs/reference.md#configuration)).
 - **Images** with `--vision` on DeepSeek-V4.1 and Gemma 4. The server refuses inputs above fixed limits for time, bytes and pixels
   ([DeepSeek](docs/recipes/deepseek-v41-v100.md#image-input---vision), [Gemma](docs/recipes/gemma-4.md#eight-v100s-tp8etp4)).
 - **Embeddings and reranking** beside DeepSeek-V4.1 and Gemma 4: EmbeddingGemma 2 (text, images, sounds, videos) at
@@ -188,7 +188,7 @@ The [testing methodology](docs/testing-methodology.md) has the commands, the lim
 
 ### Development governance and repository status
 
-- This fork follows the `python-0.6` branch of [upstream ProviderOne](https://github.com/ashhart/TensorFold); `python-0.6` is also its own main branch.
+- ProviderOne is an independent project; its main branch is `python-0.6`. Where it came from is in the [NOTICE](NOTICE).
 - [AGENTS.md](AGENTS.md) is the engineering policy for people and coding agents, [CONTRIBUTING.md](CONTRIBUTING.md) the way to a merged change.
 - The long-term design is in the
   [ProviderOne documents](ProviderOne%20Implementation%20Docs/ProviderOne_V100_Adaptive_Inference_Design.md). What the project aims at today, and what is
@@ -197,9 +197,9 @@ The [testing methodology](docs/testing-methodology.md) has the commands, the lim
 
 ## License and contributors
 
-ProviderOne is Apache-2.0 from 0.6.0. See [LICENSE](LICENSE), [NOTICE](NOTICE),
+ProviderOne is Apache-2.0. See [LICENSE](LICENSE), [NOTICE](NOTICE),
 the [third-party notices](THIRD_PARTY_NOTICES.md), and the
 [historical MIT notice](LICENSES/MIT.txt). Checkpoints and draft models are
 subject to their own license terms.
 
-Thanks to the [ProviderOne contributors](docs/fork-reference.md#contributors).
+Thanks to everyone who [contributed](https://github.com/kklouzal/ProviderOne/graphs/contributors).

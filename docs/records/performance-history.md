@@ -241,7 +241,7 @@ close observed or verified on GPU yet; coding/maths calibration pending).
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4
-the most valuable; [flags](../fork-reference.md#configuration)). DeepSeek-V4.1 can also keep idle long
+the most valuable; [flags](../reference.md#configuration)). DeepSeek-V4.1 can also keep idle long
 conversations in its host tier for a window (`--prefix-host-retain SECONDS`, off by default; from kered59's
 production, CPU-tested here, not measured on the V100s), and hold that tier as one copy all eight ranks map instead
 of eight identical copies (`--prefix-host-shared`, off by default; from kered59's production, CPU-tested here, speed

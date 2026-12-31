@@ -89,7 +89,6 @@ ENV MAX_JOBS=${MAX_JOBS}
 ARG SOURCE_REVISION=uncommitted
 LABEL org.opencontainers.image.revision=${SOURCE_REVISION} \
       org.opencontainers.image.source="https://github.com/kklouzal/ProviderOne" \
-      deployment.upstream="https://github.com/ashhart/TensorFold" \
       deployment.source_tree="/opt/ProviderOne" \
       deployment.integration="flash-next-harness" \
       deployment.platform="linux/${TARGETARCH}" \
