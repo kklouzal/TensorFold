@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    COPY_BREAK, COPY_TOKENS, REJECT_ROW, StagedCopies, chosen_size, extended_drafts, shared_rows, stepwise_size,
+    COPY_BREAK, COPY_PRICE, COPY_TOKENS, REJECT_ROW, StagedCopies, chosen_size, extended_drafts, shared_rows, stepwise_size,
 )
 
 V, OWN, DEPTH = 3, 3, 5             # tokens; the head's drafts of a lane; with copied ones
@@ -82,14 +82,14 @@ extern "C" int run(const ds41_round::Layout* a, int backwards) {
 // The fields that the tests set, by name rather than by offset.
 extern "C" int layout(const int64_t* drafts, const float* confidence, const float* steady, const int64_t* copies,
                       const int64_t* since, int64_t* staged, const int* size, int sizes, float price, int lanes, int own, int depth, int64_t scratch,
-                      int copy_tokens, float copy_break, int forced, int64_t* kept, bool* flags, int* qsl, int backwards) {
+                      int copy_tokens, float copy_break, float copy_price, int forced, int64_t* kept, bool* flags, int* qsl, int backwards) {
   std::vector<int64_t> ids(256), positions(256), owners(256), row_of(lanes * (depth + 1));
   std::vector<int> request(256);
   bool valid[256];
   ds41_round::Layout a{};
   a.drafts = drafts, a.confidence = confidence, a.draft_stride = a.confidence_stride = own, a.steady = steady;
   a.copies = copies, a.copies_stride = copy_tokens + 1, a.copy_tokens = copy_tokens, a.copy_break = copy_break;
-  a.since = since;
+  a.since = since, a.copy_price = copy_price;
   a.staged = staged, a.scratch = scratch, a.ids = ids.data(), a.positions = positions.data(), a.valid = valid;
   a.token_req = request.data(), a.owners = owners.data(), a.qsl = qsl, a.row_of = row_of.data(), a.kept = kept, a.flags = flags;
   for (int s = 0; s < sizes; ++s) a.size[s] = size[s];
@@ -125,7 +125,7 @@ def kernel(tmp_path_factory):
             qsl = torch.zeros(lanes + 1, dtype=torch.int32)
             assert not native(*map(pointer, (drafts, confidence, steady, *(copies or (None, None)), staged)), (ctypes.c_int * len(sizes))(*sizes),
                               len(sizes), ctypes.c_float(price), lanes, own, depth, ctypes.c_int64(SCRATCH), COPY_TOKENS,
-                              ctypes.c_float(COPY_BREAK), forced, *map(pointer, (kept, flags, qsl)), backwards)
+                              ctypes.c_float(COPY_BREAK), ctypes.c_float(COPY_PRICE), forced, *map(pointer, (kept, flags, qsl)), backwards)
             assert flags.sum() == 1
             rows = (qsl[1:] - qsl[:-1]).tolist()
             assert (kept >= 0).sum(1).tolist() == [n - 1 for n in rows]

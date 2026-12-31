@@ -108,6 +108,10 @@ REJECT_ROW = 8      # with rejection sampling: each lane's flag
 # 2026-12-31). So a copy that has just begun gets few rows, and one that goes on for long gets many.
 COPY_TOKENS = 256
 COPY_BREAK = 1.2
+# The price in tokens of a verify row for a copied draft, in the choice of a menu's count. It is higher than the menu's own price,
+# for the head's drafts: while a stream copies, a round brings 16 to 32 tokens, so the time of a row is worth more of them. By
+# simulated rounds of those replies at .45 to .6 ms a row: 6/16/32 rows x1.025 to x1.032 at .4, x1.006 to x1.022 at .13.
+COPY_PRICE = 0.4
 
 
 class StagedCopies(NamedTuple):
@@ -135,13 +139,21 @@ def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> to
     return 1 + torch.bincount(order % lanes, minlength=lanes)
 
 
+def row_prices(confidence: torch.Tensor, price: float) -> torch.Tensor:
+    """What the row of every draft costs, in tokens: ``price`` for the head's, COPY_PRICE for copied ones behind them."""
+    prices = torch.full(confidence.shape, COPY_PRICE)
+    prices[:, :DRAFT_BLOCK] = price
+    return prices
+
+
 def chosen_size(confidence: torch.Tensor, live: torch.Tensor, sizes: tuple[int, ...], price: float) -> int:
     """Which of the vector's verify row counts ``sizes`` (ascending) a frame runs: the one whose drafts (the likeliest,
-    ``shared_rows``) add the most expected tokens over ``price``, the tokens the lanes would have kept in the time one
-    more row takes. The first of equal ones."""
+    ``shared_rows``) add the most expected tokens over their ``row_prices``, the tokens the lanes would have kept in the
+    time one more row takes. The first of equal ones."""
     lanes = confidence.shape[0]
     chance = torch.where(confidence == confidence, torch.sigmoid(confidence), 0.0).cumprod(1) * live[:, None]
-    worth = (chance.reshape(-1).sort(descending=True).values - price).cumsum(0)
+    ranked = chance.t().reshape(-1).sort(descending=True, stable=True)      # as ``shared_rows`` ranks them
+    worth = (ranked.values - row_prices(confidence, price).t().reshape(-1)[ranked.indices]).cumsum(0)
     values = [worth[size - lanes - 1].item() for size in sizes]
     return values.index(max(values))
 
@@ -160,13 +172,15 @@ def stepwise_size(confidence: torch.Tensor, steady: torch.Tensor, tested: torch.
     A later count is never worth it where the next one is not, since the likeliest drafts come first."""
     lanes, depth = confidence.shape
     own, column = steady.shape[1], torch.arange(depth, device=confidence.device)
+    prices = row_prices(confidence, price).t().reshape(-1)
     blind = torch.cat((steady, steady.new_full((lanes, depth - own), float("-inf"))), 1)
     for at, (size, more) in enumerate(zip(sizes, sizes[1:])):
         verified = shared_rows(confidence, live, size - lanes)[:, None] - 1
         logits = torch.where(~tested[:, None] | (column <= verified) | (verified >= own), confidence, blind)
         chance = torch.where(logits == logits, torch.sigmoid(logits), 0.0).cumprod(1) * live[:, None]
-        added = chance.reshape(-1).sort(descending=True).values[size - lanes:more - lanes]
-        if not (added - price).sum().item() > 0:
+        added = chance.t().reshape(-1).sort(descending=True, stable=True)
+        added = (added.values - prices[added.indices])[size - lanes:more - lanes]
+        if not added.sum().item() > 0:
             return at
     return len(sizes) - 1
 
@@ -613,7 +627,7 @@ class SpecShape:
         if staged.is_cuda:
             step = self.step
             ds41_round.extension().layout(
-                drafts, confidence, None if self.copies is None else (*self.copies, COPY_BREAK), staged, self.scratch,
+                drafts, confidence, None if self.copies is None else (*self.copies, COPY_BREAK, COPY_PRICE), staged, self.scratch,
                 self.sizes, self.price, -1 if size is None else size,
                 (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept,
                 self._flags, None if self.posted is None else (self.posted.host, self.posted.frames), self._steady)

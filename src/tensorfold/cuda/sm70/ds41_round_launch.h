@@ -104,7 +104,7 @@ struct Layout {
   bool* flags;                // [sizes]
   int64_t* post;              // null, or pinned host memory [kPosted + 1]: `kept`, and last, once it is there, the frame's number:
   int64_t* frames;            //   the frames so far, counted here
-  float copy_break, price;
+  float copy_break, price, copy_price;  // the prices in tokens of a row for a draft of the head, and for a copied one
   int size[kMaxSizes];        // ascending row counts, more than lanes each
   int sizes, forced, lanes, own, depth, copy_tokens;
 };

@@ -319,7 +319,7 @@ __global__ void layout_kernel(const Layout a) {
         for (int i = 0; i < a.lanes; ++i)
           for (int k = 0; k < a.depth; ++k)
             higher += guess[i * block + k] > value || (guess[i * block + k] == value && (k < j || (k == j && i < lane)));
-      gain[t] = there && higher >= from && higher < to ? value - a.price : 0.f;
+      gain[t] = there && higher >= from && higher < to ? value - (own ? a.price : a.copy_price) : 0.f;
       __syncthreads();
       if (t == 0) {
         float sum = 0.f;
@@ -335,7 +335,7 @@ __global__ void layout_kernel(const Layout a) {
       float sum = 0.f;
       for (int k = 0; k < a.depth; ++k)
         for (int i = 0; i < a.lanes; ++i)
-          if (ahead[i * block + k] < a.size[t] - a.lanes) sum += chance[i * block + k] - a.price;
+          if (ahead[i * block + k] < a.size[t] - a.lanes) sum += chance[i * block + k] - (k < a.own ? a.price : a.copy_price);
       worth[t] = sum;
     }
     __syncthreads();

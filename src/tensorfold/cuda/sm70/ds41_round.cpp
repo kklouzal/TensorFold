@@ -63,7 +63,7 @@ void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& fir
   C10_CUDA_CHECK(finish(a, stream_of(device)));
 }
 
-using Copies = std::tuple<Tensor, Tensor, double>;                 // the slots' staged continuations, since where, copy_break
+using Copies = std::tuple<Tensor, Tensor, double, double>;         // the slots' staged continuations, since where, copy_break, copy_price
 using Rows = std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor>;   // ids, positions, valid, lanes, slots
 using Post = std::tuple<Tensor, Tensor>;                           // pinned host words, the device's count of frames
 
@@ -95,7 +95,7 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
   a.draft_stride = drafts.stride(0);
   a.confidence_stride = confidence.stride(0);
   if (copies) {
-    const auto& [rows, since, breaks] = *copies;
+    const auto& [rows, since, breaks, price_of_copies] = *copies;
     TORCH_CHECK(rows.dim() == 2 && rows.size(0) > scratch && rows.size(1) >= 2, "DSpark layout: a continuation a slot");
     a.copies = data<const int64_t>(rows, device, at::kLong, rows.sizes(), "the staged continuations");
     a.copies_stride = rows.size(1);
@@ -103,6 +103,7 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
     a.since = data<const int64_t>(since, device, at::kLong, {rows.size(0)}, "the copies' first positions");
     TORCH_CHECK(breaks > 0, "DSpark layout: how often a copy ends");
     a.copy_break = static_cast<float>(breaks);
+    a.copy_price = static_cast<float>(price_of_copies);
   }
   TORCH_CHECK(staged.size(0) >= 3, "DSpark layout: the staged frame");
   a.staged = data<const int64_t>(staged, device, at::kLong, {staged.size(0), lanes}, "the staged frame");

@@ -155,7 +155,7 @@ def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
 
 
 def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_verified():
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_BREAK, shared_rows, stepwise_size
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_BREAK, COPY_PRICE, shared_rows, stepwise_size
 
     lanes, sizes, price, depth = 2, (8, 12, 24), 0.28, 15
     g, seen = torch.Generator().manual_seed(1), set()
@@ -172,7 +172,7 @@ def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_veri
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (depth + 1))
         kept, flags = dev([[0] * depth] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
-        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), since.cuda(), COPY_BREAK), staged, lanes, sizes,
+        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), since.cuda(), COPY_BREAK, COPY_PRICE), staged, lanes, sizes,
                                       price, -1, frame, qsl, row_of, kept, flags, None, steady.cuda())
         size = stepwise_size(told, steady, live, live, sizes, price)
         assert flags.tolist() == [i == size for i in range(len(sizes))]
