@@ -951,7 +951,10 @@ class Target:
         part without a join of its own. The part's memory is shared_stream's, reused behind a fork after that layer."""
         side, tokens = self.shared_stream, hashes.shape[0]
         rows = self.engram_rows[:tokens]
+        from . import ab    # experiment only
         for channel, (user, project) in enumerate(self.engram_projections.items()):
+            if not ab.engram_ahead(channel):
+                continue
             reads, projects, most = ENGRAM_AHEAD[channel]
             alone = tokens <= most
             if layer == projects and not alone:
@@ -1052,8 +1055,9 @@ class Target:
 
         # ``_engram_ahead``: for the frames of the graphs (never a prompt's rows, whose forward may pause while another one
         # writes ``engram_rows``) whose every ``moe`` forks and joins shared_stream.
+        from . import ab    # experiment only
         if ((step.single_token_slots or spec is not None) and step.round_w576_routed is None
-                and SHARED_FORK_MIN <= tokens <= ROWS_BAND):
+                and SHARED_FORK_MIN <= tokens <= ROWS_BAND and (ab.engram_ahead(0) or ab.engram_ahead(1))):
             shared["engram"] = hashes, {}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
@@ -1127,7 +1131,7 @@ class Target:
             elif not second:
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard,
-                                               shared["engram"][1].pop(i) if "engram" in shared else None)
+                                               shared["engram"][1].pop(i, None) if "engram" in shared else None)
                     state = None
                 if state is None and native_hc:
                     inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],

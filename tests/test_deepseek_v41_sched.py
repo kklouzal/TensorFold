@@ -365,8 +365,11 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
 def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monkeypatch, rows):
     """A whole forward's Engram work: every read of a buffer comes after its write by stream order, forks and joins; no
     exchange leaves the forward's stream; the gates take the values of the path without shared_stream."""
+    from providerone.families.deepseek_v4.cuda import ab
     from providerone.families.deepseek_v4.cuda import target as T
     from providerone.families.deepseek_v4.cuda.kernels import engram as kengram
+
+    monkeypatch.setattr(ab, "current", "ahead")
 
     class Stream:           # ``seen``: the launches that are done before the stream's next one
         def __init__(self):
@@ -471,10 +474,12 @@ def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monke
     (2, "ordinary", False), (3, "ordinary", True), (64, "ordinary", True), (65, "ordinary", False),
     (2, "verify", False), (3, "verify", True), (32, "verify", True), (16, "prompt", False), (16, "w576", False)])
 def test_engram_rows_are_ahead_only_in_the_graphs_frames_that_fork_every_moe(monkeypatch, tokens, frame, ahead):
+    from providerone.families.deepseek_v4.cuda import ab
     from providerone.families.deepseek_v4.cuda import target as T
     from providerone.families.deepseek_v4.cuda.kernels import band
 
     monkeypatch.setattr(band, "spec_valid", lambda valid, *_: valid)
+    monkeypatch.setattr(ab, "current", "ahead")
     t = object.__new__(T.Target)
     t.g, t.w, t.slots, t.device = SimpleNamespace(hidden=2, hc=4), SimpleNamespace(rank=0, layers=[None]), 5, "cpu"
     t.native_hc, t.rotor_cache, t.engram_trace, t.hc_pre0 = False, None, None, torch.eye(1, 4)
@@ -500,6 +505,8 @@ def test_engram_rows_are_ahead_only_in_the_graphs_frames_that_fork_every_moe(mon
     assert ("engram" in shared) == ahead
     if ahead:
         assert shared["engram"] == (hashes, {})
+    monkeypatch.setattr(ab, "current", "base")
+    assert "engram" not in t.begin(step)["shared"]
 
 
 # ----------------------------------------------------------------------------------------------- the round timeline

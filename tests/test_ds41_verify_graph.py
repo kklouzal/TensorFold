@@ -1114,6 +1114,38 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
     assert events[0] == ("commit", [0], [1]) and [e[1] for e in events if e[0] == "begin"] == [16_384]
 
 
+def test_ab_variants_take_turns_by_the_frame_number_every_rank_counts(monkeypatch):
+    """Experiment only: a frame runs the variant of its number, run ahead or not; another width runs the server's own."""
+    from providerone.families.deepseek_v4.cuda import ab
+
+    monkeypatch.setattr(ab, "VARIANTS", ["base", "ahead", "none"])
+    monkeypatch.setattr(ab, "BLOCK", 2)
+    engine, head, spec, _ = owners(torch.device("cpu"))
+    engine.target.pool.owned[0] = list(range(256))
+    ranks = []
+    for _ in range(2):
+        build = lambda *widths: [SpecShape(engine, head, spec, width, 3, engine.context) for width in widths]
+        owner, shapes = FixedVerifyOwner(*build(1, 2)), {}
+        for number, name in enumerate(ab.VARIANTS[1:], 1):
+            monkeypatch.setattr(ab, "current", name)
+            (shape,) = build(1)
+            owner.alternates[number] = {(1, engine.context): shape}, {}
+        monkeypatch.setattr(ab, "current", "base")
+        ran = []
+        owner.verify_batch(0, (VerifyEntry(0, 10, 11),))
+        ran.append(owner.pending_shape.variant)
+        for sequence in range(1, 9):
+            owner.locate({0: 10 + sequence})
+            owner.verify_ahead(sequence, (30,), (0,), (99,), owner.ahead_end())
+            assert owner.pending_shape.step.positions[0] == 10 + sequence      # the staged frame went along
+            ran.append(owner.pending_shape.variant)
+        owner.locate({0: 19})
+        owner.commit_batch(8, ((0, 1),))
+        owner.verify_batch(9, (VerifyEntry(0, 19, 11), VerifyEntry(2, 14, 31)))
+        ranks.append((ran, owner.pending_shape.variant))
+    assert ranks == [([0, 0, 1, 1, 2, 2, 0, 0, 1], 0)] * 2
+
+
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
     from providerone.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_ROWS, draft_graph_bytes
 
