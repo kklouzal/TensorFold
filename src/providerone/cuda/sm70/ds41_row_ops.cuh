@@ -72,11 +72,11 @@ __device__ __forceinline__ float2 total(float2* part) {
   }
 }
 
-// Outputs 64 b + 2 lane and the next of a token, from a projection's products [CHUNKS][TILES][MT][256].
+// Outputs c (even) and c + 1 of a tile for a token, from a projection's products [CHUNKS][TILES][MT][256].
 template <int MT, int CHUNKS, int TILES>
-__device__ __forceinline__ float2 sum_products(const float* products, int token, int b) {
-  const int lane = threadIdx.x & 31, tile = 2 * b + (lane >> 4), c = 2 * (lane & 15), at = token & 7;
-  // write_pair's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
+__device__ __forceinline__ float2 sum_pair(const float* products, int token, int tile, int c) {
+  const int at = token & 7;
+  // dmv13's map: the accumulator (thread, element) that holds column c of the tile for row `at` of a row tile
   const int thread = (at & 1) | ((c >> 1) & 1) << 1 | (c >> 3) << 2 | (at & 4) << 2, e = (at & 2) | (c & 4);
   constexpr long long chunk = static_cast<long long>(TILES) * MT * 256;
   const float2* from =
@@ -85,6 +85,13 @@ __device__ __forceinline__ float2 sum_products(const float* products, int token,
 #pragma unroll
   for (int k = 0; k < CHUNKS; ++k) part[k] = __ldcs(from + k * (chunk / 2));
   return total<CHUNKS>(part);
+}
+
+// Outputs 64 b + 2 lane and the next of a token.
+template <int MT, int CHUNKS, int TILES>
+__device__ __forceinline__ float2 sum_products(const float* products, int token, int b) {
+  const int lane = threadIdx.x & 31;
+  return sum_pair<MT, CHUNKS, TILES>(products, token, 2 * b + (lane >> 4), 2 * (lane & 15));
 }
 
 // One of two projections, copied field by field: a reference to either would put both on the stack.
@@ -101,13 +108,18 @@ __device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, co
   return to;
 }
 
-// 1 / rms of `count` FP16 values that this launch wrote, by one warp.
-__device__ __forceinline__ float rms_factor(const __half* row, int count, float eps) {
+// 1 / rms of a row's `count` FP16 values, at most MOST, by one warp; load(i): values 8 i .. 8 i + 7.
+template <int MOST, class Load>
+__device__ __forceinline__ float rms_factor(int count, float eps, Load load) {
+  uint4 v[MOST / 256];
+#pragma unroll
+  for (int i = 0; i < MOST / 256; ++i)
+    if (i < count / 256) v[i] = load(i * 32 + (threadIdx.x & 31));
   float sum = 0.f;
-#pragma unroll 4
-  for (int i = 0; i < count / 256; ++i) {
-    const uint4 v = reinterpret_cast<const uint4*>(row)[i * 32 + (threadIdx.x & 31)];
-    const uint32_t word[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll 1
+  for (int i = 0; i < MOST / 256; ++i) {
+    if (i >= count / 256) break;
+    const uint32_t word[4] = {v[i].x, v[i].y, v[i].z, v[i].w};
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
       const float2 x = __half22float2(*reinterpret_cast<const __half2*>(word + k));

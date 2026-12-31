@@ -273,13 +273,15 @@ class Target:
         # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
         self.native_hc = w.layers[0].engram_wkv is None
-        # layer index -> its decode rows' attention up to the scores' operands, in one launch
+        # layer index -> its decode rows' attention up to the scores' operands, in one launch, whose projections the linked
+        # GPUs share
         self.decode_query = {}
         if layout.rotorquant:
-            from providerone.cuda.sm70.ds41_query import QueryRows
+            from providerone.cuda.sm70.ds41_query import QueryRows, Shares
+            shares = Shares(device, comm.world)
             self.decode_query = {
                 ly.index: QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
-                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
+                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None, shares) for ly in w.layers}
         from providerone.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)

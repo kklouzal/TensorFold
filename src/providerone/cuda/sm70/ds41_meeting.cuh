@@ -64,6 +64,9 @@ __device__ __forceinline__ unsigned add_acq_rel(Counter* at, unsigned v) {
                : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
 }
+__device__ __forceinline__ void store_release(uint64_t* at, unsigned long long v) {
+  asm volatile("st.release.gpu.global.u64 [%0], %1;" :: "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
+}
 __device__ __forceinline__ unsigned long long load_acquire(const uint64_t* at) {
   unsigned long long v;
   asm volatile("ld.acquire.gpu.global.u64 %0, [%1];" : "=l"(v) : "l"(__cvta_generic_to_global(at)) : "memory");

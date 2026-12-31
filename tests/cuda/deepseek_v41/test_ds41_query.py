@@ -203,10 +203,18 @@ def test_a_packed_window_row_has_the_codecs_bits_and_accuracy(dtype):
     assert torch.equal(masked[live], packed[live]) and not masked[~live].any() and latch.tolist() == [0, -2]
 
 
+def kept_kv(call, rows):
+    """FP16 [rows, 512]: the kv of the last launch, from the lines of its mailbox (ds41_query_launch.h, eight_at)."""
+    box = call.shares.box                       # both parities' lines, the last call's generation and an abort flag
+    lines = box[:-2].view(torch.float16).view(2, 64, 4, 8, 8, 8)[box[-2].item() % 2, :rows]
+    eights = lines[:, :, :, :7].reshape(rows, 4, 56, 8)         # a share's: 40 of low, 16 of kv
+    return eights[:, :, 40:].reshape(rows, 512)
+
+
 @pytest.mark.parametrize("start", STARTS)
 def test_both_writers_of_a_window_row_give_its_bits(start):
-    """The launch's window rows against ``pack_window`` of the FP32 values that the launch itself packs: its workspace
-    still holds the FP16 products and the rows' RMS factors (ds41_query_launch.h). The RoPE of position 0 is the identity."""
+    """The launch's window rows against ``pack_window`` of the FP32 values that the launch itself packs: its mailbox still
+    holds the FP16 products, its workspace the rows' RMS factors. The RoPE of position 0 is the identity."""
     parts, rope = layer(dense.Q5K, 21), table()
     call = Rows(*parts, EPS)
     for rows in (1, 6, 24, 64):
@@ -214,8 +222,8 @@ def test_both_writers_of_a_window_row_give_its_bits(start):
         turned = call(x, positions, rope, valid, status=status(), layer=0)[1]
         plain = call(x, torch.zeros_like(positions), rope, valid, status=status(), layer=0)[1]
         tiles = {5: 6, 7: 8}.get((rows + 7) // 8, (rows + 7) // 8)
-        kv = call.scratch.ws[:rows * 256].view(torch.float16).view(rows, 512).float()
-        factor = call.scratch.ws[64 * 256 + 128 * 5 * tiles * 256 + 64:][:rows, None]
+        kv = kept_kv(call, rows).float()
+        factor = call.scratch.ws[128 * 5 * tiles * 256 + 64:][:rows, None]
         values = kv * factor * parts[3]
         packed = ds41_query.pack_window(values, valid, status=status(), layer=0)
         assert torch.equal(packed, plain)
