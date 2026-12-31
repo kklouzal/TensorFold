@@ -38,7 +38,7 @@ State of 2026-12-25, release `9fcee292`:
 | Streams, context | 16 at once, 1,048,576 tokens, KV pool of 170,982 pages (10.9 million tokens) with the embedding model and the reranker loaded |
 | KV format | RotorQuant 4-bit pages, 8-bit window rows |
 | Drafting | five tokens a stream, rows shared by confidence, up to 12 streams. While a long prompt fills: up to five requests, the prompt included |
-| Speed | 11.3 ms a round at one stream, 18.6 at eight; a 16K prompt at 10,600 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
+| Speed | 10.8 ms a round at one stream, 15.1 at four; a 16K prompt at 10,500 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
 | Not tuned | ETP2 and ETP1 ([what was run there](#expert-split-etp)) |
 
 ## Launch

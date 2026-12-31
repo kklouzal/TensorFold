@@ -657,6 +657,21 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   for the reranker and by 50 for the embedding model.
 * **Unproven, not adopted:** the keys and values of the reranker's fixed prompt start kept for good (about 0.3% of the replies' speed at
   7 searches a second).
+* **Adopted: a batch is chosen with a look at what it leaves** (2026-12-31). The pass with the most tokens a millisecond ran first, whatever
+  the rest then cost: eight documents took two passes and 58 ms beside two replies, now one and 31 ms. A request's inputs run longest first, and a pass
+  takes each that still fits. Over 39 request sizes the GPU time fell by 12%, the latency by 8% alone and 16% beside two
+  replies. Among requests of 2 to 20 texts of 200 to 1,000 tokens the average fell by 11% in a simulation, but 3% of them cost over 2% more, as one
+  measured request did (3.5 to 4.9%).
+  Rejected: shortest first, the order of arrival, and planning all passes ahead (1% less for one caller, up to 2% more for several).
+* **Adopted: small requests overtake a long pass between its slices** (2026-12-31). Beside two replies and constant indexing a search took
+  195 ms, now 52, seven documents to rerank 158 ms, now 64. Indexing is 8 to 10% slower beside seven searches a second and unchanged without;
+  the replies' rounds are 0.4% longer, less than the runs differ.
+* **Fixed: one slow moment ruled out the passes launched layer by layer until the next start.** Only the recorded passes were tried again after a slow measurement.
+  Long lists then ran in passes of 2,048 rows instead of 8,192: 5.3 lists of 100 texts a second instead of 6.3, beside two replies 1.6 instead of 2.1.
+* **Rejected: one slice ahead of the running one instead of two** while nobody replies. Searches and new prompts waited as long
+  (59.3 against 60.5 ms and 128 against 134, within the runs' differences), and indexing beside searches was 1.1% slower.
+* **Ruled out: recordings of 384, 768 and 1,536 rows.** At most 17% of a pass for requests that land in those ranges, for about 60 MiB, 0.7% of the
+  chats' pages; a search gains nothing.
 * **Fixed, not of these models:** the first long prompt after a start paused the replies beside it once, for 0.4 to 0.7 s, because the
   kernels of a full 8,192-row chunk were loaded then. Startup runs such chunks now; the worst gap of that first prompt is 168 ms.
 
