@@ -14,13 +14,16 @@ from .prepare import EmbeddingInputs, RerankInputs, refusal
 from .worker import EMBED, RERANK, Work
 
 DIMENSIONS = (768, 512, 256, 128)               # the sizes EmbeddingGemma 2's vectors may be cut to
+FIRST = np.frombuffer(b"".join(b"%d.%02d" % divmod(i, 100) for i in range(1000)), np.uint32)     # "0.00" to "9.99"
+FOUR = np.frombuffer(b"".join(b"%04d" % i for i in range(10000)), np.uint32)
+NUMBER = np.dtype([("sign", "S2"), ("first", np.uint32), ("middle", np.uint32), ("last", np.uint32)])   # ",-0.0123456789"
 TICK_S = 0.25                                   # how often a waiting request looks whether its client left
 
 
 def json_vectors(vectors) -> list[bytes]:
     """Vectors of values between -10 and 10 as JSON arrays of ten decimals (a normalized FP32 vector's rounding is
     coarser for all but its values near 0). ``json.dumps`` takes 0.4 ms a vector and keeps the GIL, which the main
-    model's rounds need; this takes 0.05 ms, most of it without."""
+    model's rounds need; this takes 0.02 ms, most of it without."""
     out = []
     for first in range(0, len(vectors), 256):
         values = np.asarray(vectors[first:first + 256], np.float64)
@@ -28,15 +31,12 @@ def json_vectors(vectors) -> list[bytes]:
         if not (left < 1e11).all():                                 # nor NaN, which has no integer
             raise ValueError("an embedding's values must lie between -10 and 10")
         left = left.astype(np.int64)
-        text = np.empty((*values.shape, 14), np.uint8)              # ",-0.0123456789"
-        text[..., 0], text[..., 3] = ord(","), ord(".")
-        text[..., 1] = np.where(values < 0, ord("-"), ord(" "))
-        for place in range(13, 3, -1):
-            rest = left // 10
-            text[..., place] = left - 10 * rest + ord("0")
-            left = rest
-        text[..., 2] = left + ord("0")
-        text[:, 0, 0] = ord("[")
+        text = np.empty(values.shape, NUMBER)
+        text["sign"] = np.where(values < 0, b",-", b", ")
+        text["sign"][:, 0] = np.where(values[:, 0] < 0, b"[-", b"[ ")
+        upper = left // 10 ** 4                                     # NumPy divides by a constant faster than ``divmod``
+        first = upper // 10 ** 4
+        text["first"], text["middle"], text["last"] = FIRST[first], FOUR[upper - 10 ** 4 * first], FOUR[left - 10 ** 4 * upper]
         out += [row.tobytes() + b"]" for row in text]
     return out
 
