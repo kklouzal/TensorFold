@@ -21,9 +21,11 @@ COLUMNS, WIDTH, TABLES = 3200, 6144, (3000, 1096)
 def target():
     from providerone.cuda.sm70 import ds41_dense as dense
     from providerone.cuda.sm70 import ds41_engram
+    from providerone.families.deepseek_v4.cuda import ab
     from providerone.families.deepseek_v4.cuda.engram import HostEngram
     from providerone.families.deepseek_v4.cuda.target import Target
 
+    ab.choose("ahead")      # experiment only
     dense.prepare()
     ds41_engram.prepare()
     rng, own, side = np.random.default_rng(7), dense.Scratch("cuda", 0), dense.Scratch("cuda", 0)
