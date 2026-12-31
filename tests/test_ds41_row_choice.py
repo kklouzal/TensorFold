@@ -16,7 +16,7 @@ import pytest
 import torch
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    COPY_CONFIDENCE, COPY_TOKENS, REJECT_ROW, chosen_size, extended_drafts, shared_rows, stepwise_size,
+    COPY_BREAK, COPY_TOKENS, REJECT_ROW, StagedCopies, chosen_size, extended_drafts, shared_rows, stepwise_size,
 )
 
 V, OWN, DEPTH = 3, 3, 5             # tokens; the head's drafts of a lane; with copied ones
@@ -81,14 +81,15 @@ extern "C" int run(const ds41_round::Layout* a, int backwards) {
 }
 // The fields that the tests set, by name rather than by offset.
 extern "C" int layout(const int64_t* drafts, const float* confidence, const float* steady, const int64_t* copies,
-                      int64_t* staged, const int* size, int sizes, float price, int lanes, int own, int depth, int64_t scratch,
-                      int copy_tokens, float copy_logit, int forced, int64_t* kept, bool* flags, int* qsl, int backwards) {
+                      const int64_t* since, int64_t* staged, const int* size, int sizes, float price, int lanes, int own, int depth, int64_t scratch,
+                      int copy_tokens, float copy_break, int forced, int64_t* kept, bool* flags, int* qsl, int backwards) {
   std::vector<int64_t> ids(256), positions(256), owners(256), row_of(lanes * (depth + 1));
   std::vector<int> request(256);
   bool valid[256];
   ds41_round::Layout a{};
   a.drafts = drafts, a.confidence = confidence, a.draft_stride = a.confidence_stride = own, a.steady = steady;
-  a.copies = copies, a.copies_stride = copy_tokens + 1, a.copy_tokens = copy_tokens, a.copy_logit = copy_logit;
+  a.copies = copies, a.copies_stride = copy_tokens + 1, a.copy_tokens = copy_tokens, a.copy_break = copy_break;
+  a.since = since;
   a.staged = staged, a.scratch = scratch, a.ids = ids.data(), a.positions = positions.data(), a.valid = valid;
   a.token_req = request.data(), a.owners = owners.data(), a.qsl = qsl, a.row_of = row_of.data(), a.kept = kept, a.flags = flags;
   for (int s = 0; s < sizes; ++s) a.size[s] = size[s];
@@ -107,7 +108,7 @@ def kernel(tmp_path_factory):
         pytest.skip("requires a host C++ compiler")
     root = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/sm70"
     text, header = (root / "ds41_round.cu").read_text(), (root / "ds41_round_launch.h").read_text()
-    code = text[text.index("__global__ void layout_kernel"):text.index("static_assert(kMaxLanes * kMaxBlock == kThreads);")]
+    code = text[text.index("__global__ void layout_kernel"):text.index("}  // namespace", text.index("__global__ void layout_kernel"))]
     folder = tmp_path_factory.mktemp("layout")
     (folder / "launch.h").write_text(header.replace("#include <cuda_runtime.h>", ""))
     (folder / "layout.cpp").write_text(SHIM.replace("KERNEL", code))
@@ -122,9 +123,9 @@ def kernel(tmp_path_factory):
         for backwards in (0, 1):
             kept, flags = torch.empty((lanes, depth), dtype=torch.int64), torch.empty(len(sizes), dtype=torch.bool)
             qsl = torch.zeros(lanes + 1, dtype=torch.int32)
-            assert not native(*map(pointer, (drafts, confidence, steady, copies, staged)), (ctypes.c_int * len(sizes))(*sizes),
+            assert not native(*map(pointer, (drafts, confidence, steady, *(copies or (None, None)), staged)), (ctypes.c_int * len(sizes))(*sizes),
                               len(sizes), ctypes.c_float(price), lanes, own, depth, ctypes.c_int64(SCRATCH), COPY_TOKENS,
-                              ctypes.c_float(COPY_CONFIDENCE), forced, *map(pointer, (kept, flags, qsl)), backwards)
+                              ctypes.c_float(COPY_BREAK), forced, *map(pointer, (kept, flags, qsl)), backwards)
             assert flags.sum() == 1
             rows = (qsl[1:] - qsl[:-1]).tolist()
             assert (kept >= 0).sum(1).tolist() == [n - 1 for n in rows]
@@ -157,12 +158,13 @@ class Lanes:
                        for n in range(N + 1) for h in itertools.product(range(V), repeat=n)} for p in self.p]
         self.replies = {}
         self.head = 1.5 * rng.normal(size=(2, OWN, V)) + rng.uniform(-1, 3, (2, 1, 1))
-        self.copies = torch.full((3, 1 + COPY_TOKENS), -1, dtype=torch.int64)
+        self.copies = StagedCopies.empty(3, "cpu")
         for lane in range(2):       # each lane is at position 10, and its text goes on as the head's likeliest drafts do
             told = ()
             while len(told) < DEPTH:
                 told += (int(self.q[lane][told].argmax()) if len(told) < OWN else 1,)
-            self.copies[lane, 0], self.copies[lane, 1:1 + DEPTH] = 11, torch.tensor(told)
+            self.copies.rows[lane, 0], self.copies.rows[lane, 1:1 + DEPTH] = 11, torch.tensor(told)
+            self.copies.since[lane] = 0             # and repeats it from its start
         self.staged = staged_frame([10, 10], [0, 1], flags)
 
     def frame(self, pair):
@@ -259,7 +261,7 @@ def test_both_replies_follow_the_target_together_for_the_stepwise_choice_only(ke
 
 
 @pytest.mark.parametrize("lanes,own,depth,sizes,price", [
-    (1, 5, 15, (4, 6, 16), 0.15), (1, 5, 15, (6, 16), 0.13), (2, 5, 15, (8, 12), 0.26), (2, 5, 15, (8, 12, 16), 0.34),
+    (1, 5, 15, (4, 6, 16), 0.15), (1, 5, 15, (6, 16), 0.13), (1, 5, 31, (6, 16, 32), 0.3), (2, 5, 22, (8, 12, 24), 0.4), (2, 5, 15, (8, 12), 0.26), (2, 5, 15, (8, 12, 16), 0.34),
     (3, 5, 15, (8, 12, 16, 24), 0.34), (4, 5, 15, (12, 16, 24), 0.36), (5, 5, 5, (16, 24), 0.32), (8, 5, 5, (16, 24, 32), 0.42)])
 def test_the_layout_launch_chooses_as_the_torch_statement(kernel, lanes, own, depth, sizes, price):
     """Scratch lanes, NaN confidences, copies, every mixture of flags; frames without a flag by ``chosen_size``."""
@@ -275,12 +277,13 @@ def test_the_layout_launch_chooses_as_the_torch_statement(kernel, lanes, own, de
         flags = [0 if slot == SCRATCH or trial % 5 == 0 else int(x) for slot, x in
                  zip(slots, torch.randint(0, 3, (lanes,), generator=g))]
         drafts = torch.randint(0, 50, (lanes, own), generator=g)
-        copies = torch.full((SCRATCH + 1, 1 + COPY_TOKENS), -1, dtype=torch.int64)
+        copies = StagedCopies.empty(SCRATCH + 1, "cpu")
         staged = staged_frame([100 * i for i in range(lanes)], slots, flags)
         for i, slot in enumerate(slots):
             if slot != SCRATCH and trial % 3 and torch.rand((), generator=g) < 0.6:         # its text agrees, for a while
-                told = [*drafts[i].tolist(), *range(60, 60 + int(torch.randint(1, 20, (), generator=g)))]
-                copies[slot, :1 + len(told)] = torch.tensor([100 * i + 1, *told])
+                told = [*drafts[i].tolist(), *range(60, 60 + int(torch.randint(1, 2 * depth, (), generator=g)))]
+                copies.rows[slot, :1 + len(told)] = torch.tensor([100 * i + 1, *told])
+                copies.since[slot] = 100 * i + 1 - int(8 * 50 ** torch.rand((), generator=g))      # 8 to 400 repeated tokens
         table = copies if depth > own else None
         size, rows = kernel(drafts, real, steady, table, staged, sizes, price, depth)
         live, tested = staged[2] != SCRATCH, staged[REJECT_ROW] != 0

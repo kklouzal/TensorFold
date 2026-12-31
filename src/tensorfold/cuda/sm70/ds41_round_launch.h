@@ -9,7 +9,7 @@
 namespace ds41_round {
 
 constexpr int kThreads = 256;
-constexpr int kMaxLanes = 16, kMaxBlock = 16, kMaxEnds = 16, kMaxStates = 3, kMaxWorld = 16;
+constexpr int kMaxLanes = 16, kMaxBlock = 32, kMaxEnds = 16, kMaxStates = 3, kMaxWorld = 16;  // lanes * block <= kThreads
 constexpr int kParts = 16;                 // the CTAs of a verify row's vocabulary shard
 constexpr int kPacketWords = 3;            // a row's words in either half of a packet
 constexpr int kCommitParts = 8;            // the CTAs of a lane's commit
@@ -18,7 +18,7 @@ constexpr int kRejectRow = 8;              // dspark_graph.REJECT_ROW
 constexpr int kMaxSizes = 8;               // a frame's choice of row counts
 constexpr int kFrameDraw = -2;             // Accept::pick: the lane's tokens are the packet's keyed draws
 constexpr int kBlockToken = 1 << 20;        // such a draw of a block-verified row (ds41_reject): added to the token it picked; -1: none
-constexpr int kPosted = kMaxLanes * kMaxBlock;  // the most drafts a frame posts to the host
+constexpr int kPosted = kThreads;           // the most drafts a frame posts to the host
 
 // A part's best: the first NaN's column or -1, the first maximum's column, the keyed draw's score and token.
 struct Found {
@@ -88,7 +88,9 @@ struct Layout {
   const float* steady;        // null, or [lanes, own]: logits no draft moves, which stand in the row count's choice for those of drafts
                               //   it may not read: of a lane tested by rejection (staged row kRejectRow not 0)
   const int64_t* copies;      // null (own == depth), or [slots + 1, copies_stride]: the position of a staged continuation's first
-  int64_t copies_stride;      //   token, and its copy_tokens tokens, -1 past them; each of them that counts, by copy_logit
+  int64_t copies_stride;      //   token, and its copy_tokens tokens, -1 past them
+  const int64_t* since;       // with copies: [slots + 1], the position from which the text before them repeats its copy. Behind n
+                              //   repeated tokens the next one is not repeated with the chance copy_break / n
   const int64_t* staged;      // [3 .., lanes]: anchors, positions, slots
   int64_t scratch;            // the slot of a lane that is not live
   int64_t* ids;               // the frame's rows: [the most rows] each
@@ -102,7 +104,7 @@ struct Layout {
   bool* flags;                // [sizes]
   int64_t* post;              // null, or pinned host memory [kPosted + 1]: `kept`, and last, once it is there, the frame's number:
   int64_t* frames;            //   the frames so far, counted here
-  float copy_logit, price;
+  float copy_break, price;
   int size[kMaxSizes];        // ascending row counts, more than lanes each
   int sizes, forced, lanes, own, depth, copy_tokens;
 };

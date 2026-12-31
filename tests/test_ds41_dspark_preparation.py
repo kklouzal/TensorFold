@@ -63,7 +63,8 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     created.clear()
     assert prepare(engine, weights, ((1, 15, 16, ((2, 6), 0.2)), (2, 5, 12, None))) == "owner"
     copies = created["owner"][0][1]["copies"]              # one table for every slot, the scratch slot included
-    assert copies.shape == (7, 1 + dspark_graph.COPY_TOKENS) and (copies == -1).all()
+    assert copies.rows.shape == (7, 1 + dspark_graph.COPY_TOKENS) and (copies.rows == -1).all()
+    assert copies.since.shape == (7,)
     assert all(options["copies"] is copies for _, options in created["shape"])
     assert created["transaction"] == [((target, 16), {})]
     created.clear()

@@ -159,7 +159,7 @@ def prompt_room_bytes() -> int:
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
 # sessions the later prompts wait so long that the sessions take longer in all.
-DRAFT_ROWS = "6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40"
+DRAFT_ROWS = "6/16/32@.13,8/12/24@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40"
 DRAFT_BYPASS_WIDTH = 13
 DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass
@@ -168,7 +168,8 @@ FIXED_WIDTH, FIXED_ROWS = 5, 12
 # Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
-COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 15, 15
+COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 31, 31
+COPY_LONGEST = 512      # tokens a copy is followed back for, to judge how far it goes on (``dspark_graph.COPY_BREAK``)
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -210,6 +211,7 @@ def verify_shapes(table, copies):
             raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w "
                              f"streams, from w + 1 to 6 w, or an ascending menu of them, at most {MENU_ROWS}, and a "
                              "row's price in tokens, such as 3/4/6@0.24")
+        depth = max(DRAFT_BLOCK, min(depth, rows[-1] - width))      # the others have their anchors at least
         shapes.append((width, depth, rows[-1], (tuple(rows[:-1]), price) if price else None))
     return tuple(shapes)
 
@@ -1377,7 +1379,7 @@ class DS41Engine:
         if op in DRAFT_VECTOR_OPS:
             return self._run_draft_vector(op, a, b, c, d, ids)
         if op == OP_DRAFT_COPY:
-            return verifier.stage_copy(a, b, ids)
+            return verifier.stage_copy(a, b, c, ids)
         if op == OP_DRAFT_WINDOW:
             if (verifier is None or a < 1 or len(ids) != 2 * a
                     or any(not 0 <= ids[i] < verifier.shape.scratch or ids[i + 1] < 0 for i in range(0, 2 * a, 2))):
@@ -3017,10 +3019,8 @@ class FixedDraftDecoder(Decoder):
                     s.copied = source.n, ()
                     continue
                 found = ()
-            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, ids=found)       # updates ``copied_slots``
-            s.copied = source.n, found
-            if self.draft_detail is not None:
-                s.copy_matched = self.draft_detail.matched(source)
+            s.copied, s.copy_matched = (source.n, found), source.matched(COPY_LONGEST) if found else 0
+            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, s.copy_matched, ids=found)       # updates ``copied_slots``
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,

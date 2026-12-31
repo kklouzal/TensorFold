@@ -103,11 +103,23 @@ MAX_END_TOKENS = 16
 EXPERT_ROW = 7
 REJECT_ROW = 8      # with rejection sampling: each lane's flag
 # A copying lane's drafts past the head's block (``extended_drafts``): COPY_TOKENS of what may follow its text are staged
-# per slot at a time, and each such draft counts as kept with the chance COPY_CONFIDENCE is the logit of (0.925: 36
-# replayed coding-agent turns, 2026-12-22, one stream: of the copies whose first five tokens held, each later one held
-# with .92-.93).
-COPY_TOKENS = 128
-COPY_CONFIDENCE = 2.5
+# per slot at a time. Behind n tokens that repeat an earlier place, the next one breaks with the chance COPY_BREAK / n:
+# 1.1 to 1.4 of them did at every length from 11 to 250 tokens (2,507 replies of public coding agents, 402,216 tokens,
+# 2026-12-31). So a copy that has just begun gets few rows, and one that goes on for long gets many.
+COPY_TOKENS = 256
+COPY_BREAK = 1.2
+
+
+class StagedCopies(NamedTuple):
+    """By slot (INT64): what may follow its text, and since where the text repeats that place."""
+
+    rows: torch.Tensor      # [slots, 1 + COPY_TOKENS]: the position of the first token, the tokens, -1 past them
+    since: torch.Tensor     # [slots]: the position of the first token of the text that the place has too
+
+    @classmethod
+    def empty(cls, slots: int, device) -> StagedCopies:
+        return cls(torch.full((slots, 1 + COPY_TOKENS), -1, dtype=torch.int64, device=device),
+                   torch.zeros(slots, dtype=torch.int64, device=device))
 
 
 def shared_rows(confidence: torch.Tensor, live: torch.Tensor, budget: int) -> torch.Tensor:
@@ -160,18 +172,20 @@ def stepwise_size(confidence: torch.Tensor, steady: torch.Tensor, tested: torch.
 
 
 def extended_drafts(copies, slots, positions, drafts, confidence, depth: int):
-    """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``
-    [slots, 1 + COPY_TOKENS]: the position of its first token, the tokens, -1 past them) holds every draft of the head
-    at its position, the tokens that follow them there, each with COPY_CONFIDENCE; elsewhere token 0 without a chance.
-    The rule of ``ds41_round``'s layout, in torch operations."""
+    """(drafts, confidence) of ``depth`` columns: the head's, then, on a lane whose staged continuation (``copies``:
+    ``StagedCopies``) holds every draft of the head at its position, the tokens that follow them there, each with the
+    logit of 1 - COPY_BREAK / n behind n repeated tokens; elsewhere token 0 without a chance. The rule of
+    ``ds41_round``'s layout, in torch operations."""
     own = drafts.shape[1]
-    row = copies[slots]
-    index = positions[:, None] - row[:, :1] + 1 + torch.arange(depth, device=drafts.device)
+    row = copies.rows[slots]
+    place = positions[:, None] + 1 + torch.arange(depth, device=drafts.device)      # of the drafts
+    index = place - row[:, :1]
     known = (index >= 0) & (index < COPY_TOKENS)
     told = torch.where(known, row[:, 1:].gather(1, index.clamp(0, COPY_TOKENS - 1)), -1)
     more = (told[:, :own] == drafts).all(1, keepdim=True) & (told[:, own:] >= 0)
+    chance = ((place - copies.since[slots][:, None]).float() / COPY_BREAK - 1).clamp_min(1).log()
     return (torch.cat((drafts, torch.where(more, told[:, own:], 0)), 1),
-            torch.cat((confidence, torch.where(more, COPY_CONFIDENCE, float("-inf"))), 1))
+            torch.cat((confidence, torch.where(more, chance[:, own:], float("-inf"))), 1))
 
 
 class PostedDrafts:
@@ -266,7 +280,7 @@ class SpecShape:
 
     def __init__(self, engine, head, spec, bucket: int, depth: int, index_context: int, *,
                  use_prepared_embedding: bool = False, tokens: int | None = None,
-                 menu: tuple[tuple[int, ...], float] | None = None, copies: torch.Tensor | None = None,
+                 menu: tuple[tuple[int, ...], float] | None = None, copies: StagedCopies | None = None,
                  posted: PostedDrafts | None = None, rejection: bool = False, recorder=None):
         target = engine.target
         if (type(bucket) is not int or type(depth) is not int or type(index_context) is not int
@@ -461,7 +475,8 @@ class SpecShape:
             kept = {}
             if self.rejection:
                 kept = {"kept": self._scores(), "steady": self._steady, "flags": self._staged[REJECT_ROW],
-                        "sharpen": self.sharpen, "copies": self.copies, "bonus": self.steer}
+                        "sharpen": self.sharpen, "copies": None if self.copies is None else self.copies.rows,
+                        "bonus": self.steer}
             drafts = self._share(*self.head.draft(anchors, positions, slots, self._embed, self.target.head_logits,
                                                   depth=min(self.depth, DRAFT_BLOCK), noise=noise, **kept), size)
         else:
@@ -570,7 +585,8 @@ class SpecShape:
         staged = self._staged
         self.recorder(self._reject, logits, self._scores(),
                       (step.token_req, step.qsl, step.positions, staged[5:7], staged[REJECT_ROW], self.kept),
-                      (self.recorder.confidence[:self.bucket], staged[0], staged[2], self.copies),
+                      (self.recorder.confidence[:self.bucket], staged[0], staged[2],
+                       None if self.copies is None else self.copies.rows),
                       first_id=self.engine.rank * logits.shape[1], warm=warm)
 
     def mask(self, output: VerifyOutput, masks: torch.Tensor) -> VerifyOutput:
@@ -597,7 +613,7 @@ class SpecShape:
         if staged.is_cuda:
             step = self.step
             ds41_round.extension().layout(
-                drafts, confidence, None if self.copies is None else (self.copies, COPY_CONFIDENCE), staged, self.scratch,
+                drafts, confidence, None if self.copies is None else (*self.copies, COPY_BREAK), staged, self.scratch,
                 self.sizes, self.price, -1 if size is None else size,
                 (step.ids, step.positions, step.valid, step.token_req, self.owners), step.qsl, self.row_of, self.kept,
                 self._flags, None if self.posted is None else (self.posted.host, self.posted.frames), self._steady)
@@ -818,7 +834,7 @@ class FixedVerifyOwner:
     rank 0 can compute while the frame runs (``drafts``).
     """
 
-    def __init__(self, *shapes: SpecShape, copies: torch.Tensor | None = None, plain: tuple[SpecShape, ...] = (),
+    def __init__(self, *shapes: SpecShape, copies: StagedCopies | None = None, plain: tuple[SpecShape, ...] = (),
                  recorder=None):
         if not shapes:
             raise ValueError("fixed DSpark verification needs a verify shape")
@@ -892,17 +908,20 @@ class FixedVerifyOwner:
         flag, self._expert_flag = self._expert_flag, 0
         return flag
 
-    def stage_copy(self, slot: int, position: int, tokens) -> None:
-        """Every rank: ``tokens`` (at most COPY_TOKENS) may follow ``slot``'s text from ``position`` on; none: nothing
-        may. Frames already enqueued read the tokens staged before (stream order)."""
-        if (self.copies is None or not 0 <= slot < self.shape.scratch or position < 0 or len(tokens) > COPY_TOKENS
+    def stage_copy(self, slot: int, position: int, matched: int, tokens) -> None:
+        """Every rank: ``tokens`` (at most COPY_TOKENS) may follow ``slot``'s text from ``position`` on, whose last
+        ``matched`` tokens stand before them in the place they are from; none: nothing may. Frames already enqueued read
+        what was staged before (stream order)."""
+        if (self.copies is None or not 0 <= slot < self.shape.scratch or not 0 <= matched <= position
+                or len(tokens) > COPY_TOKENS
                 or any(not 0 <= token < self.shape.engine.geometry.vocab for token in tokens)):
             raise ValueError("invalid staged copy of a DSpark slot")
-        row = torch.full((1 + COPY_TOKENS,), -1, dtype=torch.int64)
-        row[0] = position
-        row[1:1 + len(tokens)] = torch.tensor(tokens, dtype=torch.int64)
-        row = row.pin_memory() if self.copies.is_cuda else row
-        self.copies[slot].copy_(row, non_blocking=True)
+        words = torch.full((2 + COPY_TOKENS,), -1, dtype=torch.int64)
+        words[0], words[1] = position - matched, position
+        words[2:2 + len(tokens)] = torch.tensor(tokens, dtype=torch.int64)
+        words = words.pin_memory() if self.copies.rows.is_cuda else words
+        self.copies.since[slot].copy_(words[0], non_blocking=True)
+        self.copies.rows[slot].copy_(words[1:], non_blocking=True)
         (self.copying.add if len(tokens) else self.copying.discard)(slot)
 
     def _width(self, count: int) -> int:

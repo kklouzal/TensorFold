@@ -63,7 +63,7 @@ void run_finish(const Tensor& logits, const Tensor& token_req, const Tensor& fir
   C10_CUDA_CHECK(finish(a, stream_of(device)));
 }
 
-using Copies = std::tuple<Tensor, double>;                         // the slots' staged continuations, their tokens' logit
+using Copies = std::tuple<Tensor, Tensor, double>;                 // the slots' staged continuations, since where, copy_break
 using Rows = std::tuple<Tensor, Tensor, Tensor, Tensor, Tensor>;   // ids, positions, valid, lanes, slots
 using Post = std::tuple<Tensor, Tensor>;                           // pinned host words, the device's count of frames
 
@@ -76,7 +76,8 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
   const auto device = drafts.device();
   const c10::cuda::CUDAGuard guard(device);
   const int64_t lanes = drafts.size(0), own = drafts.size(1), depth = kept.size(1), count = static_cast<int64_t>(sizes.size());
-  TORCH_CHECK(lanes >= 1 && lanes <= kMaxLanes && own >= 1 && own <= depth && depth < kMaxBlock && (own == depth || copies),
+  TORCH_CHECK(lanes >= 1 && lanes <= kMaxLanes && own >= 1 && own <= depth && depth < kMaxBlock &&
+                  lanes * (depth + 1) <= kThreads && (own == depth || copies),
               "DSpark layout: ", lanes, " lanes of ", own, " and ", depth, " drafts");
   TORCH_CHECK(count >= 1 && count <= kMaxSizes && forced < count, "DSpark layout: row counts");
   Layout a{};
@@ -94,12 +95,14 @@ void run_layout(const Tensor& drafts, const Tensor& confidence, const std::optio
   a.draft_stride = drafts.stride(0);
   a.confidence_stride = confidence.stride(0);
   if (copies) {
-    const auto& [rows, logit] = *copies;
+    const auto& [rows, since, breaks] = *copies;
     TORCH_CHECK(rows.dim() == 2 && rows.size(0) > scratch && rows.size(1) >= 2, "DSpark layout: a continuation a slot");
     a.copies = data<const int64_t>(rows, device, at::kLong, rows.sizes(), "the staged continuations");
     a.copies_stride = rows.size(1);
     a.copy_tokens = static_cast<int>(rows.size(1) - 1);
-    a.copy_logit = static_cast<float>(logit);
+    a.since = data<const int64_t>(since, device, at::kLong, {rows.size(0)}, "the copies' first positions");
+    TORCH_CHECK(breaks > 0, "DSpark layout: how often a copy ends");
+    a.copy_break = static_cast<float>(breaks);
   }
   TORCH_CHECK(staged.size(0) >= 3, "DSpark layout: the staged frame");
   a.staged = data<const int64_t>(staged, device, at::kLong, {staged.size(0), lanes}, "the staged frame");
@@ -152,7 +155,8 @@ void run_accept(const Tensor& packets, const Tensor& drafts, const std::optional
   const c10::cuda::CUDAGuard guard(device);
   const int64_t world = packets.size(0), stride = packets.size(1), bucket = staged.size(1), block = drafts.size(1) + 1;
   const int64_t lanes = static_cast<int64_t>(rooms.size());
-  TORCH_CHECK(world >= 1 && world <= kMaxWorld && lanes >= 1 && lanes <= bucket && bucket <= kMaxLanes && block <= kMaxBlock,
+  TORCH_CHECK(world >= 1 && world <= kMaxWorld && lanes >= 1 && lanes <= bucket && bucket <= kMaxLanes && block <= kMaxBlock &&
+                  lanes * block <= kThreads,
               "DSpark round: ", lanes, " lanes of ", bucket, " with blocks of ", block, " on ", world, " ranks");
   TORCH_CHECK(stride == (2 * bucket * block + 1) * kPacketWords, "DSpark round: a packet of the frame's rows");
   TORCH_CHECK(ends.size() <= kMaxEnds, "DSpark acceptance compares at most ", kMaxEnds, " end tokens");

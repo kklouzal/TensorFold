@@ -185,7 +185,7 @@ __global__ void draw_kernel(const Args a) {
       return;
     }
   }
-  const uint64_t key = block ? noise_key(seed ^ kBlockSalt, a.positions[a.first[r.lane]] * kMaxBlock + r.j)
+  const uint64_t key = block ? noise_key(seed ^ kBlockSalt, a.positions[a.first[r.lane]] * kKeyRows + r.j)
                              : noise_key(seed, a.positions[row] + 1);
   const float* const target = a.logits + static_cast<int64_t>(row) * a.width;
   const float* const drafter = a.scores + static_cast<int64_t>(r.lane * a.head + (drafted ? r.j : 0)) * a.width;
