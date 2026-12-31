@@ -110,12 +110,12 @@ def test_a_long_pass_takes_the_bins_that_get_most_done():
         kind, packing, places = own.pack(EMBED, texts, texts)
         return kind, packing.opened, packing.width, len(places)
 
-    assert shape(*[280] * 60) == (EMBED, 4, 2048, 28)
-    assert shape(*[250] * 60) == (EMBED, 16, 512, 32)                   # two a bin: the narrow ones are as full
-    assert shape(5000, 3000, 100) == (EMBED, 1, 8100, 3)                # beside a long text too
+    assert shape(*[280] * 60) == (EMBED, 8, 2048, 56)
+    assert shape(*[250] * 60) == (EMBED, 30, 512, 60)                   # two a bin: the narrow ones are as full
+    assert shape(5000, 3000, 100) == (EMBED, 1, 8100, 3)                # two bins of 5,000 would hold them too, in 10,000 rows
     assert shape(9000, 100) == (EMBED, 1, 9000, 1)                      # one beyond every bin runs alone
     cost.more[1:] = [(length, 9.0) for length, _ in cost.more[1:]]
-    assert shape(*[280] * 60) == (EMBED, 16, 512, 16)                   # where they cost too much, one a bin
+    assert shape(*[280] * 60) == (EMBED, 32, 512, 32)                   # where they cost too much, one a bin
 
 
 def test_a_packed_batch_tells_every_token_its_position_and_keys():

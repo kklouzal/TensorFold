@@ -28,7 +28,8 @@ class Packing:
 
     @property
     def rows(self) -> int:
-        return max(0, self.opened - 1) * self.length + self.used
+        """The batch's rows, those that hold nothing included."""
+        return self.opened * self.width
 
     @property
     def width(self) -> int:
