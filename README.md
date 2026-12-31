@@ -115,7 +115,7 @@ variables are needed: a launch that names only the model gets the same speed set
 - Up to 16 requests at once, each up to 1,048,576 tokens, as long as the KV pool has room.
 - Drafting with DSpark up to 12 streams. Five drafts for each stream; the most promising ones share the round's rows
   ([rows by confidence](docs/records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). Text that a reply copies is drafted from
-  its own request.
+  its own request, up to 31 tokens at a time.
 - KV: long-term pages in RotorQuant 4-bit, the last 128 rows of each layer in
   [8-bit](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows).
 - Prompts pass the upper 20 layers only where a later step reads the result
