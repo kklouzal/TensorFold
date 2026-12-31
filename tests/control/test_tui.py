@@ -1,5 +1,4 @@
 import asyncio
-from pathlib import Path
 
 import pytest
 
@@ -30,13 +29,12 @@ def test_responsive_frame_has_no_overflow(width, height):
     lines = text.splitlines()
     assert len(lines) <= height
     assert max(map(cell_len, lines)) <= width
-    assert "PROVIDERONE" in text
+    assert "ProviderOne" in text
 
 
-def test_header_names_the_project():
+def test_demo_data_is_labelled():
     text, _ = console_frame(demo_view(), 144, 42)
-    assert "ProviderOne" in text and "DEMO / SIMULATED" in text
-
+    assert "DEMO / SIMULATED" in text
 
 
 def test_unsafe_remote_text_is_literal():
