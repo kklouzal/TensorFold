@@ -148,7 +148,7 @@ class Companions:
                 best, batch, places, _ = whole
         for kind in (part, *self.recorded.get(part, ())):       # only a pass that runs is measured again: a slow moment must not rule it out for good
             if kind != best and (kind == part or len(sequences[0]) <= self.parts[kind].length):
-                self.costs[kind].factor += (1.0 - self.costs[kind].factor) / 16
+                self.costs[kind].factor -= max(0.0, self.costs[kind].factor - 1.0) / 16
         return best, batch, places
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):

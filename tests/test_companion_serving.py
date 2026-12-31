@@ -137,6 +137,8 @@ def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     own.costs[EMBED].factor = 4.0                                       # nor for the layers launched one by one
     own.costs[17].factor = 1.5
     assert pick(3, 2)[0] == 16 and own.costs[EMBED].factor < 4.0
+    own.costs[EMBED].factor = 0.9                                       # faster than at startup: that is no slow moment
+    assert pick(3, 2)[0] == 16 and own.costs[EMBED].factor == 0.9
     own.costs[EMBED].factor = 1.0
     own.costs[17] = Cost([(32, 5.0)])
     own.parts[17].layers = 2                                            # two parts of 5 ms each
