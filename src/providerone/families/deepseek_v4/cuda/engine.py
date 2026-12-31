@@ -182,6 +182,10 @@ FIXED_WIDTH, FIXED_ROWS = 5, 12
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
 COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 31, 31
 COPY_LONGEST = 512      # tokens a copy is followed back for, to judge how far it goes on (``dspark_graph.COPY_BREAK``)
+# Seconds for which rank 0 holds a run-ahead launch back, at most, for the drafts that the vector in flight verifies: the next
+# copy is searched behind them. In traces of one to four streams (2026-12-24) that vector posted them 1.0 to 1.5 ms after it began,
+# .1 to .25 ms after the host launched the next one, and ended after 11 to 17 ms: only then does the next one have to be there.
+COPY_PATIENCE = 0.002
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -3041,34 +3045,54 @@ class FixedDraftDecoder(Decoder):
             return self._draft_round_ms
         return super()._prefill_round_ms()
 
-    def _stage_copies(self, live):
+    def _stage_copies(self, live, drafts=None):
         """Before a vector of ``live``: on every rank, stage what may follow each stream's text (OP_DRAFT_COPY) where
         its last ``COPY_MATCH`` tokens occurred before (``CopySource``), unless the reply still follows the tokens
         staged last and these reach past every draft of the next two vectors. Tokens the reply no longer follows, or
-        an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies."""
+        an earlier stream's, are forgotten: vectors without any take the verifier's shapes without copies.
+
+        ``drafts``: by lane, those that the vector in flight verifies (``_posted``). The text is then searched as if all of them
+        were kept, and they are staged too, before what follows them; where that finds nothing, the text alone. Once one is
+        refused, the anchor behind it differs from what was staged there, and the next vector goes without a copy or, where its
+        own drafts agree with the tokens further on, uses these like any others."""
         if self.copied_slots is None:           # copy-ahead is off
             return
         from .dspark_graph import COPY_TOKENS
 
         reach = 3 * (self.e._draft_verify.depth + 1)
-        for s in live:
+        for s, ahead in zip(live, drafts or ((),) * len(live), strict=True):
             source = getattr(s, "copies", None)
             if source is None:
                 continue
             base, staged = s.copied if s.copied is not None else (source.n, ())
             start = source.n - base
             source.extend(s.out[source.n - len(s.prompt):])
-            at = source.n - base
-            if staged and staged[start:at] == source.ids[base + start:base + at].tolist() and len(staged) - at >= reach:
-                continue
-            found = source.drafts(COPY_TOKENS)
-            if found is None:
-                if s.slot not in self.copied_slots:
-                    s.copied = source.n, ()
-                    continue
-                found = ()
-            s.copied, s.copy_matched = (source.n, found), source.matched(COPY_LONGEST) if found else 0
-            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, s.copy_matched, ids=found)       # updates ``copied_slots``
+            text = source.n
+            for tail in (ahead, ()) if ahead else ((),):
+                with source.behind(tail):
+                    at = source.n - base
+                    if (staged and staged[start:at] == source.ids[base + start:base + at].tolist()
+                            and len(staged) - at >= reach):
+                        break
+                    found, matched = source.drafts(COPY_TOKENS - len(tail)), source.matched(COPY_LONGEST) - len(tail)
+                if found is not None and matched >= 0:          # else the match begins inside the drafts
+                    s.copied, s.copy_matched = (text, [*tail, *found]), matched
+                    self.e.announce(OP_DRAFT_COPY, s.slot, text, matched, ids=s.copied[1])      # updates ``copied_slots``
+                    break
+            else:
+                s.copied, s.copy_matched = (text, ()), 0
+                if s.slot in self.copied_slots:
+                    self.e.announce(OP_DRAFT_COPY, s.slot, text, 0, ids=())
+
+    def _posted(self, vector):
+        """By lane, the drafts that ``vector``, in flight, verifies. None: no lane of its width copies, or the frame has not
+        posted them within COPY_PATIENCE; its successor's copies are then those of the text alone."""
+        from .dspark_weights import BLOCK as DRAFT_BLOCK
+
+        if vector.depth <= DRAFT_BLOCK:
+            return None
+        posted = self.e._draft_verify.drafts(vector.event, COPY_PATIENCE)
+        return posted and [lane[:lane.index(-1)] if lane[-1] < 0 else lane for lane in posted]
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,
@@ -3117,7 +3141,7 @@ class FixedDraftDecoder(Decoder):
         """Launch ``vector``'s run-ahead successor when its lanes can only continue, then collect ``vector``."""
         self._mask(vector)
         if self._can_run_ahead_vector(vector):
-            self._stage_copies(vector.live)
+            self._stage_copies(vector.live, self._posted(vector))
             self.vector = self._launch_vector_ahead(vector)
         return self._collect_vector(vector)
 

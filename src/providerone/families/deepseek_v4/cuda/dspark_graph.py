@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
@@ -220,13 +221,15 @@ class PostedDrafts:
         self.host.zero_()
         self.sent = 0
 
-    def wait(self, event) -> np.ndarray:
+    def wait(self, event, patience: float = math.inf) -> np.ndarray | None:
         """The words of the last frame sent, once written; ``event`` completes behind that frame (and raises its
-        device's error). Valid until another frame is sent."""
-        words = self.host.numpy()
+        device's error). Valid until another frame is sent. None: not written within ``patience`` seconds."""
+        words, end = self.host.numpy(), time.perf_counter() + patience
         while words[-1] != self.sent:
             if event.query() and words[-1] != self.sent:
                 raise RuntimeError("a DSpark verify frame ended without posting its drafts")
+            if time.perf_counter() >= end:
+                return None
             time.sleep(20e-6)
         return words
 
@@ -1020,14 +1023,15 @@ class FixedVerifyOwner:
             raise ValueError("a DSpark run-ahead verify must cover its lanes' furthest rows")
         return self._shape(self.pending[1], end)
 
-    def drafts(self, event) -> list[list[int]] | None:
+    def drafts(self, event, patience: float = math.inf) -> list[list[int]] | None:
         """Rank 0: the drafts the pending vector verifies, by lane, as soon as its frame has posted them (None: it does
-        not; they are among its outputs). ``event`` completes behind the frame."""
+        not, or has not within ``patience`` seconds; they are among its outputs). ``event`` completes behind the frame."""
         shape = self.pending_shape
-        if shape.posted is None:
+        words = None if shape.posted is None else shape.posted.wait(event, patience)
+        if words is None:
             return None
         count = len(self.pending[1])
-        return shape.posted.wait(event)[:count * shape.depth].reshape(count, shape.depth).tolist()
+        return words[:count * shape.depth].reshape(count, shape.depth).tolist()
 
     def mask(self, sequence: int, index, bits) -> VerifyOutput:
         """Every rank: put masks on the pending vector's rows before it is decided (``SpecShape.mask``). ``index``: which

@@ -3059,6 +3059,19 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     masked, mask, run_ahead = [], owner.mask, owner.verify_ahead
     owner.mask = lambda *args: masked.append(args[0]) or mask(*args)
     owner.verify_ahead = lambda *args, **options: ahead.append(1) or run_ahead(*args, **options)
+    late, stage_copy, behind = random.Random(1), owner.stage_copy, Counter()
+    if copying:                                             # what a frame posts, in time or not: copies searched behind it
+        def posted(event, patience=None):
+            if patience is None or late.random() < 0.3:
+                return None
+            return owner._pending_output.drafts[:len(owner.pending[1])].tolist()
+
+        def staged(slot, position, matched, tokens):
+            lane = decoder.streams[slot]
+            behind[list(tokens) != lane.copies.drafts(COPY_TOKENS)] += len(tokens) > 0
+            stage_copy(slot, position, matched, tokens)
+
+        owner.drafts, owner.stage_copy = posted, staged
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.parts, engine.context, engine.target = 0, 1, {}, parts.context, target
     engine.vocab, gathered = VOCAB, []
@@ -3124,6 +3137,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     assert {*masked} & {*gathered}                          # vectors with masks and a lane that reads its full rows
     assert max(longest) == 15 if copying else max(longest) <= 5
     assert not copying or min(ran[True], ran[False]) > 5    # vectors with staged tokens and without
+    assert not copying or min(behind[True], behind[False]) > 5      # copies searched behind a vector's drafts and without
     if any(menus) and not copying:
         assert {entry[2][-1] for entry in events if entry[0] == "begin"} >= {2, 3, 4, 6, 9}
 
@@ -3278,6 +3292,76 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     for _ in range(2):
         decoder._stage_copies([stream([1, 2, 3], [4])])     # the slot's next streams copy nothing
     assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, 0, [])] and copying == set()
+
+
+def test_a_copy_is_searched_behind_the_drafts_in_flight_and_holds_only_if_they_are_kept():
+    from providerone.cuda.copy_ahead import CopySource
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+
+    sent, passage = [], list(range(200, 800))
+    decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
+    decoder.copied_slots = copying = set()
+
+    def announce(op, slot, position, matched, ids):
+        sent.append((position, matched, list(ids)))
+        (copying.add if ids else copying.discard)(slot)
+
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=31), announce=announce)
+    prompt = [7, *passage, 8, *passage[40:49], 9, 9]        # passage[40:49] goes on in two ways
+    lane = Stream(prompt, 400, out=passage[:5])
+    lane.slot, lane.copied, lane.copies = 1, None, CopySource(array.array("i", prompt), 400, 8)
+    lane.copies.index()
+    decoder._stage_copies([lane], [[*passage[5:9], 1]])     # neither with the drafts nor without
+    assert sent == [] and lane.copies.n == len(prompt) + 5
+    decoder._stage_copies([lane], [passage[5:10]])
+    assert sent.pop() == (len(prompt) + 5, 5, passage[5:261]) and lane.copies.n == len(prompt) + 5
+    lane.out += passage[5:11]                               # all five kept: the copy goes on, with the next drafts too
+    decoder._stage_copies([lane], [passage[11:16]])
+    decoder._stage_copies([lane], [[*passage[11:14], 1, 2]])                # and where they leave it for nowhere
+    assert sent == []
+    lane.out += [*passage[11:13], 1]                        # refused: nothing repeats
+    decoder._stage_copies([lane], [[2, 3, 4, 5, 6]])
+    assert sent.pop() == (len(prompt) + 14, 0, []) and copying == set()
+    lane.out += passage[20:28]
+    decoder._stage_copies([lane], [passage[28:33]])
+    assert sent.pop() == (len(prompt) + 22, 8, passage[28:284])
+    lane.out += [passage[28], 1]                            # behind one kept draft
+    decoder._stage_copies([lane])
+    assert sent.pop() == (len(prompt) + 24, 0, []) and copying == set()
+    lane.out += passage[40:48]                              # the drafts go another way than the copy of the text
+    decoder._stage_copies([lane])
+    assert sent.pop()[2][:3] == [passage[48], 9, 9]
+    decoder._stage_copies([lane], [[passage[48], *passage[49:53]]])
+    assert sent.pop() == (len(prompt) + 32, 8, passage[48:304])
+    lane.out += [passage[48], 3]
+    decoder._stage_copies([lane], [[1, 2, 3, *passage[100:108]]])           # what repeats began in the drafts alone
+    assert sent.pop() == (len(prompt) + 34, 0, []) and sent == []
+
+
+def test_the_copies_of_a_vector_wait_for_the_drafts_before_it_only_so_long(monkeypatch):
+    from providerone.families.deepseek_v4.cuda.engine import COPY_PATIENCE, FixedDraftDecoder
+
+    decoder, asked = FixedDraftDecoder.__new__(FixedDraftDecoder), []
+    lanes = [[1, 2, 3, -1, -1, -1], [4, 5, 6, 7, 8, 9], [-1] * 6]
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(drafts=lambda *args: asked.append(args) or lanes))
+    assert decoder._posted(SimpleNamespace(depth=6, event="done")) == [[1, 2, 3], [4, 5, 6, 7, 8, 9], []]
+    assert asked == [("done", COPY_PATIENCE)]
+    assert decoder._posted(SimpleNamespace(depth=5, event="done")) is None and len(asked) == 1     # none copies
+    lanes = None
+    assert decoder._posted(SimpleNamespace(depth=6, event="done")) is None
+
+    posted, clock = PostedDrafts.__new__(PostedDrafts), [0.0]
+    posted.host, posted.sent = torch.zeros(4, dtype=torch.int64), 1
+    monkeypatch.setattr("providerone.families.deepseek_v4.cuda.dspark_graph.time", SimpleNamespace(
+        perf_counter=lambda: clock[0], sleep=lambda seconds: clock.__setitem__(0, clock[0] + seconds)))
+    running = SimpleNamespace(query=lambda: False)
+    assert posted.wait(running, 0.002) is None and clock[0] == pytest.approx(0.002, abs=1e-4)
+    posted.host[:] = torch.tensor([5, 6, -1, 1])
+    assert posted.wait(running, 0.0).tolist() == [5, 6, -1, 1]
+    posted.sent = 2
+    with pytest.raises(RuntimeError, match="without posting"):
+        posted.wait(SimpleNamespace(query=lambda: True), 0.002)
 
 
 @pytest.mark.parametrize("made", [False, True], ids=["tuple", "compact"])
