@@ -349,8 +349,8 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
   uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
   rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
-  limit (one address translation a row). The graphs of decode rounds read and project the rows beside earlier layers' attention
-  instead ([Decode](#decode)): there every GPU reads all the rows itself, up to 8 of the first table and 16 of the second.
+  limit (one address translation a row). In the graphs of decode rounds of 3 rows and more every GPU reads up to 8 rows of the first
+  table and 16 of the second itself, beside earlier layers' attention ([Decode](#decode)), and only more rows are shared.
   `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
@@ -668,9 +668,9 @@ GPUs.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
-  three rows on the shared expert runs beside the router and the routed experts, and up to 64 rows the Engram tables' rows are read
-  and projected beside the attention of earlier layers: layer 0's for layer 1, those of layers 8 and 9 for layer 14
-  (`target.ENGRAM_AHEAD`).
+  three rows on the shared expert runs beside the router and the routed experts, and up to 64 rows the Engram rows are projected
+  beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Rows that every GPU reads itself are read there
+  too, the second table's beside layer 8 (`target.ENGRAM_AHEAD`).
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
