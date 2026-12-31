@@ -385,8 +385,10 @@ another order, all GPUs wait forever or add wrong numbers. For this reason:
 
 ### 3.5 Decode rounds, graphs and drafting
 
-**A round.** `Decoder.round` reads the batch that is in flight, launches the next batch, delivers the tokens, and runs
-one group of a prompt. Because the next batch is launched before the CPU work, the GPU has little idle time.
+**A round.** `Decoder._round` reads the batch that is in flight, launches the next batch, delivers the tokens, and runs
+one group of a prompt. Because the next batch is launched before the CPU work, the GPU has little idle time. If a prompt
+arrived and no group is behind the last batch, `Decoder.round` launches the prompt's first group before the round
+(`Decoder._lead`), so the prompt does not wait for one more batch. At most one group runs between two batches.
 
 **Run-ahead.** When the GPU alone can decide every token of a batch, the next batch starts before rank 0 has read the
 first one. Its token IDs come from the previous batch on the GPU (`F_AHEAD`, `Decoder._can_run_ahead`,
@@ -447,7 +449,8 @@ More detail: [Rows by confidence](../records/deepseek-v41-v100-diary.md#rows-by-
 - **Chunks.** A prompt is cut into chunks of at most 8,192 rows (`engine.MAX_TOKENS`). The cuts depend on the prompt
   and on the point where it resumes, never on load (`prefix.chunk_splits`, `prefix.chunk_end`).
 - **Layer groups.** A chunk pauses after some of its 80 units, and a decode round runs. `Decoder._stop` picks the stop
-  from measured costs, so that running replies wait at most about `DECODE_GAP_MS` (`cuda/geometry.py`).
+  from measured costs, so that running replies wait at most about `DECODE_GAP_MS` (`cuda/geometry.py`). A group that goes
+  before its round leaves room for the round as measured before (`Decoder.rounds`, `FixedDraftDecoder.verifies`).
 - **Turns.** `schedule.PromptTurns` picks the next prompt: the shortest rest first, with a fair share for the prompts
   that were passed over, and a small share for background requests. Up to `PAUSED_MAX` chunks can wait paused.
 - **Prompt rows of layers 20-39.** A row needs the 127 rows before it in each layer. So the last layer needs 128 rows
