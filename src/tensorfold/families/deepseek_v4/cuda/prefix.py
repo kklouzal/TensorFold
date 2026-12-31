@@ -5,7 +5,7 @@ What a kept point at position h must hold. A slot's per-request state after a fo
 of its first h tokens only (patch 85's slot semantics; every kernel resolves its own request's rows):
 
   * KV rows below h in the slot's 64-token pages: per source layer (2, 8, 14 at ratio 2; 20 at ratio 1) a compressed
-    latent row (288 B) and an indexer key row (68 B) at every position p with (p + 1) % ratio == 0, row p // ratio.
+    latent row (288 B in the native format) and an indexer key row (68 B) at every position p with (p + 1) % ratio == 0, row p // ratio.
     They stay in the slot (resume in place) or are copied page by page into another slot (a fork, ``copy``).
     Rows at positions >= h may hold anything (a later reply, a cancelled chunk, another slot's old data in a reused
     page): a forward writes a position's rows before any read of them (insert precedes select/attend per layer,

@@ -107,7 +107,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
     each prepared at the index classes of a vector (``graphs.verify_classes``). A width whose streams
     may draft past the head's block reads the owner's staged copies, and has a second shape at each class for vectors
     without any (``own_rows``)."""
-    from .dspark_graph import COPY_TOKENS, FixedVerifyOwner, PostedDrafts, SpecShape
+    from .dspark_graph import FixedVerifyOwner, PostedDrafts, SpecShape, StagedCopies
     from .dspark_head import DSparkHead
     from .graphs import verify_classes
     from .speculation import MAX_ROWS, Speculation
@@ -126,8 +126,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                       vocab_first=vocab_first, target_embed=target.embed)
     rows = max(depth for _, depth, _, _ in shapes) + 1
     spec = Speculation(target, max(MAX_ROWS, rows))
-    copies = (torch.full((engine.slots, 1 + COPY_TOKENS), -1, dtype=torch.int64, device=target.device)
-              if rows > dw.BLOCK + 1 else None)
+    copies = StagedCopies.empty(engine.slots, target.device) if rows > dw.BLOCK + 1 else None
     plain = tuple((bucket, depth, *own) for bucket, depth, tokens, menu in shapes
                   if (own := own_rows(bucket, depth, tokens, menu)) is not None)
     rejection = block_rejection()

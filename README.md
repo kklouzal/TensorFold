@@ -84,22 +84,22 @@ What all lanes on eight V100s share:
 
 | Requests at once | 1 | 2 | 4 | 8 | 12 | 16 |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Prompt tokens/s, 4K tokens each | 7,390 | 7,160 | 6,900 | 6,950 | 6,840 | 6,760 |
-| 8K | 9,390 | 9,150 | 8,810 | 8,880 | 8,780 | 8,660 |
-| 16K | 10,590 | 10,210 | 9,700 | 9,840 | 9,610 | 9,560 |
-| 64K | 11,020 | 10,780 | 10,330 | 10,460 | - | - |
-| 128K | 10,720 | 10,490 | 10,200 | - | - | - |
-| Reply tokens/s of all requests, 8K prompts, greedy | 230 | 450 | 670 | 800 | 850 | 930 |
-| the same, sampled | 250 | 430 | 630 | 810 | 850 | 920 |
-| Time of one decode round, 8K chats, ms | 11.3 | 12.3 | 17.1 | 18.6 | - | - |
+| Prompt tokens/s, 4K tokens each | 7,340 | 7,130 | 6,860 | 6,960 | 6,870 | 6,750 |
+| 8K | 9,410 | 9,240 | 8,670 | 8,840 | 8,770 | 8,670 |
+| 16K | 10,450 | 10,290 | 9,850 | 9,810 | 9,750 | 9,620 |
+| 64K | 11,150 | 10,770 | 10,400 | 10,500 | - | - |
+| 128K | 10,680 | 10,580 | 10,230 | - | - | - |
+| Reply tokens/s of all requests, 8K prompts, greedy | 240 | 430 | 670 | 780 | 910 | 920 |
+| the same, sampled | 270 | 450 | 630 | 790 | 870 | 920 |
+| Time of one decode round, short chats, ms | 10.8 | 12.5 | 15.1 | - | - | - |
 
-- Measured 2026-12-30 (`eef5e8ce`) with the embedding model and the reranker loaded: requests sent together, prompts of project documentation and source
+- Measured 2026-12-31 (`5fbdd313`) with the embedding model and the reranker loaded: requests sent together, prompts of project documentation and source
   code, 512 reply tokens each. Prompt speed is all prompt tokens over the time to the last first token, the mean of greedy and sampled.
-  Reply speed starts when every prompt is done. Round time: stories, greedy, the mean of two servers.
+  Reply speed starts when every prompt is done. Round time: ordinary questions, sampled.
 - **Tokens/s depend on the text**, because drafts are accepted more or less often: with other texts one request ran at 420 to 490. Compare
   versions by the time of a round, never by tokens/s of different replies ([why](docs/testing-methodology.md#5-decode-speed)).
 - Up to twelve requests draft; from 13 on a round writes one token a request.
-- The KV pool holds 170,982 pages: 10.9 million tokens over all conversations. Without the two small models it is larger.
+- The KV pool holds 172,893 pages: 11.1 million tokens over all conversations. Without the two small models it is larger.
 
 How it got there, and results of other models and hardware: [performance and status history](docs/records/performance-history.md),
 [measurement archive](docs/records/measurement-archive.md),
@@ -115,7 +115,7 @@ variables are needed: a launch that names only the model gets the same speed set
 - Up to 16 requests at once, each up to 1,048,576 tokens, as long as the KV pool has room.
 - Drafting with DSpark up to 12 streams. Five drafts for each stream; the most promising ones share the round's rows
   ([rows by confidence](docs/records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). Text that a reply copies is drafted from
-  its own request.
+  its own request, up to 31 tokens at a time.
 - KV: long-term pages in RotorQuant 4-bit, the last 128 rows of each layer in
   [8-bit](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows).
 - Prompts pass the upper 20 layers only where a later step reads the result

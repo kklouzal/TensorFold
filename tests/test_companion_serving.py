@@ -18,9 +18,9 @@ from tensorfold.companions import SHARE, CompanionConfig, prepare, worker
 from tensorfold.companions.frontend import Cancelled, Frontend, json_vectors
 from tensorfold.companions.packed import Batch, Packing
 from tensorfold.companions.prepare import Media, Sequence
-from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
+from tensorfold.companions.worker import AHEAD, AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
 from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.errors import CapacityError, ModelNotFound, RequestError
+from tensorfold.server.errors import CapacityError, ContextLengthError, ModelNotFound, RequestError, error_body
 
 WAIT = 10
 
@@ -97,6 +97,29 @@ def recorded(own, part, passes):
         own.recorded.setdefault(part, []).append(kind)
 
 
+def test_a_long_pass_takes_the_bins_that_get_most_done():
+    """Of texts of 280 tokens a bin of 512 holds one, of 2,048 seven: worth the wider bins' longer attention."""
+    own = companions()
+    own.costs[EMBED] = cost = Cost([(32, 1.0), (4096, 1.0), (8192, 1.4)], [(8192, 1024, 1.45), (8192, 2048, 1.5), (8192, 8192, 1.8)])
+    assert cost.layer(8192, 512) == cost.layer(8192) == pytest.approx(1.4)
+    assert cost.layer(8192, 2048) == pytest.approx(1.5) and cost.layer(4096, 2048) == pytest.approx(1.05)
+    assert cost.layer(8192, 1536) == pytest.approx(1.475) and cost.layer(8192, 5120) == pytest.approx(1.65)
+
+    def shape(*lengths):
+        texts = [text(*[7] * length) for length in lengths]
+        kind, packing, places = own.pack(EMBED, texts, texts)
+        return kind, packing.opened, packing.width, len(places)
+
+    assert shape(*[280] * 60) == (EMBED, 4, 2048, 28)
+    assert shape(*[250] * 60) == (EMBED, 16, 512, 32)                   # two a bin: the narrow ones are as full
+    assert shape(5000, 3000, 100) == (EMBED, 1, 8100, 3)                # beside a long text too
+    assert shape(9000, 100) == (EMBED, 1, 9000, 1)                      # one beyond every bin runs alone
+    twice = Cost([(8192, 1.0), (16384, 2.0)], [(8192, 8192, 1.2), (16384, 8192, 2.2), (8192, 4096, 1.0)])
+    assert twice.layer(8192, 8192) == pytest.approx(1.2) and twice.layer(8192, 8191) == pytest.approx(1.2, abs=1e-3)
+    cost.more[1:] = [(length, 9.0) for length, _ in cost.more[1:]]
+    assert shape(*[280] * 60) == (EMBED, 16, 512, 16)                   # where they cost too much, one a bin
+
+
 def test_a_packed_batch_tells_every_token_its_position_and_keys():
     owner, other = object(), object()
     packing = Packing(8, 2)
@@ -127,13 +150,19 @@ def test_a_packed_batch_tells_every_token_its_position_and_keys():
 def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     own = companions()                                                  # 1 ms a layer and token, six layers
     recorded(own, EMBED, {16: (8, 1, 1, 3.0), 17: (16, 2, 1, 5.0), 18: (40, 1, 1, 17.0)})
-    pick = lambda *sizes: (lambda kind, packing: (kind, packing.inputs))(*own.pack(EMBED, [text(*[1] * n) for n in sizes], sizes))
+    pick = lambda *sizes: (lambda kind, packing, _: (kind, packing.inputs))(*own.pack(EMBED, [text(*[1] * n) for n in sizes], sizes))
     assert [pick(8), pick(2, 3), pick(8, 8), pick(8, 7, 2, 16), pick(8, 8, 9, 8), pick(17)] \
         == [(16, 1), (16, 2), (17, 2), (17, 3), (17, 3), (EMBED, 1)]
     assert own.pack(RERANK, [text(1)], [0])[0] == RERANK
     own.costs[17].factor = 4.0                                          # live slices took longer than a slice may
     assert pick(16) == (EMBED, 1)
     assert 17 in [pick(16)[0] for _ in range(20)]                       # and is tried again: one slow moment is not forever
+    own.costs[EMBED].factor = 4.0                                       # nor for the layers launched one by one
+    own.costs[17].factor = 1.5
+    assert pick(3, 2)[0] == 16 and own.costs[EMBED].factor < 4.0
+    own.costs[EMBED].factor = 0.9                                       # faster than at startup: that is no slow moment
+    assert pick(3, 2)[0] == 16 and own.costs[EMBED].factor == 0.9
+    own.costs[EMBED].factor = 1.0
     own.costs[17] = Cost([(32, 5.0)])
     own.parts[17].layers = 2                                            # two parts of 5 ms each
 
@@ -152,6 +181,86 @@ def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     assert (count["batches"], count["replayed"]) == (3, 2) and count["gpu_ms"] == 3.0 + 240.0 + 10.0
     own.config, own.recorded_bytes = SimpleNamespace(embedding_name="e", rerank_name="r"), 3 << 20
     assert "passes recorded in 3 MiB (8 embedding tokens 3.0 ms, 32 embedding tokens 10.0 ms, 40 embedding" in own.summary(0)
+
+
+def test_one_pass_takes_everything_where_it_ends_before_several_would():
+    def passes(costs, *sizes):
+        own = companions()
+        recorded(own, EMBED, {16: (8, 1, 1, 3.0), 17: (8, 2, 1, costs), 18: (32, 1, 1, 9.0)})
+        announce, log = logged(own)
+        request = (work := Work(own, announce)).submit(EMBED, [text(*[1] * n) for n in sizes])
+        finish(work)
+        assert [row[0] for row in request.results] == list(sizes)
+        return [part for op, part, *_ in log if op == BEGIN]
+
+    assert passes(5.0, 8, 2) == [17]                    # 8 of 3 ms do more a millisecond, but the 2 left would take 3 ms more
+    assert passes(5.9, 8, 8) == [17] and passes(6.5, 8, 8) == [16, 16]
+    assert passes(6.5, 8, 8, 7) == [18]                 # three of 3 ms take as long as one of 9
+    assert passes(6.5, 8, 8, 8, 8) == [18]
+    assert passes(20.0, *[8] * 5) == [18, 16]           # more than any recorded pass holds: the most a millisecond first
+
+
+def test_a_requests_inputs_go_longest_first_and_a_pass_takes_each_that_still_fits():
+    own = companions()
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    work = Work(own)
+    mixed = work.submit(EMBED, [text(*[1] * n) for n in (3, 12, 9, 4, 6)])
+    other = work.submit(EMBED, [text(7), text(*[1] * 40)])
+    batches, run = [], work._run
+    work._run = lambda part, kind, packing, batch: batches.append([len(item.sequence) for item in batch]) or run(part, kind, packing, batch)
+    finish(work)
+    assert batches == [[12, 4], [9, 6, 1], [3], [40]]
+    assert [row[0] for row in mixed.results] == [3, 12, 9, 4, 6] and [row[0] for row in other.results] == [7, 40]
+
+
+def test_a_search_behind_a_list_of_documents_is_in_the_next_pass():
+    own = companions()
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    work = Work(own)
+    documents = work.submit(EMBED, [text(*[1] * 7) for _ in range(6)])
+    listed, search, longer = (work.submit(EMBED, inputs) for inputs in ([text(1), text(2)], [text(9)], [text(*[1] * 8)]))
+    work._next()
+    assert [item.request for item in work.batch] == [documents, search, documents, listed]     # 7 + 1 + 7 rows, and 1 that is left
+    finish(work)
+    assert [row[0] for row in documents.results] == [7] * 6 and [row[0] for row in listed.results] == [1, 2]
+    assert search.results[0][0] == 9 and longer.results[0][0] == 8
+
+
+def test_small_requests_overtake_a_long_pass_in_every_other_slice(monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr("tensorfold.companions.worker.time.perf_counter", lambda: clock.now)
+    own = companions()
+    own.costs[EMBED] = own.costs[RERANK] = Cost([(1, 1.0), (600, 3.0)])           # six layers
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    recorded(own, RERANK, {17: (16, 1, 1, 5.0)})
+    announce, log = logged(own)
+    work = Work(own, announce)
+    documents = work.submit(EMBED, [text(*[1] * 600)])
+    work.step(True)
+    assert log == [(BEGIN, EMBED, 0, 0), (RUN, EMBED, 0, 5)]            # 16 ms hold five layers
+    head = [5] * 6
+    search, pairs = work.submit(EMBED, [text(7)]), work.submit(RERANK, [Sequence(np.asarray(head + [n], np.int32), shared=6) for n in (1, 2)])
+    log.clear(), work.step(True)
+    assert not log                                                      # the replies' share comes first
+    clock.now += 1.0
+    work.step(True)
+    assert log[:3] == [(BEGIN, 16, AHEAD, 0), (RUN, 16, AHEAD, 1), (FINISH, 16, AHEAD, 0)]
+    assert log[3:] == [(RUN, EMBED, 0, 6), (FINISH, EMBED, 0, 0)]
+    clock.now += 1.0
+    finish(work)
+    assert documents.results[0][0] == 600 and search.results[0][0] == 7 and pairs.results == [31, 32]
+    assert not own.states and work.snapshot()["waiting_tokens"] == 0
+
+    documents = work.submit(EMBED, [text(*[1] * 3000), text(*[1] * 2000)])      # a layer of 25 ms does not fit behind them: it has its own slice
+    order = []
+    for i in range(20):
+        clock.now += 1.0
+        log.clear()
+        if i < 12:
+            work.submit(EMBED, [text(i)])
+        work.step(True)
+        order.append([part for op, part, *_ in log if op == RUN])
+    assert [row[0] for row in documents.results] == [3000, 2000] and order[:12] == [[16], [EMBED]] * 6
 
 
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
@@ -502,10 +611,20 @@ def test_an_image_never_takes_more_than_the_servers_limit(root):
         assert inputs._processor.asked == [limit, low]
 
 
+def test_an_input_that_the_context_does_not_hold_is_refused_by_the_code_clients_split_on(root):
+    inputs = prepare.EmbeddingInputs(root)
+    inputs.context = 8
+    with pytest.raises(ContextLengthError) as refused:
+        inputs.many([[1], [1] * 9])
+    body = error_body(refused.value)
+    assert (body["code"], body["param"]) == ("context_length_exceeded", "input")
+    assert body["message"] == "This server's maximum context length is 8 tokens for this model; input[1] has 9"
+
+
 def test_media_are_decoded_only_where_there_is_room(root, monkeypatch):
     inputs = prepare.EmbeddingInputs(root)
     inputs.context = 8
-    with pytest.raises(RequestError, match="more than the embedding model's 8 tokens"):
+    with pytest.raises(ContextLengthError, match="maximum context length is 8 tokens for this model; input takes more"):
         inputs.many({"content": [picture()] * 100})
     assert len(inputs._processor.asked) == 2 and inputs.media_bytes == 0
     each = 9 * 4 * 4
@@ -555,6 +674,15 @@ def test_a_videos_frames_are_the_official_processors(root):
     inputs.context = 4 * (media[0].rows + 2) + 2                                # four frames fit: spread over the whole clip
     few = inputs.many(value)[0].media
     assert len(few) == 4 and torch.equal(few[0].data, media[0].data) and not torch.equal(few[1].data, media[1].data)
+
+
+def test_many_texts_are_tokenized_some_at_a_time(root, monkeypatch):
+    monkeypatch.setattr(prepare, "TEXT_AT_ONCE", 6)
+    inputs = prepare.EmbeddingInputs(root)
+    assert [row.ids.tolist()[1:-1] for row in inputs.many(["a", "b b", [A, A, B], "a b a b", "b", "a"])] == [[A], [B, B], [A], [A, B, A, B], [B], [A]]
+    taken = []
+    ids = inputs.texts(taken.append(text) or text for text in ["a b a", "a", "b", "b"])
+    assert next(ids) == [A, B, A] and taken == ["a b a", "a"]           # a refusal of the first leaves the others alone
 
 
 def test_a_query_and_its_documents_become_prompts(root):

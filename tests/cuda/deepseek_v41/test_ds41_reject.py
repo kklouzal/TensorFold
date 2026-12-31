@@ -155,23 +155,24 @@ def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
 
 
 def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_verified():
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_CONFIDENCE, shared_rows, stepwise_size
+    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_BREAK, COPY_PRICE, shared_rows, stepwise_size
 
     lanes, sizes, price, depth = 2, (8, 12, 24), 0.28, 15
     g, seen = torch.Generator().manual_seed(1), set()
     drafts = torch.tensor([[10 * i + j for j in range(HEAD)] for i in range(lanes)])
     copies = torch.full((lanes + 1, 1 + depth), -1, dtype=torch.int64)
     copies[0] = torch.tensor([1, *range(HEAD), *range(50, 50 + depth - HEAD)])      # lane 0 is at position 0
+    since = torch.tensor([-12] + [0] * lanes)       # twelve repeated tokens before it
     staged = staged_frame([7] * lanes, [0, 100], [0, 1], [1] * lanes)
     live = torch.ones(lanes, dtype=torch.bool)
     for _ in range(200):
         real, steady = (3 * torch.randn(lanes, HEAD, generator=g) + 3 for _ in range(2))
-        told = extended_real(copies, staged.cpu(), drafts, real, depth, COPY_CONFIDENCE)
+        told = extended_real(copies, staged.cpu(), drafts, real, depth, since, COPY_BREAK)
         frame = tuple(torch.zeros(sizes[-1], dtype=kind, device="cuda") for kind in
                       (torch.int64, torch.int64, torch.bool, torch.int32, torch.int64))
         qsl, row_of = dev([0] * (lanes + 1), torch.int32), dev([0] * lanes * (depth + 1))
         kept, flags = dev([[0] * depth] * lanes), torch.zeros(len(sizes), dtype=torch.bool, device="cuda")
-        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), COPY_CONFIDENCE), staged, lanes, sizes,
+        ds41_round.extension().layout(drafts.cuda(), real.cuda(), (copies.cuda(), since.cuda(), COPY_BREAK, COPY_PRICE), staged, lanes, sizes,
                                       price, -1, frame, qsl, row_of, kept, flags, None, steady.cuda())
         size = stepwise_size(told, steady, live, live, sizes, price)
         assert flags.tolist() == [i == size for i in range(len(sizes))]
@@ -181,9 +182,10 @@ def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_veri
     assert {(0, False), (1, False), (1, True), (2, True)} <= seen
 
 
-def extended_real(copies, staged, drafts, real, depth, sure):
+def extended_real(copies, staged, drafts, real, depth, since, breaks):
     more = copies[staged[2], 1 + HEAD:] >= 0
-    return torch.cat((real, torch.where(more, sure, float("-inf"))), 1)
+    n = staged[1][:, None] + 1 + torch.arange(HEAD, depth) - since[staged[2]][:, None]
+    return torch.cat((real, torch.where(more, (n.float() / breaks - 1).log(), float("-inf"))), 1)
 
 
 def block_frame(seed, lanes=16, block=6, alike=1.2):

@@ -77,10 +77,9 @@ class CopySource:
         end, n = self._end(), self.n
         if end is None:
             return 0
-        same = self.match
-        while same < min(most, end) and self.ids[end - same - 1] == self.ids[n - same - 1]:
-            same += 1
-        return same
+        most = min(most, end)
+        differ = np.flatnonzero(self.ids[end - most:end] != self.ids[n - most:n])
+        return most - 1 - int(differ[-1]) if len(differ) else most
 
     def drafts(self, count: int) -> list[int] | None:
         """The ``count`` tokens that followed the last ``match`` tokens where they ended before most recently, or None

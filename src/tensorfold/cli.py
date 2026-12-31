@@ -621,6 +621,7 @@ def _family_defaults(args: argparse.Namespace, family: Any, config_dir: Path) ->
 
     choose = getattr(family.package, "cuda_serve_defaults", None)
     chosen = {} if choose is None else choose(args, config_dir)
+    chosen = {name: value for name, value in chosen.items() if getattr(args, name, None) != value}
     vars(args).update(chosen)
     if chosen and getattr(args, "rank", 0) == 0:
         print("[tensorfold] options left out, set to their measured values: "

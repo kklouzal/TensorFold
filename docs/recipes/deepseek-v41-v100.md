@@ -38,7 +38,7 @@ State of 2026-12-25, release `9fcee292`:
 | Streams, context | 16 at once, 1,048,576 tokens, KV pool of 170,982 pages (10.9 million tokens) with the embedding model and the reranker loaded |
 | KV format | RotorQuant 4-bit pages, 8-bit window rows |
 | Drafting | five tokens a stream, rows shared by confidence, up to 12 streams. While a long prompt fills: up to five requests, the prompt included |
-| Speed | 11.3 ms a round at one stream, 18.6 at eight; a 16K prompt at 10,600 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
+| Speed | 10.8 ms a round at one stream, 15.1 at four; a 16K prompt at 10,500 tokens/s ([table](../../README.md#measured-performance-and-tested-hardware)) |
 | Not tuned | ETP2 and ETP1 ([what was run there](#expert-split-etp)) |
 
 ## Launch
@@ -187,13 +187,15 @@ bundle (`official` and `ft`). Drafting needs the shared pool. `--mtp-drafts` may
 Every stream drafts five tokens in each round, greedy or sampled, with or without a grammar, images included. Requests with penalties
 or probability output do not draft. The target then verifies the drafts of all streams in one frame:
 
-- **Rows by confidence.** A frame of `w` streams has a fixed number of rows. The checkpoint's confidence head scores the drafts, and
-  the likeliest ones take the rows. The row table is built in, measured at ETP4
-  ([how](../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22)). It was not run at ETP2 and ETP1.
-- **Copied drafts.** In frames of up to four streams, a reply that repeats text of its own request drafts up to 15 tokens from it. A
-  host thread indexes the prompt at admission. Where the last 8 tokens of a stream occurred before, the host stages the 128 tokens that
-  followed them there. If all five DSpark drafts agree with that text, the stream drafts on from it. A wrong copy costs only the rows
-  it takes.
+- **Rows by confidence.** The checkpoint's confidence head scores the drafts, and the likeliest ones take the frame's rows. For most
+  numbers of streams the GPU also picks how many rows a round has, from a short menu. The row table is built in, measured at ETP4
+  ([2026-12-22](../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22),
+  [2026-12-31](../records/deepseek-v41-v100-diary.md#longer-copies-and-smaller-rounds-2026-12-31)). It was not run at ETP2 and ETP1.
+- **Copied drafts.** In frames of up to four streams, a reply that repeats text of its own request drafts up to 31 tokens at a
+  time, the ones behind the drafter's five from that text. A host thread indexes the prompt at admission. Where the last 8 tokens of a
+  stream occurred before, the host stages the 256 tokens that followed them there. If all five DSpark drafts agree with that text, the
+  stream drafts on from it. The longer the reply has followed the text, the likelier it goes on: after `n` equal tokens the next one is
+  counted as kept with a chance of 1 - 1.2 / `n`. A wrong copy costs only the rows it takes.
 - **When drafting stops.** From 13 admitted requests on, rounds are ordinary. While a prompt fills over several turns the limit is six
   requests, the prompt included ([why](../records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22)). A prompt chunk
   that runs within one turn, such as a short tool result on a cached chat, does not count as a long fill. Background prompts beside a
@@ -284,17 +286,18 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 | Setting | Built in | Meaning |
 | --- | --- | --- |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
-| an entry `r/s/t@p` | | a menu of 2 to 8 ascending row counts, at most 32. Each round the GPU runs the count whose drafts add the most expected tokens, after `p` tokens (below 1, up to four decimals) are taken off for every draft row |
-| `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` | 15 | the most drafts with copied ones: 0 for none, or 6 to 15. A copied draft counts as kept with a chance of 0.924 given the one before it. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
+| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
+| an entry `r/s/t@p` | | a menu of 2 to 8 ascending row counts, at most 32. Each round the GPU runs the count whose drafts add the most expected tokens, after `p` tokens (below 1, up to four decimals) are taken off for every row of the drafter's drafts, and 0.4 for every copied one |
+| `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` | 31 | the most drafts with copied ones: 0 for none, or 6 to 31. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` | 13 | admitted requests from which rounds are ordinary (1 to 32) |
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` | 6 | the same while a prompt has a paused chunk or more than one 8,192-row chunk left |
 | `--dspark-fixed-depth N` | off | N drafts (1 to 5) for every stream, in frames of up to five streams and 12 rows. Replaces `--mtp-drafts`; refused with the row table and copy depth. It has no limits unless the variables set them, and the fill limit then needs the other one |
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
 its own captured forward, at the context and at each [index class](#decode) of that width. They share one memory pool, which the KV
-pool pays for: at ETP4 176 MiB plus 16 MiB for each captured forward, 880 MiB for the built-in table with a context above 65,536. ETP2
-and ETP1 set aside 456 MiB more, because their worst case has not run since. The 176 MiB hold the pool and the margin of cold prefills.
+pool pays for: at ETP4 10 MiB for each row of the widest frame plus 6 MiB for each captured forward, 764 MiB for the built-in table with a
+context above 65,536. The captures of such tables took 382 to 638 MiB. Frames under 24 rows are counted as 24. ETP2 and ETP1 set aside 632 MiB plus 16 MiB a forward, because
+their worst case has not run since.
 
 `tests/cuda/deepseek_v41/test_dspark_fused.py` compares the DSpark head with an independent PyTorch version (`dspark_reference.py`) on
 one rank. It finds kernel errors that only lower the acceptance and would otherwise stay hidden. Each stage runs on the reference's

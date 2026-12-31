@@ -9,7 +9,8 @@
 namespace ds41_reject {
 
 constexpr int kThreads = 256, kParts = 8;   // a row's CTAs
-constexpr int kMaxLanes = 16, kMaxBlock = 16, kMaxWorld = 16;
+constexpr int kMaxLanes = 16, kMaxBlock = 32, kMaxWorld = 16;
+constexpr int kKeyRows = 16;                // of a block-verified lane's draws: position * kKeyRows + row, of at most 1 + the head's drafts
 constexpr int kTerms = 4;                   // a row's FP64 terms on a rank: sum exp p, sum exp q, exp p(draft), exp q(draft)
 constexpr int kPacketWords = 3;             // as ds41_round
 constexpr int kBlockFlag = 2;               // a lane's flag: its head drafts are verified as one block, not one by one

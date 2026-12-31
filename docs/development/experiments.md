@@ -57,6 +57,8 @@ branch names.
 | send a cross-GPU sum earlier, from the kernel before | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | run a transition's mixes on another stream | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | draft more than five tokens | rejected | [Drafter](#drafter-and-draft-depth) |
+| verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
+| copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
 | run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
@@ -382,6 +384,9 @@ number of streams, and the streams share them by the drafter's confidence.
 | rows shared by confidence; *menus* of row counts (`48ed4717`) | tokens/s x1.04 at 2 and 3 streams | [recipe][r-rows] |
 | at 8 streams the menu `16/24/32@.42` | tokens/s 949.7 (8.7) against 927.9 (7.3) | [recipe][r-table] |
 | copied drafts at 1 to 4 streams (`f2d46922`) | one stream, agent turns x1.037 | [recipe][r-rows] |
+| up to 31 copied drafts instead of 15, judged by the length of the copy | one stream: agent turns x1.037, rewriting a file x1.289; two streams x1.054 | [diary][r-long] |
+| one stream picks 3, 5 or 6 rows for the drafter's own drafts | essays x1.046, answers x1.033, agent turns x1.004 | [diary][r-long] |
+| new menus at 2, 4, 5, 7 and 12 streams | +0.3 to +3.2%, 12 streams -0.4 / +2.8% | [diary][r-long] |
 | draft beside a long prompt, up to 5 others (`945cb3b7`) | 1 stream 14.7 to 26.7 tokens/s | [recipe][r-beside] |
 | the drafter's shared expert on a second stream (#130) | -0.165% (0.085) | [recipe][r-l2] |
 | the embedding's sum in the first transition, up to 6 rows (#130) | one stream -0.30% (0.09) | [recipe][r-l2] |
@@ -401,6 +406,10 @@ number of streams, and the streams share them by the drafter's confidence.
 
   First tokens come sooner, the slowest replies get 14 to 17% slower, and the whole takes as long. So 13 and more streams run
   without drafts (`6666842e`).
+
+  Again on 2026-12-31 with rounds of 24 or 32 rows (`24/32@.50`) instead of 48 to 52, 16 sessions in one server by turns: turns took
+  x0.969 (0.023) of the time at 8K and x0.991 (0.015) at 100K, replies were 8% faster on average and the slowest tenth x0.925 (0.031)
+  and x0.881 (0.049), which misses the limit set before (5%). The whole work ended no sooner. A choice between the average and the slowest.
 * **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
   1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
   21.5% of the time. Try again only with a drafter trained for longer blocks.
@@ -409,15 +418,27 @@ number of streams, and the streams share them by the drafter's confidence.
   sample had wanted far fewer.
 * **More menus.** 4 streams: `16/24@.42` 707.6 (10.7) against 715.5 (10.3) tokens/s; `12/16@.28` won once (+1.1%),
   then not again; `8/12/16@.3` equal. 6 streams: `16/24/32@.32` x1.009 (0.008). 9 to 11 streams: 1,015.6 (9.7) against about 1,022.
-  **Not adopted.** Prices (`@.13`) at 1 and 2 streams were checked and are near the best.
+  **Not adopted** then; with the kernels of 2026-12-31 a small count pays at four, five and seven streams (table above).
 * **Six streams choose between 16 and 24 rows** (`16/24@.36`, 24 before). **In the product.** Tokens/s, one standard error in brackets: new
   text +0.8% (0.3) greedy and +1.5% (0.3) sampled, rewriting +0.1% (0.1); 24,000 frames, the two settings by turns of 8 frames in one
   server, 2026-12-29. Two runs with the row choice before `85ad87a5` gave +1.6% (0.6) and, on other prompts, +1.4% (0.4). Its two captures
   reserve 32 MiB a GPU: 164,467 pages in the KV pool, before 165,084. In the same runs `24/32@.44` at 9 streams (+0.6%, 0.3) and 32 or 24/32
   at 12 gained too little.
-* **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
-  x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
-  needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Alternatives as a tree: verify the drafter's second choices too.** **Ruled out** (2026-12-31). Offline, a small tree had kept
+  x1.047 (0.008) tokens a round with the same rows. But a row now has a price that the menus save when the drafts are weak. In
+  11,209 recorded sampled rounds of one stream the drafter's best alternative was the target's token in 28% of the refused first
+  drafts. Rows for it pay in no agent turn, and add at most 0.1% in answers and 0.6% in essays, before the cost of a visibility mask
+  per row, page entries of their own and a commit that moves rows.
+* **Copy from the earlier place with the longest match** (`442275a3`), not from the latest. **Rejected.** 99 greedy agent turns x0.9997,
+  four rewritten files x1.011, essays equal. With matches from five tokens on instead of eight: x1.002, x1.011, equal. A simulation on
+  public agent sessions had promised 6%: it let a staged copy improve the five drafts of the drafter, but where a copy is right the
+  drafter predicts that text by itself.
+* **24 or 32 rows at 9 to 11 streams** (`24/32@.50`). **Rejected.** 10 streams x0.993 (0.009) sampled, x1.006 (0.009) greedy.
+* **8, 16 or 24 rows at three streams** (`@.32`). **Rejected.** x0.990 greedy, x1.028 sampled (0.012 each); `8/14/16` stays.
+* **Rounds of two rows at one stream.** **Ruled out.** They take longer than three (11.8 against 10.1 ms), and would not pay at
+  9.6 ms either: x0.997.
+* **One switch node instead of a conditional node per row count.** **Not adopted.** A further count costs 7.5 us, a further branch of a
+  switch nothing: at most 0.3% of a round, for a capture path beside PyTorch's.
 * **Verify sampled drafts by rejection sampling, one by one** (2026-12-25). **Replaced**: verifying a round's drafts together (next
   entry) keeps more. Only streams at temperatures from 0.1 to below 0.2 still use it. Real agent traffic on one server at 150 W a GPU, 2,542 requests assigned by their random seed, about one million lane
   rounds: tokens a round 3.503 to 3.645 (all widths), 3.748 to 3.834 at one stream; the first draft kept 78.9 to 81.9%, the second
@@ -636,17 +657,50 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   for the reranker and by 50 for the embedding model.
 * **Unproven, not adopted:** the keys and values of the reranker's fixed prompt start kept for good (about 0.3% of the replies' speed at
   7 searches a second).
+* **Adopted: a batch is chosen with a look at what it leaves** (2026-12-31). The pass with the most tokens a millisecond ran first, whatever
+  the rest then cost: eight documents took two passes and 58 ms beside two replies, now one and 31 ms. A request's inputs run longest first, and a pass
+  takes each that still fits. Over 39 request sizes the GPU time fell by 12%, the latency by 8% alone and 16% beside two
+  replies. Among requests of 2 to 20 texts of 200 to 1,000 tokens the average fell by 11% in a simulation, but 3% of them cost over 2% more, as one
+  measured request did (3 to 5%).
+  Rejected: shortest first, the order of arrival, and planning all passes ahead (1% less for one caller, up to 2% more for several).
+* **Adopted: small requests overtake a long pass between its slices** (2026-12-31). Beside two replies and constant indexing a search took
+  195 ms, now 52, seven documents to rerank 158 ms, now 64. Indexing is 8 to 10% slower beside seven searches a second and unchanged without;
+  the replies' rounds are 0.4% longer, less than the runs differ.
+* **Fixed: one slow moment ruled out the passes launched layer by layer until the next start.** Only the recorded passes were tried again after a slow measurement.
+  Long lists then ran in passes of 2,048 rows instead of 8,192: 5.3 lists of 100 texts a second instead of 6.3, beside two replies 1.6 instead of 2.0.
+  A first form pulled every pass's measured time back to the one of startup, the faster ones too, and long texts took four passes instead of two (63.6
+  against 56.6 ms): only a pass that was slow recovers now.
+* **Rejected: one slice ahead of the running one instead of two** while nobody replies. Searches and new prompts waited as long
+  (59.3 against 60.5 ms and 128 against 134, within the runs' differences), and indexing beside searches was 1.1% slower.
+* **Ruled out: recordings of 384, 768 and 1,536 rows.** At most 17% of a pass for requests that land in those ranges, for about 60 MiB, 0.7% of the
+  chats' pages; a search gains nothing.
+* **Adopted: a request's texts are tokenized in one call** (2026-12-31). One call a text took 41 ms for 100 texts of 250 tokens, before anything was queued,
+  with the GPUs idle; now 6. The vectors' text takes 1.6 ms a hundred instead of 4. 100 texts of 1,000 characters: 301 to 263 ms. Earlier tests had
+  sent token ids and so never showed it: measure with requests as clients send them. A first form tokenized everything before any length
+  check, and a query of a million characters with 100 documents took 2.3 GB; a call now gets about a million characters.
+* **Adopted: lanes of several widths for long batches** (2026-12-31). Lanes were 512 tokens wide or as wide as the longest input, so that texts of 280 tokens filled
+  54% of them, and every batch was priced like the slowest shape. 8,192 rows take 43, 45, 47, 50 and 54 ms in lanes of 512, 1,024, 2,048, 4,096 and 8,192
+  tokens (embedding), 62, 66, 73, 83 and 109 ms (rerank). Beside two and four replies a fixed job of 2,400 texts ends 25% sooner, the replies get 4.3%
+  more rounds in the same time, and 20 long documents to rerank during indexing take 605 instead of 910 ms. While the job runs a round is up to 3% longer.
+* **Rejected: embedding batches of 16,384 rows.** They take 12% less time than two of 8,192, and an indexing job ends 5 to 11% sooner. But what waits behind
+  one waits longer: long reranks 17 to 24%. Only while no rerank waits: a search during indexing with nobody replying still took 54 ms instead of 35,
+  seven documents to rerank 74 instead of 40.
+* **Ruled out: recordings of 8,192 rows** (46 to 48 ms against 43 to 47 launched layer by layer; rerank 67 to 73 against 62 to 73). Of 4,096 rows
+  the embedding model would gain 23% in that range for 40 to 90 MiB, the reranker nothing: not adopted.
+* **Ruled out by bounds, not built: cheaper sums over the GPUs.** They are 32% of a long embedding batch and 39% of a rerank batch. An own sum could save half of
+  that at best; two halves of a batch by turns are bound by the launches; two groups of four GPUs need the weights twice, 2.4% of the chats' pages.
 * **Fixed, not of these models:** the first long prompt after a start paused the replies beside it once, for 0.4 to 0.7 s, because the
   kernels of a full 8,192-row chunk were loaded then. Startup runs such chunks now; the worst gap of that first prompt is 168 ms.
 
-## Open leads, in one list
+## What is left, in one list
 
-| Lead | Expected | First step |
+None of these is worth building for speed today: the bounds come from measurements. They are here for another workload or other hardware.
+
+| Lead | Bound | First step |
 |---|---|---|
-| drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
-| split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | about 0.8 ms a layer at 380 rows (estimate) | first tokens at 200 to 600 new tokens, and the loss |
+| split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | at most 0.45% of the GPUs' time in live traffic (2026-12-31), other output | first tokens at 200 to 600 new tokens, and the loss |
 | one more verify class at 131,072 positions for one stream | at most 0.3% from 65,536 to about 100,000 tokens | both classes in one server, by turns |
-| Engram rows read ahead on a second stream | at most 1.2% of a full chunk | both tables' eighths at the chunk's start |
+| Engram rows read ahead on a second stream | at most 1.2% of a full chunk, 0.3% of the GPUs' time | both tables' eighths at the chunk's start |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
 [r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21
@@ -659,6 +713,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 [r-table]: ../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context
 [r-beside]: ../records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22
 [r-rows]: ../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22
+[r-long]: ../records/deepseek-v41-v100-diary.md#longer-copies-and-smaller-rounds-2026-12-31
 [r-one]: ../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22
 [r-full]: ../records/deepseek-v41-v100-diary.md#fuller-launches-and-masks-beside-the-forward-2026-12-23
 [r-light]: ../records/deepseek-v41-v100-diary.md#lighter-ordering-and-wider-gathers-2026-12-23

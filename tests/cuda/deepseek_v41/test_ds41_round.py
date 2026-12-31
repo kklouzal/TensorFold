@@ -74,7 +74,7 @@ def check(f, out):
         assert scores[i] == noisy.max() or abs(scores[i] - noisy.max()) <= 1e-12 * max(1, abs(noisy.max()))
 
 
-@pytest.mark.parametrize("lanes,block,rows", [(1, 6, 6), (1, 6, 2), (1, 16, 16), (3, 6, 11), (4, 6, 24), (12, 6, 48), (16, 5, 80)])
+@pytest.mark.parametrize("lanes,block,rows", [(1, 6, 6), (1, 6, 2), (1, 32, 32), (3, 6, 11), (4, 6, 24), (4, 21, 24), (12, 6, 48), (16, 5, 80)])
 def test_packet_holds_each_rows_maximum_and_keyed_draw(lanes, block, rows):
     rng, call = random.Random(rows), ds41_round.Finish(rows, "cuda")
     for seed in range(4):
@@ -153,7 +153,7 @@ def test_acceptance_matches_the_host_rule():
     rng, native = random.Random(7), ds41_round.extension()
     special = (float("nan"), float("inf"), float("-inf"))
     for trial in range(600):
-        bucket, block = rng.choice(((3, 4), (1, 6), (3, 2), (16, 16), (12, 6)))
+        bucket, block = rng.choice(((3, 4), (1, 6), (3, 2), (16, 16), (12, 6), (1, 32), (8, 32), (4, 21)))
         n, rows = rng.randint(1, bucket), bucket * block
         compact = [[[float(rng.choice((0, 1, 2, 3))), float(rng.randrange(12)), float(rng.random() < 0.02)]
                     for _ in range(rows + 1)] for _ in range(WORLD)]
@@ -167,7 +167,7 @@ def test_acceptance_matches_the_host_rule():
         packets[:, (rows + 1) * 3:].view(WORLD, rows, 3)[:, :, :2] = torch.frombuffer(bytearray(words), dtype=torch.float32).view(
             WORLD, rows, 2)
         eos = rng.sample(range(12), rng.choice((0, 1, 2, 3)))
-        stops, rooms = [rng.randrange(1 << len(eos)) for _ in range(n)], [rng.choice((0, 1, 2, 3, 5, 9)) for _ in range(n)]
+        stops, rooms = [rng.randrange(1 << len(eos)) for _ in range(n)], [rng.choice((0, 1, 2, 3, 5, 9, 40)) for _ in range(n)]
         kinds, picks, sampled, drawn = [rng.choice(("greedy", "frame", "drawn")) for _ in range(n)], [], {}, []
         for i, kind in enumerate(kinds):
             picks.append({"greedy": -1, "frame": ds41_round.FRAME_DRAW, "drawn": len(drawn) // block}[kind])

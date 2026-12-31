@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
-    COPY_CONFIDENCE, COPY_TOKENS, FixedVerifyOwner, PostedDrafts, Readback, SpecShape, VerifyCommit, VerifyEntry, VerifyOutput,
+    COPY_BREAK, COPY_TOKENS, FixedVerifyOwner, PostedDrafts, Readback, SpecShape, StagedCopies, VerifyCommit, VerifyEntry, VerifyOutput,
     extended_drafts, refuse_poisoned,
 )
 from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
@@ -1115,10 +1115,14 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_ROWS, draft_graph_bytes
 
-    table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
-    forwards = lambda count, etp=4: DRAFT_GRAPH_BYTES[etp] + count * DRAFT_GRAPH_FORWARD_BYTES
+    table = tuple((width, 5, 6 * width, None) for width in range(1, 6))
+
+    def forwards(count, etp=4, widest=30):
+        fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
+        return fixed + widest * each_row + count * each_forward
+
     assert draft_graph_bytes(table, 8192, 4) == draft_graph_bytes(table, 65_536, 4) == forwards(5)     # one class: the context
     assert draft_graph_bytes(table, 65_537, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)     # 64K and the context
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)     # a menu's counts
@@ -1126,18 +1130,22 @@ def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
     assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(table, 8192, 2) == draft_graph_bytes(table, 8192, 1) == forwards(5, 2) > forwards(5)
+    # frames narrower than any that was measured (--dspark-fixed-depth, one stream) keep the reserve of the narrowest one
+    assert draft_graph_bytes(((1, 1, 2, None),), 8192, 4) == forwards(1, widest=DRAFT_GRAPH_ROWS)
 
 
 def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
     """Startup refuses to serve when they do not: the most measured at ETP4 for each kind of table, in MiB."""
-    from tensorfold.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, DRAFT_ROWS,
-                                                               GRAPH_BYTES, GRAPH_EACH_BYTES, draft_graph_bytes, verify_shapes)
+    from tensorfold.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_ROWS, GRAPH_BYTES,
+                                                               GRAPH_EACH_BYTES, draft_graph_bytes, verify_shapes)
     from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
 
     assert GRAPH_BYTES + GRAPH_EACH_BYTES[4] * len(shape_keys(16, 1 << 20)) >= 490 << 20
-    for forwards, took in ((24, 422), (32, 664), (46, 868), (42, 334)):
-        assert DRAFT_GRAPH_BYTES[4] + forwards * DRAFT_GRAPH_FORWARD_BYTES >= took << 20
-    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 334 << 20
+    fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[4]
+    for forwards, widest, took in ((24, 48, 422), (32, 64, 664), (46, 64, 868), (60, 40, 544), (68, 40, 600), (72, 40, 624),
+                                   (80, 32, 638)):
+        assert fixed + widest * each_row + forwards * each_forward >= took << 20
+    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 638 << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1609,11 +1617,11 @@ def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_
 
     shapes, _ = draft_variables.draft_schedule(None)
     assert [width for width, *_ in shapes] == list(range(1, draft_variables.DRAFT_BYPASS_WIDTH))
-    assert [depth for _, depth, *_ in shapes] == [15] * 4 + [5] * 8
-    assert [rows for _, _, rows, _ in shapes] == [16, 12, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
-    assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1]     # one more capture, for one stream
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 880 << 20
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1336 << 20
+    assert [depth for _, depth, *_ in shapes] == [31, 22, 13, 20] + [5] * 8
+    assert [rows for _, _, rows, _ in shapes] == [32, 24, 16, 24, 24, 24, 32, 32, 32, 32, 32, 32]
+    assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1, 2]
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 764 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1816 << 20
 
 
 @pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])
@@ -1628,9 +1636,10 @@ def test_a_fixed_depth_keeps_the_calibration_bucket(draft_variables, monkeypatch
 
 def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(draft_variables, monkeypatch):
     engine = draft_variables
-    assert engine.copy_depth() == engine.COPY_DEPTH == 15
+    assert engine.copy_depth() == engine.COPY_DEPTH == 31
+    assert engine.verify_shapes("6/16/32@.13,8/12/24@.26", 31) == ((1, 31, 32, ((6, 16), 0.13)), (2, 22, 24, ((8, 12), 0.26)))
     assert engine.verify_shapes("2/6/16@.2,12,18,24/32@.2,20/30@.2", 15) == (
-        (1, 15, 16, ((2, 6), 0.2)), (2, 15, 12, None), (3, 15, 18, None), (4, 15, 32, ((24,), 0.2)),
+        (1, 15, 16, ((2, 6), 0.2)), (2, 10, 12, None), (3, 15, 18, None), (4, 15, 32, ((24,), 0.2)),
         (5, 5, 30, ((20,), 0.2)))
     # past every draft; without a menu; a width that copies not; past the mailboxes of a conditional node's exchanges
     for rows in ("6/17@.2", "16", "6,12,18,24,20/31@.2", "6,12,18,24/33@.2"):
@@ -1638,7 +1647,7 @@ def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(draft_variables, 
             engine.verify_shapes(rows, 15)
     monkeypatch.setenv(engine.COPY_DEPTH_ENV, "0")
     assert engine.copy_depth() == 0
-    for depth in ("5", "16"):
+    for depth in ("5", "32"):
         monkeypatch.setenv(engine.COPY_DEPTH_ENV, depth)
         with pytest.raises(ValueError, match="COPY_DEPTH must be"):
             engine.copy_depth()
@@ -2925,7 +2934,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     target.pool.owned[3] = [12, 13, 14]                     # room for the longest prompt, reply and block
     parts.slot_pages.set(3, target.pool.owned[3])
     copying = table[0] == 16
-    copies, longest = torch.full((parts.slots, 1 + COPY_TOKENS), -1) if copying else None, []
+    copies, longest = StagedCopies.empty(parts.slots, "cpu") if copying else None, []
     follow = lambda slot, position, token: (7 * token + (not copying) * 3 * position + 5 * slot + 1) % VOCAB
 
     def end(step, rows, out=None):
@@ -3053,13 +3062,14 @@ def test_the_row_table_gives_every_stream_five_drafts_and_shares_the_listed_rows
             engine.verify_shapes(value, 0)
 
 
-@pytest.mark.parametrize("depth", [9, 15])
+@pytest.mark.parametrize("depth", [9, 15, 31])
 def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth):
-    copies = torch.full((5, 1 + COPY_TOKENS), -1)
+    copies = StagedCopies.empty(5, "cpu")
+    copies.since[:4] = torch.tensor([90, 60, 90, 0])
     text = list(range(20, 20 + COPY_TOKENS))
     for slot, base in ((0, 100), (1, 100), (2, 100), (3, 100)):
-        copies[slot, 0], copies[slot, 1:] = base, torch.tensor(text)
-    copies[3, 1 + 12:] = -1                                 # 12 tokens staged
+        copies.rows[slot, 0], copies.rows[slot, 1:] = base, torch.tensor(text)
+    copies.rows[3, 1 + 12:] = -1                                 # 12 tokens staged
     slots = torch.tensor([0, 1, 2, 3, 4, 0])
     positions = torch.tensor([103, 103, 95, 99, 0, 97 + COPY_TOKENS])
     drafts = torch.tensor([[24, 25, 26, 27, 28], [24, 25, 26, 27, 9], [16, 17, 18, 19, 20], [20, 21, 22, 23, 24],
@@ -3069,8 +3079,10 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
     more = [text[9:4 + depth], [], [], text[5:min(depth, 12)], [], []]      # position 95: before the staged text
     assert got.tolist() == [row + (tail + [0] * depth)[:depth - 5] for row, tail in zip(drafts.tolist(), more)]
     assert chance[:, :5].equal(scores)
-    assert chance[:, 5:].tolist() == [([COPY_CONFIDENCE] * len(tail) + [float("-inf")] * depth)[:depth - 5]
-                                      for tail in more]
+    assert chance[:, 5:].isfinite().sum(1).tolist() == [len(tail) for tail in more]
+    for lane, tail, repeated in ((0, more[0], 103 + 1 + 5 - 90), (3, more[3], 99 + 1 + 5 - 0)):     # tokens before the sixth draft
+        want = [1 - COPY_BREAK / (repeated + j) for j in range(len(tail))]
+        assert chance[lane, 5:5 + len(tail)].sigmoid().tolist() == pytest.approx(want, abs=1e-6)
     # a frame lays the lanes' rows out from them, on the device and on the host; chances of two lanes are either the same
     # product or far apart (the host multiplies in FP64, so its order of equal products of other factors is another one)
     logits = torch.arange(5) % 2 + 0.3 * (torch.arange(6) // 2)[:, None]
@@ -3078,9 +3090,10 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
     laid = []
     for device in devices:
         engine, head, spec, _ = owners(device)
-        engine.target.hash_state.max_tokens = 24
-        table = torch.full((engine.slots, 1 + COPY_TOKENS), -1, device=device)
-        table[:4] = copies[:4].to(device)
+        engine.target.hash_state.max_tokens, spec.max_rows = 24, 32
+        table = StagedCopies.empty(engine.slots, device)
+        for whole, part in zip(table, copies):
+            whole[:4] = part[:4].to(device)
         shape = SpecShape(engine, head, spec, 3, depth, engine.context, tokens=24, menu=((7, 14), 0.3), copies=table)
         laid.append([])
         for lanes in ([0, 1, 3], [3, 0, 2], [5, 2, 0], [4, 1, 0]):
@@ -3112,7 +3125,7 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
         engine, head, spec, events = owners(torch.device("cpu"))
         plain = head.draft
         head.draft = lambda *args, plain=plain, **options: (plain(*args, **options)[0], torch.full((1, 5), 3.0))
-        copies = torch.full((engine.slots, 1 + COPY_TOKENS), -1)
+        copies = StagedCopies.empty(engine.slots, "cpu")
         shape = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=16, menu=((2, 6), 0.2), copies=copies)
         own = SpecShape(engine, head, spec, 1, 15, engine.context, tokens=6, menu=((2,), 0.2), copies=copies)
         owner = FixedVerifyOwner(shape, copies=copies, plain=(own,))
@@ -3126,7 +3139,7 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
     leader.announce(OP_DRAFT_VERIFY_BATCH, 0, 1, ids=(0, 3, 11))
     assert all(rank_owner.pending_shape.sizes == (2, 6) for _, rank_owner, *_ in ranks)       # nothing staged
     owner.decide(0, ((0, 2),))
-    leader.announce(OP_DRAFT_COPY, 0, 6, ids=range(14, 34))          # the decided vector stays pending
+    leader.announce(OP_DRAFT_COPY, 0, 6, 4, ids=range(14, 34))        # the decided vector stays pending
     assert owner.pending == (0, (0,)) and owner.decided is not None
     leader.announce(OP_DRAFT_VERIFY_BATCH, 1, 1, ids=(0, 5, 13))     # the head drafts 14, 15, ...
     for _, rank_owner, target, events in ranks:
@@ -3134,9 +3147,11 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
         assert target.last.ids.tolist() == list(range(13, 29))
         assert target.last.positions.tolist() == list(range(5, 21))
         assert rank_owner.pending_shape.sizes == (2, 6, 16) and rank_owner.copying == {0}
-    for slot, position, tokens in ((5, 0, (1,)), (0, -1, (1,)), (0, 0, (101,)), (0, 0, (1,) * (COPY_TOKENS + 1))):
+        assert rank_owner.copies.since.tolist() == [2] + [0] * (len(rank_owner.copies.since) - 1)
+    for slot, position, matched, tokens in ((5, 0, 0, (1,)), (0, -1, 0, (1,)), (0, 0, 0, (101,)), (0, 3, 4, (1,)),
+                                            (0, 0, 0, (1,) * (COPY_TOKENS + 1))):
         with pytest.raises(ValueError, match="staged copy"):
-            owner.stage_copy(slot, position, tokens)
+            owner.stage_copy(slot, position, matched, tokens)
 
 
 def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earlier_streams():
@@ -3144,15 +3159,15 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     from tensorfold.cuda.streams import Stream
     from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_COPY
 
-    sent, passage = [], list(range(200, 500))
+    sent, passage = [], list(range(200, 800))
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.copied_slots = copying = set()                  # the verifier's, which its stages keep
 
-    def announce(op, slot, position, ids):
-        sent.append((op, slot, position, list(ids)))
+    def announce(op, slot, position, matched, ids):
+        sent.append((op, slot, position, matched, list(ids)))
         (copying.add if ids else copying.discard)(slot)
 
-    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=15), announce=announce)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(depth=31), announce=announce)
 
     def stream(prompt, out):
         lane = Stream(prompt, 400, out=out)
@@ -3165,23 +3180,23 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
     assert sent == []                                       # five tokens repeat, not eight
     lane.out += passage[5:10]
     decoder._stage_copies([lane])
-    assert sent == [(OP_DRAFT_COPY, 1, 312, passage[10:138])]
-    lane.out += passage[10:90]                              # 48 staged tokens are left: three vectors of 16 rows
+    assert sent == [(OP_DRAFT_COPY, 1, 612, 10, passage[10:266])]
+    lane.out += passage[10:170]                             # 96 staged tokens are left: three vectors of 32 rows
     decoder._stage_copies([lane])
     assert len(sent) == 1
-    lane.out += passage[90:91]
+    lane.out += passage[170:171]
     decoder._stage_copies([lane])
-    assert sent[1:] == [(OP_DRAFT_COPY, 1, 393, passage[91:219])]
-    lane.out += [1, *passage[91:98]]                        # an inserted token: the copy moves by one
+    assert sent[1:] == [(OP_DRAFT_COPY, 1, 773, 171, passage[171:427])]
+    lane.out += [1, *passage[171:178]]                      # an inserted token: the copy moves by one
     for _ in range(2):
         decoder._stage_copies([lane])
-    assert sent[2:] == [(OP_DRAFT_COPY, 1, 401, [])] and copying == set()       # forgotten once
-    lane.out += passage[98:99]
+    assert sent[2:] == [(OP_DRAFT_COPY, 1, 781, 0, [])] and copying == set()       # forgotten once
+    lane.out += passage[178:179]
     decoder._stage_copies([lane])
-    assert sent[3:] == [(OP_DRAFT_COPY, 1, 402, passage[99:227])] and copying == {1}
+    assert sent[3:] == [(OP_DRAFT_COPY, 1, 782, 8, passage[179:435])] and copying == {1}
     for _ in range(2):
         decoder._stage_copies([stream([1, 2, 3], [4])])     # the slot's next streams copy nothing
-    assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, [])] and copying == set()
+    assert sent[4:] == [(OP_DRAFT_COPY, 1, 4, 0, [])] and copying == set()
 
 
 @pytest.mark.parametrize("made", [False, True], ids=["tuple", "compact"])

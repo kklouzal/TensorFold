@@ -1249,6 +1249,50 @@ A frame costs about 13.8 + 0.57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms.
 Sixteen sessions take longer with drafted rounds although steady decode at that width is faster, and the matrix's
 16-stream cells decode no more in all, so rounds from 13 admitted requests stay ordinary, as before.
 
+## Longer copies and smaller rounds (2026-12-31)
+
+Eight V100s at 200 W and 1,290 MHz, ETP4, RotorQuant 4-bit KV, one server an arm, production out of service. An hour of live
+traffic (counts only) had shown where one stream's time goes: 71% writing, and of its rounds with a staged copy most kept all 15
+drafts. So copies may run on to 31, and small rounds were priced again.
+
+**Milliseconds a round by rows**, medians over 13,000 recorded rounds of one stream: 2 rows 11.8, 3 10.05, 4 10.6, 5 11.0, 6 11.3,
+16 16.7, 32 24.7. At 2 to 4 streams 6 rows 11.5, 8 12.4, 12 15.0 to 15.5, 16 17.2 to 17.4, 18 19.0 to 19.4, 24 21.5: 0.42 to 0.48 a
+row, 1.5 more behind 8 and 16 rows.
+
+**How long a copy goes on.** In public agent sessions a copy that has followed `n` tokens breaks at the next one with a chance of about
+1.2 / `n`, from 11 to 360 tokens. The former constant (0.924) undervalued long copies and overvalued short ones.
+
+**The drafter's confidence is calibrated.** Predicted and kept shares of the five drafts: agent turns .88 .72 .56 .43 .33 against
+.86 .71 .57 .45 .35; essays .63 .32 .14 .05 .02 against .62 .32 .16 .07 .03.
+
+One stream, the same replies in both arms (time ratios, above 1 is faster):
+
+| Replies | 31 against 15 copied drafts | 3, 5 or 6 rows against 6 |
+| --- | --- | --- |
+| agent turns, greedy | 1.037 (32 turns) | 1.004 (96) |
+| agent turns, sampled | 1.006 (32) | 1.004 (45) |
+| essays | 1.005 (4) | 1.046 (4) |
+| answers to questions | - | 1.033 (5) |
+| rewriting a file | 1.289 (4) | 1.012 (4) |
+
+The first table's arms repeated within 1.1% (agent turns) and 3.2% (rewriting); two streams side by side finished their turns 5.4%
+sooner with the longer copies.
+
+More streams, tokens over the rounds' median times, new menu against old (one standard error in brackets):
+
+| Streams | Menu | Sampled | Greedy | Built in |
+| --- | --- | --- | --- | --- |
+| 2 | 6/8/12/24@.20 for 8/12/24@.26 | 1.019 (.011) | 1.003 (.011) | yes |
+| 3 | 8/16/24@.32 for 8/14/16@.24 | 1.028 (.012) | 0.990 (.012) | no |
+| 4 | 8/16/24@.36 for 16 | 1.013 (.011) | 1.026 (.011) | yes |
+| 5 | 8/16/24@.36 for 16/24@.32 | 1.021 (.008) | 1.013 (.012) | yes |
+| 7 | 16/24/32@.40 for 24/32@.34 | 1.013 (.012) | 1.032 (.013) | yes |
+| 10 | 24/32@.50 for 32 | 0.993 (.009) | 1.006 (.009) | no |
+| 12 | 24/32@.50 for 40 | 0.996 (.007) | 1.028 (.009) | yes |
+
+The prompts are the next turns of public agent sessions, essays and questions. What did not help is in the
+[list of experiments](../development/experiments.md#drafter-and-draft-depth).
+
 ## One launch per stage of a decode layer (2026-12-22)
 
 A decode layer was a chain of about thirty small kernels. Between them the GPU idles for about 1.5 us each, every kernel
