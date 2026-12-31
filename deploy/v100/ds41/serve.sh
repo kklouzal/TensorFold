@@ -15,12 +15,24 @@ state=${DS41_STATE:?set DS41_STATE} kernels=${DS41_KERNELS:?set DS41_KERNELS}
 host=${DS41_HOST:-127.0.0.1} port=${DS41_PORT:-8000}
 revision=${DS41_REVISION:-$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")}
 
+# The embedding model and the reranker beside it (ds41.env.example). One that names no folder is downloaded from Hugging Face
+# once, into DS41_STATE/huggingface; only then may the server use the network for models.
+options=() offline=1 previous=
+add() { [[ -z $2 ]] || { options+=("$1"); [[ $2 == default ]] || options+=("$2"); }; }
+add --embedding-model "${DS41_EMBEDDING_MODEL:-}"
+add --rerank-model "${DS41_RERANK_MODEL:-}"
+set -- "${options[@]}" "$@"
+for option in "$@" --; do
+  if [[ $previous == --embedding-model || $previous == --rerank-model ]] && [[ $option == --* ]]; then offline=0; fi
+  previous=$option
+done
 extra=()
 for pair in ${DS41_ENV:-}; do extra+=(-e "$pair"); done
 command=(docker run -d --name "$name" --restart no --gpus all --network host --ipc host --shm-size 1g
   --ulimit memlock=-1:-1 --ulimit nofile=1048576:1048576 --cap-add IPC_LOCK --cap-add SYS_NICE --security-opt label=disable
   --stop-timeout "${DS41_STOP_TIMEOUT:-305}"
-  -e OMP_NUM_THREADS=1 -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 -e HF_HUB_OFFLINE=1 -e TENSORFOLD_NO_UPDATE_CHECK=1
+  -e OMP_NUM_THREADS=1 -e PYTHONUNBUFFERED=1 -e PYTHONDONTWRITEBYTECODE=1 -e "HF_HUB_OFFLINE=$offline" -e HF_HOME=/state/huggingface
+  -e TENSORFOLD_NO_UPDATE_CHECK=1
   -e TENSORFOLD_API_KEY -e TENSORFOLD_DS41_DRAFT_TRACE=1 -e "TENSORFOLD_SOURCE_REVISION=$revision"
   -e TORCH_EXTENSIONS_DIR=/kernels/ext -e TRITON_CACHE_DIR=/kernels/triton "${extra[@]}"
   -v "$models:$models:ro" -v "$state:/state" -v "$kernels:/kernels" -w /src

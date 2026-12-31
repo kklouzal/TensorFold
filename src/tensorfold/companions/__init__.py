@@ -13,6 +13,14 @@ from pathlib import Path
 SHARE = 0.33                                    # --companion-share: of the GPUs' time while replies are being decoded
 IMAGE_TOKENS = (70, 140, 280, 560, 1120)        # the image sizes EmbeddingGemma 2 was trained with
 FRAME_TOKENS = 140                              # and a video frame's (the checkpoint's video processor)
+# What --embedding-model and --rerank-model serve when they name no directory: the Hugging Face repository, the commit whose
+# speed and accuracy were measured (docs/recipes/embedding-and-reranking.md), the model id and the files the loader reads.
+MODELS = {
+    "embedding": ("google/embeddinggemma-2", "f9972ac22e696a105c482202646979e33e4b5a1e", "embeddinggemma-2",
+                  ("config.json", "tokenizer.json", "model.safetensors", "1_Pooling/config.json")),
+    "rerank": ("Qwen/Qwen3-Reranker-0.6B", "e61197ed45024b0ed8a2d74b80b4d909f1255473", "qwen3-reranker-0.6b",
+               ("config.json", "tokenizer.json", "model.safetensors", "1_LogitScore/config.json")),
+}
 
 
 @dataclass(frozen=True)

@@ -15,18 +15,26 @@ refuses the flags.
 
 ## Launch
 
-Download the official checkpoints (BF16 safetensors) and add the flags to the main model's command:
+Add the flags to the main model's command, after the main model:
 
 ```bash
-tensorfold serve MAIN_MODEL ... --tp 8 \
-  --embedding-model /models/embeddinggemma-2 --rerank-model /models/qwen3-reranker-0.6b
+tensorfold serve MAIN_MODEL ... --tp 8 --embedding-model --rerank-model
 ```
+
+A flag without a directory serves the model of the table above. The first start downloads it from Hugging Face (1.5 GB and 1.2 GB, no
+account needed) into the Hugging Face cache, in exactly the version that was measured here; later starts use that copy and no network.
+With a directory, `--embedding-model /models/embeddinggemma-2`, the server uses that checkpoint and downloads nothing.
+
+**In a container** the cache must outlive it, and `HF_HUB_OFFLINE=1` forbids the download. For DeepSeek-V4.1,
+[`serve.sh`](../../deploy/v100/ds41/README.md) takes care of both: set `DS41_EMBEDDING_MODEL=default` and `DS41_RERANK_MODEL=default` in
+`ds41.env`. For Gemma 4 see the comment in [`compose.gemma4.yaml`](../../deploy/v100/compose.gemma4.yaml). Elsewhere mount a folder and
+point `HF_HOME` at it.
 
 | Flag | Meaning |
 | --- | --- |
-| `--embedding-model DIR` | serve this EmbeddingGemma 2 checkpoint |
-| `--rerank-model DIR` | serve this Qwen3-Reranker checkpoint |
-| `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name. `/v1/models` lists them |
+| `--embedding-model [DIR]` | serve EmbeddingGemma 2, from this directory or downloaded |
+| `--rerank-model [DIR]` | serve a Qwen3-Reranker, from this directory; without one the 0.6B, downloaded |
+| `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name, `embeddinggemma-2` and `qwen3-reranker-0.6b` for downloaded ones. `/v1/models` lists them |
 | `--embedding-image-tokens` | tokens an image may take: 70, 140, 280, 560 or 1120 (default: 1120, the finest detail). `detail: "low"` in a request asks for at most 280 |
 | `--companion-share` | the part of the GPUs' time both models together may take while the main model replies (default: 0.33) |
 

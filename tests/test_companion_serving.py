@@ -738,3 +738,40 @@ def test_the_options_make_one_checked_configuration(tmp_path):
             options(tmp_path, *flags)
     with pytest.raises(ValueError, match="not served beside Some model at --tp 1"):
         options(tmp_path, "--embedding-model", embed, tp="1")
+
+
+def test_a_flag_without_a_directory_downloads_the_measured_model_once(tmp_path, monkeypatch):
+    from tensorfold import hub
+    from tensorfold.companions import MODELS
+
+    asked = []
+
+    def pull(repo, *, cache_dir=None, revision=None):
+        asked.append((repo, revision))
+        root = tmp_path / "cache" / revision
+        for name in next(files for r, _, _, files in MODELS.values() if r == repo):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_text(json.dumps({"model_type": "embedding_gemma2" if "gemma" in repo else "qwen3"}))
+        return root
+
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(hub, "pull", pull)
+    monkeypatch.setattr(hub, "cached", lambda repo, *, cache_dir=None, revision=None:
+                        root if (root := tmp_path / "cache" / revision).is_dir() else None)
+    for _ in range(2):                                                              # the second start finds the first one's files
+        config = options(tmp_path, "--embedding-model", "--rerank-model")
+        assert (config.embedding_name, config.rerank_name) == ("embeddinggemma-2", "qwen3-reranker-0.6b")
+        assert config.embedding.name == MODELS["embedding"][1] and config.rerank.name == MODELS["rerank"][1]
+    assert asked == [MODELS["embedding"][:2], MODELS["rerank"][:2]]
+    (tmp_path / "cache" / MODELS["rerank"][1] / "tokenizer.json").unlink()          # a download that was cut off is finished
+    assert options(tmp_path, "--rerank-model", "--rerank-name", "mine").rerank_name == "mine" and len(asked) == 3
+
+    def refuse(*_, **__):
+        raise FileNotFoundError("offline")
+
+    monkeypatch.setattr(hub, "cached", lambda *_, **__: None)
+    monkeypatch.setattr(hub, "pull", refuse)
+    with pytest.raises(ValueError, match="--embedding-model names no directory.*HF_HUB_OFFLINE"):
+        options(tmp_path, "--embedding-model")
+    with pytest.raises(ValueError, match="not served beside Some model at --tp 1"):  # refused before anything is downloaded
+        options(tmp_path, "--embedding-model", tp="1")

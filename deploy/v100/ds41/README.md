@@ -97,6 +97,7 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 | `--prefix-host-bytes` | 137438953472 (128 GiB) | your host memory is smaller. For all eight ranks together |
 | `--prefix-pin-ttl`, `--prefix-pin-slots` | 300 s, 16 | your clients pause longer between turns of one chat and send a session id |
 | `--kv-persist-dir` | a folder on a fast disk | leave out to start empty each time. Holds users' chats: protect it |
+| `--embedding-model`, `--rerank-model` | off | you want `/v1/embeddings` or `/v1/rerank` too: set `DS41_EMBEDDING_MODEL=default`, `DS41_RERANK_MODEL=default` in `ds41.env`. The first start downloads the two models (2.7 GB) into the state folder. They take about 6% of the chat memory ([recipe](../../../docs/recipes/embedding-and-reranking.md)) |
 | `--vision` | on | leave out to save about 118 MiB a GPU |
 | `--temperature`, `--top-p`, `--max-tokens` | 1.0, 1.0, 262144 | defaults for requests that do not send them |
 | `--host` | 127.0.0.1 | 0.0.0.0 only on a trusted network: the server has no TLS. Set `TENSORFOLD_API_KEY` in `ds41.env` to ask for a key ([API](../../../docs/api.md)); `release.sh` keeps it, but not options that you add to `serve.sh` by hand |

@@ -53,7 +53,10 @@ services:
       - --port
       - ${GEMMA4_PORT:-8000}
     environment:
-      HF_HUB_OFFLINE: '1'
+      # An embedding model and a reranker beside it: add `- --embedding-model` and `- --rerank-model` to the command. Without
+      # a directory they are downloaded once, into the cache volume; that needs HF_HUB_OFFLINE=0 when the container is created.
+      HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
+      HF_HOME: /cache/huggingface
       TENSORFOLD_NO_UPDATE_CHECK: '1'
       PYTHONUNBUFFERED: '1'
       OMP_NUM_THREADS: '1'

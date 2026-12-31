@@ -7,7 +7,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tensorfold import __version__
-from tensorfold.companions import SHARE
+from tensorfold.companions import MODELS, SHARE
 from tensorfold.cuda.prompt_precision import FP8_BY_DEFAULT
 from tensorfold.families.deepseek_v4 import NATIVE_KV_DTYPE as DEEPSEEK_NATIVE_KV_DTYPE
 from tensorfold.families.qwen4_exp.kv_formats import DTYPES as FLASH_NEXT_KV_DTYPES
@@ -175,14 +175,16 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                "at most 65536). DeepSeek-V4.1 CUDA uses the context window")
 
     beside = serve.add_argument_group("embedding and rerank models beside the main model (CUDA)")
-    beside.add_argument("--embedding-model", type=Path, default=None, metavar="DIR",
-                        help="also serve this EmbeddingGemma 2 checkpoint at /v1/embeddings (text, images, sounds, videos)")
-    beside.add_argument("--embedding-name", default="", help="its model id (default: the directory's name)")
+    beside.add_argument("--embedding-model", type=Path, nargs="?", const=Path(MODELS["embedding"][0]), default=None, metavar="DIR",
+                        help="also serve EmbeddingGemma 2 at /v1/embeddings (text, images, sounds, videos) from this directory; "
+                             "without one, download it from Hugging Face once (1.5 GB). Name the main model before this option")
+    beside.add_argument("--embedding-name", default="", help="its model id (default: the directory's name, or embeddinggemma-2)")
     beside.add_argument("--embedding-image-tokens", type=int, default=1120, choices=(70, 140, 280, 560, 1120),
                         help="tokens an embedded image may take: more see finer detail (default: 1120)")
-    beside.add_argument("--rerank-model", type=Path, default=None, metavar="DIR",
-                        help="also serve this Qwen3-Reranker checkpoint at /v1/rerank")
-    beside.add_argument("--rerank-name", default="", help="its model id (default: the directory's name)")
+    beside.add_argument("--rerank-model", type=Path, nargs="?", const=Path(MODELS["rerank"][0]), default=None, metavar="DIR",
+                        help="also serve a Qwen3-Reranker at /v1/rerank from this directory; without one, download "
+                             "Qwen3-Reranker-0.6B from Hugging Face once (1.2 GB)")
+    beside.add_argument("--rerank-name", default="", help="its model id (default: the directory's name, or qwen3-reranker-0.6b)")
     beside.add_argument("--companion-share", type=float, default=SHARE,
                         help="part of the GPUs' time these models may take while the main model is replying; with no reply "
                              "running they use all of it (default: 0.33)")
