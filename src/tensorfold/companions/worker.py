@@ -146,8 +146,8 @@ class Companions:
                 left, ms = sorted(set(left).difference(after)), ms + more
             if ms >= whole[3]:
                 best, batch, places, _ = whole
-        for kind in self.recorded.get(part, ()):        # only a pass that runs is measured again: a slow moment must not rule it out for good
-            if kind != best and len(sequences[0]) <= self.parts[kind].length:
+        for kind in (part, *self.recorded.get(part, ())):       # only a pass that runs is measured again: a slow moment must not rule it out for good
+            if kind != best and (kind == part or len(sequences[0]) <= self.parts[kind].length):
                 self.costs[kind].factor += (1.0 - self.costs[kind].factor) / 16
         return best, batch, places
 

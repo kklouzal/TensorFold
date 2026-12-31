@@ -134,6 +134,10 @@ def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     own.costs[17].factor = 4.0                                          # live slices took longer than a slice may
     assert pick(16) == (EMBED, 1)
     assert 17 in [pick(16)[0] for _ in range(20)]                       # and is tried again: one slow moment is not forever
+    own.costs[EMBED].factor = 4.0                                       # nor for the layers launched one by one
+    own.costs[17].factor = 1.5
+    assert pick(3, 2)[0] == 16 and own.costs[EMBED].factor < 4.0
+    own.costs[EMBED].factor = 1.0
     own.costs[17] = Cost([(32, 5.0)])
     own.parts[17].layers = 2                                            # two parts of 5 ms each
 
