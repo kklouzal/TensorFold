@@ -99,7 +99,7 @@ def recorded(own, part, passes):
 
 def test_a_long_pass_takes_the_bins_that_get_most_done():
     """Of texts of 280 tokens a bin of 512 holds one, of 2,048 seven: worth the wider bins' longer attention."""
-    own = companions(EMBED)
+    own = companions()
     own.costs[EMBED] = cost = Cost([(32, 1.0), (4096, 1.0), (8192, 1.4)], [(8192, 1024, 1.45), (8192, 2048, 1.5), (8192, 8192, 1.8)])
     assert cost.layer(8192, 512) == cost.layer(8192) == pytest.approx(1.4)
     assert cost.layer(8192, 2048) == pytest.approx(1.5) and cost.layer(4096, 2048) == pytest.approx(1.05)
@@ -116,6 +116,18 @@ def test_a_long_pass_takes_the_bins_that_get_most_done():
     assert shape(9000, 100) == (EMBED, 1, 9000, 1)                      # one beyond every bin runs alone
     cost.more[1:] = [(length, 9.0) for length, _ in cost.more[1:]]
     assert shape(*[280] * 60) == (EMBED, 32, 512, 32)                   # where they cost too much, one a bin
+
+
+def test_a_batch_is_shorter_while_the_other_kind_waits():
+    work = Work(companions())
+    texts = [text(*[7] * 500) for _ in range(80)]
+    work.submit(EMBED, texts)
+    work._next()
+    assert len(work.batch) == 32                                        # 16,384 rows
+    work.submit(RERANK, [text(1)])
+    work.last = RERANK
+    work._next()
+    assert len(work.batch) == 16                                        # 8,192: the rerank is next
 
 
 def test_a_packed_batch_tells_every_token_its_position_and_keys():
