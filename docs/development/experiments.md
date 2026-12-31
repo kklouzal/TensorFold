@@ -397,6 +397,9 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Drafting at 13 to 16 streams.** **Not adopted.** In a steady test it gave +22 / +11% (greedy / sampled) at 14 streams and
   +18 / +12% at 16, but agent sessions, with prompts between the rounds, do not finish sooner. One server, drafting on and off
   by turns, three pairs a cell, sampled, eight GPUs at 200 W, 2026-12-29 (one standard error in brackets):
+  Again on 2026-12-31 with rounds of 24 or 32 rows (`24/32@.50`) instead of 48 to 52, 16 sessions in one server by turns: turns took
+  x0.969 (0.023) of the time at 8K and x0.991 (0.015) at 100K, replies were 8% faster on average and the slowest tenth x0.925 (0.031)
+  and x0.881 (0.049), which misses the limit set before (5%). The whole work ended no sooner. A choice between the average and the slowest.
 
   | sessions | whole test | first token | mean reply speed | slowest tenth of replies | longest gaps (p99) |
   |---|---|---|---|---|---|
