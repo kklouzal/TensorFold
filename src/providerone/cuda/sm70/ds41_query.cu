@@ -75,15 +75,10 @@ struct Lines {
   }
 };
 
-// Eight columns of a line that has come, by strong loads of the words that were stored (small_gather_lines128.cuh,
-// load_sums). LAST: nobody reads the line again, so it leaves L2 early.
-template <bool LAST>
+// Eight columns of a line that has come, by a strong load of the words that were stored. Not evict-first: ptxas (12.9) makes a
+// relaxed evict-first load a weak one on sm_70, and the lines, the same ones every other call, push nothing out of L2.
 __device__ __forceinline__ uint4 load_eight(const unsigned char* at) {
-  ulonglong2 v;
-  if constexpr (LAST)
-    asm volatile("ld.relaxed.sys.global.L1::evict_first.v2.u64 {%0,%1}, [%2];" : "=l"(v.x), "=l"(v.y) : "l"(at) : "memory");
-  else
-    v = load16(at);
+  const ulonglong2 v = load16(at);
   return make_uint4(uint32_t(v.x), uint32_t(v.x >> 32), uint32_t(v.y), uint32_t(v.y >> 32));
 }
 
@@ -143,7 +138,7 @@ __device__ __forceinline__ void window_block(const Args& a, const Lines& lines, 
   float2 v = make_float2(0.f, 0.f);
   if (a.valid[token]) {
     const float factor = __ldcs(a.work + kFactors<MT> + kMaxTokens + token);
-    const uint4 eight = load_eight<true>(lines.at(token, shared_eight(kLowEights + column / 8)));
+    const uint4 eight = load_eight(lines.at(token, shared_eight(kLowEights + column / 8)));
     const uint32_t pair = dmvns::word(eight, lane & 3);
     v = __half22float2(*reinterpret_cast<const __half2*>(&pair));
     v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
@@ -307,7 +302,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
     for (int first = 0; first < a.tokens; first += kThreads / 8) await_lines(a, lines, first + row, line);
     __syncthreads();
     ds41_dense::stage_eights<MT, true>(chunk * kStage, kStage, a.tokens, kLow, staged, a.low_weight, [&](int row, int column) {
-      return load_eight<false>(lines.at(row, shared_eight(column / 8)));
+      return load_eight(lines.at(row, shared_eight(column / 8)));
     });
   });
   put_products<MT>(a.work, block, chunk, tile, acc);
@@ -317,11 +312,10 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   const int unit = index * kSpread + warp;
   if (unit < 2 * a.tokens) {
     const int token = unit >> 1;
-    const bool window = unit & 1;      // the row's low, or its kv, whose blocks read it again
+    const bool window = unit & 1;      // the row's low, or its kv
     await_lines(a, lines, token, lane);
     const float factor = rms_factor<kLow>(window ? kWindow : kLow, a.eps, [&](int i) {
-      const unsigned char* const at = lines.at(token, shared_eight(window ? kLowEights + i : i));
-      return window ? load_eight<false>(at) : load_eight<true>(at);
+      return load_eight(lines.at(token, shared_eight(window ? kLowEights + i : i)));
     });
     if (lane == 0) __stcs(a.work + kFactors<MT> + window * kMaxTokens + token, window ? factor : __fmul_rn(factor, a.low_scale));
   }
