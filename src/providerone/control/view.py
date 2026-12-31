@@ -168,14 +168,14 @@ def help_panel() -> Panel:
 
 def render(view: View, width: int, height: int) -> Layout | Panel:
     if width < 72 or height < 23:
-        return panel(Group(Text("PROVIDERONE", style=f"bold {CYAN}"),
+        return panel(Group(Text(WORDMARK, style=f"bold {CYAN}"),
                            Text("This dashboard needs at least 72 × 23 terminal cells."),
                            Text(f"Current size: {width} × {height}. Resize, or press q to leave.")), "TERMINAL SIZE")
     root = Layout()
     root.split_column(Layout(name="header", size=3), Layout(name="body"), Layout(name="notice", size=1),
                       Layout(name="keys", size=1))
     mode = "DEMO / SIMULATED" if view.demo else "PAUSED" if view.paused else "LIVE / READ-ONLY TELEMETRY"
-    title = Text(" PROVIDERONE ", style=f"bold {FG}")
+    title = Text(f" {WORDMARK} ", style=f"bold {FG}")
     title.append("/ CONTROL", VIOLET)
     header = Table.grid(expand=True)
     header.add_column(ratio=1)
