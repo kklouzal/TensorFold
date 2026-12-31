@@ -215,7 +215,8 @@ noise, and the choice of rows for one can then depend on a draft of the other.
 
 **Ordinary rounds** of up to 12 streams write the drafter's rows too, so a draft window goes on through them: a long prompt that makes a few
 rounds ordinary does not empty the windows of the streams beside it. After a wider ordinary round, or one that replays no captured graph, a
-stream's window starts again at its newest token and fills as rows come in. This changes how good the drafts are, never which tokens are kept.
+stream's window starts again at its newest token and fills as rows come in. This changes how good the drafts are, never the distribution
+that a reply follows.
 
 #### Rejection sampling of drafts
 

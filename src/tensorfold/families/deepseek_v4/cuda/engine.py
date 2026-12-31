@@ -2765,8 +2765,8 @@ class FixedDraftDecoder(Decoder):
         # neither KV pages nor prefix snapshots hold (refilling them would take a forward over those rows from an
         # exact earlier state). This prompt's own forward taps from ``fresh`` on: the uncached tail, nothing for an
         # exact repeat served from kept logits. A resume in place of the slot's own chain may still hold the rows
-        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after ordinary rounds restarts
-        # at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
+        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after rounds that stored no
+        # rows restarts at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
         # window was restarted past it (the anchor of a continuation this resume rewinds), which would mask it.
         from .dspark_head import WINDOW
 

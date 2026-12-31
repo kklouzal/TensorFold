@@ -1941,7 +1941,7 @@ def test_a_restarted_draft_window_starts_at_its_anchor_until_a_reset():
     head = DSparkHead.__new__(DSparkHead)
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
-    head.coverage = {}
+    head.coverage, head.started = {}, {}
     head.ring = torch.ones(4, 3, 256, 1, dtype=torch.float16)
     head.restart_window([1, 3], [190, 7])
     assert head.window_start.tolist() == [0, 190, 0, 7] and head.masks(1, 189) and not head.masks(1, 190)
@@ -2504,7 +2504,7 @@ def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
     head.device = torch.device("cpu")
     head.window_start = torch.zeros(4, dtype=torch.int64)
     head.ring = torch.zeros(4, 1, RING, 1, dtype=torch.float16)
-    head.coverage = {}
+    head.coverage, head.started = {}, {}
     head.note_rows(1, 1000, 1200)            # prompt tail tap
     head.note_rows(1, 1200, 1210)            # verify commits extend it
     head.note_rows(1, 1210, 1215)
@@ -2643,6 +2643,36 @@ def test_a_stored_ordinary_round_keeps_an_admitted_window():
     assert decoder._draft_rows([stream]) == engine.F_DRAFT_ROWS and decoder._draft_rows([stream] * 13) == 0
     stream.draft_seed = False                             # nobody drafts: nothing to store
     assert decoder._draft_rows([stream]) == 0
+
+
+def test_a_window_start_no_vector_moved_still_masks_after_an_ordinary_reply(monkeypatch):
+    """A resume rewinds below the start of the slot's window, and its whole reply decodes in ordinary rounds that store
+    their rows: the pending restart never runs. The next turn's rows are all there, but the start still hides them."""
+    from tensorfold.families.deepseek_v4.cuda import engine
+    from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, DSparkHead
+
+    monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
+    head = DSparkHead.__new__(DSparkHead)
+    head.device, head.coverage, head.started = torch.device("cpu"), {}, {}
+    head.window_start, head.ring = torch.zeros(2, dtype=torch.int64), torch.zeros(2, 1, RING, 1, dtype=torch.float16)
+    decoder, _ = _admitting_decoder(True)
+    decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=head), graphs=SimpleNamespace(tapped=lambda n: True))
+    head.note_rows(1, 4800, 5000)
+    head.restart_window([1], [5000])
+    head.note_rows(1, 5000, 5010)
+    for pos, length, reply in ((4900, 4950, 30), (4980, 5030, 0)):
+        head.truncate(1, pos)
+        turn = _cached_resume(pos=pos, prompt=list(range(length)))
+        head.note_rows(1, pos, length)                    # the prompt's own rows
+        decoder._admitted(turn)
+        for turn.fed in range(length + 1, length + 1 + reply):
+            decoder._launch([turn], {})
+    lo = 5030 - 128
+    assert head.covers(1, lo, 4980, 5030) and head.window_start[1] == 5000
+    assert not turn.draft_stale and turn.draft_window_from == lo      # the window restarts at its first row
+    decoder.e.announce = lambda op, count, *, ids: head.restart_window(ids[0::2], ids[1::2])
+    decoder._restart_windows([(turn, (1, 5030, 7))])
+    assert head.window_start[1] == lo and not head.masks(1, lo) and head.coverage[1][:2] == (lo, 5030)
 
 
 def test_decode_graphs_store_the_rows_they_replayed():
