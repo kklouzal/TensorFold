@@ -293,7 +293,8 @@ def test_a_vector_remembers_the_copy_its_frame_reads(on):
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     slots, sent = set(), []
     owner = SimpleNamespace(depth=15, readback=None)
-    decoder.e = SimpleNamespace(_draft_verify=owner, announce=lambda op, slot, at, ids: (slots.add(slot), sent.append((at, ids))))
+    decoder.e = SimpleNamespace(_draft_verify=owner, announce=lambda op, slot, at, matched, ids: (
+        slots.add(slot), sent.append((at, ids))))
     decoder.copied_slots = slots
     if on:
         decoder.draft_detail = DraftDetail()
@@ -301,8 +302,9 @@ def test_a_vector_remembers_the_copy_its_frame_reads(on):
     vector = SimpleNamespace(live=(s,), event=None, staged=None)
     decoder._record(vector)
     assert sent[0][0] == len(prompt) + 1 and sent[0][1][:5] == [41, 42, 43, 44, 45]
+    assert s.copy_matched == 13
     if not on:
-        assert vector.staged is None and not hasattr(s, "copy_matched")
+        assert vector.staged is None
         return
     assert vector.staged == ((len(prompt) + 1, sent[0][1], 13),)
     s.copied, first = (99, [1]), vector.staged

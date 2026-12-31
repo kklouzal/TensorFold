@@ -68,8 +68,9 @@ OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
 OP_DRAFT_MASK = 43
 DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE,
                     OP_DRAFT_MASK)
-# ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them;
-# later verify frames draft from them (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
+# ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them; the
+# text's last c tokens stand before them in the place they are from. Later verify frames draft from them
+# (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
 OP_DRAFT_COPY = 42
 # One operation of the embedding model or the reranker beside this one (``companions.worker.Companions.run``: its op,
 # part, handle, x, then ids). Touches nothing of this model, so a pending vector stays as it is.
@@ -91,15 +92,16 @@ H64_TEXT_RESERVE = 5 << 29
 # 2026-11-29, 50 to 245 since 2026-12-08. ETP2 and ETP1 keep the older bounds: their worst case has not run since.
 GRAPH_EACH_BYTES = {4: 10 << 20, 2: 16 << 20, 1: 16 << 20}
 GRAPH_BYTES = 128 << 20
-# DSpark verify captures (sizing bound): every captured forward (one row count of a width at one index class) keeps its
-# own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
-# widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at classes of 32K and 1M
-# positions (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
-# 838-868; 2026-12-24, 42 forwards to 40 rows (the built-in table's) 334. DRAFT_GRAPH_BYTES holds the pool and a margin first
-# sized for a 680K-token cold prefill. 2026-12-30, ETP4 only: 176 MiB instead of 632, above every measurement here (46-48
-# forwards to 64 rows are sized at least 912 MiB and take 868).
-DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
-DRAFT_GRAPH_BYTES = {4: 176 << 20, 2: 632 << 20, 1: 632 << 20}
+# DSpark verify captures (sizing bound, per expert tensor parallel size): bytes in all, per verify row of the widest frame, and
+# per captured forward (one row count of a width at one index class). A forward keeps its own static inputs, output buffers and
+# graph nodes; all share one capture pool, whose size the widest frame at the widest class sets (captured first; the others'
+# temporaries reuse it). Most measured at ETP4 on 8x V100 at classes of 64K and 1M positions (kv.memory.draft_graph_measured_bytes),
+# 2026-12-31: 60, 68 and 72 forwards to 40 rows 544, 600 and 624 MiB, 80 to 32 rows 638; the first capture took 8 MiB in some
+# runs and 86 in others of the same table. 2026-12-22, wider tables: 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to
+# 64 rows 838-868. Narrower frames than DRAFT_GRAPH_ROWS were not measured and are sized as if they had these. ETP2 and ETP1 keep
+# the older bounds: their worst case has not run since.
+DRAFT_GRAPH_BYTES = {4: (0, 10 << 20, 6 << 20), 2: (632 << 20, 0, 16 << 20), 1: (632 << 20, 0, 16 << 20)}
+DRAFT_GRAPH_ROWS = 24
 
 
 def draft_graph_bytes(shapes, context, etp):
@@ -112,7 +114,9 @@ def draft_graph_bytes(shapes, context, etp):
     counts = lambda menu: 1 + len(menu[0] if menu else ())
     forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
                    for width, depth, rows, menu in shapes)
-    return DRAFT_GRAPH_BYTES[etp] + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(verify_classes(context))
+    fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
+    widest = max(DRAFT_GRAPH_ROWS, *(rows for _, _, rows, _ in shapes))
+    return fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
 
 
 def prompt_room_bytes() -> int:
@@ -147,20 +151,27 @@ def prompt_room_bytes() -> int:
 # notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
 # run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
 # confidence head thinks likeliest to be kept share the rows. Where a menu won, the device picks its count each round.
-# The table (2026-12-22, docs/records/deepseek-v41-v100-diary.md "Rows by confidence") is the per-width winner of steady-state
-# concurrent-decode sweeps at ETP4 (8x V100, 200 W): paired prompts at 1-7 streams, the best mean of greedy and sampled
-# decode at 8-12 (within 1.2% the smaller count, whose rounds are shorter). At 14 and 16 streams drafted rounds decode
-# 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with ordinary rounds. A frame costs about
-# 13.8 + .57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms, hence the multiples of 8. Only one stream has a count for
-# copied drafts alone (16); at 2-4 they compete for the same rows, which costs no capture. Eight streams choose among
-# 16, 24 and 32 rows since 2026-12-24: 950 tok/s (standard error 4.4) against 928 (3.7) with 32 alone, the two taking
-# turns every eight rounds in one server; 24 and 32 made 943. Menus of 8 or 12 and 16 rows gained nothing at four.
-# Six choose between 16 and 24 since 2026-12-29, measured the same way: +1.5% sampled, +0.8% greedy (0.3 each).
+# Each width has the counts that decoded fastest at ETP4 (8x V100, 200 W; docs/records/deepseek-v41-v100-diary.md, "Rows
+# by confidence" and "Longer copies and smaller rounds"). A round's time follows its rows (2026-12-31): one stream takes
+# 10.1, 11.0, 11.3, 16.7 and 24.7 ms at 3, 5, 6, 16 and 32 (2 rows take longer than 3); more streams .42 to .48 ms a
+# row, 1.5 to 1.7 more where a tile of 8 rows begins (9, 17), .13 a stream and .04 a count of the menu. Hence the
+# multiples of 8. Tokens a second against the counts before, greedy / sampled (standard error about 1%):
+#   1     3, 5, 6 over 6 alone: essays +4.6%, questions +3.3%, agent turns +.4 / +.4%. 16 and 32 are for copied drafts, up to 31
+#         instead of 15 of them: agent turns +3.7 / +.6%, file rewrites +29%
+#   2     6, 8, 12 over 8, 12: +.3 / +1.9%; 24 is for copied drafts, which from 3 streams on compete for the same counts
+#   3     8, 14, 16; 8/16/24 made -1.0 / +2.8%
+#   4, 5  8, 16, 24 over 16: +2.6 / +1.3%; over 16, 24: +1.3 / +2.1%
+#   6     16, 24 over 24 (2026-12-29): +.8 / +1.5%
+#   7, 8  16, 24, 32 over 24, 32: +3.2 / +1.3%; over 32 (2026-12-24): +2.4%
+#   9-12  32 at 9 to 11, where 24/32 made +.6 / -.7% at ten; 24, 32 over 40 at 12: +2.8 / -.4%
+# At 14 and 16 streams drafted rounds decode 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with
+# ordinary rounds (2026-12-22): the bypass width.
 # While a prompt fills long, drafting stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"): a
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
 # sessions the later prompts wait so long that the sessions take longer in all.
-DRAFT_ROWS = "6/16@.13,8/12@.26,8/14/16@.24,16,16/24@.32,16/24@.36,24/32@.34,16/24/32@.42,32,32,32,40"
+DRAFT_ROWS = ("3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,"
+              "16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50")
 DRAFT_BYPASS_WIDTH = 13
 DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass
@@ -169,7 +180,8 @@ FIXED_WIDTH, FIXED_ROWS = 5, 12
 # Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
-COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 15, 15
+COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 31, 31
+COPY_LONGEST = 512      # tokens a copy is followed back for, to judge how far it goes on (``dspark_graph.COPY_BREAK``)
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -211,6 +223,7 @@ def verify_shapes(table, copies):
             raise ValueError(f"{DRAFT_ROWS_ENV} must list 1 to 16 row counts, comma-separated: for a vector of w "
                              f"streams, from w + 1 to 6 w, or an ascending menu of them, at most {MENU_ROWS}, and a "
                              "row's price in tokens, such as 3/4/6@0.24")
+        depth = max(DRAFT_BLOCK, min(depth, rows[-1] - width))      # the others have their anchors at least
         shapes.append((width, depth, rows[-1], (tuple(rows[:-1]), price) if price else None))
     return tuple(shapes)
 
@@ -1380,7 +1393,7 @@ class DS41Engine:
         if op in DRAFT_VECTOR_OPS:
             return self._run_draft_vector(op, a, b, c, d, ids)
         if op == OP_DRAFT_COPY:
-            return verifier.stage_copy(a, b, ids)
+            return verifier.stage_copy(a, b, c, ids)
         if op == OP_DRAFT_WINDOW:
             if (verifier is None or a < 1 or len(ids) != 2 * a
                     or any(not 0 <= ids[i] < verifier.shape.scratch or ids[i + 1] < 0 for i in range(0, 2 * a, 2))):
@@ -3054,10 +3067,8 @@ class FixedDraftDecoder(Decoder):
                     s.copied = source.n, ()
                     continue
                 found = ()
-            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, ids=found)       # updates ``copied_slots``
-            s.copied = source.n, found
-            if self.draft_detail is not None:
-                s.copy_matched = self.draft_detail.matched(source)
+            s.copied, s.copy_matched = (source.n, found), source.matched(COPY_LONGEST) if found else 0
+            self.e.announce(OP_DRAFT_COPY, s.slot, source.n, s.copy_matched, ids=found)       # updates ``copied_slots``
 
     def _fixed_round(self, live, entries, end=None):
         """Verify ``live`` at ``entries`` (slot, position, anchor), then collect the vector (``_continue``). ``end``,

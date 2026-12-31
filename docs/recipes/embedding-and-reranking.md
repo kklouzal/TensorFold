@@ -53,12 +53,21 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
-- **Batches.** Inputs of about the same length run together, end to end without padding, up to 8,192 tokens. The two models take
-  turns. The documents of a rerank request begin with the same tokens, the instruction and the query: a batch computes those once.
+- **Batches.** Inputs run together, end to end without padding, up to 8,192 tokens. A request is answered as a whole, so its inputs run
+  longest first, which leaves the fewest rows free. Other callers' inputs join where they are not much longer, or fit what is left; a search
+  behind a list of documents has a place in the next pass. The two models take turns. The documents of a rerank request begin with
+  the same tokens, the instruction and the query: a batch computes those once.
+- **A long batch's rows are cut into lanes,** of 512 to 8,192 tokens. An input lies in one lane, so 512 hold one text of 280 tokens and 2,048 hold
+  seven; but attention looks at whole lanes and takes longer in wide ones. Startup measures every width, and a batch takes the one
+  that gets most tokens done in a millisecond.
+- **Small requests overtake long passes.** A list of documents can run as one pass of up to 8,192 rows, three slices long. A request of at
+  most 512 tokens does not wait for its end: it runs at the start of the next slice, in every other slice at most, so that the long pass
+  always goes on.
 - **Common sizes are recorded.** Startup records the whole computation as CUDA graphs for one row of 32 (embedding only), 64, 128,
-  256, 512, 1,024 and 2,048 tokens, four rows of 512 and two of 1,024. A row holds any inputs that fit. A recording is replayed where
-  that is measured to get more tokens done in a millisecond than launching the layers one operation at a time, and each of its one to
-  three parts fits a slice.
+  256, 512, 1,024 and 2,048 tokens, four rows of 512 and two of 1,024. A row holds any inputs that fit. The next pass is the one that is
+  measured to get most tokens done in a millisecond, a recording or the layers launched one operation at a time; but where one recording
+  holds everything that waits, it runs if that takes no longer than several passes would. Each of a recording's one to three parts fits a
+  slice. A kind that was slow for a moment is tried again.
 - `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
 
 ## Measured
@@ -68,8 +77,19 @@ eight and sixteen replies and beside reranking, documents and bulk was measured 
 grew to 2,048 tokens. Since then a rerank request or a batch of texts takes less GPU time, so today they are probably smaller; not measured again.
 
 **Nothing else running** (median): a short text 6 ms, 128 tokens 7 ms, 512 tokens 11 ms, 513 tokens 14 ms, an image at 1,120 tokens
-250 ms (one build earlier); 17 short texts at once 16 ms, 64 of them 39 ms; seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
+250 ms (one build earlier); 17 short texts at once 12 ms, 64 of them 26 ms (2026-12-31); seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
 with short texts: 692 requests a second.
+
+**While documents are indexed** (2026-12-31, lists of 100 texts of 50 to 500 tokens without a pause; medians):
+
+| Replies beside it | Lists a second | A search, seven a second | Seven documents to rerank |
+| --- | --- | --- | --- |
+| none | 6.7 | 34 ms | 40 ms |
+| 2 | 2.2 | 53 ms | 67 ms |
+| 4 | 2.2 | 61 ms | 62 ms |
+
+**Requests with text**, about 280 tokens a text of 1,000 characters (2026-12-31, medians, nobody replying and beside two replies): 32 texts 79 and 228 ms, 100 texts 207 and 632 ms;
+50 documents of 160 characters to rerank 47 and 124 ms, 20 of 1,600 characters 117 and 352 ms.
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 

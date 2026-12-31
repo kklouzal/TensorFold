@@ -48,3 +48,14 @@ def test_nothing_is_chosen_where_it_was_not_measured_or_nothing_drafts(checkpoin
         checkpoint[name] = value
         assert chosen() == {}, name
         checkpoint[name] = before
+
+
+def test_only_values_that_change_are_named_at_startup(capsys):
+    from types import SimpleNamespace
+
+    args = SimpleNamespace(rank=0, draft_method="dspark", parallel=None)
+    package = SimpleNamespace(cuda_serve_defaults=lambda args, _: {"draft_method": "dspark", "parallel": 16})
+    cli._family_defaults(args, SimpleNamespace(package=package), "m")
+    assert args.parallel == 16 and capsys.readouterr().out.strip().endswith("measured values: --parallel 16")
+    cli._family_defaults(args, SimpleNamespace(package=package), "m")
+    assert capsys.readouterr().out == ""

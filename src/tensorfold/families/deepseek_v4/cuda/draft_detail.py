@@ -94,10 +94,6 @@ class DraftDetail:
                 "sampled" if s.sampling is not None and s.sampling.temperature > 0 else "greedy")
 
     @staticmethod
-    def matched(source) -> int:
-        return source.matched(LONG_MATCH)
-
-    @staticmethod
     def staged(live, slots) -> tuple:
         """At a vector's launch, by lane: (position of its first token, tokens, tokens matched before them) of the copy the
         frame reads, or None."""

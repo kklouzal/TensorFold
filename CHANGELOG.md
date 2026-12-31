@@ -13,6 +13,13 @@ Newest first within each part.
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and
   first tokens come as before (eight GPUs at 150 W). Replies without a prompt beside them do not change. It takes 0.35 MiB a GPU. [Drafting](docs/recipes/deepseek-v41-v100.md#drafting-with-dspark)
+- **DeepSeek-V4.1 on V100: one reply at a time is 0.4 to 5% faster, and up to 29% where it rewrites a file.** Up to 31 drafts of a round come
+  from copied text (before, 15), and a copy counts for more the longer the reply has followed it. For the drafter's own drafts one stream
+  picks 3, 5 or 6 rows a round. Agent turns, greedy: x1.037 from the copies and x1.004 from the rows; essays x1.046; answers x1.033. At 2, 4,
+  5, 7 and 12 streams new row menus give +0.3 to +3.2% (12 streams greedy +2.8%, sampled -0.4%; standard errors about 1% each). The recorded
+  rounds reserve 116 MiB less a GPU at ETP4, which goes to the KV pool, and 480 MiB more at ETP2 and ETP1. Tokens still follow the model's
+  distribution; a seed can give another reply than before.
+  [Measurements](docs/records/deepseek-v41-v100-diary.md#longer-copies-and-smaller-rounds-2026-12-31)
 - **DeepSeek-V4.1 on V100: six replies at a time are about 1% faster.** A round of six streams now verifies 16 or 24 rows, whichever its
   drafts are worth; before, always 24. New text gains 1.5% sampled and 0.8% greedy (standard error 0.3 each), rewriting nothing. The KV pool
   is 0.4% smaller. [Drafting](docs/recipes/deepseek-v41-v100.md#drafting-with-dspark)
@@ -149,7 +156,7 @@ Newest first within each part.
 - **DeepSeek-V4.1: DSpark drafts share each round's verify rows by confidence, and replies copy their own text.** Every
   stream drafts five tokens and the drafts the checkpoint's confidence head thinks likeliest to be kept take the rows,
   in place of one depth per stream count; for 1-3, 5 and 7 streams the device picks the row count each round. In rounds
-  of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens.
+  of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens (31 since 2026-12-31).
   On eight V100s decode is 6-12% faster at 6 and 8 streams in steady state, and replayed coding-agent turns run 6-9%
   faster at 2 and 4 (medians). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
   `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
@@ -554,6 +561,16 @@ Newest first within each part.
 
 ### All servers and the API
 
+- **Embedding and reranking finish sooner, most of all beside replies and while documents are indexed.** A request with several inputs takes fewer
+  passes: 12% less GPU time over 39 request sizes, eight documents reranked beside two replies in 31 ms instead of 58. A
+  search or a small rerank request overtakes a long list of documents: 59 ms instead of 97 for a search beside two replies and constant
+  indexing. Indexing itself no longer slows down until the next start after one slow moment: 2.0 lists a second beside two replies instead of 1.6.
+  Lists of longer texts are tokenized in one go and run in better filled batches: 100 texts of 1,000 characters beside two replies take
+  0.6 s instead of 0.9, twenty long documents to rerank 0.35 s instead of 0.48. While indexing runs a reply's round is up to 3% longer,
+  but the same documents are done 25% sooner, and the replies get 4% more rounds in that time. [How it works](docs/recipes/embedding-and-reranking.md)
+- **Too long inputs of the embedding model and the reranker are refused like too long prompts.** The error of `/v1/embeddings` and
+  `/v1/rerank` names the input and its number of tokens and has the code `context_length_exceeded`, so a client can split the text. The
+  startup line about filled-in settings names only the ones it changed. [API](docs/api.md)
 - **`/v1/responses`: `include: ["reasoning.encrypted_content"]` is accepted.** opencode sends it with every request and got HTTP 400. The
   reasoning comes as text already, so nothing is added; every other `include` value is still refused. `usage.input_tokens_details` also
   has `cache_write_tokens`, the prompt tokens that were not read from the prefix cache.

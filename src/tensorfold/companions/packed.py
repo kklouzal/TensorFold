@@ -28,7 +28,13 @@ class Packing:
 
     @property
     def rows(self) -> int:
-        return max(0, self.opened - 1) * self.length + self.used
+        """The batch's rows, those that hold nothing included."""
+        return self.opened * self.width
+
+    @property
+    def width(self) -> int:
+        """The rows of a bin in the batch: a single one ends with its last token."""
+        return self.used if self.opened == 1 else self.length
 
     def add(self, ids, shared: int = 0, owner=None) -> bool:
         """Place an input if it fits. The inputs of one ``owner`` begin with the same ``shared`` tokens, fewer than any has."""
@@ -54,9 +60,8 @@ class Packing:
         self.used += len(ids)
 
     def words(self, media=()) -> list[int]:
-        """The batch as a BEGIN's integers. ``media``: (bin, position, feature handle) of each piece. A single bin ends with
-        its last token."""
-        length = self.used if self.opened == 1 else self.length
+        """The batch as a BEGIN's integers. ``media``: (bin, position, feature handle) of each piece."""
+        length = self.width
         pieces, tokens = list(self.pieces), list(self.tokens)
         if self.opened > 1 and self.used < length:
             pieces.append((length - self.used, 0, 0, UNUSED))

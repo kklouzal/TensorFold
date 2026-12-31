@@ -31,7 +31,8 @@ Args common(const Tensor& logits, const Tensor& scores, const Rows& frame, Tenso
   const int64_t rows = logits.size(0), width = logits.size(1), lanes = flags.numel();
   TORCH_CHECK(drafts.dim() == 2 && drafts.size(1) >= 1 && drafts.size(1) < kMaxBlock && lanes >= 1 && lanes <= kMaxLanes &&
                   rows >= lanes && rows <= lanes * (drafts.size(1) + 1), "DSpark rejection: the frame's rows");
-  TORCH_CHECK(scores.size(0) % lanes == 0 && scores.size(0) >= lanes && first_id >= 0 && first_id + width <= 1 << 24,
+  TORCH_CHECK(scores.size(0) % lanes == 0 && scores.size(0) >= lanes && scores.size(0) / lanes < kKeyRows &&
+                  first_id >= 0 && first_id + width <= 1 << 24,
               "DSpark rejection: the drafter's rows and this rank's tokens");
   Args a{};
   a.logits = data<const float>(logits, device, at::kFloat, {rows, width}, "logits");

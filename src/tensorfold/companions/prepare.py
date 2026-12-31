@@ -8,22 +8,30 @@ import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
-from tensorfold.server.errors import CapacityError, RequestError
+from tensorfold.server.errors import CONTEXT_LIMIT, CapacityError, ContextLengthError, RequestError
 
 EMBEDDING_CONTEXT = 8192                # Google's limit for one input, media included
 SEGMENT_SAMPLES = 30 * 16_000           # the audio encoder hears at most 30 s at once
 MAX_INPUTS = 2048                       # OpenAI's limit of inputs in one request
 MAX_DOCUMENTS = 1000
+TEXT_AT_ONCE = 1 << 20                  # characters tokenized in one call, or one longer text: a token takes about 100 bytes meanwhile
 MEDIA_BYTES = 4 << 30                   # decoded images and sounds of all requests that are being prepared, wait or run
 
 
 def refusal(message: str, field: str) -> RequestError:
     """A request's refusal that names the field it is about."""
     error = RequestError(message)
+    error.param = field.split("[")[0]
+    return error
+
+
+def too_long(context: int, problem: str, field: str) -> RequestError:
+    """The refusal of an input that a model's ``context`` does not hold, by the code clients split or cut on."""
+    error = ContextLengthError(f"{CONTEXT_LIMIT} {context} tokens for this model; {problem}")
     error.param = field.split("[")[0]
     return error
 
@@ -50,8 +58,8 @@ class Sequence:
 
 
 def _encoder(root: Path):
-    """The checkpoint's tokenizer, and text -> ids. A special token's name in a text, such as ``<|im_end|>``, stays
-    characters (Qwen3's ``<think>`` and tool markers are ordinary tokens to its tokenizer)."""
+    """The checkpoint's tokenizer, and texts -> the ids of each, tokenized as they are taken. A special token's name in a text, such
+    as ``<|im_end|>``, stays characters (Qwen3's ``<think>`` and tool markers are ordinary tokens to its tokenizer)."""
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
@@ -59,9 +67,20 @@ def _encoder(root: Path):
     tokenizer.no_truncation()
     tokenizer.encode_special_tokens = True
 
-    def encode(text: str) -> list[int]:
-        # Of the tokenizer's calls only the batched one releases the GIL, which the main model's rounds wait for.
-        return tokenizer.encode_batch([text], add_special_tokens=False)[0].ids
+    def call(texts: list[str]) -> list[list[int]]:
+        # Of the tokenizer's calls only the batched ones release the GIL, which the main model's rounds wait for. One call
+        # for many texts spreads them over the cores: 100 of 250 tokens take 4 ms, one after another 39.
+        return [encoded.ids for encoded in tokenizer.encode_batch_fast(texts, add_special_tokens=False)]
+
+    def encode(texts: Iterable[str]) -> Iterator[list[int]]:
+        together, size = [], 0
+        for text in texts:
+            together.append(text)
+            size += len(text)
+            if size >= TEXT_AT_ONCE:
+                yield from call(together)
+                together, size = [], 0
+        yield from call(together)
 
     return tokenizer, encode
 
@@ -74,7 +93,7 @@ class EmbeddingInputs:
         from transformers import AutoProcessor
 
         root = Path(root)
-        _, self.text = _encoder(root)
+        _, self.texts = _encoder(root)
         c = json.loads((root / "config.json").read_text())
         text = c["text_config"]
         self.vocabulary = text["vocab_size"]
@@ -94,11 +113,11 @@ class EmbeddingInputs:
         if isinstance(value, str):
             if not value:
                 raise refusal(f"{field} must not be empty", field)
-            return self._fits([self.start, *self.text(value), self.end], (), field)
+            return self._text(next(self.texts([value])), field)
         if isinstance(value, dict):
             return self._parts(value.get("content"), field)
-        if isinstance(value, list) and value and all(type(token) is int for token in value):
-            if not all(0 <= token < self.vocabulary and token not in self.reserved for token in value):
+        if isinstance(value, list) and set(map(type, value)) == {int}:
+            if min(value) < 0 or max(value) >= self.vocabulary or not self.reserved.isdisjoint(value):
                 raise refusal(f"{field} has a token id outside the vocabulary or reserved for media", field)
             return self._fits(value, (), field)
         raise refusal(f"{field} must be a string, a list of token ids or an object with content parts", field)
@@ -108,12 +127,17 @@ class EmbeddingInputs:
         if isinstance(value, list) and value and type(value[0]) is not int:
             if len(value) > MAX_INPUTS:
                 raise refusal(f"input has {len(value)} entries; the limit is {MAX_INPUTS}", "input")
-            return [self.one(item, f"input[{i}]") for i, item in enumerate(value)]
+            texts = self.texts(item for item in value if isinstance(item, str) and item)
+            return [self._text(next(texts), f"input[{i}]") if isinstance(item, str) and item else self.one(item, f"input[{i}]")
+                    for i, item in enumerate(value)]
         return [self.one(value)]
+
+    def _text(self, ids, field) -> Sequence:
+        return self._fits([self.start, *ids, self.end], (), field)
 
     def _fits(self, ids, media, field) -> Sequence:
         if len(ids) > self.context:
-            raise refusal(f"{field} has {len(ids)} tokens; the embedding model takes at most {self.context}", field)
+            raise too_long(self.context, f"{field} has {len(ids)}", field)
         return Sequence(np.asarray(ids, dtype=np.int32), tuple(media))
 
     def _parts(self, content: Any, field: str) -> Sequence:
@@ -130,11 +154,11 @@ class EmbeddingInputs:
                     raise refusal(f"{where}.text must be a string", field)
                 text += part["text"]
                 continue
-            ids += self.text(text)
+            ids += next(self.texts([text]))
             text = ""
             room = self.context - len(ids) - 1
             if room < 1:                                # before anything is decoded for it
-                raise refusal(f"{field} takes more than the embedding model's {self.context} tokens", field)
+                raise too_long(self.context, f"{field} takes more", field)
             for mark, items in self._media(kind, part, where, field, room):
                 first, token, last = self.marks[mark]
                 ids.append(first)
@@ -142,7 +166,7 @@ class EmbeddingInputs:
                     media.append(replace(item, first=len(ids)))
                     ids += [token] * item.rows
                 ids.append(last)
-        return self._fits([*ids, *self.text(text), self.end], media, field)
+        return self._fits([*ids, *next(self.texts([text])), self.end], media, field)
 
     def _media(self, kind, part, where, field, room):
         """(marker kind, encoder inputs between one pair of markers) of one media part."""
@@ -268,14 +292,14 @@ class RerankInputs:
 
     def __init__(self, root):
         root = Path(root)
-        tokenizer, self.text = _encoder(root)
+        tokenizer, self.texts = _encoder(root)
         self.context = json.loads((root / "config.json").read_text())["max_position_embeddings"]
         start, end, think, unthink = map(tokenizer.token_to_id, ("<|im_start|>", "<|im_end|>", "<think>", "</think>"))
         if None in (start, end, think, unthink):
             raise ValueError(f"{root}'s tokenizer lacks a chat marker of Qwen3")
-        text = self.text
-        self.before = [start, *text(f"system\n{self.SYSTEM}"), end, *text("\n"), start, *text("user\n")]
-        self.after = [end, *text("\n"), start, *text("assistant\n"), think, *text("\n\n"), unthink, *text("\n\n")]
+        system, line, user, assistant, gap = self.texts([f"system\n{self.SYSTEM}", "\n", "user\n", "assistant\n", "\n\n"])
+        self.before = [start, *system, end, *line, start, *user]
+        self.after = [end, *line, start, *assistant, think, *gap, unthink, *gap]
 
     def pairs(self, query: Any, documents: Any, instruction: Any = None) -> list[Sequence]:
         if not isinstance(query, str) or not query:
@@ -285,15 +309,16 @@ class RerankInputs:
         if instruction is not None and (not isinstance(instruction, str) or not instruction):
             raise refusal("instruction must be a non-empty string", "instruction")
         head = f"<Instruct>: {instruction or self.INSTRUCTION}\n<Query>: {query}\n<Document>: "
-        out = []
+        texts, out = [], []
         for i, document in enumerate(documents):
             text = document.get("text") if isinstance(document, dict) else document
             if not isinstance(text, str):
                 raise refusal(f"documents[{i}] must be a string or an object with text", "documents")
-            ids = [*self.before, *self.text(head + text), *self.after]
+            texts.append(text)
+        for i, ids in enumerate(self.texts(head + text for text in texts)):
+            ids = [*self.before, *ids, *self.after]
             if len(ids) > self.context:
-                raise refusal(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
-                                   f"{self.context}", "documents")
+                raise too_long(self.context, f"documents[{i}] needs {len(ids)} with its query", "documents")
             out.append(np.asarray(ids, dtype=np.int32))
         shared = 0
         if len(out) > 1:

@@ -15,6 +15,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 
 import numpy as np
 import torch
@@ -33,10 +34,16 @@ RECORDED = 16                                           # the first kind of reco
 
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
-BATCH_TOKENS = 8192             # rows of one batch; one longer input runs alone
-BIN_TOKENS = 512                # rows of a bin of an unrecorded batch, or its longest input's: attention looks at whole bins
+# Rows of one batch; one longer input runs alone. 16,384 embedding rows take 12% less than twice 8,192, but what waits behind them
+# waits longer than that is worth.
+BATCH_TOKENS = 8192
+# Rows of a bin of an unrecorded batch: one of these or its longest input's. Attention looks at whole bins, so that 8,192 rows
+# take 8 to 18% longer in bins of 2,048 than of 512; but of texts of 280 tokens a bin of 512 holds one, of 2,048 seven.
+BINS = (512, 1024, 2048, 4096, 8192)
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
 QUEUE_SEEN = 512                # waiting inputs looked at for one batch
+SMALL_ROWS = 512                # rows of the small requests that overtake a long pass together
+AHEAD = -1                      # the handle of their pass
 # The (tokens of a bin, bins, parts) of the recorded passes: any inputs that fit. A part fits a time slice.
 RECORDED_SHAPES = {EMBED: ((32, 1, 1), (64, 1, 1), (128, 1, 1), (256, 1, 1), (512, 1, 1), (1024, 1, 1), (512, 4, 2), (1024, 2, 2),
                            (2048, 1, 2)),
@@ -101,30 +108,53 @@ class Companions:
         if cuda:
             self.recorded_bytes = before - free()
 
-    def pack(self, part: int, sequences, owners) -> tuple[int, Packing]:
-        """(the kind that does most of the waiting work per millisecond, its batch: the first of ``sequences`` and those after
-        it that fit). A recorded pass's parts cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
-        def filled(length, bins, most):
-            packing = Packing(length, bins)
-            for sequence, owner in zip(sequences[:most], owners):
-                if not packing.add(sequence.ids, sequence.shared, owner):
-                    break
-            return packing
+    def pack(self, part: int, sequences, owners) -> tuple[int, Packing, list[int]]:
+        """(the kind of the next pass, its batch, the places in ``sequences`` of its inputs): the first input and those after it that
+        still fit. It is the pass that does most of the waiting work per millisecond; what that leaves takes passes of its own, so
+        one recorded pass that holds everything runs instead where it takes no longer than all of those. A recorded pass's parts
+        cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
+        shortest = min(len(sequence) - sequence.shared for sequence in sequences)
 
-        longest = max(BIN_TOKENS, max(map(len, sequences)))
-        best, batch = part, filled(longest, max(1, BATCH_TOKENS // longest), len(sequences))
-        most = batch.asked / (self.costs[part].layer(batch.rows) * self.parts[part].layers)
-        for kind in self.recorded.get(part, ()):
-            recorded, cost = self.parts[kind], self.costs[kind]
-            if len(sequences[0]) > recorded.length:
-                continue
-            packing, each = filled(recorded.length, recorded.bins, recorded.inputs), cost.layer(recorded.rows)
-            rate = packing.asked / (each * recorded.layers)
-            if rate > most and each <= SLICE_MS:
-                best, batch, most = kind, packing, rate
-            else:                   # only a pass that runs is measured again: a slow moment must not rule it out for good
-                cost.factor += (1.0 - cost.factor) / 16
-        return best, batch
+        def filled(left, length, bins, most):
+            packing, places = Packing(length, bins), []
+            for place in left:
+                if packing.add(sequences[place].ids, sequences[place].shared, owners[place]):
+                    places.append(place)
+                if len(places) == most or (packing.opened == bins and length - packing.used < shortest):
+                    break
+            return packing, places
+
+        def offers(left):
+            """Every pass that could run the inputs ``left`` next: (kind, batch, places, ms)."""
+            longest, found = max(BINS[0], max(len(sequences[place]) for place in left)), []
+            for length in (longest, *(length for length in BINS if length > longest)):
+                batch, places = filled(left, length, max(1, BATCH_TOKENS // length), len(left))
+                found.append((part, batch, places, self.costs[part].layer(batch.rows, batch.width) * self.parts[part].layers))
+            for kind in self.recorded.get(part, ()):
+                recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
+                if len(sequences[left[0]]) <= recorded.length and each <= SLICE_MS:
+                    found.append((kind, *filled(left, recorded.length, recorded.bins, recorded.inputs), each * recorded.layers))
+            return found
+
+        def densest(found):
+            return max(found, key=lambda offer: offer[1].asked / offer[3])
+
+        everything = range(len(sequences))
+        found = offers(everything)
+        best, batch, places, ms = densest(found)
+        whole = min((offer for offer in found if offer[0] != part and len(offer[2]) == len(sequences)),
+                    key=lambda offer: offer[3], default=None)
+        if whole is not None:
+            left = sorted(set(everything).difference(places))
+            while left and ms < whole[3]:
+                _, _, after, more = densest(offers(left))
+                left, ms = sorted(set(left).difference(after)), ms + more
+            if ms >= whole[3]:
+                best, batch, places, _ = whole
+        for kind in (part, *self.recorded.get(part, ())):       # only a pass that runs is measured again: a slow moment must not rule it out for good
+            if kind != best and (kind == part or len(sequences[0]) <= self.parts[kind].length):
+                self.costs[kind].factor -= max(0.0, self.costs[kind].factor - 1.0) / 16
+        return best, batch, places
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
         """One operation; every rank runs the same ones in the same order. ``ids`` of a BEGIN: an encoder input's shape
@@ -163,13 +193,13 @@ class Companions:
         names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
         recorded = ", ".join(f"{self.parts[kind].rows} {NAMES[part]} tokens {self.costs[kind].layer(1) * self.parts[kind].layers:.1f} ms"
                              for part, kinds in self.recorded.items() for kind in kinds)
-        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), passes recorded in "
+        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of FP16 weights per GPU, passes recorded in "
                 f"{self.recorded_bytes / 2**20:.0f} MiB ({recorded}), "
                 f"working memory up to {peak >> 20} MiB")
 
     # ---- startup, every rank at once
-    def _sample(self, part: int, rows: int):
-        """A full-size BEGIN of about ``rows`` rows: (ids, rank 0's data, rows)."""
+    def _sample(self, part: int, rows: int, length: int = 0):
+        """A full-size BEGIN of about ``rows`` rows, a text's in bins of ``length``: (ids, rank 0's data, rows)."""
         if part == IMAGE:
             side = max(1, int(rows ** 0.5) // 3) * 3
             width = rows // side // 3 * 3
@@ -177,7 +207,7 @@ class Companions:
             return (*shape, width, side), torch.zeros(shape), shape[0]
         if part == AUDIO:
             return (rows, 128), torch.zeros((rows, 128)), rows
-        packing = Packing(self.parts[part].length, self.parts[part].bins) if part >= RECORDED else Packing(rows)
+        packing = Packing(self.parts[part].length, self.parts[part].bins) if part >= RECORDED else Packing(length, rows // length)
         while packing.rows < rows:
             packing.add(np.full(packing.length, 5, np.int32))
         return packing.words(), None, rows
@@ -200,14 +230,15 @@ class Companions:
         before = torch.cuda.memory_allocated()
         torch.cuda.reset_peak_memory_stats()
         longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
-        recorded = [(kind, (self.parts[kind].rows,)) for kinds in self.recorded.values() for kind in kinds]
-        for part, sizes in ((EMBED, (32, 1024, BATCH_TOKENS)), (RERANK, (32, 1024, min(BATCH_TOKENS, longest), longest)),
-                            (IMAGE, (1260, 9 * self.config.encoder_rows)), (AUDIO, (100, 2999)), *recorded):
+        recorded = [(kind, [(self.parts[kind].rows, 0)]) for kinds in self.recorded.values() for kind in kinds]
+        texts = [(32, 32), (1024, BINS[0]), (4096, BINS[0]), *((BATCH_TOKENS, length) for length in BINS)]
+        for part, sizes in ((EMBED, texts), (RERANK, [*texts, (longest, longest)]),
+                            (IMAGE, [(1260, 0), (9 * self.config.encoder_rows, 0)]), (AUDIO, [(100, 0), (2999, 0)]), *recorded):
             if part not in self.parts:
                 continue
-            anchors = []
-            for size in sorted(set(sizes)):
-                ids, data, rows = self._sample(part, size)
+            anchors, wide = [], []
+            for size, length in sizes:
+                ids, data, rows = self._sample(part, size, length)
                 # The first run also loads code and grows the pool, which the longest pair's seconds hide.
                 for _ in range(1 if size == longest else 2):
                     self.run(BEGIN, part, 0, 0, ids, data if self.rank == 0 else None)
@@ -221,8 +252,8 @@ class Companions:
                     end.synchronize()
                     if not bool(finite):
                         raise RuntimeError(f"the {NAMES.get(part, 'recorded pass')} produced values that are not finite at startup")
-                anchors.append((rows, start.elapsed_time(end) / self.parts[part].layers))
-            self.costs[part] = Cost(anchors)
+                (wide if length > BINS[0] else anchors).append((rows, length, start.elapsed_time(end) / self.parts[part].layers))
+            self.costs[part] = Cost([(rows, ms) for rows, _, ms in anchors], wide)
         torch.cuda.synchronize()
         return torch.cuda.max_memory_allocated() - before
 
@@ -252,12 +283,16 @@ def over_pipes(companions: Companions, pipes, head, code: int):
 
 class Cost:
     """GPU time (ms) of one layer by its rows: measured sizes, linear between them, in proportion beyond the largest, and
-    a factor that follows what live slices took."""
+    a factor that follows what live slices took. ``wide``: measured (rows, tokens of a bin, ms) with larger bins than the
+    others': what they take longer is in proportion to the rows and linear between the bins' sizes."""
 
-    def __init__(self, anchors):
-        self.anchors, self.factor = sorted(anchors), 1.0
+    def __init__(self, anchors, wide=()):
+        self.anchors, self.factor, more = sorted(anchors), 1.0, {BINS[0]: 0.0}
+        for rows, length, ms in wide:                   # a size measured at two numbers of rows counts as the slower
+            more[length] = max(more.get(length, 0.0), (ms - self.layer(rows)) / rows)
+        self.more = sorted(more.items())
 
-    def layer(self, rows: int) -> float:
+    def layer(self, rows: int, length: int = 0) -> float:
         first, last = self.anchors[0], self.anchors[-1]
         if rows <= first[0]:
             ms = first[1]
@@ -266,6 +301,8 @@ class Cost:
         else:
             ms = next(a[1] + (b[1] - a[1]) * (rows - a[0]) / (b[0] - a[0])
                       for a, b in zip(self.anchors, self.anchors[1:]) if rows <= b[0])
+        if length > BINS[0]:
+            ms += rows * float(np.interp(length, *zip(*self.more)))
         return max(ms * self.factor, 1e-3)
 
     def measured(self, predicted: float, took: float) -> None:
@@ -278,6 +315,7 @@ class Request:
 
     def __init__(self, part: int, sequences):
         self.part, self.sequences = part, sequences
+        self.small = sum(len(s) - s.shared for s in sequences) + sequences[0].shared <= SMALL_ROWS and not any(s.media for s in sequences)
         self.results: list = [None] * len(sequences)
         self.left, self.error, self.cancelled = len(sequences), None, False
         self.done = threading.Event()
@@ -309,6 +347,7 @@ class Work:
         self.closed: BaseException | None = None
         self.current, self.last = None, None            # the running batch's generator, the kind that ran last
         self.batch: list[_Item] = []
+        self.divisible = self.overtaken = False         # the running batch stops between any two layers; others ran in its last slice
         self.left = self.spent = 0.0                    # GPU ms still allowed in, and launched by, this slice
         self.resume = 0.0                               # when the main model's part of the time is made up
         self.landing: deque = deque()                   # (event, host rows, items) of finished batches
@@ -356,6 +395,7 @@ class Work:
         if self.current is not None and (not busy or time.perf_counter() >= self.resume):
             began = time.perf_counter()
             self.left, self.spent = SLICE_MS if busy else IDLE_SLICE_MS, 0.0
+            self.overtaken = self.divisible and not self.overtaken and self._overtake()
             if next(self.current, self) is self:
                 self.current, self.batch = None, []
             # From the slice's start, which the GPUs may still be working on; the launch counts where it takes longer.
@@ -384,8 +424,10 @@ class Work:
                 request.fail(error)
 
     def _next(self) -> None:
-        """The next batch: the kinds take turns, inputs of a kind in order of arrival. Beside the first one run others that are
-        not much longer, so that none waits for far longer work than its own, and what fits into a recorded pass's free rows."""
+        """The next batch: the kinds take turns, requests of a kind in order of arrival. The first one's inputs, which are answered
+        together, go longest first: that leaves the fewest rows free. Beside them run others that are not much longer than its first,
+        so that none waits for far longer work than its own, and what fits into a recorded pass's free rows. A lone input no longer than
+        any of the first request's, a search behind a list of documents, has a place in the next pass."""
         with self.lock:
             parts = [part for part in self.queues if self.queues[part]]
             if not parts:
@@ -407,9 +449,19 @@ class Work:
                 packing.add(first.sequence.ids)
             else:
                 texts = [item for item in seen if not item.sequence.media]
-                near = [item for item in texts if len(item.sequence) <= size + max(16, size // 4)]
-                kind, packing = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
-                batch = near[:packing.inputs]
+                near = sorted((item for item in texts if item.request is first.request), key=lambda item: -len(item.sequence))
+                least, searches, others = len(near[-1].sequence), [], []
+                for item in texts:
+                    if item.request is not first.request and len(item.sequence) <= size + max(16, size // 4):
+                        (searches if len(item.request.sequences) == 1 and len(item.sequence) <= least else others).append(item)
+                near[1:] = searches + near[1:] + others
+                kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
+                if kind == part and self.companions.recorded.get(part):         # a long pass: small requests overtake it instead
+                    long = [item for item in near if item.request is first.request or not item.request.small]
+                    if len(long) < len(near):
+                        near = long
+                        kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
+                batch = [near[place] for place in places]
                 if kind != part:
                     taken = set(map(id, batch))
                     for item in texts:
@@ -420,10 +472,42 @@ class Work:
             taken = set(map(id, batch))
             queue.extendleft(item for item in reversed(seen) if id(item) not in taken)
             self.waiting_tokens -= sum(len(item.sequence) for item in batch)
-        self.batch, self.current = batch, self._run(part, kind, packing, batch)
+        self.batch, self.current, self.divisible = batch, self._run(part, kind, packing, batch), kind == part
 
-    def _run(self, part: int, kind: int, packing: Packing, batch):
-        """One batch as a generator that yields where the slice is used up."""
+    def _overtake(self) -> bool:
+        """Small requests that wait behind the running batch, which stops between any two layers, run first in this slice: a search
+        does not wait for a list of documents. Whether any did; the next slice is then the running batch's alone."""
+        with self.lock:
+            for part, queue in self.queues.items():
+                small, rows, last = [], 0, None
+                for item in islice(queue, QUEUE_SEEN):
+                    if item.request.small and not item.request.cancelled:
+                        rows += len(item.sequence) - (item.sequence.shared if item.request is last else 0)
+                        if rows > SMALL_ROWS or len(small) == SMALL_ROWS // 8:      # no more than a recorded pass of as many rows takes
+                            break
+                        small.append(item)
+                        last = item.request
+                if not small:
+                    continue
+                kind, packing, places = self.companions.pack(part, [item.sequence for item in small], [item.request for item in small])
+                if kind == part or self.companions.parts[kind].layers > 1:      # it must end in this slice
+                    continue
+                batch = [small[place] for place in places]
+                taken = set(map(id, batch))
+                seen = [queue.popleft() for _ in range(min(len(queue), QUEUE_SEEN))]
+                queue.extendleft(item for item in reversed(seen) if id(item) not in taken)
+                self.waiting_tokens -= sum(len(item.sequence) for item in batch)
+                break
+            else:
+                return False
+        running, self.batch = self.batch, self.batch + batch
+        for _ in self._run(part, kind, packing, batch, AHEAD):
+            pass
+        self.batch = running
+        return True
+
+    def _run(self, part: int, kind: int, packing: Packing, batch, own: int = 0):
+        """One batch as a generator that yields where the slice is used up. ``own``: its handle."""
         media = []
         for piece in batch[0].sequence.media:
             encoder, handle = (IMAGE if piece.kind == "image" else AUDIO), 1 + len(media)
@@ -431,12 +515,12 @@ class Work:
             if self.companions.device.type == "cuda":
                 data = data.pin_memory()
             self.announce(BEGIN, encoder, handle, 0, (*data.shape, *(piece.grid if encoder == IMAGE else ())), data)
-            yield from self._layers(part, encoder, handle, len(data))
+            yield from self._layers(part, encoder, handle, len(data), 0)
             self.announce(FINISH, encoder, handle)
             media.append((0, piece.first, handle))
-        self.announce(BEGIN, kind, 0, 0, packing.words(media))
-        yield from self._layers(part, kind, 0, packing.rows)
-        out = self.announce(FINISH, kind, 0)
+        self.announce(BEGIN, kind, own, 0, packing.words(media))
+        yield from self._layers(part, kind, own, packing.rows, packing.width)
+        out = self.announce(FINISH, kind, own)
         event = None
         if out.device.type == "cuda":
             host = torch.empty(out.shape, dtype=out.dtype, pin_memory=True)
@@ -449,14 +533,14 @@ class Work:
             self.counts[NAMES[part]]["replayed"] += kind != part
         self.landing.append((event or _Landed(), out, batch))
 
-    def _layers(self, part: int, kind: int, handle: int, rows: int):
+    def _layers(self, part: int, kind: int, handle: int, rows: int, length: int):
         cost, layers = self.companions.costs[kind], self.companions.parts[kind].layers
         done, timed = 0, self.companions.device.type == "cuda"
         while done < layers:
-            each = cost.layer(rows)
-            if self.spent and self.left < each:             # no layer fits any more; a slice's first runs whatever it takes
+            each = cost.layer(rows, length)
+            while self.spent and self.left < each:          # no layer fits any more; a slice's first runs whatever it takes
                 yield
-                each = cost.layer(rows)
+                each = cost.layer(rows, length)
             stop = min(layers, done + max(1, int(self.left / each)))
             predicted = each * (stop - done)
             if timed:
