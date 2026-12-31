@@ -24,6 +24,18 @@ class OpaqueFailure(BaseException):
         raise AssertionError("foreign exception formatting invoked")
 
 
+class FormerSettings(unittest.TestCase):
+    def test_a_setting_under_the_former_name_stops_the_start(self):
+        ran, errors = [], io.StringIO()
+        with (patch.object(cli, "cmd_models", lambda args: ran.append(args)), patch("sys.stderr", errors),
+              patch.dict("os.environ", {"TENSORFOLD_API_KEY": "secret-value", "TENSORFOLD_CONTEXT": ""})):
+            self.assertEqual(cli.main(["models"]), 1)
+        self.assertEqual(ran, [])
+        self.assertIn("TENSORFOLD_API_KEY is PROVIDERONE_API_KEY", errors.getvalue())
+        self.assertNotIn("CONTEXT", errors.getvalue())           # an empty one sets nothing
+        self.assertNotIn("secret-value", errors.getvalue())
+
+
 class Ownership(unittest.TestCase):
     def test_success_and_independent_cleanup_failure_order(self):
         for failed in (None, "server", "app"):

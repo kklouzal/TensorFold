@@ -7,6 +7,13 @@ GitHub has the full notes and the measurements behind them.
 
 Newest first within each part.
 
+### The project
+
+- **The project is called ProviderOne.** It was TensorFold until 2026-12-31 and is now an independent project; the [NOTICE](NOTICE) says where it
+  came from. The command, the Python package and the metrics are `providerone`, settings start with `PROVIDERONE_` or `P1_`, and replies carry
+  their statistics in a `providerone` object. **An installation needs its settings and clients changed:**
+  [the names, old and new](docs/reference.md#names-before-2026-12-31). A server does not start while a setting under the old name is still set.
+
 ### DeepSeek-V4.1
 
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it

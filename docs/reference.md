@@ -687,6 +687,22 @@ container.
 `providerone update --check` looks for a published release; `providerone update` installs it into an environment of
 your own. It refuses a managed image and a checkout with changes.
 
+### Names before 2026-12-31
+
+Until then the project was called TensorFold. An installation of that time needs these changes:
+
+| What | Before | Now |
+| --- | --- | --- |
+| Command, Python package | `tensorfold` | `providerone` |
+| Settings | `TENSORFOLD_*` | `PROVIDERONE_*`. The server refuses to start while one of the old ones is set, because an ignored API key or memory reserve would do harm |
+| Settings, short form | `TF_*` | `P1_*`. Old ones are not read and not reported |
+| A reply's statistics | the `tensorfold` object | the `providerone` object |
+| `backend` in `/health` | `tensorfold` | `providerone` |
+| Metrics | `tensorfold:*` | `providerone:*` |
+| Images, folders in them | `tensorfold-v100`, `/opt/tensorfold-*` | `providerone-v100`, `/opt/providerone-*` |
+
+Saved chats and the expert placement of DeepSeek-V4.1 stay valid. Chats with images are read again once.
+
 ## License
 
 ProviderOne is under Apache-2.0 since 0.6.0: [LICENSE](../LICENSE), [NOTICE](../NOTICE), [third-party

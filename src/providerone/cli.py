@@ -83,6 +83,15 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
 
+def _refuse_former_settings() -> None:
+    """Settings under the project's name before 2026-12-31 are read nowhere: one that is still set (an API key, a memory
+    reserve) must stop the start, not be passed over."""
+    former = sorted(name for name, value in os.environ.items() if value and name.startswith("TENSORFOLD_"))
+    if former:
+        raise ValueError("these settings have new names: "
+                         + ", ".join(f"{name} is PROVIDERONE_{name.removeprefix('TENSORFOLD_')}" for name in former))
+
+
 def main(argv: list[str] | None = None) -> int:
     argv = list(sys.argv[1:] if argv is None else argv)
     # ``providerone MODEL ...`` is ``providerone serve MODEL ...``
@@ -93,6 +102,7 @@ def main(argv: list[str] | None = None) -> int:
             argv = ["serve", *argv]
     args = build_parser().parse_args(argv)
     try:
+        _refuse_former_settings()
         return int(args.func(args) or 0)
     except (FileNotFoundError, ValueError) as exc:
         print(f"providerone: {exc}", file=sys.stderr)
