@@ -34,10 +34,8 @@ RECORDED = 16                                           # the first kind of reco
 
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
-# Rows of one batch; one longer input runs alone. 16,384 embedding rows take 12% less than twice 8,192, rerank rows as long. While
-# the other kind waits for its turn, a batch has no more than SHARED_TOKENS.
+# Rows of one batch; one longer input runs alone. 16,384 embedding rows take 12% less than twice 8,192, rerank rows as long.
 BATCH_TOKENS = {EMBED: 16384, RERANK: 8192}
-SHARED_TOKENS = 8192
 # Rows of a bin of an unrecorded batch: one of these or its longest input's. Attention looks at whole bins, so that 8,192 rows
 # take 8 to 18% longer in bins of 2,048 than of 512; but of texts of 280 tokens a bin of 512 holds one, of 2,048 seven.
 BINS = (512, 1024, 2048, 4096, 8192)
@@ -109,13 +107,12 @@ class Companions:
         if cuda:
             self.recorded_bytes = before - free()
 
-    def pack(self, part: int, sequences, owners, rows: int | None = None) -> tuple[int, Packing, list[int]]:
+    def pack(self, part: int, sequences, owners) -> tuple[int, Packing, list[int]]:
         """(the kind of the next pass, its batch, the places in ``sequences`` of its inputs): the first input and those after it that
-        still fit in ``rows`` (the kind's most where not given). It is the pass that does most of the waiting work per millisecond; what
-        that leaves takes passes of its own, so one recorded pass that holds everything runs instead where it takes no longer than all
-        of those. A recorded pass's parts cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
+        still fit. It is the pass that does most of the waiting work per millisecond; what that leaves takes passes of its own, so
+        one recorded pass that holds everything runs instead where it takes no longer than all of those. A recorded pass's parts
+        cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
         shortest = min(len(sequence) - sequence.shared for sequence in sequences)
-        rows = rows or BATCH_TOKENS[part]
 
         def filled(left, length, bins, most):
             packing, places = Packing(length, bins), []
@@ -130,7 +127,7 @@ class Companions:
             """Every pass that could run the inputs ``left`` next: (kind, batch, places, ms)."""
             longest, found = max(BINS[0], max(len(sequences[place]) for place in left)), []
             for length in (longest, *(length for length in BINS if length > longest)):
-                batch, places = filled(left, length, max(1, rows // length), len(left))
+                batch, places = filled(left, length, max(1, BATCH_TOKENS[part] // length), len(left))
                 found.append((part, batch, places, self.costs[part].layer(batch.rows, batch.width) * self.parts[part].layers))
             for kind in self.recorded.get(part, ()):
                 recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
@@ -458,13 +455,12 @@ class Work:
                     if item.request is not first.request and len(item.sequence) <= size + max(16, size // 4):
                         (searches if len(item.request.sequences) == 1 and len(item.sequence) <= least else others).append(item)
                 near[1:] = searches + near[1:] + others
-                rows = BATCH_TOKENS[part] if len(parts) == 1 else min(BATCH_TOKENS[part], SHARED_TOKENS)
-                kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near], rows)
+                kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
                 if kind == part and self.companions.recorded.get(part):         # a long pass: small requests overtake it instead
                     long = [item for item in near if item.request is first.request or not item.request.small]
                     if len(long) < len(near):
                         near = long
-                        kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near], rows)
+                        kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
                 batch = [near[place] for place in places]
                 if kind != part:
                     taken = set(map(id, batch))
