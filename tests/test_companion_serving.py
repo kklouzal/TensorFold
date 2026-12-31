@@ -114,6 +114,8 @@ def test_a_long_pass_takes_the_bins_that_get_most_done():
     assert shape(*[250] * 60) == (EMBED, 30, 512, 60)                   # two a bin: the narrow ones are as full
     assert shape(5000, 3000, 100) == (EMBED, 1, 8100, 3)                # two bins of 5,000 would hold them too, in 10,000 rows
     assert shape(9000, 100) == (EMBED, 1, 9000, 1)                      # one beyond every bin runs alone
+    twice = Cost([(8192, 1.0), (16384, 2.0)], [(8192, 8192, 1.2), (16384, 8192, 2.2), (8192, 4096, 1.0)])
+    assert twice.layer(8192, 8192) == pytest.approx(1.2) and twice.layer(8192, 8191) == pytest.approx(1.2, abs=1e-3)
     cost.more[1:] = [(length, 9.0) for length, _ in cost.more[1:]]
     assert shape(*[280] * 60) == (EMBED, 32, 512, 32)                   # where they cost too much, one a bin
 
@@ -684,6 +686,15 @@ def test_a_videos_frames_are_the_official_processors(root):
     inputs.context = 4 * (media[0].rows + 2) + 2                                # four frames fit: spread over the whole clip
     few = inputs.many(value)[0].media
     assert len(few) == 4 and torch.equal(few[0].data, media[0].data) and not torch.equal(few[1].data, media[1].data)
+
+
+def test_many_texts_are_tokenized_some_at_a_time(root, monkeypatch):
+    monkeypatch.setattr(prepare, "TEXT_AT_ONCE", 6)
+    inputs = prepare.EmbeddingInputs(root)
+    assert [row.ids.tolist()[1:-1] for row in inputs.many(["a", "b b", [A, A, B], "a b a b", "b", "a"])] == [[A], [B, B], [A], [A, B, A, B], [B], [A]]
+    taken = []
+    ids = inputs.texts(taken.append(text) or text for text in ["a b a", "a", "b", "b"])
+    assert next(ids) == [A, B, A] and taken == ["a b a", "a"]           # a refusal of the first leaves the others alone
 
 
 def test_a_query_and_its_documents_become_prompts(root):

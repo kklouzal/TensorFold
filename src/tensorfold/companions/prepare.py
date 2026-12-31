@@ -8,7 +8,7 @@ import weakref
 from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import Any
+from typing import Any, Iterable, Iterator
 
 import numpy as np
 
@@ -18,6 +18,7 @@ EMBEDDING_CONTEXT = 8192                # Google's limit for one input, media in
 SEGMENT_SAMPLES = 30 * 16_000           # the audio encoder hears at most 30 s at once
 MAX_INPUTS = 2048                       # OpenAI's limit of inputs in one request
 MAX_DOCUMENTS = 1000
+TEXT_AT_ONCE = 1 << 20                  # characters tokenized in one call, or one longer text: a token takes about 100 bytes meanwhile
 MEDIA_BYTES = 4 << 30                   # decoded images and sounds of all requests that are being prepared, wait or run
 
 
@@ -57,8 +58,8 @@ class Sequence:
 
 
 def _encoder(root: Path):
-    """The checkpoint's tokenizer, and texts -> the ids of each. A special token's name in a text, such as ``<|im_end|>``, stays
-    characters (Qwen3's ``<think>`` and tool markers are ordinary tokens to its tokenizer)."""
+    """The checkpoint's tokenizer, and texts -> the ids of each, tokenized as they are taken. A special token's name in a text, such
+    as ``<|im_end|>``, stays characters (Qwen3's ``<think>`` and tool markers are ordinary tokens to its tokenizer)."""
     from tokenizers import Tokenizer
 
     tokenizer = Tokenizer.from_file(str(root / "tokenizer.json"))
@@ -66,10 +67,20 @@ def _encoder(root: Path):
     tokenizer.no_truncation()
     tokenizer.encode_special_tokens = True
 
-    def encode(texts: list[str]) -> list[list[int]]:
+    def call(texts: list[str]) -> list[list[int]]:
         # Of the tokenizer's calls only the batched ones release the GIL, which the main model's rounds wait for. One call
-        # for all texts spreads them over the cores: 100 of 250 tokens take 4 ms, one after another 39.
+        # for many texts spreads them over the cores: 100 of 250 tokens take 4 ms, one after another 39.
         return [encoded.ids for encoded in tokenizer.encode_batch_fast(texts, add_special_tokens=False)]
+
+    def encode(texts: Iterable[str]) -> Iterator[list[int]]:
+        together, size = [], 0
+        for text in texts:
+            together.append(text)
+            size += len(text)
+            if size >= TEXT_AT_ONCE:
+                yield from call(together)
+                together, size = [], 0
+        yield from call(together)
 
     return tokenizer, encode
 
@@ -102,7 +113,7 @@ class EmbeddingInputs:
         if isinstance(value, str):
             if not value:
                 raise refusal(f"{field} must not be empty", field)
-            return self._text(self.texts([value])[0], field)
+            return self._text(next(self.texts([value])), field)
         if isinstance(value, dict):
             return self._parts(value.get("content"), field)
         if isinstance(value, list) and set(map(type, value)) == {int}:
@@ -116,7 +127,7 @@ class EmbeddingInputs:
         if isinstance(value, list) and value and type(value[0]) is not int:
             if len(value) > MAX_INPUTS:
                 raise refusal(f"input has {len(value)} entries; the limit is {MAX_INPUTS}", "input")
-            texts = iter(self.texts([item for item in value if isinstance(item, str) and item]))
+            texts = self.texts(item for item in value if isinstance(item, str) and item)
             return [self._text(next(texts), f"input[{i}]") if isinstance(item, str) and item else self.one(item, f"input[{i}]")
                     for i, item in enumerate(value)]
         return [self.one(value)]
@@ -143,7 +154,7 @@ class EmbeddingInputs:
                     raise refusal(f"{where}.text must be a string", field)
                 text += part["text"]
                 continue
-            ids += self.texts([text])[0]
+            ids += next(self.texts([text]))
             text = ""
             room = self.context - len(ids) - 1
             if room < 1:                                # before anything is decoded for it
@@ -155,7 +166,7 @@ class EmbeddingInputs:
                     media.append(replace(item, first=len(ids)))
                     ids += [token] * item.rows
                 ids.append(last)
-        return self._fits([*ids, *self.texts([text])[0], self.end], media, field)
+        return self._fits([*ids, *next(self.texts([text])), self.end], media, field)
 
     def _media(self, kind, part, where, field, room):
         """(marker kind, encoder inputs between one pair of markers) of one media part."""
@@ -303,8 +314,8 @@ class RerankInputs:
             text = document.get("text") if isinstance(document, dict) else document
             if not isinstance(text, str):
                 raise refusal(f"documents[{i}] must be a string or an object with text", "documents")
-            texts.append(head + text)
-        for i, ids in enumerate(self.texts(texts)):
+            texts.append(text)
+        for i, ids in enumerate(self.texts(head + text for text in texts)):
             ids = [*self.before, *ids, *self.after]
             if len(ids) > self.context:
                 raise too_long(self.context, f"documents[{i}] needs {len(ids)} with its query", "documents")

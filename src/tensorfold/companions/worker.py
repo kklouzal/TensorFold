@@ -290,8 +290,10 @@ class Cost:
     others': what they take longer is in proportion to the rows and linear between the bins' sizes."""
 
     def __init__(self, anchors, wide=()):
-        self.anchors, self.factor, self.more = sorted(anchors), 1.0, [(BINS[0], 0.0)]
-        self.more += sorted((length, max(0.0, ms - self.layer(rows)) / rows) for rows, length, ms in wide)
+        self.anchors, self.factor, more = sorted(anchors), 1.0, {BINS[0]: 0.0}
+        for rows, length, ms in wide:                   # a size measured at two numbers of rows counts as the slower
+            more[length] = max(more.get(length, 0.0), (ms - self.layer(rows)) / rows)
+        self.more = sorted(more.items())
 
     def layer(self, rows: int, length: int = 0) -> float:
         first, last = self.anchors[0], self.anchors[-1]
