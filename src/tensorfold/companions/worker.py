@@ -34,8 +34,9 @@ RECORDED = 16                                           # the first kind of reco
 
 SLICE_MS = 16.0                 # GPU time of a slice beside live replies
 IDLE_SLICE_MS = 30.0            # and with none
-# Rows of one batch; one longer input runs alone. 16,384 embedding rows take 12% less than twice 8,192, rerank rows as long.
-BATCH_TOKENS = {EMBED: 16384, RERANK: 8192}
+# Rows of one batch; one longer input runs alone. 16,384 embedding rows take 12% less than twice 8,192, but what waits behind them
+# waits longer than that is worth.
+BATCH_TOKENS = 8192
 # Rows of a bin of an unrecorded batch: one of these or its longest input's. Attention looks at whole bins, so that 8,192 rows
 # take 8 to 18% longer in bins of 2,048 than of 512; but of texts of 280 tokens a bin of 512 holds one, of 2,048 seven.
 BINS = (512, 1024, 2048, 4096, 8192)
@@ -127,7 +128,7 @@ class Companions:
             """Every pass that could run the inputs ``left`` next: (kind, batch, places, ms)."""
             longest, found = max(BINS[0], max(len(sequences[place]) for place in left)), []
             for length in (longest, *(length for length in BINS if length > longest)):
-                batch, places = filled(left, length, max(1, BATCH_TOKENS[part] // length), len(left))
+                batch, places = filled(left, length, max(1, BATCH_TOKENS // length), len(left))
                 found.append((part, batch, places, self.costs[part].layer(batch.rows, batch.width) * self.parts[part].layers))
             for kind in self.recorded.get(part, ()):
                 recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
@@ -230,9 +231,8 @@ class Companions:
         torch.cuda.reset_peak_memory_stats()
         longest = self.parts[RERANK].context if RERANK in self.parts else 0            # a pair that runs alone
         recorded = [(kind, [(self.parts[kind].rows, 0)]) for kinds in self.recorded.values() for kind in kinds]
-        texts = [(32, 32), (1024, BINS[0]), (4096, BINS[0]), *((BINS[-1], length) for length in BINS)]
-        for part, sizes in ((EMBED, [*texts, *((BATCH_TOKENS[EMBED], length) for length in (BINS[0], BINS[-1]))]),
-                            (RERANK, [*texts, (longest, longest)]),
+        texts = [(32, 32), (1024, BINS[0]), (4096, BINS[0]), *((BATCH_TOKENS, length) for length in BINS)]
+        for part, sizes in ((EMBED, texts), (RERANK, [*texts, (longest, longest)]),
                             (IMAGE, [(1260, 0), (9 * self.config.encoder_rows, 0)]), (AUDIO, [(100, 0), (2999, 0)]), *recorded):
             if part not in self.parts:
                 continue

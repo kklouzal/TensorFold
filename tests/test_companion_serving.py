@@ -99,7 +99,7 @@ def recorded(own, part, passes):
 
 def test_a_long_pass_takes_the_bins_that_get_most_done():
     """Of texts of 280 tokens a bin of 512 holds one, of 2,048 seven: worth the wider bins' longer attention."""
-    own = companions(EMBED)
+    own = companions()
     own.costs[EMBED] = cost = Cost([(32, 1.0), (4096, 1.0), (8192, 1.4)], [(8192, 1024, 1.45), (8192, 2048, 1.5), (8192, 8192, 1.8)])
     assert cost.layer(8192, 512) == cost.layer(8192) == pytest.approx(1.4)
     assert cost.layer(8192, 2048) == pytest.approx(1.5) and cost.layer(4096, 2048) == pytest.approx(1.05)
