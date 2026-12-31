@@ -101,47 +101,52 @@ class Companions:
         if cuda:
             self.recorded_bytes = before - free()
 
-    def pack(self, part: int, sequences, owners) -> tuple[int, Packing]:
-        """(the kind of the next pass, its batch: the first of ``sequences`` and those after it that fit). It is the pass that does
-        most of the waiting work per millisecond; what that leaves takes passes of its own, so one recorded pass that holds
-        everything runs instead where it takes no longer than all of those. A recorded pass's parts cannot be cut and so must fit a
-        slice; the other kind is ``part`` itself."""
-        def filled(first, length, bins, most):
-            packing = Packing(length, bins)
-            for sequence, owner in zip(sequences[first:first + most], owners[first:first + most]):
-                if not packing.add(sequence.ids, sequence.shared, owner):
-                    break
-            return packing
+    def pack(self, part: int, sequences, owners) -> tuple[int, Packing, list[int]]:
+        """(the kind of the next pass, its batch, the places in ``sequences`` of its inputs): the first input and those after it that
+        still fit. It is the pass that does most of the waiting work per millisecond; what that leaves takes passes of its own, so
+        one recorded pass that holds everything runs instead where it takes no longer than all of those. A recorded pass's parts
+        cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
+        shortest = min(len(sequence) - sequence.shared for sequence in sequences)
 
-        def offers(first):
-            """Every pass that could run ``sequences`` from ``first`` on: (kind, batch, ms)."""
-            longest = max(BIN_TOKENS, max(len(sequence) for sequence in sequences[first:]))
-            batch = filled(first, longest, max(1, BATCH_TOKENS // longest), len(sequences))
-            found = [(part, batch, self.costs[part].layer(batch.rows) * self.parts[part].layers)]
+        def filled(left, length, bins, most):
+            packing, places = Packing(length, bins), []
+            for place in left:
+                if packing.add(sequences[place].ids, sequences[place].shared, owners[place]):
+                    places.append(place)
+                if len(places) == most or (packing.opened == bins and length - packing.used < shortest):
+                    break
+            return packing, places
+
+        def offers(left):
+            """Every pass that could run the inputs ``left`` next: (kind, batch, places, ms)."""
+            longest = max(BIN_TOKENS, max(len(sequences[place]) for place in left))
+            batch, places = filled(left, longest, max(1, BATCH_TOKENS // longest), len(left))
+            found = [(part, batch, places, self.costs[part].layer(batch.rows) * self.parts[part].layers)]
             for kind in self.recorded.get(part, ()):
                 recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
-                if len(sequences[first]) <= recorded.length and each <= SLICE_MS:
-                    found.append((kind, filled(first, recorded.length, recorded.bins, recorded.inputs), each * recorded.layers))
+                if len(sequences[left[0]]) <= recorded.length and each <= SLICE_MS:
+                    found.append((kind, *filled(left, recorded.length, recorded.bins, recorded.inputs), each * recorded.layers))
             return found
 
         def densest(found):
-            return max(found, key=lambda offer: offer[1].asked / offer[2])
+            return max(found, key=lambda offer: offer[1].asked / offer[3])
 
-        found = offers(0)
-        best, batch, ms = densest(found)
-        whole = min((offer for offer in found if offer[0] != part and offer[1].inputs == len(sequences)),
-                    key=lambda offer: offer[2], default=None)
+        everything = range(len(sequences))
+        found = offers(everything)
+        best, batch, places, ms = densest(found)
+        whole = min((offer for offer in found if offer[0] != part and len(offer[2]) == len(sequences)),
+                    key=lambda offer: offer[3], default=None)
         if whole is not None:
-            done = batch.inputs
-            while done < len(sequences) and ms < whole[2]:
-                _, after, more = densest(offers(done))
-                done, ms = done + after.inputs, ms + more
-            if ms >= whole[2]:
-                best, batch, _ = whole
+            left = sorted(set(everything).difference(places))
+            while left and ms < whole[3]:
+                _, _, after, more = densest(offers(left))
+                left, ms = sorted(set(left).difference(after)), ms + more
+            if ms >= whole[3]:
+                best, batch, places, _ = whole
         for kind in self.recorded.get(part, ()):        # only a pass that runs is measured again: a slow moment must not rule it out for good
             if kind != best and len(sequences[0]) <= self.parts[kind].length:
                 self.costs[kind].factor += (1.0 - self.costs[kind].factor) / 16
-        return best, batch
+        return best, batch, places
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):
         """One operation; every rank runs the same ones in the same order. ``ids`` of a BEGIN: an encoder input's shape
@@ -401,8 +406,9 @@ class Work:
                 request.fail(error)
 
     def _next(self) -> None:
-        """The next batch: the kinds take turns, inputs of a kind in order of arrival. Beside the first one run others that are
-        not much longer, so that none waits for far longer work than its own, and what fits into a recorded pass's free rows."""
+        """The next batch: the kinds take turns, requests of a kind in order of arrival. The first one's inputs, which are answered
+        together, go longest first: that leaves the fewest rows free. Beside them run others that are not much longer than its first,
+        so that none waits for far longer work than its own, and what fits into a recorded pass's free rows."""
         with self.lock:
             parts = [part for part in self.queues if self.queues[part]]
             if not parts:
@@ -424,9 +430,10 @@ class Work:
                 packing.add(first.sequence.ids)
             else:
                 texts = [item for item in seen if not item.sequence.media]
-                near = [item for item in texts if len(item.sequence) <= size + max(16, size // 4)]
-                kind, packing = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
-                batch = near[:packing.inputs]
+                near = sorted((item for item in texts if item.request is first.request), key=lambda item: -len(item.sequence))
+                near += [item for item in texts if item.request is not first.request and len(item.sequence) <= size + max(16, size // 4)]
+                kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
+                batch = [near[place] for place in places]
                 if kind != part:
                     taken = set(map(id, batch))
                     for item in texts:

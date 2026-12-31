@@ -127,7 +127,7 @@ def test_a_packed_batch_tells_every_token_its_position_and_keys():
 def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     own = companions()                                                  # 1 ms a layer and token, six layers
     recorded(own, EMBED, {16: (8, 1, 1, 3.0), 17: (16, 2, 1, 5.0), 18: (40, 1, 1, 17.0)})
-    pick = lambda *sizes: (lambda kind, packing: (kind, packing.inputs))(*own.pack(EMBED, [text(*[1] * n) for n in sizes], sizes))
+    pick = lambda *sizes: (lambda kind, packing, _: (kind, packing.inputs))(*own.pack(EMBED, [text(*[1] * n) for n in sizes], sizes))
     assert [pick(8), pick(2, 3), pick(8, 8), pick(8, 7, 2, 16), pick(8, 8, 9, 8), pick(17)] \
         == [(16, 1), (16, 2), (17, 2), (17, 3), (17, 3), (EMBED, 1)]
     assert own.pack(RERANK, [text(1)], [0])[0] == RERANK
@@ -169,6 +169,19 @@ def test_one_pass_takes_everything_where_it_ends_before_several_would():
     assert passes(6.5, 8, 8, 7) == [18]                 # three of 3 ms take as long as one of 9
     assert passes(6.5, 8, 8, 8, 8) == [18]
     assert passes(20.0, *[8] * 5) == [18, 16]           # more than any recorded pass holds: the most a millisecond first
+
+
+def test_a_requests_inputs_go_longest_first_and_a_pass_takes_each_that_still_fits():
+    own = companions()
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    work = Work(own)
+    mixed = work.submit(EMBED, [text(*[1] * n) for n in (3, 12, 9, 4, 6)])
+    other = work.submit(EMBED, [text(7), text(*[1] * 40)])
+    batches, run = [], work._run
+    work._run = lambda part, kind, packing, batch: batches.append([len(item.sequence) for item in batch]) or run(part, kind, packing, batch)
+    finish(work)
+    assert batches == [[12, 4], [9, 6, 1], [3], [40]]
+    assert [row[0] for row in mixed.results] == [3, 12, 9, 4, 6] and [row[0] for row in other.results] == [7, 40]
 
 
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
