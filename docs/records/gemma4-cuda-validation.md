@@ -1022,7 +1022,7 @@ on recorded roleplay thoughts of this model (no ordinary thought cut, every reco
 mathematics thoughts are not calibrated. The V100 production server runs it since 2026-12-19 (now `fab3d03f`, live trial;
 no close verified yet); GB10 has not run it.
 
-`TF_SMALL_GATHER_BYTES=262144` selects the NVLink small all-gather for the per-layer FP32 partial exchanges
+`P1_SMALL_GATHER_BYTES=262144` selects the NVLink small all-gather for the per-layer FP32 partial exchanges
 (measured 6.2 -> 5.0 ms per serial decode step); the provider sets it by default, so the prefix is optional. `--drafter-bits` is `8` (private per-row INT8 W8A16 copies, the default since 2026-11-19) or `16` (original BF16 companion);
 at 3 rows and `--parallel 8`, 4K, two repeats, greedy/sampled per-request decode at C1 and C8 measured 283/251 and
 80/64 tok/s with INT8 against 277/243 and 79/66 with BF16;

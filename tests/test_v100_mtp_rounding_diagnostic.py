@@ -564,7 +564,7 @@ class Contracts(unittest.TestCase):
                 "original_input_match": "UNPROVEN", "experiment_status": "CONDITIONAL_MECHANISM_DIAGNOSTIC_ONLY",
                 "steps": [{"cells": cells, "discrete_inputs": True, "raw_pair_difference": "attention_output", "strict_control": {"strict_failure_observed": True, "observable": "logits"},
                            "difference": diag.classify(cells), "first_stage_capture": {"stage": "attention_output"}}],
-                "native_origin": {"mapped_elfs": [{"name": "tf_sm70_family_actual"}], "missing_required_prefixes": []}}
+                "native_origin": {"mapped_elfs": [{"name": "p1_sm70_family_actual"}], "missing_required_prefixes": []}}
         step = report["steps"][0]
         step["first_stage_capture"].update(A=[], B=[])
         step["arithmetic_probe"] = {"status": "CONDITIONAL_MECHANISM_DIAGNOSTIC_ONLY",

@@ -969,8 +969,8 @@ FROM resolver AS verification
 COPY deploy/v100/requirements-source-runtime-offline-amd64.lock /locks/requirements-source-runtime.lock
 # The standalone runtime interpreter's sysconfig names clang; the pinned image toolchain is GCC13.
 ENV PATH="/opt/venv/bin:${{PATH}}" CC=gcc CXX=g++ \\
-    TF_NCCL_LIB={stack["nccl_prefix"]}/lib/libnccl.so.2 \\
-    TF_FOUNDATION_PROFILE=volta-sm70 \\
+    P1_NCCL_LIB={stack["nccl_prefix"]}/lib/libnccl.so.2 \\
+    P1_FOUNDATION_PROFILE=volta-sm70 \\
     TORCH_EXTENSIONS_DIR=/cache/volta-sm70-source-{hashlib.sha256(canonical(pins)).hexdigest()} \\
     TRITON_PTXAS_PATH=/usr/local/cuda/bin/ptxas \\
     TRITON_LIBDEVICE_PATH=/usr/local/cuda/nvvm/libdevice/libdevice.10.bc \\
@@ -2151,7 +2151,7 @@ def main():
         stack["runtime_python_minor"] = interpreter["python_version"]
         for name in ("torch_wheel_version", "nccl_version", "lint_python_version", "lint_python_build", "lint_python_sha256",
                      "lint_tools_sha256", "runtime_python_artifact", "runtime_python_prefix", "runtime_python_minor"):
-            print("tf_" + name + "=" + shlex.quote(stack[name]))
+            print("p1_" + name + "=" + shlex.quote(stack[name]))
         return
     if args.command == "install-runtime-python":
         print(canonical(install_runtime_python(read_json(args.pins)[0], args.archive, args.target)).decode())
@@ -2161,7 +2161,7 @@ def main():
         return
     if args.command == "owned-build-configuration":
         for name, value in owned_build_configuration(read_json(args.pins)[0]).items():
-            print("tf_" + name + "=" + shlex.quote(value))
+            print("p1_" + name + "=" + shlex.quote(value))
         return
     if args.command == "capture-owned-wheels":
         args.output.write_bytes(canonical(capture_owned_wheels(read_json(args.pins)[0], args.directory)) + b"\n")

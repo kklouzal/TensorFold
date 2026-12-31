@@ -40,7 +40,7 @@ What the model needs and what each flag does: [recipe](../../docs/recipes/qwen3.
 
 1. Get an image. The Compose file uses `providerone-v100:verified`, or the one in `PROVIDERONE_V100_IMAGE`.
 2. Make the [NUMA plan and the seccomp profile](#gpu-local-cpu-and-host-memory-placement) once for this host and image. They set
-   `TF_GPU_UUIDS`, `TF_NUMA_PLAN`, `TF_NUMA_PLAN_SHA256`, `TF_NUMA_CPUSET` and `TF_NUMA_SECCOMP`, which the Compose file requires.
+   `P1_GPU_UUIDS`, `P1_NUMA_PLAN`, `P1_NUMA_PLAN_SHA256`, `P1_NUMA_CPUSET` and `P1_NUMA_SECCOMP`, which the Compose file requires.
 3. Stop any other server on the GPUs.
 4. Start it. `MODEL_ROOT` is the host's model folder, mounted read-only as `/models`; `GGUF_FILE` is the first shard as the container
    sees it. All shards must be there. The drafter is `/models/mtp-stock` unless `DRAFTER_DIRECTORY` says otherwise.
@@ -50,7 +50,7 @@ MODEL_ROOT=/path/to/models GGUF_FILE=/models/Flash-Next-00001-of-00004.gguf \
   docker compose -f deploy/v100/compose.yaml up -d
 ```
 
-The server listens on `127.0.0.1:8000` (`TF_BIND_ADDRESS`, `TF_PORT`). Without other settings this selects:
+The server listens on `127.0.0.1:8000` (`P1_BIND_ADDRESS`, `P1_PORT`). Without other settings this selects:
 
 - **Experts:** the native TP8/ETP4 path. The parent process is `tools/v100_owned_qualification.py` instead of `launch_cuda_tp.py`, with
   `--expert-tensor-parallel-size 4`, `--grouped-gate-up-rows 4` and `--execution-rows` = streams x (MTP depth + 1).
@@ -62,17 +62,17 @@ The server listens on `127.0.0.1:8000` (`TF_BIND_ADDRESS`, `TF_PORT`). Without o
   262,144 tokens.
 - **Drafting:** the stock MTP head, depth 4, confidence 0.7.
 - **Requests:** 32 running and 32 waiting, 65 HTTP connections, 603,981,568 bytes of waiting input, 900 s in the queue.
-- **Prompts:** pieces of 1,024 rows. `PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` and `TF_SMALL_GATHER_BYTES=262144` are set for
+- **Prompts:** pieces of 1,024 rows. `PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` and `P1_SMALL_GATHER_BYTES=262144` are set for
   you.
 
 Each of the 32 windows keeps its finished conversation until the slot is needed, so a repeated or longer prompt uses its cached prefix.
 
 The production launch refuses, before Python starts: a drafter other than MTP, indexer history in host memory, an ETP other than 4, and
 a KV format without a [personal profile](#personal-concurrency-ceilings). A stream count other than 24 or 32 needs its own packet in
-`TF_EXECUTION_PREPARATION`. For those settings use the [reference launch](#the-reference-launch).
+`P1_EXECUTION_PREPARATION`. For those settings use the [reference launch](#the-reference-launch).
 
-Compose variables: `TF_CONTEXT`, `TF_PARALLEL`, `TF_KV_FULL_WINDOWS`, `TF_KV_DTYPE`, `TF_DRAFT_METHOD`, `TF_DRAFTS`,
-`TF_DRAFT_CONFIDENCE`, `TF_MODEL_NAME`, `TF_CACHE_VOLUME`, `TF_THINKING`, `TF_PREFILL_ROWS`, `TF_PREFIX_HOST_BYTES` and the queue
+Compose variables: `P1_CONTEXT`, `P1_PARALLEL`, `P1_KV_FULL_WINDOWS`, `P1_KV_DTYPE`, `P1_DRAFT_METHOD`, `P1_DRAFTS`,
+`P1_DRAFT_CONFIDENCE`, `P1_MODEL_NAME`, `P1_CACHE_VOLUME`, `P1_THINKING`, `P1_PREFILL_ROWS`, `P1_PREFIX_HOST_BYTES` and the queue
 limits below. Numbers limit the automatic capacity; they do not force an allocation.
 
 ### GPU-local CPU and host-memory placement
@@ -85,29 +85,29 @@ PCI list, the NUMA nodes and the container's limits, and gives each GPU its own 
 GPU has no usable cores on its node; it does not fall back to node 0.
 
 ```bash
-export TF_IMAGE=providerone-v100:verified
-export TF_GPU_UUIDS=GPU-full-uuid-0,GPU-full-uuid-1,GPU-full-uuid-2,GPU-full-uuid-3,GPU-full-uuid-4,GPU-full-uuid-5,GPU-full-uuid-6,GPU-full-uuid-7
-export TF_NUMA_DIRECTORY=/absolute/new/numa-inputs
-mkdir -p "$TF_NUMA_DIRECTORY"
+export P1_IMAGE=providerone-v100:verified
+export P1_GPU_UUIDS=GPU-full-uuid-0,GPU-full-uuid-1,GPU-full-uuid-2,GPU-full-uuid-3,GPU-full-uuid-4,GPU-full-uuid-5,GPU-full-uuid-6,GPU-full-uuid-7
+export P1_NUMA_DIRECTORY=/absolute/new/numa-inputs
+mkdir -p "$P1_NUMA_DIRECTORY"
 # CPU-only metadata: no Torch, CUDA initialization or model allocation.
 docker run --rm --runtime runc --network none --user 1000:1000 \
   -e NVIDIA_VISIBLE_DEVICES=void --entrypoint /opt/venv/bin/python \
-  -v "$TF_NUMA_DIRECTORY:/numa:rw" "$TF_IMAGE" \
-  -m providerone.cuda.rank_placement plan --gpus "$TF_GPU_UUIDS" --output /numa/plan.json
+  -v "$P1_NUMA_DIRECTORY:/numa:rw" "$P1_IMAGE" \
+  -m providerone.cuda.rank_placement plan --gpus "$P1_GPU_UUIDS" --output /numa/plan.json
 ```
 
-It prints a SHA256 and the CPUs and memory nodes in use. Set `TF_NUMA_PLAN_SHA256`, `TF_NUMA_CPUSET` and `TF_NUMA_MEMSET` to them
-(Docker's list syntax, for example `0-63` and `0,1`), and `TF_NUMA_PLAN` to the absolute path of `plan.json` on the host.
+It prints a SHA256 and the CPUs and memory nodes in use. Set `P1_NUMA_PLAN_SHA256`, `P1_NUMA_CPUSET` and `P1_NUMA_MEMSET` to them
+(Docker's list syntax, for example `0-63` and `0,1`), and `P1_NUMA_PLAN` to the absolute path of `plan.json` on the host.
 
 Then make the seccomp profile from this host's Docker default, with the image that will run:
 
 ```bash
-docker run -d --name tf-numa-default --network none --user 1000:1000 \
-  --entrypoint /bin/sleep "$TF_IMAGE" 300
-sudo python3 tools/generate_numa_seccomp.py --container tf-numa-default \
-  --purpose worker --output-directory "$TF_NUMA_DIRECTORY/seccomp"
-docker rm -f tf-numa-default
-export TF_NUMA_SECCOMP="$TF_NUMA_DIRECTORY/seccomp/seccomp.json"
+docker run -d --name p1-numa-default --network none --user 1000:1000 \
+  --entrypoint /bin/sleep "$P1_IMAGE" 300
+sudo python3 tools/generate_numa_seccomp.py --container p1-numa-default \
+  --purpose worker --output-directory "$P1_NUMA_DIRECTORY/seccomp"
+docker rm -f p1-numa-default
+export P1_NUMA_SECCOMP="$P1_NUMA_DIRECTORY/seccomp/seccomp.json"
 ```
 
 `--purpose worker` allows what the [indexer archive](#numa-local-indexer-archive) needs and one thing more: `set_mempolicy` with
@@ -123,12 +123,12 @@ inherited ones; `docker run` can set them with `--cpuset-mems`.
 
 ### Requests, queue and reply memory
 
-- `TF_MAX_PENDING_REQUESTS` (64) counts running and waiting requests, `TF_MAX_HTTP_CONNECTIONS` (65) the sockets. Waiting input is
-  limited to 64 x 9,437,212 bytes. Only a full queue returns HTTP 503; a request waits at most `TF_QUEUE_TIMEOUT_S` (900).
-- Thinking is on. `TF_THINKING=off` starts the server with `--no-thinking`; a request can still set
+- `P1_MAX_PENDING_REQUESTS` (64) counts running and waiting requests, `P1_MAX_HTTP_CONNECTIONS` (65) the sockets. Waiting input is
+  limited to 64 x 9,437,212 bytes. Only a full queue returns HTTP 503; a request waits at most `P1_QUEUE_TIMEOUT_S` (900).
+- Thinking is on. `P1_THINKING=off` starts the server with `--no-thinking`; a request can still set
   `chat_template_kwargs.enable_thinking`.
 - **Host memory of replies grows with them.** A request first pays for its prompt plus 4,096 reply tokens and 64 KiB of decoded text.
-  The server pays more, by half again, before a reply gets there. If there is no room, the growth waits up to `TF_QUEUE_TIMEOUT_S`;
+  The server pays more, by half again, before a reply gets there. If there is no room, the growth waits up to `P1_QUEUE_TIMEOUT_S`;
   then that request alone ends with `server_is_overloaded` (an error event and `[DONE]` on a stream, never a cut reply that looks
   complete).
 - One thinking request starts at about 0.5 GB and grows by about 16 KB for each token of prompt and reply and about 4 KB for each
@@ -140,7 +140,7 @@ token after 51 s), and the 65th to 72nd got 503 "request capacity reached".
 
 ### Host prefix tier
 
-Prompt points that the GPU cache drops are kept in pinned host memory and copied back when a prompt needs them. `TF_PREFIX_HOST_BYTES`:
+Prompt points that the GPU cache drops are kept in pinned host memory and copied back when a prompt needs them. `P1_PREFIX_HOST_BYTES`:
 empty means the server's default (on; 64 GiB over the eight ranks, at most a quarter of the available memory), `0` turns it off, any
 other number is the size. If the default size cannot be pinned, the server starts without the tier.
 
@@ -151,7 +151,7 @@ other number is the size. If the default size cannot be pinned, the server start
 | still in GPU memory | 0.027-0.032 s |
 
 - **Cost.** With only unique prompts every eviction writes and nothing is read back: 64 GiB cost 0.9% of prefill and 1.9% of decode
-  speed (trimmed geometric means over two pairs, 2026-11-20). Set `TF_PREFIX_HOST_BYTES=0` for such traffic.
+  speed (trimmed geometric means over two pairs, 2026-11-20). Set `P1_PREFIX_HOST_BYTES=0` for such traffic.
 - **Memory.** The tier takes its size from the memory for replies above: at Q4 with 32 streams about 269 GB remain with the tier off,
   234.7 GB with 32 GiB and 199.8 GB with 64 GiB. All 32 sessions can still reach the full window (about 176 GB). A 4,883-token point
   takes about 36 MB on each rank, so 64 GiB hold about 220 of them.
@@ -199,12 +199,12 @@ docker compose --env-file deploy/v100/personal-q8.env.example -f deploy/v100/com
 docker compose --env-file deploy/v100/personal-q8.env.example -f deploy/v100/compose.yaml up -d
 ```
 
-- `TF_PARALLEL` and `TF_KV_FULL_WINDOWS` that are missing or `auto` become the limit; lower numbers stay; higher ones fail before the
+- `P1_PARALLEL` and `P1_KV_FULL_WINDOWS` that are missing or `auto` become the limit; lower numbers stay; higher ones fail before the
   model loads. The smaller of the two numbers
   counts.
 - Requests default to twice the streams and cannot be more than twice the limit. Connections default to one more, for a monitor.
 - The waiting-input limit is filled in only for this checkpoint at 262,144 tokens, MTP depth 4 and GPU history. For anything else set
-  `TF_MAX_WAITING_INPUT_BYTES` yourself.
+  `P1_MAX_WAITING_INPUT_BYTES` yourself.
 - `int8` is an INT8 format with groups of 32 (H32), not FP8.
 
 ### Equal full context windows
@@ -216,7 +216,7 @@ both with KV formats that have no personal profile.
 
 ### Prefill rows (prompt-piece size)
 
-`TF_PREFILL_ROWS=N` in Compose, `PROVIDERONE_PREFILL_ROWS=N` in the environment or `providerone serve --prefill-rows N` (which wins) set
+`P1_PREFILL_ROWS=N` in Compose, `PROVIDERONE_PREFILL_ROWS=N` in the environment or `providerone serve --prefill-rows N` (which wins) set
 how many tokens of a prompt run in one pass: 256 to 16,384. The default for Flash Next on V100 is 1,024; before 2026-11-18 it was
 2,048.
 
@@ -242,11 +242,11 @@ the target loads.
 DSpark needs the [reference launch](#the-reference-launch). In Compose:
 
 ```dotenv
-TF_V100_LAUNCH=reference
-TF_DRAFT_METHOD=dspark
+P1_V100_LAUNCH=reference
+P1_DRAFT_METHOD=dspark
 DRAFTER_DIRECTORY=/models/dspark-checkpoint
-TF_DRAFTS=3
-TF_DRAFT_CONFIDENCE=0
+P1_DRAFTS=3
+P1_DRAFT_CONFIDENCE=0
 ```
 
 `DRAFTER_DIRECTORY` replaces the older `MTP_DIRECTORY`; both are folders inside the model mount. The target's sampler decides every
@@ -326,13 +326,13 @@ Compiled kernels live in the volume `providerone-v100-cache`, mounted at `/cache
 
 ### The reference launch
 
-`TF_V100_LAUNCH=reference` runs the ordinary launcher with Torch reference experts and family operations. Use it for teacher and
+`P1_V100_LAUNCH=reference` runs the ordinary launcher with Torch reference experts and family operations. Use it for teacher and
 qualification tools, FP16 KV, DSpark, indexer history in host memory, and KV formats or stream counts without a profile. Its prompts
 are orders of magnitude slower: with FP16 KV and a context of 8,192, a 2,014-token prompt took 266 s to its first token (7.6 prompt
 tokens/s, 3.0 decode tokens/s).
 
-`TF_EXPERT_TENSOR_PARALLEL_SIZE` may be 8, 4 or 2 here; empty leaves the choice to the server. KV formats without a personal profile
-need `TF_MAX_PENDING_REQUESTS` and `TF_MAX_HTTP_CONNECTIONS`, and default to a context of 8,192 tokens.
+`P1_EXPERT_TENSOR_PARALLEL_SIZE` may be 8, 4 or 2 here; empty leaves the choice to the server. KV formats without a personal profile
+need `P1_MAX_PENDING_REQUESTS` and `P1_MAX_HTTP_CONNECTIONS`, and default to a context of 8,192 tokens.
 
 <a id="serve-the-original-checkpoint"></a>
 
@@ -342,31 +342,31 @@ The same reference path as one `docker run`, with a small context and without dr
 to set the memory nodes, which Compose cannot.
 
 ```bash
-: "${TF_MAX_PENDING_REQUESTS:?Set a positive finite unfinished-request limit}"
-: "${TF_MAX_HTTP_CONNECTIONS:?Set a positive finite HTTP connection limit}"
-: "${TF_NUMA_PLAN:?Generate the sealed target-image plan first}"
-: "${TF_NUMA_PLAN_SHA256:?Set the sealed plan hash}"
-: "${TF_NUMA_CPUSET:?Set the plan CPU union}"
-: "${TF_NUMA_MEMSET:?Set the plan memory-node union}"
-: "${TF_NUMA_SECCOMP:?Generate the worker-purpose policy first}"
-TF_NUMA_RECEIPTS=$(mktemp -d /absolute/writable/numa-receipts.XXXXXXXX)
+: "${P1_MAX_PENDING_REQUESTS:?Set a positive finite unfinished-request limit}"
+: "${P1_MAX_HTTP_CONNECTIONS:?Set a positive finite HTTP connection limit}"
+: "${P1_NUMA_PLAN:?Generate the sealed target-image plan first}"
+: "${P1_NUMA_PLAN_SHA256:?Set the sealed plan hash}"
+: "${P1_NUMA_CPUSET:?Set the plan CPU union}"
+: "${P1_NUMA_MEMSET:?Set the plan memory-node union}"
+: "${P1_NUMA_SECCOMP:?Generate the worker-purpose policy first}"
+P1_NUMA_RECEIPTS=$(mktemp -d /absolute/writable/numa-receipts.XXXXXXXX)
 docker run -d --name providerone-flash-next --gpus all --ipc host \
-  --cpuset-cpus "$TF_NUMA_CPUSET" --cpuset-mems "$TF_NUMA_MEMSET" \
-  --security-opt "seccomp=$TF_NUMA_SECCOMP" \
+  --cpuset-cpus "$P1_NUMA_CPUSET" --cpuset-mems "$P1_NUMA_MEMSET" \
+  --security-opt "seccomp=$P1_NUMA_SECCOMP" \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --ulimit core=0 \
   -p 127.0.0.1:8000:8000 \
   -e PYTHONUNBUFFERED=1 -e PROVIDERONE_NO_UPDATE_CHECK=1 \
-  -e TF_GGUF_ASSETS_DIR=/cache/gguf_assets -e NCCL_IGNORE_CPU_AFFINITY=0 \
+  -e P1_GGUF_ASSETS_DIR=/cache/gguf_assets -e NCCL_IGNORE_CPU_AFFINITY=0 \
   -e PROVIDERONE_NUMA_RECEIPT_DIR=/numa-receipts \
-  -v "$TF_NUMA_RECEIPTS:/numa-receipts:rw" \
-  -v "$TF_NUMA_PLAN:/run/providerone-v100/numa/plan.json:ro" \
+  -v "$P1_NUMA_RECEIPTS:/numa-receipts:rw" \
+  -v "$P1_NUMA_PLAN:/run/providerone-v100/numa/plan.json:ro" \
   -v providerone-v100-cache:/cache -v /path/to/models:/models:ro \
-  "$TF_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$TF_GPU_UUIDS" \
-  --numa-plan /run/providerone-v100/numa/plan.json --numa-plan-sha256 "$TF_NUMA_PLAN_SHA256" -- \
+  "$P1_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$P1_GPU_UUIDS" \
+  --numa-plan /run/providerone-v100/numa/plan.json --numa-plan-sha256 "$P1_NUMA_PLAN_SHA256" -- \
   /models/Flash-Next-00001-of-00004.gguf --backend cuda \
   --host 0.0.0.0 --port 8000 --name flash-next \
-  --max-pending-requests "$TF_MAX_PENDING_REQUESTS" \
-  --max-http-connections "$TF_MAX_HTTP_CONNECTIONS" \
+  --max-pending-requests "$P1_MAX_PENDING_REQUESTS" \
+  --max-http-connections "$P1_MAX_HTTP_CONNECTIONS" \
   --context 4096 --parallel 1 --no-drafts --kv-dtype fp16 --no-update-check
 ```
 
@@ -381,12 +381,12 @@ Two older Q4 formats have no personal profile and were replaced by the default o
 `--kv-value-dtype`). They do not reuse prompt prefixes: a repeated prompt is computed again. The setup that was tested:
 
 ```bash
-export TF_V100_LAUNCH=reference
-export TF_SM70_PROFILE=optimized TF_KV_DTYPE=rotorquant-signed128-4
-export TF_CONTEXT=262144 TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4
-export TF_MAX_PENDING_REQUESTS=8 TF_MAX_HTTP_CONNECTIONS=9
-export TF_DRAFT_METHOD=mtp DRAFTER_DIRECTORY=/models/mtp-stock
-export TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
+export P1_V100_LAUNCH=reference
+export P1_SM70_PROFILE=optimized P1_KV_DTYPE=rotorquant-signed128-4
+export P1_CONTEXT=262144 P1_PARALLEL=4 P1_KV_FULL_WINDOWS=4
+export P1_MAX_PENDING_REQUESTS=8 P1_MAX_HTTP_CONNECTIONS=9
+export P1_DRAFT_METHOD=mtp DRAFTER_DIRECTORY=/models/mtp-stock
+export P1_DRAFTS=3 P1_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
@@ -420,9 +420,9 @@ cannot do that, startup fails. The `worker` seccomp profile [above](#gpu-local-c
 server that uses only the archive, without a NUMA plan, can do with the smaller default profile of `tools/generate_numa_seccomp.py`.
 
 ```bash
-export TF_V100_LAUNCH=reference
-export TF_INDEXER_HISTORY=ram
-export TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4       # explicit numbers are required
+export P1_V100_LAUNCH=reference
+export P1_INDEXER_HISTORY=ram
+export P1_PARALLEL=4 P1_KV_FULL_WINDOWS=4       # explicit numbers are required
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 

@@ -24,9 +24,9 @@ void sm70_paged_aten_weight_cuda(const T&, const T&, const T&, const T&, T&, con
 
 namespace {
 constexpr int WORLD = 8, HEADS = 12, DIM = 256;
-using tf_sm70_paged_host::check;
-using tf_sm70_paged_host::controls;
-using tf_sm70_paged_host::selections;
+using p1_sm70_paged_host::check;
+using p1_sm70_paged_host::controls;
+using p1_sm70_paged_host::selections;
 
 int rows_of(const T& queries) {
     check(queries, queries, at::kHalf, "gathered queries");
@@ -297,9 +297,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.def("rn_merge_statistics", &rn_merge_statistics);
     module.def("rn_probabilities", &rn_probabilities);
     module.def("rn_partial_values", &rn_partial_values);
-    module.attr("descriptor_abi") = tf_sm70_paged::ABI_VERSION;
-    module.attr("descriptor_words") = int(tf_sm70_paged::WORD_COUNT);
-    module.attr("descriptor_schema_id") = tf_sm70_paged::SCHEMA_ID;
+    module.attr("descriptor_abi") = p1_sm70_paged::ABI_VERSION;
+    module.attr("descriptor_words") = int(p1_sm70_paged::WORD_COUNT);
+    module.attr("descriptor_schema_id") = p1_sm70_paged::SCHEMA_ID;
     module.def("local_statistics", &local_statistics);
     module.def("merge_statistics", &merge_statistics);
     module.def("normalized_partial", &normalized_partial);

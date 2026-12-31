@@ -293,7 +293,7 @@ def test_borrowed_adopt_after_effect_failure_retires_journal_and_traceback_alias
 
 
 def test_optional_store_verification_policy_agrees_before_any_gpu_collective(monkeypatch):
-    keys = {"tf_comm_backend/1": b"nccl"}
+    keys = {"p1_comm_backend/1": b"nccl"}
     closed = []
     owner = NS(store=Store(), open=lambda *_a, **_k: None,
                verify_store_cohort=lambda: pytest.fail("mismatched peers reached a GPU collective"),

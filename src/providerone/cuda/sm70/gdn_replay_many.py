@@ -23,7 +23,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "gdn_replay_many.cu"]
     headers = [root.parent / "kernels/gdn_recurrence.cuh", root / "gdn_common.cuh"]
-    return load_extension("tf_sm70_gdn_replay_many_", sources, headers,
+    return load_extension("p1_sm70_gdn_replay_many_", sources, headers,
                           seed=prepared.__name__.encode() + repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS,
                           source_root=root.parent)
 

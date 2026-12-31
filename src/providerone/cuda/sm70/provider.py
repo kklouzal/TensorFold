@@ -53,7 +53,7 @@ def _native():
                           torch._C._GLIBCXX_USE_CXX11_ABI)).encode())
     identity.update(compiler + b"\0" + host_compiler)
 
-    return build.load("tf_sm70_" + identity.hexdigest()[:20], stage_sources(sources, headers=[header]), need=SM70,
+    return build.load("p1_sm70_" + identity.hexdigest()[:20], stage_sources(sources, headers=[header]), need=SM70,
                       extra_cuda_cflags=flags, extra_cflags=host_flags)
 
 

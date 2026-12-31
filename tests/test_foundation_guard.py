@@ -18,7 +18,7 @@ import pytest
 def guard(monkeypatch):
     # Synthetic sealed states select their own provider. The actual managed
     # interpreter can legitimately arrive with its production NCCL published.
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     directory = Path(__file__).resolve().parents[1] / "deploy/gb10"
     monkeypatch.syspath_prepend(str(directory))
     spec = importlib.util.spec_from_file_location("tested_foundation_guard", directory / "foundation_guard.py")
@@ -358,13 +358,13 @@ def test_seal_publishes_compact_early_environment_and_failure_is_fatal(guard, tm
         assert path.stat().st_mtime_ns % 10**9 == 0
     assert {path: path.stat().st_mtime_ns for path in native_timestamps} == native_timestamps
     result = subprocess.run([str(application / "bin/python"), "-c", "import os; print(os.environ['CC']); print(os.environ['TRITON_CACHE_DIR'])"],
-                            capture_output=True, text=True, check=True, env=dict(os.environ, TF_NCCL_LIB="", TF_FOUNDATION_RUNTIME_PHASE=""))
+                            capture_output=True, text=True, check=True, env=dict(os.environ, P1_NCCL_LIB="", P1_FOUNDATION_RUNTIME_PHASE=""))
     assert result.stdout.splitlines() == ["/sealed/providerone-cc", "/cache/" + state["cache_key"]]
     wrong_nccl = tmp_path / "wrong-libnccl.so"
     wrong_nccl.write_text("unselected provider")
     refusal = subprocess.run([str(application / "bin/python"), "-c", "print('must not run')"],
-                             env=dict(os.environ, TF_NCCL_LIB=str(wrong_nccl), TF_FOUNDATION_RUNTIME_PHASE=""), capture_output=True, text=True, check=False)
-    assert refusal.returncode == 78 and "TF_NCCL_LIB conflicts" in refusal.stderr
+                             env=dict(os.environ, P1_NCCL_LIB=str(wrong_nccl), P1_FOUNDATION_RUNTIME_PHASE=""), capture_output=True, text=True, check=False)
+    assert refusal.returncode == 78 and "P1_NCCL_LIB conflicts" in refusal.stderr
     prior_key = state["cache_key"]
     application_wheel = tmp_path / "providerone-1.0-py3-none-any.whl"
     wheel(application_wheel, "providerone", "1.0")
@@ -374,7 +374,7 @@ def test_seal_publishes_compact_early_environment_and_failure_is_fatal(guard, tm
     assert state["foundation_cache_key"] == prior_key
     assert state["application_wheel_sha256"] == guard.digest(application_wheel)
     result = subprocess.run([str(application / "bin/python"), "-c", "import os; print(os.environ['TRITON_CACHE_DIR'])"],
-                            capture_output=True, text=True, check=True, env=dict(os.environ, TF_FOUNDATION_RUNTIME_PHASE=""))
+                            capture_output=True, text=True, check=True, env=dict(os.environ, P1_FOUNDATION_RUNTIME_PHASE=""))
     assert result.stdout.strip() == "/cache/" + state["cache_key"]
     (guard.site_directory(application) / "providerone-foundation-environment.json").unlink()
     result = subprocess.run([str(application / "bin/python"), "-c", "print('must not run')"], capture_output=True, text=True, check=False)
@@ -457,7 +457,7 @@ def test_base_directory_alias_is_checked_after_sealing(guard, sealed, tmp_path):
 
 def test_managed_update_refuses_before_network_or_install(monkeypatch, capsys):
     from providerone import update
-    monkeypatch.setenv("TF_FOUNDATION_STATE", "/sealed/state.json")
+    monkeypatch.setenv("P1_FOUNDATION_STATE", "/sealed/state.json")
     monkeypatch.setattr(update, "latest_release", lambda **_: pytest.fail("must refuse before network"))
     assert update.update(force=True) == 1
     assert "rebuild the image" in capsys.readouterr().err
@@ -507,7 +507,7 @@ def test_managed_extension_build_uses_state_toolkit_and_refuses_pip_fallback(tmp
     (other / "bin/nvcc").write_text("unselected compiler")
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"toolchain": {"cuda_home": str(selected)}}))
-    monkeypatch.setenv("TF_FOUNDATION_STATE", str(state))
+    monkeypatch.setenv("P1_FOUNDATION_STATE", str(state))
     monkeypatch.setenv("CUDA_HOME", str(selected))
     torch = SimpleNamespace(version=SimpleNamespace(cuda="13.4"))
     extension = SimpleNamespace(CUDA_HOME=str(selected))
@@ -523,7 +523,7 @@ def test_managed_extension_build_uses_state_toolkit_and_refuses_pip_fallback(tmp
 
 @pytest.mark.parametrize("changed", [False, True])
 def test_checked_run_reprobes_final_driver_before_native_proof_and_exec(guard, sealed, monkeypatch, changed):
-    env = {"TF_CUDA_DRIVER_PROOF": json.dumps({"library": "/host/libcuda.so.615.71.09", "mode": "native"})}
+    env = {"P1_CUDA_DRIVER_PROOF": json.dumps({"library": "/host/libcuda.so.615.71.09", "mode": "native"})}
     sealed["toolchain"] = {"header_version": 13040}
     monkeypatch.setattr(guard, "read_json", lambda _: sealed)
     monkeypatch.setattr(guard, "environment", lambda _: env)
@@ -563,7 +563,7 @@ def test_checked_run_keeps_proof_stdout_private_and_failure_stderr_visible(
     proof = {"library": "/host/libcuda.so.615.71.09", "mode": "native"}
     sealed["toolchain"] = {"header_version": 13040}
     monkeypatch.setattr(guard, "read_json", lambda _: sealed)
-    monkeypatch.setattr(guard, "environment", lambda _: {"TF_CUDA_DRIVER_PROOF": json.dumps(proof)})
+    monkeypatch.setattr(guard, "environment", lambda _: {"P1_CUDA_DRIVER_PROOF": json.dumps(proof)})
     monkeypatch.setattr(guard.sys, "argv", ["guard", "checked-run", "--", "application"])
     real_run = subprocess.run
 
@@ -655,7 +655,7 @@ def test_loaded_cuda_provider_must_be_native_sdk_even_if_wheel_is_sealed(guard, 
         pointer._obj.value = 23100 if nccl_mismatch else 23203
         return 0
 
-    monkeypatch.setenv("TF_NCCL_LIB", sealed["nccl_library"])
+    monkeypatch.setenv("P1_NCCL_LIB", sealed["nccl_library"])
     monkeypatch.setitem(sys.modules, "providerone.cuda.comm", types.SimpleNamespace(
         _library=lambda: types.SimpleNamespace(ncclGetVersion=get_version)))
     if nccl_mismatch:
@@ -692,7 +692,7 @@ def test_conflicting_nccl_override_is_not_silently_replaced(guard, sealed, monke
         toolchain_environment=lambda *args, **kwargs: {}))
     sealed["cache_key"] = "a" * 64
     sealed["state_digest"] = guard.state_digest(sealed)
-    monkeypatch.setenv("TF_NCCL_LIB", "/wrong/libnccl.so.2")
+    monkeypatch.setenv("P1_NCCL_LIB", "/wrong/libnccl.so.2")
     with pytest.raises((ValueError, FileNotFoundError)):
         guard.environment(sealed)
 
@@ -703,8 +703,8 @@ def test_empty_nccl_override_selects_default_like_unmanaged_loader(guard, sealed
         toolchain_environment=lambda *args, **kwargs: {}))
     sealed["cache_key"] = "a" * 64
     sealed["state_digest"] = guard.state_digest(sealed)
-    monkeypatch.setenv("TF_NCCL_LIB", "")
-    assert guard.environment(sealed)["TF_NCCL_LIB"] == sealed["nccl_library"]
+    monkeypatch.setenv("P1_NCCL_LIB", "")
+    assert guard.environment(sealed)["P1_NCCL_LIB"] == sealed["nccl_library"]
 
 
 @pytest.mark.parametrize("missing", ["image_stable.so", "_C_stable.so", "schema"])
@@ -781,14 +781,14 @@ def test_bootstrap_preloads_only_final_consumer_interpreter(tmp_path, script, ar
         "os.environ['CONTROL_CORE_READY']='1'\n return ('controlled core owner',)\n")
     profile = tmp_path / "runtime.json"
     profile.write_text('{"schema_version":1}')
-    values = {"TF_FOUNDATION_RUNTIME_PROFILE": str(profile), "TF_FOUNDATION_CPU_DRIVER": str(driver),
+    values = {"P1_FOUNDATION_RUNTIME_PROFILE": str(profile), "P1_FOUNDATION_CPU_DRIVER": str(driver),
               "TORCH_USE_RTLD_GLOBAL": "1"}
     (site / "providerone-foundation-environment.json").write_text(json.dumps(values))
     target = tmp_path / script
     target.write_text("import os,sys\nprint(os.environ.get('CONTROL_CORE_READY', 'no'))\n"
                       "import providerone_foundation_bootstrap as b\nprint(len(b.RUNTIME_OWNERS) if b.RUNTIME_OWNERS else 0)\n")
     proof = json.dumps({"library": str(driver), "mode": "native", "driver_api": 13040, "devices": 1})
-    env = dict(os.environ, TF_FOUNDATION_RUNTIME_PHASE="cuda", TF_CUDA_DRIVER_PROOF=proof)
+    env = dict(os.environ, P1_FOUNDATION_RUNTIME_PHASE="cuda", P1_CUDA_DRIVER_PROOF=proof)
     env.pop("TORCH_USE_RTLD_GLOBAL", None)
     result = subprocess.run([str(application / "bin/python"), str(target), *arguments], env=env,
                             check=True, capture_output=True, text=True)

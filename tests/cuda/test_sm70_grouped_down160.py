@@ -18,8 +18,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
 
 @pytest.fixture(scope='module')
 def native_pair():
-    path = Path(os.environ['TF_GROUPED_DOWN160_INCUMBENT_BINARY']).resolve(strict=True)
-    digest = os.environ['TF_GROUPED_DOWN160_INCUMBENT_SHA256']
+    path = Path(os.environ['P1_GROUPED_DOWN160_INCUMBENT_BINARY']).resolve(strict=True)
+    digest = os.environ['P1_GROUPED_DOWN160_INCUMBENT_SHA256']
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
     spec = importlib.util.spec_from_file_location(path.name.split('.', 1)[0], path)
     old = importlib.util.module_from_spec(spec)

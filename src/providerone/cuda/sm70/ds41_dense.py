@@ -60,7 +60,7 @@ def extension():
     headers = [here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
                here / "onecat_dmv13_core.cuh", here / "ds41_meeting.cuh"]
     flags = ["-O3"]
-    return load_extension("tf_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
+    return load_extension("p1_ds41_dense_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def prepare():

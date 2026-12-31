@@ -8,7 +8,7 @@
 
 namespace ds41_rotor {
 
-// tf_rq4::quaternion<LOW, INVERSE> on the 64-value block held in registers, without its final * 0.5 (h64_basis
+// p1_rq4::quaternion<LOW, INVERSE> on the 64-value block held in registers, without its final * 0.5 (h64_basis
 // applies the three stages' halvings up front): within each 4*LOW block, component k of offset l is value k*LOW + l;
 // every result is op(op(op(a, b), c), d) in rotorquant_q4.cuh's order.
 template<int LOW, bool INVERSE>
@@ -39,7 +39,7 @@ __device__ __forceinline__ void quaternion(float (&x)[64]) {
     }
 }
 
-// tf_rq4::rotate_component<11, INVERSE>: the H64 stages never cross a 64-value block. The three per-stage halvings
+// p1_rq4::rotate_component<11, INVERSE>: the H64 stages never cross a 64-value block. The three per-stage halvings
 // run as one exact * 0.125 of the inputs, equal bit for bit for FP16-valued inputs (and +-0): every stage's
 // RN(op(...)) commutes with a power-of-two scale while no result is subnormal, and all values are multiples of 2^-27
 // (FP16's 2^-24 grid over at most 8), so no nonzero result falls below 2^-27 and zeros keep their signs. Nonfinite

@@ -955,14 +955,14 @@ def _prepared_expert_side(selected, mode, control, contract):
         mapped = record.get('mapped_elfs')
         if (type(mapped) is not list or not 0 < len(mapped) <= 64
                 or len({item['name'] for item in mapped}) != len(mapped)
-                or not any(item['name'].startswith('tf_gguf_') for item in mapped)
+                or not any(item['name'].startswith('p1_gguf_') for item in mapped)
                 or any(not contract.legacy.absolute(item.get('path')) or type(item.get('bytes')) is not int
                        or item['bytes'] <= 0 or not contract.legacy.sha(item.get('sha256'))
                        or type(item.get('vmas')) is not list or not 0 < len(item['vmas']) <= 256 for item in mapped)):
             raise ValueError('prepared teacher bounded unique mapped native identities differ')
         for logical, item in registration['contents'].items():
             path = logical.removeprefix('library/')
-            if logical.startswith('library/') and Path(path).name.startswith('tf_') and not any(
+            if logical.startswith('library/') and Path(path).name.startswith('p1_') and not any(
                     saved['path'] == path and saved['sha256'] == item['sha256'] and saved['bytes'] == item['size']
                     for saved in mapped):
                 raise ValueError('prepared issued native fingerprint differs from its actual mapped backing object')
@@ -1055,9 +1055,9 @@ def _compare_prepared_expert_teacher(reference, candidate, *, method, down_metho
     if (_candidate_semantics(left, None, teacher_scope=contract.SCOPE) != _candidate_semantics(
             right, selected_method, down_method, iq2_source, prefill_method, teacher_scope=contract.SCOPE)):
         raise ValueError('prepared comparison changed unrelated State/row/RN semantics')
-    prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method not in ('providerone', 'incumbent') else ()
+    prefixes = ('p1_onecat_gu_', 'p1_onecat_pack_') if method not in ('providerone', 'incumbent') else ()
     if down_method != 'providerone':
-        prefixes += ('tf_onecat_down_',)
+        prefixes += ('p1_onecat_down_',)
     producers = ('runtime_cli_sha256', 'dense_implementation')
     for rank in range(8):
         old, new = left['native'][rank], right['native'][rank]
@@ -1224,9 +1224,9 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
     for old, new in zip(left['native'], right['native']):
         if any(new.get(name) != digest for name, digest in old.items()):
             raise ValueError('candidate changed incumbent native dependency')
-        prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method != 'providerone' else ()
+        prefixes = ('p1_onecat_gu_', 'p1_onecat_pack_') if method != 'providerone' else ()
         if down_method != 'providerone':
-            prefixes += ('tf_onecat_down_',)
+            prefixes += ('p1_onecat_down_',)
         if any(not name.startswith(prefixes) for name in new.keys() - old.keys()):
             raise ValueError('candidate unexpected native dependency delta')
     rows, quality = _candidate_teacher_metrics(left, right, control)

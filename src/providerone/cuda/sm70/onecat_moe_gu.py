@@ -94,7 +94,7 @@ def prepare(device):
         sources = [here / "onecat_moe_gu.cpp", here / "onecat_moe_gu.cu"]
         headers = [here / "onecat_dmv13_core.cuh", here / "onecat_dmv13_run.cuh",
                    here.parent / "kernels/tensor_contracts.cuh"]
-        module = load_extension("tf_onecat_gu_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
+        module = load_extension("p1_onecat_gu_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
         module.prepare()
     return Prepared(module, device)
 

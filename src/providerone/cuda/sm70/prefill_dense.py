@@ -28,7 +28,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / 'prefill_dense.cpp', root / 'prefill_dense.cu']
     header = root / 'prefill_dense_contracts.cuh'
-    return load_extension('tf_sm70_prefill_dense_', sources, [header], seed=prepared.__name__.encode(),
+    return load_extension('p1_sm70_prefill_dense_', sources, [header], seed=prepared.__name__.encode(),
                           cuda_flags=['-O3', '--fmad=false'], ldflags=['-lcublas'])
 
 

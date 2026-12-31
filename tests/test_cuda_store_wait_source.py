@@ -53,10 +53,10 @@ class Controls(unittest.TestCase):
                     raise self.errors.pop(0)
             def delete_key(self, key):
                 self.deleted.append(key)
-        store = Store([DistStoreError("wait timeout after 3600000ms, keys: /tf_glm_request_1")])
+        store = Store([DistStoreError("wait timeout after 3600000ms, keys: /p1_glm_request_1")])
         owner = SimpleNamespace(_store=lambda: store)
         values["_await_bell"](owner)
-        self.assertEqual((store.calls, store.deleted, owner._bell), (2, ["tf_glm_request_1"], 1))
+        self.assertEqual((store.calls, store.deleted, owner._bell), (2, ["p1_glm_request_1"], 1))
         primary = DistStoreError("unexpected timeout response")
         store = Store([primary])
         with self.assertRaises(DistStoreError) as caught:

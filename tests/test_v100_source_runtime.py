@@ -21,7 +21,7 @@ def test_installed_source_application_uses_the_owned_nccl_provider():
     selected = pins["targets"]["nccl"]
     major, minor, patch = map(int, selected.split("."))
     expected = Path("/opt/providerone-native/nccl-" + selected + "/lib/libnccl.so.2")
-    assert os.environ.get("TF_NCCL_LIB") == str(expected)
+    assert os.environ.get("P1_NCCL_LIB") == str(expected)
     library = _library()
     assert Path(library._name).resolve(strict=True) == expected.resolve(strict=True)
     version = ctypes.c_int()

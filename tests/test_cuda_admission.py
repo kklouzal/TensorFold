@@ -243,7 +243,7 @@ def test_glm_explicit_reply_refusal_and_request_policy(model_dir):
     with http_server(app) as port:
         status, payload = post(port, request(8, False, max_tokens=5, stream=True), False)
         assert status == 400 and "--context 13" in json.loads(payload)["error"]["message"]
-        status, _ = post(port, request(8, False, model="test@model-policy", tf_policy="request-policy",
+        status, _ = post(port, request(8, False, model="test@model-policy", p1_policy="request-policy",
                                       ignore_eos=True), False)
     assert status == 200 and engine.calls[0][1] == 4
     assert engine.policy == "request-policy" and engine.stop_eos is False

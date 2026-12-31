@@ -1537,7 +1537,7 @@ def test_teacher_native_observation_is_after_resource_fence_and_no_retry(monkeyp
                 _close_resources=lambda: events.append('positive-resource-fence') or 'unchanged')
     def record(required, **kwargs):
         events.append('observation')
-        assert required == ['tf_gguf_'] and kwargs['rank'] == 3
+        assert required == ['p1_gguf_'] and kwargs['rank'] == 3
         assert kwargs['limits'] == owned._model_contract().MODEL_OBSERVER_LIMITS
     selected = {'module': NS(record_native_elfs=record), 'directory': tmp_path}
     owned._attach_teacher_native_observer(engine, selected)
@@ -1554,7 +1554,7 @@ def test_attention_sdk_observation_keeps_existing_fence_and_limits(tmp_path):
     engine = NS(rank=1, _owned_teacher_frames=NS(finished=True,failed=None),
         _teacher_attention_provider_paths=paths, _close_resources=lambda:events.append('fence'))
     def record(required, **kwargs):
-        assert events == ['fence'] and required == ['tf_gguf_']
+        assert events == ['fence'] and required == ['p1_gguf_']
         assert kwargs['provider_paths'] == paths and kwargs['limits'] == owned._model_contract().MODEL_OBSERVER_LIMITS
         events.append('observed')
     owned._attach_teacher_native_observer(engine,{'module':NS(record_native_elfs=record),'directory':tmp_path})
@@ -2536,7 +2536,7 @@ def _benchmark_aggregate_fixture(tmp_path, *, semantic_rank=None, producer_rank=
         write(native / f'benchmark-closed-rank-{rank}-pid-{100+rank}.json', {
             'rank': rank, 'PID': 100 + rank, 'operation_limits': contract.MODEL_OBSERVER_LIMITS,
             'missing_required_prefixes': [], 'observer': {'sha256': 'f' * 64},
-            'mapped_elfs': [{'name': 'tf_gguf_fixture', 'sha256': 'a' * 64}]})
+            'mapped_elfs': [{'name': 'p1_gguf_fixture', 'sha256': 'a' * 64}]})
     write(output / 'benchmark-client-report.json', {'schema': 'providerone.owned-benchmark-client-report-v1',
         'complete': True, 'matrix_passed': True, 'observed_trace': True, 'P3_valid': False})
     write(output / 'matrix-results.json', {'schema': 'providerone.phase-matrix-result-v1', 'plan': plan,
@@ -2810,7 +2810,7 @@ def _cold_q8_receipt_fixture(family='sm70-paged-owner-rn-ex2-p2051-v1'):
     owner._empty_resources()
     owner.rows, owner.prefill = 24, False
     owner.native_pair = get_pair('int8')
-    module = NS(__name__='tf_sm70_family_actual', __file__='/actual/cache/tf_sm70_family_actual.so',
+    module = NS(__name__='p1_sm70_family_actual', __file__='/actual/cache/p1_sm70_family_actual.so',
                 owned_q8_prepare=lambda *args: pytest.fail('cold receipt invoked native work'))
     owner.owned_q8_preparation = module
     owner.native_kernel_family = family

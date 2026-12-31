@@ -225,7 +225,7 @@ Each engine defines its own serial reference. A verify row uses the same group o
 rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
 stable ID order. Recurrent commits replay the accepted path with the same update routine.
 
-A multi-rank engine opens its communicator with `providerone.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
+A multi-rank engine opens its communicator with `providerone.cuda.comm.open_comm`: NCCL (`P1_COMM_BACKEND`, when
 set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
 with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
 exchange. A transport moves bytes, so a reply never depends on it.

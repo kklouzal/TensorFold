@@ -26,7 +26,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_pool_scores.cpp", here / "ds41_pool_scores.cu"]
     headers = [here / "ds41_pool_scores_launch.h"]
-    return load_extension("tf_ds41_pool_scores_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+    return load_extension("p1_ds41_pool_scores_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
                           cuda_flags=CUDA_FLAGS)
 
 

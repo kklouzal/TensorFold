@@ -56,7 +56,7 @@ def fixture(rank=0, method="providerone-fp32-epilogue", depth=0, down_method="pr
     object.__setattr__(plan, "_gate_up", spec)
     object.__setattr__(plan, "_onecat", True)
     handles = []
-    for name in ("tf_onecat_gu_fixture" if onecat_gu else "tf_gguf_fixture", "tf_gguf_fixture", "tf_onecat_pack_fixture"):
+    for name in ("p1_onecat_gu_fixture" if onecat_gu else "p1_gguf_fixture", "p1_gguf_fixture", "p1_onecat_pack_fixture"):
         module = ModuleType(name)
         module.__file__ = __file__  # Locator only; no ELF integrity claim.
         handles.append(NS(module=module))
@@ -64,11 +64,11 @@ def fixture(rank=0, method="providerone-fp32-epilogue", depth=0, down_method="pr
     owner.q8_down = None
     owner.raw_iq2_gu = None
     if iq2_source == "raw":
-        module = ModuleType("tf_onecat_gu_raw_iq2_fixture")
+        module = ModuleType("p1_onecat_gu_raw_iq2_fixture")
         module.__file__ = __file__
         owner.raw_iq2_gu = NS(module=module)
     if down_method == "onecat-q8-slots":
-        module = ModuleType("tf_onecat_down_fixture")
+        module = ModuleType("p1_onecat_down_fixture")
         module.__file__ = __file__
         owner.q8_down = NS(module=module)
     if not onecat_gu:
@@ -271,7 +271,7 @@ class FrameBinding(unittest.TestCase):
         e, selected = fixture(iq2_source="raw")
         receipt = tool.bound_receipt(e, selected)
         self.assertEqual(receipt["record"]["profile"]["iq2_source"], "raw")
-        self.assertEqual(receipt["origins"]["raw_iq2_gate_up"]["module"], "tf_onecat_gu_raw_iq2_fixture")
+        self.assertEqual(receipt["origins"]["raw_iq2_gate_up"]["module"], "p1_onecat_gu_raw_iq2_fixture")
         e.w.layers[0].moe.experts._onecat_provider.raw_iq2_gu = None
         with self.assertRaises(ValueError):
             tool.bound_receipt(e, selected)

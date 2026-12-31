@@ -109,7 +109,7 @@ def compile_component(root, output, jobs):
     cleanup = [None, None, None]
     unexpected_cuda = RuntimeError('compile-only process unexpectedly initialized CUDA')
     try:
-        module = cpp_extension.load(name='tf_fa_v100_forward_' + identity[:20], sources=list(map(str, sources)),
+        module = cpp_extension.load(name='p1_fa_v100_forward_' + identity[:20], sources=list(map(str, sources)),
             build_directory=str(directory), verbose=True, with_cuda=True, **options)
         for batch in (1, 256):
             assert module.compacted_workspace_bytes(batch) == 2 * batch * 2051 * 256 * 2 + 4 * (3 * batch + 2)

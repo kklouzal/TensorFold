@@ -20,8 +20,8 @@ def require_runtime(torch, transformers_version, triton_distribution_version):
             "(SM121, qualified Torch/Transformers/Triton). " + detail +
             " Build/run deploy/gb10 with its cuda_entrypoint; keep the GPU entrypoint intact.")
 
-    state = os.environ.get("TF_FOUNDATION_STATE")
-    if not state or not Path(state).is_file() or os.environ.get("TF_FOUNDATION_RUNTIME_PHASE") != "cuda":
+    state = os.environ.get("P1_FOUNDATION_STATE")
+    if not state or not Path(state).is_file() or os.environ.get("P1_FOUNDATION_RUNTIME_PHASE") != "cuda":
         refuse("The managed CUDA bootstrap descriptor is missing. ")
     if (getattr(torch.version, "git_version", None) != TORCH_COMMIT
             or getattr(torch.version, "cuda", None) != "13.4"):

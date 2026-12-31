@@ -37,5 +37,5 @@ def extension():
     headers = [root / "torch_reduce.cuh", root.parent / "kernels/tensor_contracts.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh", root / "qsa_select512.cuh",
                root / "paged_attention_descriptor.cuh"]
-    return load_extension("tf_sm70_family_", sources, headers, seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_family_", sources, headers, seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false"])

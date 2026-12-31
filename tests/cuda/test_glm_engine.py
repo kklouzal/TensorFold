@@ -601,7 +601,7 @@ def test_no_mtp_head_drafts_with_dflash2(engine_n, sampling):
 
 @pytest.fixture(scope="module")
 def engine_off(tmp_path_factory):
-    """engine_f's checkpoint and drafter under TF_GLM_MTP=auto: no MTP head; TF_GLM_MTP=0 without a drafter refuses."""
+    """engine_f's checkpoint and drafter under P1_GLM_MTP=auto: no MTP head; P1_GLM_MTP=0 without a drafter refuses."""
 
     import os
 
@@ -610,18 +610,18 @@ def engine_off(tmp_path_factory):
     path = tmp_path_factory.mktemp("glm_off")
     _checkpoint(path / "model")
     _drafter(path / "dflash2")
-    old = os.environ.get("TF_GLM_MTP")
+    old = os.environ.get("P1_GLM_MTP")
     try:
-        os.environ["TF_GLM_MTP"] = "0"
-        with pytest.raises(ValueError, match="TF_GLM_MTP=0 leaves no MTP head"):
+        os.environ["P1_GLM_MTP"] = "0"
+        with pytest.raises(ValueError, match="P1_GLM_MTP=0 leaves no MTP head"):
             GlmEngine(path / "model", rank=0, master="", port=0, comm=_TwoCopies())
-        os.environ["TF_GLM_MTP"] = "auto"
+        os.environ["P1_GLM_MTP"] = "auto"
         return GlmEngine(path / "model", rank=0, master="", port=0, drafter=path / "dflash2", comm=_TwoCopies())
     finally:
         if old is None:
-            os.environ.pop("TF_GLM_MTP", None)
+            os.environ.pop("P1_GLM_MTP", None)
         else:
-            os.environ["TF_GLM_MTP"] = old
+            os.environ["P1_GLM_MTP"] = old
 
 
 @pytest.mark.parametrize("sampling", [Sampling(1234, 1.0, 20, 0.95), None], ids=["sampled", "greedy"])

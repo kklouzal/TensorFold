@@ -166,7 +166,7 @@ def test_raw_iq2_source_is_explicit_and_keeps_non_iq2_frame_admission():
 
 
 @pytest.mark.parametrize('method,source,expected', [
-    ('providerone', 'active-frame', ['tf-gu', 'shared', 'q8-down']),
+    ('providerone', 'active-frame', ['p1-gu', 'shared', 'q8-down']),
     ('providerone-fp32-epilogue', 'active-frame', ['pack', 'onecat-gu', 'shared', 'q8-down']),
     ('providerone-fp32-epilogue', 'raw', ['raw-gu', 'shared', 'q8-down'])])
 def test_independent_gu_down_dispatch_does_not_execute_superseded_work(method, source, expected):
@@ -184,8 +184,8 @@ def test_independent_gu_down_dispatch_does_not_execute_superseded_work(method, s
     lease = _Lease()
     lease.enabled = True
     provider = _Bank(OneCatGU(method, 1, 1, down_method='onecat-q8-slots', iq2_source=source), lease,
-                     SimpleNamespace(run=operation('tf-gu'), gate_up=operation('onecat-gu')),
-                     SimpleNamespace(run=operation('tf-down')), view, view, object(), bank.partition, bank,
+                     SimpleNamespace(run=operation('p1-gu'), gate_up=operation('onecat-gu')),
+                     SimpleNamespace(run=operation('p1-down')), view, view, object(), bank.partition, bank,
                      packer=SimpleNamespace(pack_active=operation('pack')),
                      q8_down=SimpleNamespace(slots=operation('q8-down')),
                      raw_iq2_gu=SimpleNamespace(gate_up_raw_iq2=operation('raw-gu')))
@@ -198,7 +198,7 @@ def test_independent_gu_down_dispatch_does_not_execute_superseded_work(method, s
     calls.clear()
     bank.down.ggml_type = 42
     provider.run_slots(bank, marker, marker, local=marker, activation=marker, out=marker, grouping=marker)
-    assert calls == [*expected[:-1], 'tf-down']
+    assert calls == [*expected[:-1], 'p1-down']
 
 
 def test_candidate_prefill_is_independent_explicit_and_bound_to_profile():

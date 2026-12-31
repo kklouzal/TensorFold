@@ -326,13 +326,13 @@ def bound_receipt(engine, capability):
                "down": _origin(owner.down.module), "packer": _origin(owner.packer.module) if onecat_gu else None,
                "raw_iq2_gate_up": None if owner.raw_iq2_gu is None else _origin(owner.raw_iq2_gu.module),
                "q8_down": None if owner.q8_down is None else _origin(owner.q8_down.module)}
-    prefixes = [("gate_up", "tf_onecat_gu_" if onecat_gu else "tf_gguf_"), ("down", "tf_gguf_")]
+    prefixes = [("gate_up", "p1_onecat_gu_" if onecat_gu else "p1_gguf_"), ("down", "p1_gguf_")]
     if onecat_gu:
-        prefixes.append(("packer", "tf_onecat_pack_"))
+        prefixes.append(("packer", "p1_onecat_pack_"))
     if owner.q8_down is not None:
-        prefixes.append(("q8_down", "tf_onecat_down_"))
+        prefixes.append(("q8_down", "p1_onecat_down_"))
     if owner.raw_iq2_gu is not None:
-        prefixes.append(("raw_iq2_gate_up", "tf_onecat_gu_"))
+        prefixes.append(("raw_iq2_gate_up", "p1_onecat_gu_"))
     for field, prefix in prefixes:
         if not origins[field]["module"].startswith(prefix):
             raise ValueError("1Cat frame native module locator differs")

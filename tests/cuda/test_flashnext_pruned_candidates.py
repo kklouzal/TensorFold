@@ -22,7 +22,7 @@ def _participant(rank, world, port, results):
     owner, failed = NCCL(), False
     try:
         torch.cuda.set_device(rank)
-        owner.open(rank, world, "127.0.0.1", port, timeout_s=90, key="tf_pruned_candidates")
+        owner.open(rank, world, "127.0.0.1", port, timeout_s=90, key="p1_pruned_candidates")
         w = SimpleNamespace(comm=owner, meta={"world": world, "vocab_offset": 0})
         for widths in ((1, 2, 7, 31), (31, 32, 33, 34)):
             width, rows = widths[rank], 3

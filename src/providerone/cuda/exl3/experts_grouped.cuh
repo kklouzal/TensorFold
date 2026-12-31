@@ -7,7 +7,7 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAGuard.h>
 
-namespace tf_exl3x {
+namespace p1_exl3x {
 
 // Two codebook values (CB 0 3inst, 1 mcg, 2 mul1) as a half2, bit-identical to ExLlamaV3's decode_3inst_2<cb>.
 template <int CB>
@@ -227,29 +227,29 @@ __global__ void __launch_bounds__(W * 32) grouped_kernel(
             for (int c = 0; c < 4; ++c) acc[i][h][c] = 0.f;
 
     switch (k2) {
-#define TF_EXL3X_CASE(K2_)                                                                                      \
+#define P1_EXL3X_CASE(K2_)                                                                                      \
     case K2_:                                                                                                   \
         if constexpr (K2_ >= LO && K2_ <= HI)                                                                   \
             warp_tiles<CB, K2_, NT, PF>(T, NTILES, kt0, per_warp, nt0, x0, x1, r0 >= 0, r1 >= 0, lane, acc);    \
         else                                                                                                    \
             __trap();                                                                                           \
         break;
-        TF_EXL3X_CASE(2)
-        TF_EXL3X_CASE(3)
-        TF_EXL3X_CASE(4)
-        TF_EXL3X_CASE(5)
-        TF_EXL3X_CASE(6)
-        TF_EXL3X_CASE(7)
-        TF_EXL3X_CASE(8)
-        TF_EXL3X_CASE(9)
-        TF_EXL3X_CASE(10)
-        TF_EXL3X_CASE(11)
-        TF_EXL3X_CASE(12)
-        TF_EXL3X_CASE(13)
-        TF_EXL3X_CASE(14)
-        TF_EXL3X_CASE(15)
-        TF_EXL3X_CASE(16)
-#undef TF_EXL3X_CASE
+        P1_EXL3X_CASE(2)
+        P1_EXL3X_CASE(3)
+        P1_EXL3X_CASE(4)
+        P1_EXL3X_CASE(5)
+        P1_EXL3X_CASE(6)
+        P1_EXL3X_CASE(7)
+        P1_EXL3X_CASE(8)
+        P1_EXL3X_CASE(9)
+        P1_EXL3X_CASE(10)
+        P1_EXL3X_CASE(11)
+        P1_EXL3X_CASE(12)
+        P1_EXL3X_CASE(13)
+        P1_EXL3X_CASE(14)
+        P1_EXL3X_CASE(15)
+        P1_EXL3X_CASE(16)
+#undef P1_EXL3X_CASE
         default:
             __trap();
     }
@@ -320,32 +320,32 @@ template <int CB>
 void grouped_launch(const GroupedArgs& a, cudaStream_t stream) {
     const int MT = (a.maxm + 15) / 16;
     dim3 grid((unsigned)a.nexp_max, (unsigned)(a.N / (16 * a.nt)), (unsigned)(a.mats * a.SK * MT));
-#define TF_LAUNCH(NT_, W_, PF_, LO_, HI_)                                                                       \
+#define P1_LAUNCH(NT_, W_, PF_, LO_, HI_)                                                                       \
     grouped_kernel<CB, NT_, W_, PF_, LO_, HI_><<<grid, W_ * 32, 0, stream>>>(                                   \
         a.x0, a.x1, a.tp0, a.tp1, a.k2_0, a.k2_1, a.uids, a.ucount, a.members, a.z, a.K, a.N, a.P, a.SK, a.maxm, \
         a.slots)
-#define TF_RANGES(NT_, W_, PF_)                                                                                 \
-    if (a.lo == 8 && a.hi == 8) TF_LAUNCH(NT_, W_, PF_, 8, 8);                                                  \
-    else if (a.lo >= 2 && a.hi <= 10) TF_LAUNCH(NT_, W_, PF_, 2, 10);                                           \
-    else TF_LAUNCH(NT_, W_, PF_, 2, 16);
+#define P1_RANGES(NT_, W_, PF_)                                                                                 \
+    if (a.lo == 8 && a.hi == 8) P1_LAUNCH(NT_, W_, PF_, 8, 8);                                                  \
+    else if (a.lo >= 2 && a.hi <= 10) P1_LAUNCH(NT_, W_, PF_, 2, 10);                                           \
+    else P1_LAUNCH(NT_, W_, PF_, 2, 16);
     // default_config's settings (exl3/experts.py): eight-column tiles prefetch one step, four-column tiles two
-    if (a.nt == 8 && a.warps == 4 && a.pf == 1) { TF_RANGES(8, 4, 1) }
-    else if (a.nt == 4 && a.warps == 4 && a.pf == 2) { TF_RANGES(4, 4, 2) }
+    if (a.nt == 8 && a.warps == 4 && a.pf == 1) { P1_RANGES(8, 4, 1) }
+    else if (a.nt == 4 && a.warps == 4 && a.pf == 2) { P1_RANGES(4, 4, 2) }
     else TORCH_CHECK(false, "unsupported tile setting nt=", a.nt, " warps=", a.warps, " pf=", a.pf);
-#undef TF_RANGES
-#undef TF_LAUNCH
+#undef P1_RANGES
+#undef P1_LAUNCH
 }
 
 template <int CB>
 void dequant_launch(const uint32_t* t, half* o, int K, int N, int k2, cudaStream_t stream) {
     dim3 grid((unsigned)(K / 16), (unsigned)(N / 16));
     switch (k2) {
-#define TF_DQ(K2_) case K2_: dequant_kernel<CB, K2_><<<grid, 32, 0, stream>>>(t, o, K, N); break;
-        TF_DQ(2) TF_DQ(3) TF_DQ(4) TF_DQ(5) TF_DQ(6) TF_DQ(7) TF_DQ(8) TF_DQ(9) TF_DQ(10) TF_DQ(11)
-        TF_DQ(12) TF_DQ(13) TF_DQ(14) TF_DQ(15) TF_DQ(16)
-#undef TF_DQ
+#define P1_DQ(K2_) case K2_: dequant_kernel<CB, K2_><<<grid, 32, 0, stream>>>(t, o, K, N); break;
+        P1_DQ(2) P1_DQ(3) P1_DQ(4) P1_DQ(5) P1_DQ(6) P1_DQ(7) P1_DQ(8) P1_DQ(9) P1_DQ(10) P1_DQ(11)
+        P1_DQ(12) P1_DQ(13) P1_DQ(14) P1_DQ(15) P1_DQ(16)
+#undef P1_DQ
         default: TORCH_CHECK(false, "unsupported K2 ", k2);
     }
 }
 
-}  // namespace tf_exl3x
+}  // namespace p1_exl3x

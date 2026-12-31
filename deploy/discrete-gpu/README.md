@@ -27,9 +27,9 @@ hardware: [GB10](../gb10/README.md), [V100](../v100/README.md).
 | Drafting | off (`--mtp-drafts 0`) |
 | Prompt arithmetic | BF16 activations (`--no-prefill-fp8`) |
 | Thinking | on, no server-side limit (`--thinking-budget 0`); a request can set its own |
-| Memory limit | `TF_RAM_BYTES`, 56,000,000,000 bytes (about 52.2 GiB) by default, and no swap: the measured EXL3 profile |
+| Memory limit | `P1_RAM_BYTES`, 56,000,000,000 bytes (about 52.2 GiB) by default, and no swap: the measured EXL3 profile |
 | Processes, compiler jobs | at most 256, 8 |
-| Address | `127.0.0.1:8080` (`TF_BIND_IP`, `TF_PORT`) |
+| Address | `127.0.0.1:8080` (`P1_BIND_IP`, `P1_PORT`) |
 
 Everything that the command does not set comes from the [checkpoint's metadata](../../docs/model-metadata.md), including
 quantization settings, end tokens and the chat template. So the model directory must be complete. Another template must be mounted
@@ -50,7 +50,7 @@ you rely on it.
 ## Build the image
 
 1. On an AMD64 machine, run the [input preparation](../gb10/foundation.md#prepare-the-tracked-selected-inputs) with
-   `TF_BUILD_ARCH=amd64`.
+   `P1_BUILD_ARCH=amd64`.
 2. In the same shell, run the [build command](../gb10/foundation.md#build-and-audit) with `--target runtime --tag
    providerone-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
    describes.
@@ -88,13 +88,13 @@ and removes the original cache ancestry used for path authorization. For this
 profile, materialize a complete model tree at a fresh destination first:
 
 ```bash
-TF_SNAPSHOT=/absolute/path/to/hub/models--owner--model/snapshots/recorded-revision
-TF_MODEL_DIR=/absolute/path/to/materialized-model
-test ! -e "$TF_MODEL_DIR" && cp -aL -- "$TF_SNAPSHOT" "$TF_MODEL_DIR"
+P1_SNAPSHOT=/absolute/path/to/hub/models--owner--model/snapshots/recorded-revision
+P1_MODEL_DIR=/absolute/path/to/materialized-model
+test ! -e "$P1_MODEL_DIR" && cp -aL -- "$P1_SNAPSHOT" "$P1_MODEL_DIR"
 ```
 
 Allow disk space for the copied payloads, check that the copy completed, and verify the checkpoint revision/content before using
-`TF_MODEL_DIR` in `.env`. A complete owned cache may instead be mounted read-only with its directory layout preserved and the
+`P1_MODEL_DIR` in `.env`. A complete owned cache may instead be mounted read-only with its directory layout preserved and the
 actual snapshot path supplied to `serve`; a flat snapshot-only bind does not supply that layout. Do not make the entire host cache
 writable to solve broken links. The source loader supports managed HF shared blobs only through the snapshot's own repository blob
 link, a real shared `blobs` directory with regular `.huggingface-shared-blobs` marker `1\n`, and canonical regular
@@ -108,7 +108,7 @@ Create the cache, temporary and work directories before launch. UID/GID
 traverse access to the model directory. Choose dedicated service directories
 outside the source checkout. Bind mounts refuse missing host directories;
 Compose will not silently create root-owned paths. Do not use a shared system
-temporary directory for `TF_TMP_DIR`.
+temporary directory for `P1_TMP_DIR`.
 
 The root filesystem is read-only, with all capabilities dropped and
 `no-new-privileges` enabled. Writable storage is limited to `/cache`, `/tmp` and
@@ -121,7 +121,7 @@ to edit inside the container.
 
 The base profile retains `gpus: all`. On a mixed-vendor host, select the NVIDIA
 UUID explicitly through the optional device-request override. Set
-`TF_GPU_UUID` in `.env` from `nvidia-smi -L`, then include the same files for
+`P1_GPU_UUID` in `.env` from `nvidia-smi -L`, then include the same files for
 `config`, `up`, `ps`, `logs`, `stop` and later updates:
 
 ```bash
@@ -130,7 +130,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.gpus.yaml config
 ```
 
-Alternatively, use `compose.cdi.yaml` with `TF_CDI_DEVICE` set to an exact
+Alternatively, use `compose.cdi.yaml` with `P1_CDI_DEVICE` set to an exact
 NVIDIA name from `nvidia-ctk cdi list`, such as `nvidia.com/gpu=GPU-...`.
 Native CDI needs Linux Docker Engine with CDI enabled and its NVIDIA
 specification installed; Docker enables CDI by default from Engine 28.3.0.
@@ -169,7 +169,7 @@ execution or multi-GPU correctness.
 
 ### Set host capacity and restart behavior
 
-Set `TF_RAM_BYTES` to a positive decimal byte count that fits the checkpoint's
+Set `P1_RAM_BYTES` to a positive decimal byte count that fits the checkpoint's
 actual resident authority, loading/staging peak, pinned buffers and mapped-file
 working set as well as serving state. The default is the measured EXL3 profile,
 not a budget for every affine or NVFP4 checkpoint. Raising a cgroup ceiling
@@ -180,14 +180,14 @@ cache. Confirm startup estimates, host `MemAvailable` and cgroup
 establish its resident peak. Stop or reduce competing allocations before retrying
 an admission refusal. No universal host-headroom byte count is prescribed.
 
-`TF_RESTART_POLICY` retains `unless-stopped` by default. During setup, choose
+`P1_RESTART_POLICY` retains `unless-stopped` by default. During setup, choose
 `no` for a single attempt or `on-failure:3` to limit Docker's failure retries.
 Docker already increases restart delays and resets that delay after a run of
 at least ten seconds. A retry cannot fix an unchanged capacity refusal; inspect
 the first failure and correct its settings. Use Docker as the single restart
 owner. See [Docker restart behavior](https://docs.docker.com/reference/cli/docker/container/run/#restart-policies---restart).
 
-`TF_BIND_IP` defaults to `127.0.0.1`, and `TF_PORT` defaults to `8080`. For remote
+`P1_BIND_IP` defaults to `127.0.0.1`, and `P1_PORT` defaults to `8080`. For remote
 clients, set a specific trusted host interface and apply the service's access
 controls, for example `--api-key-file` ([API](../../docs/api.md)).
 The default bridge networking needs no host IPC, host network or Docker socket.

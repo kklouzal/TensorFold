@@ -5,7 +5,7 @@
 #include <stdint.h>
 
 /* Fixed-width native test protocol, checked against the ctypes declaration. */
-struct tf_fd_fault_stats {
+struct p1_fd_fault_stats {
     int64_t version;
     int64_t phase; /* 0: reset, 1: armed, 2: original descriptor consumed */
     int64_t target_fd;
@@ -22,10 +22,10 @@ struct tf_fd_fault_stats {
     int64_t setup_error;
 };
 
-#define TF_FD_FAULT_EXPORT __attribute__((visibility("default")))
-TF_FD_FAULT_EXPORT int tf_fd_fault_arm(int descriptor, int code, const char *replacement);
-TF_FD_FAULT_EXPORT int tf_fd_fault_snapshot(struct tf_fd_fault_stats *out);
-TF_FD_FAULT_EXPORT int tf_fd_fault_reset(void);
-TF_FD_FAULT_EXPORT unsigned int tf_fd_fault_stats_size(void);
+#define P1_FD_FAULT_EXPORT __attribute__((visibility("default")))
+P1_FD_FAULT_EXPORT int p1_fd_fault_arm(int descriptor, int code, const char *replacement);
+P1_FD_FAULT_EXPORT int p1_fd_fault_snapshot(struct p1_fd_fault_stats *out);
+P1_FD_FAULT_EXPORT int p1_fd_fault_reset(void);
+P1_FD_FAULT_EXPORT unsigned int p1_fd_fault_stats_size(void);
 
 #endif

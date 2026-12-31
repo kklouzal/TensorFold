@@ -63,7 +63,7 @@ static float fp16_to_fp32(uint16_t bits) {
     if compiler is None:
         raise RuntimeError("a C compiler is required to regenerate the independent fixture")
     arrays = {}
-    with tempfile.TemporaryDirectory(prefix="tf-ggml-wire-") as folder:
+    with tempfile.TemporaryDirectory(prefix="p1-ggml-wire-") as folder:
         directory = Path(folder)
         shutil.copyfile(common, directory / "ggml-common.h")
         (directory / "oracle.c").write_text(shim)

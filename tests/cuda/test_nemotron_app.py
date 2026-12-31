@@ -9,7 +9,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-MODEL = Path(os.environ.get("TF_NEMOTRON_MODEL", "/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit"))
+MODEL = Path(os.environ.get("P1_NEMOTRON_MODEL", "/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit"))
 pytestmark = pytest.mark.skipif(not (MODEL / "config.json").is_file(), reason="real checkpoint not mounted")
 
 RAW = "Write a short Python function that computes the Fibonacci sequence and explain it."

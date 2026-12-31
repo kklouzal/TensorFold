@@ -28,7 +28,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_rotor_rope.cpp", here / "ds41_rotor_rope.cu"]
     headers = [here / "ds41_rotor_rope.cuh", here / "ds41_rotor_rope_launch.h"]
-    return load_extension("tf_ds41_rotor_rope_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+    return load_extension("p1_ds41_rotor_rope_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
                           cuda_flags=CUDA_FLAGS)
 
 

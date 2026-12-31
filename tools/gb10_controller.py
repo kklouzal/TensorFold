@@ -27,7 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gb10_io import digest, opened_file, owned_descriptor, raise_failures
 
-CAMPAIGN = Path.home() / 'tf-campaign'
+CAMPAIGN = Path.home() / 'p1-campaign'
 EVIDENCE = CAMPAIGN / 'experiments/performance-resume-20261021'
 TOOLS = CAMPAIGN / 'bin'
 LOCK = CAMPAIGN / 'gpu.lock'

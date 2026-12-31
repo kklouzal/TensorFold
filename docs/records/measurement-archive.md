@@ -1002,7 +1002,7 @@ checkpoint's calibrated FP4 activation math is SM12-only), FP32 residual stream,
 norms and cross-rank sums, FP16 KV, original BF16 tied head and router.
 
 Measured on source `6979425e` (working-tree snapshot in image `cf8c0ff6`),
-`TF_SMALL_GATHER_BYTES=262144`, C1, greedy, `--parallel 1`, context 32768,
+`P1_SMALL_GATHER_BYTES=262144`, C1, greedy, `--parallel 1`, context 32768,
 streaming chat with thinking off (decode = (N-1) / first-to-last content delta,
 512 tokens); single runs, descriptive rather than qualified:
 
@@ -1246,10 +1246,10 @@ C8 from 143.5/138.2 to 152.9/150.6 tok/s; greedy golden outputs identical.
 
 Per-layer tensor-parallel partials of 5-22 rows are reduced with a small row all-reduce on the
 NVLink mailboxes (`comm.all_reduce_rows`: rank-ordered FP32 sums rounded once to FP16, bitwise the
-gathered consumer's result) instead of being all-gathered as FP32; `TF_SMALL_ALLREDUCE=0` keeps
+gathered consumer's result) instead of being all-gathered as FP32; `P1_SMALL_ALLREDUCE=0` keeps
 the gather. Single runs on 8x V100 TP8/ETP4: C4 113/109 -> 118/121 tok/s, C8 144/146 -> 148/148,
 C1 unchanged, greedy oracle identical. The all-reduce admits rows while its mailbox regions fit
-`TF_SMALL_GATHER_BYTES` (rows <= 22 at 131072, <= 45 at 262144); with 262144 it also covers C8's
+`P1_SMALL_GATHER_BYTES` (rows <= 22 at 131072, <= 45 at 262144); with 262144 it also covers C8's
 40-row verify, and one A/B on the same HEAD snapshot (d7a90544, m-profile7h, new 56-core host) gave
 C8 153.3 vs 147.7 tok/s mean of 5 and 4 runs (C1 and C4 unchanged within noise, greedy oracle
 identical), so 262144 is the measured choice for SC117 TP8 serving with the all-reduce.
@@ -1259,9 +1259,9 @@ fell back to an NCCL FP32 all-gather past the LL mailboxes) use a bulk row all-r
 NVLink routes: the same rank-ordered FP32 reduce-scatter and single FP16 rounding (bitwise the
 gathered consumer's result), but payload moves as plain 16-byte stores in four row chunks, each
 published by a flag with the system-scope release/acquire pattern (`fence.acq_rel.sys`,
-`ld.acquire.sys`). Prompt rows keep their existing sums. `TF_SMALL_ALLREDUCE_BYTES` sets its per-rank
+`ld.acquire.sys`). Prompt rows keep their existing sums. `P1_SMALL_ALLREDUCE_BYTES` sets its per-rank
 FP32 partial ceiling (default 1,638,400 = 160 x 2560 rows, rounded to a multiple of 16 x world; `0`
-disables; at most 8 MiB); it applies only where `TF_SMALL_GATHER_BYTES` enables the mailboxes, and only
+disables; at most 8 MiB); it applies only where `P1_SMALL_GATHER_BYTES` enables the mailboxes, and only
 the tensor-parallel communicator allocates it (14.1 MiB per GPU at the default on the 8x V100 cube
 mesh). That allocation happens when the engine opens the communicator, before it samples device memory
 for admission, so admission's physical-free sample already excludes it. In-graph on 8x V100-SXM2
@@ -1943,7 +1943,7 @@ sources and images, not a description of today's build.
 
 ### Small all-gathers on eight V100s
 
-`TF_SMALL_GATHER_BYTES=N` routes small all-gathers through a peer-mailbox kernel instead of NCCL. On 8x V100-SXM2 (image `cf8c0ff6`,
+`P1_SMALL_GATHER_BYTES=N` routes small all-gathers through a peer-mailbox kernel instead of NCCL. On 8x V100-SXM2 (image `cf8c0ff6`,
 standalone 8-process check, in-graph median per call) per-rank medians were:
 
 | Bytes per rank | Mailbox kernel | NCCL |
@@ -1995,7 +1995,7 @@ controlled comparison.
 Source `0913d721` exported with `git archive` and mounted read-only into image
 `cf8c0ff6…`; eight V100-SXM2-32GB (150 W cap, driver 580.178.04, governor
 `powersave`), TP8/ETP4, `--parallel 1`, `--context 66048`, FP16 KV, DFlash
-`--drafter-bits 8 --draft-rows 5`, `TF_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
+`--drafter-bits 8 --draft-rows 5`, `P1_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
 (SHA-256 `b88d3803…`, corpus `a7de57cc…`). Five repeats after one warmup request
 per mode and length; geometric means with 95% intervals over repeats. All 50
 measured requests matched planned token counts with zero cached prompt tokens.
@@ -2450,7 +2450,7 @@ controls remain scoped references. These model/device gates remain unrun.
 
 For the qualified eight-V100 geometry, `PROVIDERONE_SM70_PROFILE=optimized` selects
 the canonical SM70 operators before admission/loading; Compose uses
-`TF_SM70_PROFILE`. The reference profile remains the general default. Native
+`P1_SM70_PROFILE`. The reference profile remains the general default. Native
 attention has an explicit 65–8192real-query-end scope with original Torch
 fallback elsewhere. This operator profile is independent of `--draft-method`.
 
@@ -2458,7 +2458,7 @@ For resident GGUF concurrent serving, reserve equal full windows with
 `--context LIMIT --parallel N --kv-full-windows N`, N≥2. Choose LIMIT near the
 model maximum, then the largest count admitted with workspace and graph room.
 This flag covers target and selected drafter caches. V100 Compose exposes
-`TF_KV_FULL_WINDOWS` and defaults it to `TF_PARALLEL`. Counts have no parity
+`P1_KV_FULL_WINDOWS` and defaults it to `P1_PARALLEL`. Counts have no parity
 restriction. The default CLI shared growth policy is unchanged.
 
 The selected eight-V100 C22 configuration is stock MTP depth3/confidence0,

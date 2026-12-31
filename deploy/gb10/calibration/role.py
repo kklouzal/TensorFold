@@ -289,7 +289,7 @@ def audit(prefix: Path, manifest: dict) -> None:
 
 
 def provider_proof() -> None:
-    state = read(Path(os.environ["TF_FOUNDATION_STATE"]))
+    state = read(Path(os.environ["P1_FOUNDATION_STATE"]))
     bootstrap = sys.modules.get("providerone_foundation_bootstrap")
     expected = state["files"][state["runtime_profile_path"]]["sha256"]
     if (bootstrap is None or not bootstrap.RUNTIME_OWNERS
@@ -420,7 +420,7 @@ def main() -> None:
             seal = read(args.seal)
             if seal != seal_inputs(args.prefix, args.manifest):
                 raise ValueError("calibration prefix seal changed")
-            if os.environ.get("TF_FOUNDATION_RUNTIME_PHASE") not in {"cpu", "cuda"}:
+            if os.environ.get("P1_FOUNDATION_RUNTIME_PHASE") not in {"cpu", "cuda"}:
                 raise RuntimeError("producer requires the original managed CPU/GPU guard launcher")
             # Check the effective union rather than installing/removing baseline packages.
             run_script(args.script, args.script_args, args.prefix, manifest, seal, args.manifest)

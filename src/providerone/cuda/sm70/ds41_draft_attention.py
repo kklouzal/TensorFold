@@ -24,7 +24,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_draft_attention.cpp", here / "ds41_draft_attention.cu"]
     headers = [here / "ds41_draft_attention_launch.h", here / "ds41_rotor_rope.cuh"]
-    return load_extension("tf_ds41_draft_attention_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+    return load_extension("p1_ds41_draft_attention_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
                           cuda_flags=CUDA_FLAGS)
 
 

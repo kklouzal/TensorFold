@@ -85,7 +85,7 @@ cd ProviderOne || exit
 git rev-parse HEAD
 ```
 
-[Prepare the pinned inputs](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs) with `TF_BUILD_ARCH=amd64` (or
+[Prepare the pinned inputs](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs) with `P1_BUILD_ARCH=amd64` (or
 `arm64` on an ARM64 builder). That block copies the pin files, downloads the interpreter and two native packages and checks their
 SHA-256. Keep its variables in the same shell. Then build the `runtime` target with the [build
 command](../deploy/gb10/foundation.md#build-and-audit), tagged `providerone-fork:local`, and note the image ID:
@@ -94,7 +94,7 @@ command](../deploy/gb10/foundation.md#build-and-audit), tagged `providerone-fork
 docker image inspect providerone-fork:local --format '{{.Id}}'
 ```
 
-`TF_BUILD_JOBS` comes from the builder's CPU count (`nproc`); set it yourself for a remote builder. `SOURCE_REVISION` is only a
+`P1_BUILD_JOBS` comes from the builder's CPU count (`nproc`); set it yourself for a remote builder. `SOURCE_REVISION` is only a
 label: an image built from edited files does not equal that commit.
 
 Check that the container sees the GPU. If `--gpus all` picks the wrong device on a host with GPUs of several vendors, use the
@@ -112,12 +112,12 @@ The checkpoint of this example takes about **62.8 GB** on disk, its mapped n-gra
 command needs network access and no GPU. Use absolute host paths.
 
 ```bash
-TF_MODELS=/absolute/path/to/providerone-models
-TF_CACHE=/absolute/path/to/providerone-kernel-cache
-mkdir -p "$TF_MODELS" "$TF_CACHE"
+P1_MODELS=/absolute/path/to/providerone-models
+P1_CACHE=/absolute/path/to/providerone-kernel-cache
+mkdir -p "$P1_MODELS" "$P1_CACHE"
 
 docker run --rm --entrypoint python3 \
-  --mount "type=bind,src=$TF_MODELS,dst=/models" \
+  --mount "type=bind,src=$P1_MODELS,dst=/models" \
   providerone-fork:local -c \
   'from huggingface_hub import snapshot_download; snapshot_download(repo_id="turboderp/Qwen3.8-Flash-Next-exl3", revision="65c895314393431c09050b2e04e250836b3a6eb4", local_dir="/models/Qwen3.8-Flash-Next-exl3")'
 ```
@@ -131,10 +131,10 @@ change model files while a server uses them.
 docker run -d --name providerone-local --gpus all \
   --memory 56000000000 --memory-swap 56000000000 --pids-limit 512 \
   -p 127.0.0.1:8080:8080 \
-  -e MAX_JOBS="$TF_BUILD_JOBS" -e HF_HUB_OFFLINE=1 \
+  -e MAX_JOBS="$P1_BUILD_JOBS" -e HF_HUB_OFFLINE=1 \
   -e PROVIDERONE_NO_UPDATE_CHECK=1 \
-  --mount "type=bind,src=$TF_MODELS/Qwen3.8-Flash-Next-exl3,dst=/model,readonly" \
-  --mount "type=bind,src=$TF_CACHE,dst=/cache" \
+  --mount "type=bind,src=$P1_MODELS/Qwen3.8-Flash-Next-exl3,dst=/model,readonly" \
+  --mount "type=bind,src=$P1_CACHE,dst=/cache" \
   providerone-fork:local serve /model --name local \
   --host 0.0.0.0 --port 8080 --thinking-budget 0 \
   --parallel 4 --context 2048 --max-tokens 128 --vram-experts auto --kv-dtype int8 \
@@ -455,10 +455,10 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 | `PROVIDERONE_IMAGE_TOKENS`, `PROVIDERONE_VIDEO_TOKENS` | Flash Next's image and video token limits, 16,384 each ([images](recipes/flash-next-vision.md)). |
 | `PROVIDERONE_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
 | `OMP_NUM_THREADS` | CPU threads of each process. `tools/launch_cuda_tp.py` sets 1 for its ranks if it is unset. |
-| `TF_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
-| `TF_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
-| `TF_SMALL_ALLREDUCE`, `TF_SMALL_ALLREDUCE_BYTES` | Work only with the small all-gather. `TF_SMALL_ALLREDUCE=0` turns off the all-reduce kernels for the partial sums of decode rounds. `TF_SMALL_ALLREDUCE_BYTES` sets how many bytes a rank the one for large rounds takes: a multiple of 16 x ranks up to 8388608, `0` turns it off, default 1638400. For comparisons; every rank needs the same values. |
-| `TF_GLM_*` | Settings of the [GLM recipe](recipes/glm-5.3-flash.md). |
+| `P1_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
+| `P1_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
+| `P1_SMALL_ALLREDUCE`, `P1_SMALL_ALLREDUCE_BYTES` | Work only with the small all-gather. `P1_SMALL_ALLREDUCE=0` turns off the all-reduce kernels for the partial sums of decode rounds. `P1_SMALL_ALLREDUCE_BYTES` sets how many bytes a rank the one for large rounds takes: a multiple of 16 x ranks up to 8388608, `0` turns it off, default 1638400. For comparisons; every rank needs the same values. |
+| `P1_GLM_*` | Settings of the [GLM recipe](recipes/glm-5.3-flash.md). |
 | `HF_HUB_OFFLINE=1`, `HF_TOKEN` | Read by the Hugging Face library: no downloads; login. |
 
 The small all-gather keeps NCCL when the GPUs have no NVLink path of at most two hops or no peer mapping. It costs 4 x ranks x

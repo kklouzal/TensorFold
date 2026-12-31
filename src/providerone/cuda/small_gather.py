@@ -1,6 +1,6 @@
 """Opt-in low-latency all-gather for small per-rank payloads (CUDA graph capturable).
 
-``TF_SMALL_GATHER_BYTES`` (per-rank payload bytes, a multiple of 8 up to
+``P1_SMALL_GATHER_BYTES`` (per-rank payload bytes, a multiple of 8 up to
 ``MAX_CAPACITY``; unset or 0 disables) selects it inside ``NCCL.all_gather`` for
 payloads up to that size; larger payloads, zero-size calls, or a cohort whose
 topology/peer mapping is unsupported keep NCCL. Each rank owns
@@ -28,7 +28,7 @@ import os
 from functools import lru_cache
 from pathlib import Path
 
-ENV = "TF_SMALL_GATHER_BYTES"
+ENV = "P1_SMALL_GATHER_BYTES"
 # Native kMaxCapacityBytes: at 256 KiB the measured in-graph latency equals
 # NCCL's on 8x V100-SXM2 and NCCL is faster beyond (README).
 MAX_CAPACITY = 256 * 1024
@@ -47,7 +47,7 @@ def configured_capacity() -> int:
     return value
 
 
-BULK_ENV = "TF_SMALL_ALLREDUCE_BYTES"
+BULK_ENV = "P1_SMALL_ALLREDUCE_BYTES"
 # Native kMaxBulkBytes.
 MAX_BULK = 8 << 20
 # Unset: FP32 partials of 160 rows x 2560 per rank (SC117's 32-lane MTP4 verify), rounded down to a multiple of
@@ -118,7 +118,7 @@ def _staged() -> tuple[str, list[str]]:
                here / "small_gather_lines128.cuh"]
     identity = hashlib.sha256(repr(_FLAGS).encode())
     update_source_digest(identity, [*sources, *headers])
-    return "tf_small_gather_" + identity.hexdigest()[:20], stage_sources(sources, headers=headers)
+    return "p1_small_gather_" + identity.hexdigest()[:20], stage_sources(sources, headers=headers)
 
 
 @lru_cache(maxsize=1)

@@ -29,7 +29,7 @@ parent directory:
 
 ```bash
 python /qualification-tools/v100_owned_qualification.py \
-  --gpus "$TF_RANK_GPUS" --out /qualification-output/new-native-run \
+  --gpus "$P1_RANK_GPUS" --out /qualification-output/new-native-run \
   -- "${serve_args[@]}" --expert-tensor-parallel-size 4
 ```
 
@@ -44,7 +44,7 @@ holds that preparation; its 171 keys are `tools/v100_execution_manifest.py
 catalogue --lanes 24 --depth 4` (full-width and intermediate row keys, see
 [observed graph demand](../../../docs/records/trials/observed-graph-demand.md#intermediate-row-keys)).
 A manifest also binds the exact checkpoint inventory, so generate it once per
-checkpoint with the serving image and the serving `TF_GGUF_ASSETS_DIR`:
+checkpoint with the serving image and the serving `P1_GGUF_ASSETS_DIR`:
 
 ```bash
 python tools/v100_execution_manifest.py manifest \
@@ -61,7 +61,7 @@ arguments. The measured runs also used, before `--`, `--execution-rows 120
 --mtp-confidence 0.7 --no-prefill-fp8 --no-thinking --max-pending-requests 24
 --max-http-connections 25 --max-waiting-input-bytes 226493088`; and the environment
 `PROVIDERONE_SM70_PROFILE=reference PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1
-TF_SMALL_GATHER_BYTES=262144 PROVIDERONE_PREFILL_ROWS=1024`. The packet is a
+P1_SMALL_GATHER_BYTES=262144 PROVIDERONE_PREFILL_ROWS=1024`. The packet is a
 preparation (`trial: true`), not a qualification receipt; without the manifest
 none of this preparation (native owner families, exact-graph catalogue) is
 selected.
@@ -214,14 +214,14 @@ Actual successor target acceptance after GPU work, compiler issue 6111901 and
 the hardware/model, quality, physical allocation and performance gates remain open.
 
 After `docker load --input /path/to/reviewed-image-archive.tar`,
-`TF_V6_IMAGE` may be the verified local image ID (`sha256:...`). An actual
+`P1_V6_IMAGE` may be the verified local image ID (`sha256:...`). An actual
 registry reference (`repository@sha256:...`) is also accepted when published.
 A Docker image archive is separate from the frozen source archive; its actual
 checksum must be recorded if exported for transfer.
 A local Docker `.Id` is the daemon's immutable local image reference. Do not
 assume it is the OCI config digest or convert it into an invented registry
 RepoDigest. Verify the selected local
-image with `docker image inspect --format '{{.Id}}' "$TF_V6_IMAGE"` before
+image with `docker image inspect --format '{{.Id}}' "$P1_V6_IMAGE"` before
 using the recipes; pull a real registry reference first when choosing that
 transport. No registry publication is implied by this local image.
 
@@ -264,50 +264,50 @@ unless explicitly overridden. The personal INT8/ISO4 deployment ceilings below
 resolve their existing environment settings before this argument array is built:
 
 ```bash
-: "${TF_V6_IMAGE:?Set the verified local sha256 image ID or actual registry digest reference}"
+: "${P1_V6_IMAGE:?Set the verified local sha256 image ID or actual registry digest reference}"
 : "${MODEL_ROOT:?Set the host directory containing the verified local artifacts}"
 : "${GGUF_FILE:?Set the first target shard path under /models}"
 : "${MTP_FILE:?Set the verified shared-Q8 MTP companion path under /models}"
-: "${TF_CACHE_DIR:?Set a dedicated host cache directory}"
-: "${TF_RANK_GPUS:?Set eight physical GPU IDs or UUIDs in rank order}"
-: "${TF_KV_DTYPE:?Set the selected supported KV codec}"
+: "${P1_CACHE_DIR:?Set a dedicated host cache directory}"
+: "${P1_RANK_GPUS:?Set eight physical GPU IDs or UUIDs in rank order}"
+: "${P1_KV_DTYPE:?Set the selected supported KV codec}"
 source deploy/v100/personal_profile.sh
-tf_v100_personal_profile || exit $?
-: "${TF_CONTEXT:?Set the declared prompt-plus-reply context}"
-: "${TF_PARALLEL:?Set auto or an explicitly qualified session ceiling}"
-: "${TF_KV_FULL_WINDOWS:?Set auto or an explicitly qualified full-window ceiling}"
-: "${TF_DRAFTS:=4}"
-: "${TF_DRAFT_CONFIDENCE:?Set the declared MTP confidence policy}"
-: "${TF_MAX_PENDING_REQUESTS:?Set the finite unfinished-request limit}"
-: "${TF_MAX_HTTP_CONNECTIONS:?Set the finite HTTP connection limit}"
-: "${TF_MAX_WAITING_INPUT_BYTES:?Set the positive FIFO input credit}"
-: "${TF_PORT:?Set the candidate HTTP port}"
-: "${TF_MODEL_NAME:?Set the served model identity}"
+p1_v100_personal_profile || exit $?
+: "${P1_CONTEXT:?Set the declared prompt-plus-reply context}"
+: "${P1_PARALLEL:?Set auto or an explicitly qualified session ceiling}"
+: "${P1_KV_FULL_WINDOWS:?Set auto or an explicitly qualified full-window ceiling}"
+: "${P1_DRAFTS:=4}"
+: "${P1_DRAFT_CONFIDENCE:?Set the declared MTP confidence policy}"
+: "${P1_MAX_PENDING_REQUESTS:?Set the finite unfinished-request limit}"
+: "${P1_MAX_HTTP_CONNECTIONS:?Set the finite HTTP connection limit}"
+: "${P1_MAX_WAITING_INPUT_BYTES:?Set the positive FIFO input credit}"
+: "${P1_PORT:?Set the candidate HTTP port}"
+: "${P1_MODEL_NAME:?Set the served model identity}"
 
-serve_args=("$GGUF_FILE" --backend cuda --host 0.0.0.0 --port "$TF_PORT"
-  --name "$TF_MODEL_NAME" --context "$TF_CONTEXT" --parallel "$TF_PARALLEL"
-  --kv-full-windows "$TF_KV_FULL_WINDOWS" --kv-dtype "$TF_KV_DTYPE"
-  --draft-method mtp --drafter "$MTP_FILE" --mtp-drafts "$TF_DRAFTS"
-  --mtp-confidence "$TF_DRAFT_CONFIDENCE" --no-update-check
-  --max-pending-requests "$TF_MAX_PENDING_REQUESTS"
-  --max-http-connections "$TF_MAX_HTTP_CONNECTIONS"
-  --max-waiting-input-bytes "$TF_MAX_WAITING_INPUT_BYTES")
-if [[ -n ${TF_OUTPUT_QUEUE_TOKENS:-} ]]; then
-  serve_args+=(--output-queue-tokens "$TF_OUTPUT_QUEUE_TOKENS")
+serve_args=("$GGUF_FILE" --backend cuda --host 0.0.0.0 --port "$P1_PORT"
+  --name "$P1_MODEL_NAME" --context "$P1_CONTEXT" --parallel "$P1_PARALLEL"
+  --kv-full-windows "$P1_KV_FULL_WINDOWS" --kv-dtype "$P1_KV_DTYPE"
+  --draft-method mtp --drafter "$MTP_FILE" --mtp-drafts "$P1_DRAFTS"
+  --mtp-confidence "$P1_DRAFT_CONFIDENCE" --no-update-check
+  --max-pending-requests "$P1_MAX_PENDING_REQUESTS"
+  --max-http-connections "$P1_MAX_HTTP_CONNECTIONS"
+  --max-waiting-input-bytes "$P1_MAX_WAITING_INPUT_BYTES")
+if [[ -n ${P1_OUTPUT_QUEUE_TOKENS:-} ]]; then
+  serve_args+=(--output-queue-tokens "$P1_OUTPUT_QUEUE_TOKENS")
 fi
-if [[ -n ${TF_QUEUE_TIMEOUT_S:-} ]]; then
-  serve_args+=(--queue-timeout-s "$TF_QUEUE_TIMEOUT_S")
+if [[ -n ${P1_QUEUE_TIMEOUT_S:-} ]]; then
+  serve_args+=(--queue-timeout-s "$P1_QUEUE_TIMEOUT_S")
 fi
 
 docker run --rm --gpus all --ipc host \
-  -p "127.0.0.1:$TF_PORT:$TF_PORT" \
+  -p "127.0.0.1:$P1_PORT:$P1_PORT" \
   -e PYTHONUNBUFFERED=1 -e PROVIDERONE_NO_UPDATE_CHECK=1 \
-  -e PROVIDERONE_PREFILL_ROWS="${TF_PREFILL_ROWS:-}" \
-  -e TF_GGUF_ASSETS_DIR=/cache/gguf_assets \
+  -e PROVIDERONE_PREFILL_ROWS="${P1_PREFILL_ROWS:-}" \
+  -e P1_GGUF_ASSETS_DIR=/cache/gguf_assets \
   -e TRITON_CACHE_DIR=/cache/triton \
   -e TORCH_EXTENSIONS_DIR=/cache/sm70-source-cu1292-torch2141-cccl35-nccl2323 \
-  -v "$MODEL_ROOT:/models:ro" -v "$TF_CACHE_DIR:/cache" \
-  "$TF_V6_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$TF_RANK_GPUS" -- "${serve_args[@]}"
+  -v "$MODEL_ROOT:/models:ro" -v "$P1_CACHE_DIR:/cache" \
+  "$P1_V6_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$P1_RANK_GPUS" -- "${serve_args[@]}"
 ```
 
 Use the endpoint's existing key-file authentication before enabling either
@@ -318,7 +318,7 @@ the explicit `--vision --no-graphs --media-profile-manifest` source-bound media
 recipe and its complete processor/decoder/placement/replay resource envelope.
 The text command above does not qualify those media gates.
 
-The maintained Compose profile accepts `TF_MAX_WAITING_INPUT_BYTES` and appends
+The maintained Compose profile accepts `P1_MAX_WAITING_INPUT_BYTES` and appends
 that one flag as quoted data. Set it explicitly for a new FIFO profile. Leave it
 unset for legacy DSpark, which must omit FIFO-only flags. A missing value in a
 new FIFO configuration is still refused by ordinary CLI preflight, without an
@@ -396,11 +396,11 @@ With the final image selected, ordinary installed-wheel checks can use the
 source-relative fixtures shipped in that image:
 
 ```bash
-docker run --rm --network none -e PYTHONPATH=/src "$TF_V6_IMAGE" \
+docker run --rm --network none -e PYTHONPATH=/src "$P1_V6_IMAGE" \
   -m pytest -c /verification/pytest.ini -q \
   /src/tests/test_cli_retention_options.py /src/tests/test_flashnext_gguf_mtp.py \
   /src/tests/test_retention_wake.py
-docker run --rm --gpus all --ipc host "$TF_V6_IMAGE" \
+docker run --rm --gpus all --ipc host "$P1_V6_IMAGE" \
   -m pytest -c /verification/pytest.ini -q \
   /verification/tests/cuda/test_flashnext_sm70_family.py \
   /verification/tests/cuda/test_flashnext_sm70_mtp.py \
@@ -477,7 +477,7 @@ in git history. Build and verify V100 images through the
 ## Historical replicated-layout operator profile
 
 Set `PROVIDERONE_SM70_PROFILE=optimized` before starting the ordinary CUDA
-launcher, or `TF_SM70_PROFILE=optimized` for Compose. The general default remains
+launcher, or `P1_SM70_PROFILE=optimized` for Compose. The general default remains
 `reference`. The optimized profile checks the pinned Torch/cuBLAS/workspace and
 Volta identity plus TP8 Flash Next geometry before admission and payload loading.
 Its operator/runtime policy participates in the existing worker agreement.
@@ -509,17 +509,17 @@ three-window MTP3 configuration has no tracked production packet, so it uses the
 reference launch):
 
 ```bash
-export TF_V100_LAUNCH=reference
-export TF_SM70_PROFILE=optimized TF_CONTEXT=262144 TF_PARALLEL=3
-export TF_KV_FULL_WINDOWS=3 TF_KV_DTYPE=int8 TF_DRAFT_METHOD=mtp
-export DRAFTER_DIRECTORY=/models/mtp-stock TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
+export P1_V100_LAUNCH=reference
+export P1_SM70_PROFILE=optimized P1_CONTEXT=262144 P1_PARALLEL=3
+export P1_KV_FULL_WINDOWS=3 P1_KV_DTYPE=int8 P1_DRAFT_METHOD=mtp
+export DRAFTER_DIRECTORY=/models/mtp-stock P1_DRAFTS=3 P1_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 DSpark remains maintained and selectable. Its best depth in the bounded 2/3/7
-screen was 3: use `TF_V100_LAUNCH=reference`, `TF_DRAFT_METHOD=dspark`,
-`DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `TF_DRAFTS=3`,
-`TF_PARALLEL=2`, `TF_KV_FULL_WINDOWS=2`, and `TF_CONTEXT=262140`.
+screen was 3: use `P1_V100_LAUNCH=reference`, `P1_DRAFT_METHOD=dspark`,
+`DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `P1_DRAFTS=3`,
+`P1_PARALLEL=2`, `P1_KV_FULL_WINDOWS=2`, and `P1_CONTEXT=262140`.
 The model root must contain the matching pinned checkpoint. Actual memory
 admission, native profile pins and rank agreement remain authoritative; these
 counts are specific to this checkpoint/host/configuration. Full-window cache
@@ -571,7 +571,7 @@ an eight-V100 deployment. See
 [A3 qualification status](../../../docs/records/v100-adaptive-validation.md#pp1-expert-partitions-a3).
 
 Flash Next CUDA and this Compose candidate now default to four MTP drafts
-(`TF_DRAFTS=4`); explicit `--mtp-drafts`/`TF_DRAFTS` values remain overrides.
+(`P1_DRAFTS=4`); explicit `--mtp-drafts`/`P1_DRAFTS` values remain overrides.
 Other model families use their own defaults. The first controlled HTTP
 success used explicit depth 6 on source `d48e96a1`, before this default change;
 it does not qualify the new depth 4 profile. See [the installed diagnostic](../../../docs/records/v100-adaptive-validation.md#first-controlled-sc117-http-success).
@@ -625,7 +625,7 @@ H1/P1 and 16 MiB input credit. All 15 canonical generation exchanges preserved
 baseline outputs/IDs, including the two known wrong answers; quality remains
 five of seven cases. A-B-B-A startup controls select 256 for this eager development
 workflow: mean readiness 657.139 s at original-unset 2048 versus 172.268 s at 256,
-73.785% less time. Keep `TF_PREFILL_ROWS=256` in the Compose project's `.env` or
+73.785% less time. Keep `P1_PREFILL_ROWS=256` in the Compose project's `.env` or
 exported launch environment for repeated dev use. Longer-prompt/inference
 performance and other profiles are not qualified. See [the measured scope](../../../docs/records/v100-adaptive-validation.md#prefill-row-development-pilot).
 
@@ -670,8 +670,8 @@ retain the existing weights and forward interfaces. TP8 uses the ordinary NCCL
 communicator and per-peer control acknowledgements. Concurrent TP uses the
 existing scheduler and per-request state ownership.
 
-An earlier qualified host deployment used the same profile with `TF_CONTEXT=237598`,
-`TF_PARALLEL=6` and `TF_KV_DTYPE=int8`. Its checks exercise bounded real prompts,
+An earlier qualified host deployment used the same profile with `P1_CONTEXT=237598`,
+`P1_PARALLEL=6` and `P1_KV_DTYPE=int8`. Its checks exercise bounded real prompts,
 not a complete 237,598-token quality benchmark or six simultaneous full windows.
 The operator environment pins image digest
 `sha256:b223074bfe57d6a4c9a706a49b0eb97ecc0ed73d37ff93170ba419470f655d8d`.
@@ -1332,9 +1332,9 @@ schema; caller-provided byte length and SHA256 bind the complete JSON before use
 
 ```bash
 python tools/v100_native_contract_driver.py \
-  --spec "$TF_CONTRACT_SPEC" --spec-sha256 "$TF_CONTRACT_SPEC_SHA256" \
-  --spec-bytes "$TF_CONTRACT_SPEC_BYTES" --source "$TF_CONTRACT_SOURCE" \
-  --evidence "$TF_CONTRACT_EVIDENCE"
+  --spec "$P1_CONTRACT_SPEC" --spec-sha256 "$P1_CONTRACT_SPEC_SHA256" \
+  --spec-bytes "$P1_CONTRACT_SPEC_BYTES" --source "$P1_CONTRACT_SOURCE" \
+  --evidence "$P1_CONTRACT_EVIDENCE"
 ```
 
 The source/test snapshot must match the declared inputs and must not replace
@@ -1384,11 +1384,11 @@ new evidence directory per attempt; do not rewrite Python for different cases.
 ```bash
 set -e
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE" --validate-only
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE" --validate-only
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE"
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE"
 ```
 
 Launch only after validation succeeds. Validation alone does not establish the
@@ -1410,7 +1410,7 @@ operation, use the retained token, not a freshly guessed or checked numeric PID:
 
 ```bash
 python -B -m tools.v100_native_contract_host \
-  --out "$TF_HOST_EVIDENCE" --cancel-token "$TF_RETAINED_RUN_TOKEN"
+  --out "$P1_HOST_EVIDENCE" --cancel-token "$P1_RETAINED_RUN_TOKEN"
 ```
 
 Request publication is not retirement. Inspect the owning `host-result.json`,
@@ -1436,10 +1436,10 @@ application image reference by digest using the maintained
 
 ```bash
 docker build --pull=false --network=none \
-  --build-arg "QUALIFICATION_BASE_IMAGE=${TF_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
+  --build-arg "QUALIFICATION_BASE_IMAGE=${P1_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
   -f deploy/v100/Dockerfile.mapfile-capability \
-  --iidfile "${TF_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
-  -t "${TF_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
+  --iidfile "${P1_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
+  -t "${P1_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
 ```
 
 This builds only the owned launcher, not Torch, Python, SDK providers or the

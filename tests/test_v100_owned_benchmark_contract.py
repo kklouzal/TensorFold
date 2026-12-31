@@ -484,7 +484,7 @@ def test_benchmark_host_preserves_same_fixed_model_and_namespace_guards(operatio
             "ipc": "host",
         },
         "timeouts": {"run": 7800, "retire": 90},
-        "environment": {"TF_GGUF_ASSETS_DIR": "/frontend"},
+        "environment": {"P1_GGUF_ASSETS_DIR": "/frontend"},
         "mounts": [
             {"source": "/held/models", "target": "/models/hf/hub", "read_only": True},
             {"source": "/held/frontend", "target": "/frontend", "read_only": True},

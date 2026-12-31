@@ -178,4 +178,4 @@ void launch_prefill(const at::Tensor& x, int x_stride, int slots, const at::Tens
 }  // namespace
 
 // The prefill form's kernels (group size, matrices, epilogue); each item tile launches every one
-#define TF_PREFILL_FORMS(X) X(32, 1, 0) X(32, 1, 3) X(32, 2, 2) X(64, 1, 0) X(64, 1, 3) X(64, 1, 1) X(64, 2, 2)
+#define P1_PREFILL_FORMS(X) X(32, 1, 0) X(32, 1, 3) X(32, 2, 2) X(64, 1, 0) X(64, 1, 3) X(64, 1, 1) X(64, 2, 2)

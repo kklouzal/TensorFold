@@ -17,7 +17,7 @@ def extension():
     sources = [Path(__file__).with_suffix(suffix) for suffix in (".cpp", ".cu")]
     headers = [Path(__file__).with_name(name) for name in ("nvfp4_layout.cuh", "nvfp4_decode.cuh")]
     flags = ["-O3", "--fmad=false"]
-    module = load_extension("tf_sm70_nvfp4_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
+    module = load_extension("p1_sm70_nvfp4_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
     if (module.numerical_profile != PROFILE or module.expert_abi != EXPERT_ABI
             or module.expert_descriptor_words != EXPERT_WORDS):
         raise RuntimeError("compiled SM70 NVFP4 numerical interface differs from the declared source")

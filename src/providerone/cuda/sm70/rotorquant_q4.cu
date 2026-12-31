@@ -62,15 +62,15 @@ __global__ void encode_kernel(const Input* source, uint8_t* codes, float* scales
     }
     const int col = threadIdx.x;
     const float value = read(source, int64_t(row) * source_stride + int64_t(head) * dim + group * 128 + col);
-    const auto encoded = tf_rq4::encode_component<CODEC>(value, col, shared, source_error);
+    const auto encoded = p1_rq4::encode_component<CODEC>(value, col, shared, source_error);
     if (col == 0) report_error<TRAP_ON_ERROR>(status, encoded.errors, layer);
     if constexpr (TRAP_ON_ERROR) {
         if (encoded.errors) return;
     }
     const int64_t destination = ((base + row) * heads + head) * dim + group * 128;
-    if constexpr (tf_rq4::eight_bit(CODEC)) tf_rq4::store_encoded8(encoded, col, codes, scales, destination, 128, true);
-    else if constexpr (CODEC == 11) tf_rq4::store_encoded_halves(encoded, col, shared, codes, scales, destination, 128, true);
-    else tf_rq4::store_encoded(encoded, col, shared, codes, scales, destination, 128, true);
+    if constexpr (p1_rq4::eight_bit(CODEC)) p1_rq4::store_encoded8(encoded, col, codes, scales, destination, 128, true);
+    else if constexpr (CODEC == 11) p1_rq4::store_encoded_halves(encoded, col, shared, codes, scales, destination, 128, true);
+    else p1_rq4::store_encoded(encoded, col, shared, codes, scales, destination, 128, true);
 }
 
 template<class Input>
@@ -86,14 +86,14 @@ __global__ void pack_h64_kernel(const Input* source, const bool* valid, uint8_t*
     const bool live = valid[row * valid_stride];
     const float value = live
         ? read(source, row * source_row + (cluster * group + col) * source_col) : 0.0f;
-    const auto encoded = tf_rq4::encode_component<11>(value, col, shared, 2);
+    const auto encoded = p1_rq4::encode_component<11>(value, col, shared, 2);
     if (col == 0) report_error<true>(status, encoded.errors, layer);
     if (encoded.errors) return;
 
     uint8_t* destination = out + row * row_bytes;
     auto* group_scale = reinterpret_cast<float*>(destination + code_bytes + cluster * sizeof(uint32_t));
     uint8_t* group_codes = destination + cluster * (group / 2);
-    tf_rq4::store_encoded_halves(encoded, col, shared, group_codes, group_scale, 0, group, true);
+    p1_rq4::store_encoded_halves(encoded, col, shared, group_codes, group_scale, 0, group, true);
 }
 
 template<class Output, int CODEC, bool INVERSE, bool TRAP_ON_ERROR>
@@ -101,7 +101,7 @@ __device__ __forceinline__ void rotate_group(float value, Output* target, int64_
                                             float* shared, int* status, int error, int layer) {
     const bool bad_source = __syncthreads_or(!isfinite(value));
     if (bad_source) value = 0.0f;
-    value = tf_rq4::rotate_component<CODEC, INVERSE>(value, col, shared);
+    value = p1_rq4::rotate_component<CODEC, INVERSE>(value, col, shared);
     const bool bad_output = __syncthreads_or(!representable<Output>(value));
     if (col == 0 && (bad_source || bad_output)) report_error<TRAP_ON_ERROR>(status, error, layer);
     if constexpr (TRAP_ON_ERROR) {
@@ -161,20 +161,20 @@ __global__ void decode_kernel(const uint8_t* codes, const float* scales, Output*
         return;
     }
     const float word = scales[blockIdx.x];
-    float scale = tf_rq4::metadata_scale<CODEC>(word);
-    bool valid = tf_rq4::valid_metadata<CODEC>(word);
+    float scale = p1_rq4::metadata_scale<CODEC>(word);
+    bool valid = p1_rq4::valid_metadata<CODEC>(word);
     if constexpr (CODEC == 11) {
-        scale = tf_rq4::half_group_scale(word, col / 64);
-        valid = tf_rq4::valid_half_group_scale(scale);
+        scale = p1_rq4::half_group_scale(word, col / 64);
+        valid = p1_rq4::valid_half_group_scale(scale);
     }
     int code;
-    if constexpr (tf_rq4::eight_bit(CODEC)) code = codes[logical];
+    if constexpr (p1_rq4::eight_bit(CODEC)) code = codes[logical];
     else code = (codes[logical / 2] >> (4 * (col % 2))) & 15;
-    const float value = __fmul_rn(tf_rq4::selected_centroid<CODEC>(code),
+    const float value = __fmul_rn(p1_rq4::selected_centroid<CODEC>(code),
                                  valid ? scale : 0.0f);
     const bool bad_scale = __syncthreads_or(!valid || !isfinite(value));
     float output = bad_scale ? 0.0f : value;
-    if constexpr (INVERSE) output = tf_rq4::rotate_component<CODEC, true>(output, col, shared);
+    if constexpr (INVERSE) output = p1_rq4::rotate_component<CODEC, true>(output, col, shared);
     const bool bad_output = __syncthreads_or(!representable<Output>(output));
     if (col == 0 && (bad_scale || bad_output)) latch(status, error, layer);
     write(target, logical, bad_scale || bad_output ? 0.0f : output);
@@ -248,7 +248,7 @@ __global__ void copy_kernel(const uint8_t* source, uint8_t* target, const void* 
 }
 }  // namespace
 
-cudaError_t tf_rq4_launch::encode(bool half_input, int codec, bool trap_on_error, const void* x, uint8_t* codes,
+cudaError_t p1_rq4_launch::encode(bool half_input, int codec, bool trap_on_error, const void* x, uint8_t* codes,
                                   float* scales, const void* position, bool position64, int* status,
                                   const int* valid, int rows, int heads, int dim, int64_t source_stride,
                                   int64_t capacity, int error, int layer, cudaStream_t stream) {
@@ -269,7 +269,7 @@ cudaError_t tf_rq4_launch::encode(bool half_input, int codec, bool trap_on_error
     return cudaGetLastError();
 }
 
-cudaError_t tf_rq4_launch::pack_h64(bool half_input, const void* x, const bool* valid, uint8_t* out, int* status,
+cudaError_t p1_rq4_launch::pack_h64(bool half_input, const void* x, const bool* valid, uint8_t* out, int* status,
                                     int64_t source_row, int64_t source_col, int64_t valid_stride, int layer,
                                     int blocks, cudaStream_t stream) {
     const auto launch = [&](const auto* input) {
@@ -281,7 +281,7 @@ cudaError_t tf_rq4_launch::pack_h64(bool half_input, const void* x, const bool* 
     return cudaGetLastError();
 }
 
-cudaError_t tf_rq4_launch::rotate(bool half_input, bool half_output, int codec, bool trap_on_error, const void* x,
+cudaError_t p1_rq4_launch::rotate(bool half_input, bool half_output, int codec, bool trap_on_error, const void* x,
                                   void* out, int* status, const int* valid, int rows, int heads, int dim,
                                   int64_t source_stride, bool inverse, int error, int layer, cudaStream_t stream) {
     const auto invoke = [&](auto trap) {
@@ -309,7 +309,7 @@ cudaError_t tf_rq4_launch::rotate(bool half_input, bool half_output, int codec, 
     return cudaGetLastError();
 }
 
-cudaError_t tf_rq4_launch::rotate_h64(bool half_values, const void* x, const bool* valid, void* out, int* status,
+cudaError_t p1_rq4_launch::rotate_h64(bool half_values, const void* x, const bool* valid, void* out, int* status,
                                       int blocks, int heads, int dim, int64_t source_row, int64_t source_head,
                                       int64_t source_col, int64_t valid_stride, bool inverse, int layer,
                                       cudaStream_t stream) {
@@ -327,7 +327,7 @@ cudaError_t tf_rq4_launch::rotate_h64(bool half_values, const void* x, const boo
     return cudaGetLastError();
 }
 
-cudaError_t tf_rq4_launch::decode(bool half_output, int codec, const uint8_t* codes, const float* scales, void* out,
+cudaError_t p1_rq4_launch::decode(bool half_output, int codec, const uint8_t* codes, const float* scales, void* out,
                                   int* status, const int* valid, int rows, int heads, int dim, bool inverse,
                                   int error, int layer, cudaStream_t stream) {
     dispatch_codec(codec, [&](auto selected) {
@@ -340,7 +340,7 @@ cudaError_t tf_rq4_launch::decode(bool half_output, int codec, const uint8_t* co
     return cudaGetLastError();
 }
 
-cudaError_t tf_rq4_launch::copy(const uint8_t* x, uint8_t* target, const void* position, bool position64,
+cudaError_t p1_rq4_launch::copy(const uint8_t* x, uint8_t* target, const void* position, bool position64,
                                 int* status, const int* valid, int rows, int64_t capacity, int64_t source_stride,
                                 int64_t row_bytes, int layer, cudaStream_t stream) {
     copy_kernel<<<rows, 256, 0, stream>>>(x, target, position, position64, status, valid, rows, capacity,

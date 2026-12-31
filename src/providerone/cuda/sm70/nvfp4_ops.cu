@@ -15,7 +15,7 @@
 #include "nvfp4_decode.cuh"
 
 namespace {
-constexpr int M = TF_SM70_NVFP4_ROWS, N = TF_SM70_NVFP4_OUTPUTS, K = TF_SM70_NVFP4_INPUTS;
+constexpr int M = P1_SM70_NVFP4_ROWS, N = P1_SM70_NVFP4_OUTPUTS, K = P1_SM70_NVFP4_INPUTS;
 struct OperandStorage { half a[M * K]; half b[N * K]; };
 union __align__(32) SharedStorage { OperandStorage operands; float result[M * N]; };
 static_assert(std::is_trivially_default_constructible<OperandStorage>::value,
@@ -85,27 +85,27 @@ __global__ void expert_members(const int* picks, const int* starts, int* members
 }
 
 __device__ bool valid_matrix(const int64_t* descriptor, int64_t n, int64_t k) {
-    if (n <= 0 || k <= 0 || k > INT64_MAX - K || descriptor[TF_NV_ROWS] != n
-            || descriptor[TF_NV_COLUMNS] != k || descriptor[TF_NV_DATA] == 0) return false;
-    if (descriptor[TF_NV_KIND] == 0) {
+    if (n <= 0 || k <= 0 || k > INT64_MAX - K || descriptor[P1_NV_ROWS] != n
+            || descriptor[P1_NV_COLUMNS] != k || descriptor[P1_NV_DATA] == 0) return false;
+    if (descriptor[P1_NV_KIND] == 0) {
         if (k > INT64_MAX / 2 || n > INT64_MAX / (k * 2)) return false;
-        return descriptor[TF_NV_DATA_BYTES] == n * (k * 2) && descriptor[TF_NV_SCALE_ELEMENTS] == 0
-            && descriptor[TF_NV_SCALES] == 0 && descriptor[TF_NV_GLOBAL] == 0;
+        return descriptor[P1_NV_DATA_BYTES] == n * (k * 2) && descriptor[P1_NV_SCALE_ELEMENTS] == 0
+            && descriptor[P1_NV_SCALES] == 0 && descriptor[P1_NV_GLOBAL] == 0;
     }
-    if (descriptor[TF_NV_KIND] != 1 || k % 16 || n > INT64_MAX / (k / 2)) return false;
-    return descriptor[TF_NV_DATA_BYTES] == n * (k / 2) && descriptor[TF_NV_SCALE_ELEMENTS] == n * (k / 16)
-        && descriptor[TF_NV_SCALES] != 0 && descriptor[TF_NV_GLOBAL] != 0;
+    if (descriptor[P1_NV_KIND] != 1 || k % 16 || n > INT64_MAX / (k / 2)) return false;
+    return descriptor[P1_NV_DATA_BYTES] == n * (k / 2) && descriptor[P1_NV_SCALE_ELEMENTS] == n * (k / 16)
+        && descriptor[P1_NV_SCALES] != 0 && descriptor[P1_NV_GLOBAL] != 0;
 }
 
 __device__ half matrix_value(const int64_t* descriptor, int64_t row, int64_t column) {
-    const int64_t k = descriptor[TF_NV_COLUMNS];
-    if (descriptor[TF_NV_KIND] == 0)
-        return reinterpret_cast<const half*>(descriptor[TF_NV_DATA])[row * k + column];
-    const auto* codes = reinterpret_cast<const uint8_t*>(descriptor[TF_NV_DATA]);
-    const auto* scales = reinterpret_cast<const uint8_t*>(descriptor[TF_NV_SCALES]);
-    const auto* global = reinterpret_cast<const float*>(descriptor[TF_NV_GLOBAL]);
+    const int64_t k = descriptor[P1_NV_COLUMNS];
+    if (descriptor[P1_NV_KIND] == 0)
+        return reinterpret_cast<const half*>(descriptor[P1_NV_DATA])[row * k + column];
+    const auto* codes = reinterpret_cast<const uint8_t*>(descriptor[P1_NV_DATA]);
+    const auto* scales = reinterpret_cast<const uint8_t*>(descriptor[P1_NV_SCALES]);
+    const auto* global = reinterpret_cast<const float*>(descriptor[P1_NV_GLOBAL]);
     unsigned code = (codes[row * (k / 2) + column / 2] >> (4 * (column & 1))) & 15;
-    return __float2half_rn(tf_sm70_nvfp4::value(code, scales[row * (k / 16) + column / 16], global[0]));
+    return __float2half_rn(p1_sm70_nvfp4::value(code, scales[row * (k / 16) + column / 16], global[0]));
 }
 
 using Accumulator = nvcuda::wmma::fragment<nvcuda::wmma::accumulator, 16, 16, 16, float>;
@@ -116,7 +116,7 @@ __device__ void grouped_projection(const half* input, int64_t input_stride, cons
     SharedStorage* storage, Accumulator& total) {
     using namespace nvcuda;
     const int lane = threadIdx.x, warp = lane / 32, wm = warp / 4, wn = warp % 4;
-    const int64_t n = descriptor[TF_NV_ROWS], k = descriptor[TF_NV_COLUMNS];
+    const int64_t n = descriptor[P1_NV_ROWS], k = descriptor[P1_NV_COLUMNS];
     if (lane == 0) storage[0].operands.a[0] = __float2half_rn(0.f);
     __syncthreads();
     wmma::fill_fragment(total, 0.f);
@@ -164,9 +164,9 @@ __global__ void grouped_gate_up(const half* x, const int64_t* descriptors, const
     require_internal(expert >= 0 && expert < experts);
     require_internal(begin >= 0 && begin < counts[expert]);
     const int live = min(M, counts[expert] - begin);
-    const auto* gate = descriptors + int64_t(expert) * 3 * TF_SM70_NVFP4_EXPERT_WORDS;
-    const auto* up = gate + TF_SM70_NVFP4_EXPERT_WORDS;
-    const int64_t width = gate[TF_NV_ROWS];
+    const auto* gate = descriptors + int64_t(expert) * 3 * P1_SM70_NVFP4_EXPERT_WORDS;
+    const auto* up = gate + P1_SM70_NVFP4_EXPERT_WORDS;
+    const int64_t width = gate[P1_NV_ROWS];
     require_internal(width > 0 && width <= maximum_width && live > 0
         && valid_matrix(gate, width, dims) && valid_matrix(up, width, dims));
     const int64_t column = (int64_t(blockIdx.x) % column_tiles) * N;
@@ -204,9 +204,9 @@ __global__ void grouped_down(const half* activation, const int64_t* descriptors,
     if (work >= *work_count) return;
     const int expert = tile_expert[work], begin = tile_begin[work];
     require_internal(expert >= 0 && expert < experts);
-    const auto* gate = descriptors + int64_t(expert) * 3 * TF_SM70_NVFP4_EXPERT_WORDS;
-    const auto* down = gate + 2 * TF_SM70_NVFP4_EXPERT_WORDS;
-    const int64_t width = gate[TF_NV_ROWS];
+    const auto* gate = descriptors + int64_t(expert) * 3 * P1_SM70_NVFP4_EXPERT_WORDS;
+    const auto* down = gate + 2 * P1_SM70_NVFP4_EXPERT_WORDS;
+    const int64_t width = gate[P1_NV_ROWS];
     require_internal(begin >= 0 && begin < counts[expert]);
     const int live = min(M, counts[expert] - begin);
     require_internal(width > 0 && width <= maximum_width && live > 0 && valid_matrix(down, dims, width));
@@ -255,7 +255,7 @@ __global__ void fused_matmul(const half* x, const uint8_t* codes, const uint8_t*
             if (first_column + r < n && start + c < k) {
                 const int64_t at = (first_column + r) * (k / 2) + (start + c) / 2;
                 const unsigned code = (codes[at] >> (4 * ((start + c) & 1))) & 15;
-                decoded = __float2half_rn(tf_sm70_nvfp4::value(code,
+                decoded = __float2half_rn(p1_sm70_nvfp4::value(code,
                     blocks[(first_column + r) * (k / 16) + (start + c) / 16], global[0]));
             }
             storage[0].operands.b[i] = decoded;
@@ -301,13 +301,13 @@ __global__ void decode_tile(const uint8_t* codes, const uint8_t* blocks, const f
         unsigned pair = codes[ar * (k / 2) + ac / 2];
         unsigned code = (pair >> (4 * (ac & 1))) & 15;
         // The manifest fixes this FP32 multiplication order before FP16 RNE.
-        value = tf_sm70_nvfp4::value(code, blocks[ar * (k / 16) + ac / 16], global[0]);
+        value = p1_sm70_nvfp4::value(code, blocks[ar * (k / 16) + ac / 16], global[0]);
     }
     out[i] = __float2half_rn(value);
 }
 }
 
-void tf_sm70_nvfp4_decode(const at::Tensor& codes, const at::Tensor& scales,
+void p1_sm70_nvfp4_decode(const at::Tensor& codes, const at::Tensor& scales,
                          const at::Tensor& global, at::Tensor out, int64_t row,
                          int64_t column, int64_t rows, int64_t columns) {
     TORCH_CHECK(codes.is_cuda() && scales.device() == codes.device() && global.device() == codes.device()
@@ -328,7 +328,7 @@ void tf_sm70_nvfp4_decode(const at::Tensor& codes, const at::Tensor& scales,
                 "NVFP4 codes/scales require exactly one E4M3 scale per16 input values");
     TORCH_CHECK(row >= 0 && column >= 0 && rows > 0 && columns > 0 && row <= n - rows
                 && column <= k - columns && rows <= out.size(0) && columns <= out.size(1)
-                && out.size(0) <= TF_SM70_NVFP4_OUTPUTS && out.size(1) <= TF_SM70_NVFP4_INPUTS,
+                && out.size(0) <= P1_SM70_NVFP4_OUTPUTS && out.size(1) <= P1_SM70_NVFP4_INPUTS,
                 "NVFP4 decode exceeds its bounded tile or source");
     at::assert_no_overlap(out, codes);
     at::assert_no_overlap(out, scales);
@@ -341,7 +341,7 @@ void tf_sm70_nvfp4_decode(const at::Tensor& codes, const at::Tensor& scales,
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void tf_sm70_nvfp4_matmul(const at::Tensor& x, const at::Tensor& codes, const at::Tensor& scales,
+void p1_sm70_nvfp4_matmul(const at::Tensor& x, const at::Tensor& codes, const at::Tensor& scales,
                          const at::Tensor& global, at::Tensor out) {
     TORCH_CHECK(codes.is_cuda() && x.device() == codes.device() && scales.device() == codes.device()
                 && global.device() == codes.device() && out.device() == codes.device(),
@@ -378,7 +378,7 @@ void tf_sm70_nvfp4_matmul(const at::Tensor& x, const at::Tensor& codes, const at
     C10_CUDA_KERNEL_LAUNCH_CHECK();
 }
 
-void tf_sm70_nvfp4_experts(const at::Tensor& x, const at::Tensor& picks, const at::Tensor& descriptors,
+void p1_sm70_nvfp4_experts(const at::Tensor& x, const at::Tensor& picks, const at::Tensor& descriptors,
     at::Tensor counts, at::Tensor starts, at::Tensor members, at::Tensor tile_expert, at::Tensor tile_begin,
     at::Tensor work_count, at::Tensor activation, at::Tensor output, int64_t width) {
     TORCH_CHECK(x.is_cuda() && x.scalar_type() == at::kHalf && x.dim() == 2 && x.size(1) > 0
@@ -402,7 +402,7 @@ void tf_sm70_nvfp4_experts(const at::Tensor& x, const at::Tensor& picks, const a
     const int64_t slots = picks.size(1);
     TORCH_CHECK(rows <= INT_MAX / slots && descriptors.dim() == 3 && descriptors.size(0) > 0
                 && descriptors.size(0) <= INT_MAX && descriptors.size(1) == 3
-                && descriptors.size(2) == TF_SM70_NVFP4_EXPERT_WORDS, "device expert work/descriptor ABI overflow");
+                && descriptors.size(2) == P1_SM70_NVFP4_EXPERT_WORDS, "device expert work/descriptor ABI overflow");
     const int64_t experts = descriptors.size(0), pairs = rows * slots, tiles = experts + (pairs + M - 1) / M;
     TORCH_CHECK(tiles <= INT_MAX && width > 0 && width <= INT64_MAX - K && dims <= INT64_MAX - K,
                 "device expert dimensions exceed checked work arithmetic");

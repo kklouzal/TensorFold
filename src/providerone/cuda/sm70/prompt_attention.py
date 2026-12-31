@@ -40,7 +40,7 @@ def extension():
     sources = [root / "prompt_attention_bindings.cpp", root / "prompt_attention.cu"]
     headers = [root / "paged_attention_host.cuh", root / "paged_attention_descriptor.cuh", root / "paged_attention_device.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]
-    module = load_extension("tf_sm70_prompt_attention_", sources, headers, seed=prepared.__name__.encode(),
+    module = load_extension("p1_sm70_prompt_attention_", sources, headers, seed=prepared.__name__.encode(),
                             cuda_flags=CUDA_FLAGS, source_root=root.parent)
     if (getattr(module, "descriptor_abi", None), getattr(module, "descriptor_words", None),
             getattr(module, "descriptor_schema_id", None), getattr(module, "family", None)) != (

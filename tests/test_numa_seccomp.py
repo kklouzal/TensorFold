@@ -301,11 +301,11 @@ def test_v100_compose_requires_the_worker_plan_and_seccomp(tmp_path):
     if docker is None:
         pytest.skip('requires host Docker Compose')
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(('TF_', 'PROVIDERONE_', 'MODEL_ROOT', 'GGUF_FILE'))}
+                   if not key.startswith(('P1_', 'PROVIDERONE_', 'MODEL_ROOT', 'GGUF_FILE'))}
     environment.update(MODEL_ROOT='/models', GGUF_FILE='/models/model.gguf')
-    required={'TF_GPU_UUIDS':','.join('GPU-00000000-0000-0000-0000-'+str(i+1).zfill(12)for i in range(8)),
-              'TF_NUMA_PLAN':'/profiles/plan.json','TF_NUMA_PLAN_SHA256':'a'*64,
-              'TF_NUMA_CPUSET':'0-63','TF_NUMA_SECCOMP':'/profiles/seccomp.json'}
+    required={'P1_GPU_UUIDS':','.join('GPU-00000000-0000-0000-0000-'+str(i+1).zfill(12)for i in range(8)),
+              'P1_NUMA_PLAN':'/profiles/plan.json','P1_NUMA_PLAN_SHA256':'a'*64,
+              'P1_NUMA_CPUSET':'0-63','P1_NUMA_SECCOMP':'/profiles/seccomp.json'}
     empty_env = tmp_path / 'empty.env';empty_env.write_text('')
     command = [docker, 'compose', '--env-file', str(empty_env), '-f',str(ROOT / 'deploy/v100/compose.yaml')]
     def run(arguments, extra):

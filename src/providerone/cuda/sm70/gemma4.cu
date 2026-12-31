@@ -838,7 +838,7 @@ __global__ void embed(const int64_t* __restrict__ ids, const __nv_bfloat16* __re
 // Quantized full-attention KV (FMT = RotorQuant kernel codec; 0 = FP16). One cache row per position holds the
 // D/128 groups' codes (FMT 8 `rotorquant8-norm`: one index byte per value; FMT 11 `rotorquant-iso64-norm4-h64`:
 // two nibbles per byte, low first) followed by one four-byte metadata word per group (FMT 8: FP32 corrected scale;
-// FMT 11: the FP16 corrected scales of values 0..63 | 64..127). Encoding is tf_rq4's Flash Next codec, per row and
+// FMT 11: the FP16 corrected scales of values 0..63 | 64..127). Encoding is p1_rq4's Flash Next codec, per row and
 // group (row-local: a row's bytes depend only on its own FP32 values). Values are stored in the codec's rotated
 // basis; queries are rotated into it and attention outputs rotated back in attn_merge. A row whose group fails the
 // codec's finite/range checks stores a NaN scale: its non-finite values reach attention as in the FP16 cache.
@@ -851,14 +851,14 @@ template <int FMT> __host__ __device__ constexpr int kv_row_bytes(int D) {
 template <int FMT>
 __device__ __forceinline__ void kv_store(uint8_t* row, int D, float lo, float hi, int i, float* shared, int* flags) {
     float* scales = reinterpret_cast<float*>(row + kv_code_bytes<FMT>(D));
-    const tf_rq4::GroupAny any{flags};
+    const p1_rq4::GroupAny any{flags};
 #pragma unroll
     for (int part = 0; part < 2; ++part) {
-        tf_rq4::Encoded e = tf_rq4::encode_component<FMT, tf_rq4::GroupAny>(part ? hi : lo, i, shared, 1, any);
+        p1_rq4::Encoded e = p1_rq4::encode_component<FMT, p1_rq4::GroupAny>(part ? hi : lo, i, shared, 1, any);
         if (e.errors) e.scale = __int_as_float(0x7fc00000);
         const int64_t base = part ? D / 2 : 0;
-        if constexpr (FMT == 8) tf_rq4::store_encoded8(e, i, row, scales, base, D, true);
-        else tf_rq4::store_encoded_halves(e, i, shared, row, scales, base, D, true);
+        if constexpr (FMT == 8) p1_rq4::store_encoded8(e, i, row, scales, base, D, true);
+        else p1_rq4::store_encoded_halves(e, i, shared, row, scales, base, D, true);
     }
 }
 
@@ -899,8 +899,8 @@ __global__ void qkv_prep(const float* __restrict__ x, int64_t ldx, int Hq, int D
     __shared__ int rq_flags[FMT ? 2 : 1];
     if (h < Hq) {
         if constexpr (FMT != 0) {
-            r1 = tf_rq4::rotate_component<FMT, false>(r1, i, rq);
-            r2 = tf_rq4::rotate_component<FMT, false>(r2, i, rq);
+            r1 = p1_rq4::rotate_component<FMT, false>(r1, i, rq);
+            r2 = p1_rq4::rotate_component<FMT, false>(r2, i, rq);
         }
         QT* q = qout + ((int64_t)m * Hq + h) * D;
         q[i] = cast_out<QT>(r1);
@@ -1013,7 +1013,7 @@ __device__ __forceinline__ KvRaw<FMT> kv_load16(const uint8_t* rows, int g, int 
             const int idx = lane + 32 * j, key = idx >> 2, part = idx & 3;   // part: 32 values, 64-value half part / 2
             const uint8_t* r = rows + (int64_t)key * RB;
             raw.c[j] = *reinterpret_cast<const uint4*>(r + g * 64 + part * 16);
-            raw.sc[j] = tf_rq4::half_group_scale(reinterpret_cast<const float*>(r + CB)[g], part >> 1);
+            raw.sc[j] = p1_rq4::half_group_scale(reinterpret_cast<const float*>(r + CB)[g], part >> 1);
         }
     }
     return raw;
@@ -1124,7 +1124,7 @@ __global__ void __launch_bounds__(128) attn_split(const half* __restrict__ q, in
         row_l[t] = 0.f;
     }
     if constexpr (FMT != 0)
-        for (int i = t; i < SM::TABLE; i += 128) table[i] = tf_rq4::selected_centroid<FMT == 8 ? 8 : 3>(i);
+        for (int i = t; i < SM::TABLE; i += 128) table[i] = p1_rq4::selected_centroid<FMT == 8 ? 8 : 3>(i);
     for (int i = t; i < 16 * (D / 8); i += 128) {
         const int row = i / (D / 8), c8 = i % (D / 8);
         uint4 v = make_uint4(0, 0, 0, 0);
@@ -1371,7 +1371,7 @@ __global__ void __launch_bounds__(128) attn_merge(const float* __restrict__ po, 
 #pragma unroll 4
     for (int i = 0; i < n; ++i) acc = fmaf(wts[i], po[((int64_t)ids[i] * Rpad + r) * D + d], acc);
     float value = acc * inv;
-    if constexpr (FMT != 0) value = tf_rq4::rotate_component<FMT, true>(value, t, rot);
+    if constexpr (FMT != 0) value = p1_rq4::rotate_component<FMT, true>(value, t, rot);
     out[((int64_t)sg.row0[seg] * H + local) * D + d] = cast_out<OT>(value);
 }
 

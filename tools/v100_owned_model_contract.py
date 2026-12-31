@@ -21,10 +21,10 @@ BENCHMARK_CLIENT_SCHEMA = 'providerone.owned-benchmark-client-v1'
 BENCHMARK_RESULT_SCHEMA = 'providerone.owned-benchmark-model-result-v1'
 BENCHMARK_HOST_RESULT_SCHEMA = 'providerone.owned-benchmark-operation-result-v1'
 CHILD_ENV = 'PROVIDERONE_NATIVE_CONTRACT_CHILD_EVIDENCE'
-DRIVER_ENV = 'TF_NATIVE_CONTRACT_DRIVER'
-DRIVER_SHA_ENV = 'TF_NATIVE_CONTRACT_DRIVER_SHA256'
-PREFIX_ENV = 'TF_NATIVE_CONTRACT_REQUIRED_PREFIXES'
-REQUIRED_PREFIXES = ['tf_gguf_']
+DRIVER_ENV = 'P1_NATIVE_CONTRACT_DRIVER'
+DRIVER_SHA_ENV = 'P1_NATIVE_CONTRACT_DRIVER_SHA256'
+PREFIX_ENV = 'P1_NATIVE_CONTRACT_REQUIRED_PREFIXES'
+REQUIRED_PREFIXES = ['p1_gguf_']
 FRONTEND_NAMES = {'config.json', 'generation_config.json', 'ready.json', 'tokenizer.json', 'tokenizer_config.json'}
 REQUIRED_TOOLS = {'tools/v100_owned_qualification.py', 'tools/launch_cuda_tp.py',
                   'tools/v100_native_contract_driver.py', 'tools/v100_owned_model_contract.py',
@@ -423,7 +423,7 @@ def _validate_model_host(host, inner, *, schema, mode):
     mounts = host['mounts']
     frontend = [m for m in mounts if m['target'] == '/frontend']
     require(len(frontend) == 1 and frontend[0]['read_only'] is True
-            and host['environment'].get('TF_GGUF_ASSETS_DIR') == '/frontend', 'separate readonly prepared frontend required')
+            and host['environment'].get('P1_GGUF_ASSETS_DIR') == '/frontend', 'separate readonly prepared frontend required')
     assets = [*inner['operation']['model_assets'], *inner['operation']['frontend_assets']]
     for item in assets:
         owners = [m for m in mounts if PurePosixPath(item['path']).is_relative_to(PurePosixPath(m['target']))]

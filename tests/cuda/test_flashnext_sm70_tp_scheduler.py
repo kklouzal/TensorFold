@@ -27,7 +27,7 @@ def _requests(rank, world, port, outcomes):
         torch.cuda.set_device(rank)
         # Match the adaptive engine's owned legacy Store policy on this SDK.
         owner.open(rank, world, "127.0.0.1", port, timeout_s=90,
-                   key="tf_sm70_scheduler_uid", use_libuv=False)
+                   key="p1_sm70_scheduler_uid", use_libuv=False)
         owner.verify_store_cohort()
         validate_store_origin(owner.store_origin, owner.store, rank, world, verified=True)
         assert owner.store_origin.record() == {

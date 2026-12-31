@@ -26,7 +26,7 @@ def extension():
     headers = [here / name for name in (
         "ds41_draft_context_launch.h", "ds41_dense_launch.h", "ds41_dense_planes.cuh", "ds41_row_ops.cuh", "ds41_rotor_rope.cuh",
         "onecat_dmv13_core.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh", "ds41_meeting.cuh", "ds41_meeting.h")]
-    return load_extension("tf_ds41_draft_context_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+    return load_extension("p1_ds41_draft_context_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def prepare():

@@ -66,7 +66,7 @@ def _side(root, mode, reference=None, *, arrays=None, alter=None, host_fault=Non
                 record['teacher_profile'] = copy.deepcopy(profile)
                 record['coordinate_profile_identity'] = activation
             if group == 'child_native_records':
-                record['mapped_elfs'] = [{'name': 'tf_gguf_fixture', 'sha256': '7' * 64}]
+                record['mapped_elfs'] = [{'name': 'p1_gguf_fixture', 'sha256': '7' * 64}]
                 if native_fault:
                     native_fault(record)
             if record_fault:
@@ -429,20 +429,20 @@ def _standalone(root, mode, reference=None, method=None, fault=None, arrays=None
         startup = {'rank': rank, 'teacher_profile': p, 'plan_identity': plan_id,
                    'teacher_server_instance_id': 'instance', 'runtime_cli_sha256': '1' * 64,
                    'coordinate_profile_identity': profile['coordinate_profile_identity']}
-        paths = ['/cache/tf_gguf_fixture.so']
+        paths = ['/cache/p1_gguf_fixture.so']
         if method is None:
             startup['grouped_gate_up'] = {'requested_rows': 4, 'actual_rows': 4}
         else:
             onecat_gu = method != 'providerone'
             origins = {'gate_up': {'path': paths[0]}, 'down': {'path': paths[0]}}
             if onecat_gu:
-                paths += ['/cache/tf_onecat_gu_fixture.so', '/cache/tf_onecat_pack_fixture.so']
+                paths += ['/cache/p1_onecat_gu_fixture.so', '/cache/p1_onecat_pack_fixture.so']
                 origins.update(gate_up={'path': paths[1]}, packer={'path': paths[2]})
             if down_method != 'providerone':
-                paths.append('/cache/tf_onecat_down_fixture.so')
+                paths.append('/cache/p1_onecat_down_fixture.so')
                 origins['q8_down'] = {'path': paths[-1]}
             if iq2_source != 'active-frame':
-                paths.append('/cache/tf_onecat_gu_raw_iq2_fixture.so')
+                paths.append('/cache/p1_onecat_gu_raw_iq2_fixture.so')
                 origins['raw_iq2_gate_up'] = {'path': paths[-1]}
             startup['onecat_experts'] = {'schema': 'providerone.private-onecat-frame-binding-v1', 'rank': rank, 'world': 8,
                 'status': 'prepared-execution-eligible', 'record': {

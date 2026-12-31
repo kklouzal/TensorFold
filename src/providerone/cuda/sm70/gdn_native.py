@@ -16,7 +16,7 @@ def extension():
     sources = [root / "gdn_bindings.cpp", root / "gdn.cu", root / "gdn_prefill_split.cu"]
     headers = [root.parent / "kernels/gdn_recurrence.cuh", root.parent / "kernels/tensor_contracts.cuh",
                root / "gdn_common.cuh"]
-    return load_extension("tf_sm70_gdn_", sources, headers, seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_gdn_", sources, headers, seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false"], source_root=root.parent)
 
 

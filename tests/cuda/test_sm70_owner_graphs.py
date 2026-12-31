@@ -450,13 +450,13 @@ def _worker(rank, port, head4, rn=False):
         _diagnostic_phase(rank, head4, "comm.construct.after")
         try:
             _diagnostic_phase(rank, head4, "comm.open.before")
-            comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="tf_owner_graph_component")
+            comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="p1_owner_graph_component")
             _diagnostic_phase(rank, head4, "comm.open.after")
             if head4:
                 _diagnostic_phase(rank, head4, "head_comm.open.before")
                 head_comm = NCCL()
                 head_comm.open(rank % 4, 4, "", 0, timeout_s=90, store=comm.store,
-                               key="tf_owner_graph_head/" + str(rank // 4))
+                               key="p1_owner_graph_head/" + str(rank // 4))
                 _diagnostic_phase(rank, head4, "head_comm.open.after")
             device = torch.device("cuda", rank)
             cfg = NS(hidden=512, streams=4, conv_kernel=4, conv_dim=1024, nk=2, nv=4, dk=128, dv=128,
@@ -510,7 +510,7 @@ def _worker(rank, port, head4, rn=False):
             native_evidence = os.environ.get('PROVIDERONE_NATIVE_CONTRACT_CHILD_EVIDENCE')
             if native_evidence:
                 from v100_native_contract_driver import record_native_elfs
-                record_native_elfs(['tf_sm70_paged_attention_'], rank=rank,
+                record_native_elfs(['p1_sm70_paged_attention_'], rank=rank,
                     tag=_fixture_case_id(head4, rn), evidence_dir=native_evidence)
             _diagnostic_phase(rank, head4, "state.adopt.before")
             state = State(weights, 257, 4, "int8")

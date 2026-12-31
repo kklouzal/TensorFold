@@ -13,7 +13,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "compact_indexer_bindings.cpp", root / "compact_indexer.cu"]
     headers = [root / "torch_reduce.cuh"]
-    return load_extension("tf_sm70_compact_indexer_", sources, headers, seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_compact_indexer_", sources, headers, seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false"])
 
 

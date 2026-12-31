@@ -10,8 +10,8 @@ import sys
 
 import pytest
 
-# GLM's engines keep the MTP head beside DFlash2 here (TF_GLM_MTP=1), so both drafters stay under test
-os.environ.setdefault("TF_GLM_MTP", "1")
+# GLM's engines keep the MTP head beside DFlash2 here (P1_GLM_MTP=1), so both drafters stay under test
+os.environ.setdefault("P1_GLM_MTP", "1")
 
 
 def _cuda() -> bool:

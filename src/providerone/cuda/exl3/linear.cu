@@ -9,7 +9,7 @@
 
 #include "decode.cuh"
 
-using namespace tf_exl3;
+using namespace p1_exl3;
 
 namespace {
 
@@ -288,8 +288,8 @@ int dtype_of(const at::Tensor& t) {
 
 }  // namespace
 
-#define TF_EXL3_WIDTHS(X, CB) X(2, CB) X(4, CB) X(6, CB) X(8, CB) X(10, CB) X(12, CB) X(14, CB) X(16, CB)
-#define TF_EXL3_ALL(X) TF_EXL3_WIDTHS(X, 0) TF_EXL3_WIDTHS(X, 1) TF_EXL3_WIDTHS(X, 2) X(3, 2) X(5, 2) X(7, 2)
+#define P1_EXL3_WIDTHS(X, CB) X(2, CB) X(4, CB) X(6, CB) X(8, CB) X(10, CB) X(12, CB) X(14, CB) X(16, CB)
+#define P1_EXL3_ALL(X) P1_EXL3_WIDTHS(X, 0) P1_EXL3_WIDTHS(X, 1) P1_EXL3_WIDTHS(X, 2) X(3, 2) X(5, 2) X(7, 2)
 
 void exl3_rot_in_cuda(const at::Tensor& x, const at::Tensor& suh, at::Tensor& xh) {
     const int M = (int)x.size(0), K = (int)x.size(1);
@@ -312,7 +312,7 @@ void exl3_linear_cuda(const at::Tensor& xh, const at::Tensor& T, int64_t stride_
     const half* bptr = bias ? reinterpret_cast<const half*>(bias->data_ptr()) : nullptr;
     float* zptr = Z ? Z->data_ptr<float>() : nullptr;
     TORCH_CHECK(SK == 1 || zptr, "Z is needed with more than one split");
-#define TF_LAUNCH(K2_, CB_)                                                                                        \
+#define P1_LAUNCH(K2_, CB_)                                                                                        \
     if (K2 == K2_ && cb == CB_) {                                                                               \
         auto kernel = WK == 2 ? linear_kernel<K2_, CB_, 2>                                                      \
                               : WK == 4 ? linear_kernel<K2_, CB_, 4> : linear_kernel<K2_, CB_, 8>;              \
@@ -325,8 +325,8 @@ void exl3_linear_cuda(const at::Tensor& xh, const at::Tensor& T, int64_t stride_
         C10_CUDA_KERNEL_LAUNCH_CHECK();                                                                         \
         return;                                                                                                 \
     }
-    TF_EXL3_ALL(TF_LAUNCH)
-#undef TF_LAUNCH
+    P1_EXL3_ALL(P1_LAUNCH)
+#undef P1_LAUNCH
     TORCH_CHECK(false, "unsupported EXL3 width/codebook: K2=", K2, " codebook=", cb);
 }
 
@@ -335,7 +335,7 @@ void exl3_unpack_cuda(const at::Tensor& T, at::Tensor& W, int64_t stride_k, int6
     const int K = (int)W.size(0), N = (int)W.size(1);
     dim3 grid((unsigned)(N / 16), (unsigned)(K / 16));
     auto stream = at::cuda::getCurrentCUDAStream();
-#define TF_LAUNCH(K2_, CB_)                                                                                         \
+#define P1_LAUNCH(K2_, CB_)                                                                                         \
     if (K2 == K2_ && cb == CB_) {                                                                                \
         unpack_kernel<K2_, CB_><<<grid, 32, 0, stream>>>(reinterpret_cast<const uint32_t*>(T.data_ptr()),         \
                                                         reinterpret_cast<half*>(W.data_ptr()), N, stride_k,      \
@@ -343,7 +343,7 @@ void exl3_unpack_cuda(const at::Tensor& T, at::Tensor& W, int64_t stride_k, int6
         C10_CUDA_KERNEL_LAUNCH_CHECK();                                                                          \
         return;                                                                                                  \
     }
-    TF_EXL3_ALL(TF_LAUNCH)
-#undef TF_LAUNCH
+    P1_EXL3_ALL(P1_LAUNCH)
+#undef P1_LAUNCH
     TORCH_CHECK(false, "unsupported EXL3 width/codebook: K2=", K2, " codebook=", cb);
 }

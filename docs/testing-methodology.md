@@ -122,7 +122,7 @@ docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PW
 | `PROVIDERONE_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
 | `PROVIDERONE_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
 | `PROVIDERONE_DS41_DSPARK_GGUF`, `PROVIDERONE_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
-| `TF_DS41_GGUF`, `TF_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
+| `P1_DS41_GGUF`, `P1_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
 | `PROVIDERONE_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
 
 A kernel test compares with a reference that does not share the kernel's code:
@@ -494,7 +494,7 @@ Profiles tell you where time goes. They are never evidence that a change is fast
 
 ## Appendix: other lanes on the V100 host
 
-- **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
+- **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `P1_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
   `quality_eval.py` and corpus v2, M = 0.005. Historical matrix results used `--context 66048`.
 - **SC117** (Qwen3.8 Flash Next IQ3_S with the shared Q8_0 MTP drafter): [candidate launch](../deploy/v100/history/sc117-qualification-2026-10.md#candidate-launch),
   [recipe](recipes/qwen3.8-flash-next.md#cuda), [phase matrix](records/trials/sc117-benchmark-trials.md#v100-one-session-phase-matrix). MTP depth 4 was best or

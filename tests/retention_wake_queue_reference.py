@@ -20,8 +20,8 @@ MAX_WORD = (1 << 63) - 1
 MAX_PACKET_BYTES = 64
 # The actual Store transport preserves this ONE native queue across fully
 # retired catalog activations. Its native backend does not erase empty queues.
-TRANSPORT_QUEUE = "tf_retention/wake/v1/queue"
-TRANSPORT_LEASE = "tf_retention/wake/v1/receiver-owner"
+TRANSPORT_QUEUE = "p1_retention/wake/v1/queue"
+TRANSPORT_LEASE = "p1_retention/wake/v1/receiver-owner"
 
 
 class RetentionWakeRelay:

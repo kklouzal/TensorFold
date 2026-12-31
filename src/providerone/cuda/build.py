@@ -256,8 +256,8 @@ def _read_managed_state(path: Path) -> bytes:
 def pip_toolkit(cpp_extension: Any, torch: Any) -> list[str]:
     """No toolkit found (CUDA_HOME, nvcc, /usr/local/cuda): NVIDIA's pip one beside torch, its cudart linked by name."""
 
-    if os.environ.get("TF_FOUNDATION_STATE"):
-        raw = _read_managed_state(Path(os.environ["TF_FOUNDATION_STATE"]))
+    if os.environ.get("P1_FOUNDATION_STATE"):
+        raw = _read_managed_state(Path(os.environ["P1_FOUNDATION_STATE"]))
         if len(raw) > 64 * 2**20:
             raise ValueError("managed CUDA foundation state exceeds its bound")
         expected = Path(json.loads(raw)["toolchain"]["cuda_home"]).resolve(strict=True)

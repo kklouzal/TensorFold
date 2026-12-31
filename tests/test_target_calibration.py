@@ -110,7 +110,7 @@ def test_full_envelope_before_commit_but_no_second_full_envelope_afterwards(phas
 
 def test_no_resource_profile_lowering_or_cap_reset(phase, monkeypatch):
     _, admit = phase
-    monkeypatch.setenv("TF_DIAG_CUDA_BUDGET_BYTES", str(16 * target.GIB))
+    monkeypatch.setenv("P1_DIAG_CUDA_BUDGET_BYTES", str(16 * target.GIB))
     with pytest.raises(ValueError, match="cannot lower"):
         target._phase("before-native-load", admit)
 

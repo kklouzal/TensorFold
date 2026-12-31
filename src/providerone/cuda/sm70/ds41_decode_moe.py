@@ -56,7 +56,7 @@ def extension():
     headers = [here / name for name in ("ds41_decode_moe_launch.h", "onecat_ds41_dp4a.cuh", "onecat_ds41_codebooks.cuh",
                                         "ds41_down_fragment_pack.h", "ds41_expert_planes.cuh")]
     flags = ["-O3"]  # onecat_ds41's (upstream's) options: the bit-exact reference is built with them
-    return load_extension("tf_ds41_decode_moe_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
+    return load_extension("p1_ds41_decode_moe_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def pick(kind, weight_type, rows, schedule=None):

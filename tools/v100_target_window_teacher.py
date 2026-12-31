@@ -2248,7 +2248,7 @@ def validate_runtime_records(root, model, operation, *, observer_source):
         mapped = native.get('mapped_elfs')
         require(type(mapped) is list and 0 < len(mapped) <= MODEL_OBSERVER_LIMITS['elfs']
                 and len({item['name'] for item in mapped}) == len(mapped)
-                and any(item['name'].startswith('tf_gguf_') for item in mapped),
+                and any(item['name'].startswith('p1_gguf_') for item in mapped),
                 'complete unique window native provider set required')
         registration = startup['teacher_profile'].get('teacher_execution_registration')
         _validate_content_projection(registration, operation, rank)
@@ -2265,13 +2265,13 @@ def validate_runtime_records(root, model, operation, *, observer_source):
                 'window lacks fresh complete source/SDK/numerical content proof')
         for name, item in contents.items():
             path = name.removeprefix('library/')
-            if name.startswith('library/') and Path(path).name.startswith('tf_'):
+            if name.startswith('library/') and Path(path).name.startswith('p1_'):
                 require(any(row.get('path') == path and row.get('bytes') == item['size'] and row.get('sha256') == item['sha256']
                             and type(row.get('vmas')) is list and row['vmas'] for row in mapped),
                         'issued window provider is not backed by its actual closed executable VMA')
         if operation['numerical_trial']['native_family']:
             name = startup['native_family']['actual'].get('module')
-            require(type(name) is str and name.startswith('tf_sm70_family_')
+            require(type(name) is str and name.startswith('p1_sm70_family_')
                     and any(Path(row['path']).name == name+'.so' for row in mapped), 'actual native-family VMA differs')
         if operation['numerical_trial']['owned_q8_window_prepare']:
             path = startup['owned_q8_preparation'].get('native_module', {}).get('path')
@@ -2618,15 +2618,15 @@ def compare(reference, candidate, *, control, output):
         allowed = []
         if changes is not None:
             if b['prepared_execution'].get('dense_projections') is not None:
-                allowed.extend(('tf_sm70_dense_', 'tf_sm70_prefill_dense_'))
+                allowed.extend(('p1_sm70_dense_', 'p1_sm70_prefill_dense_'))
             if any(b['prepared_execution'].get(key) for key in ('native_hc_writeback_target_eager', 'gdn_value8_capture')):
-                allowed.append('tf_sm70_family_')
+                allowed.append('p1_sm70_family_')
         if b['numerical_trial']['native_family'] or b['numerical_trial']['owned_q8_window_prepare']:
-            allowed.append('tf_sm70_family_')
+            allowed.append('p1_sm70_family_')
         if b['selector']['gu'] not in ('incumbent', 'providerone'):
-            allowed.extend(('tf_onecat_gu_', 'tf_onecat_pack_'))
+            allowed.extend(('p1_onecat_gu_', 'p1_onecat_pack_'))
         if b['selector']['down'] != 'providerone':
-            allowed.append('tf_onecat_down_')
+            allowed.append('p1_onecat_down_')
         require(all(name.startswith(tuple(allowed)) for name in new_native.keys()-old_native.keys()),
                 'window trial introduced an unrelated native library')
         if _preparation_contract(a) == ATEN_PREPARATION_CONTRACT:

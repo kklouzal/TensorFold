@@ -43,27 +43,27 @@ def activate() -> tuple:
             or any(not isinstance(key, str) or not isinstance(value, str)
                    or "\x00" in key or "\x00" in value for key, value in values.items())):
         raise ValueError("invalid foundation activation mapping")
-    existing_nccl = os.environ.get("TF_NCCL_LIB")
-    if (existing_nccl and "TF_NCCL_LIB" in values
-            and Path(existing_nccl).resolve(strict=True) != Path(values["TF_NCCL_LIB"])):
-        raise ValueError("TF_NCCL_LIB conflicts with selected foundation provider")
+    existing_nccl = os.environ.get("P1_NCCL_LIB")
+    if (existing_nccl and "P1_NCCL_LIB" in values
+            and Path(existing_nccl).resolve(strict=True) != Path(values["P1_NCCL_LIB"])):
+        raise ValueError("P1_NCCL_LIB conflicts with selected foundation provider")
     requested_torch = os.environ.get("TORCH_USE_RTLD_GLOBAL")
     if requested_torch not in (None, "", "1"):
         raise ValueError("TORCH_USE_RTLD_GLOBAL conflicts with selected foundation")
     os.environ.update(values)
-    phase = os.environ.get("TF_FOUNDATION_RUNTIME_PHASE")
+    phase = os.environ.get("P1_FOUNDATION_RUNTIME_PHASE")
     if not phase or _preparatory_interpreter():
         return None, None, None
     if phase not in {"cpu", "cuda"}:
         raise ValueError("invalid foundation runtime phase")
-    profile = Path(values["TF_FOUNDATION_RUNTIME_PROFILE"])
+    profile = Path(values["P1_FOUNDATION_RUNTIME_PROFILE"])
     with profile.open("rb") as stream:
         raw_profile = stream.read(4 * 2**20 + 1)
     if len(raw_profile) > 4 * 2**20:
         raise ValueError("oversized foundation runtime profile")
     contract = json.loads(raw_profile)
     if phase == "cuda":
-        proof = json.loads(os.environ["TF_CUDA_DRIVER_PROOF"])
+        proof = json.loads(os.environ["P1_CUDA_DRIVER_PROOF"])
         if (proof["mode"] not in {"native", "forward-compatible"} or type(proof["driver_api"]) is not int
                 or proof["driver_api"] < 1000 or type(proof["devices"]) is not int or proof["devices"] < 1):
             raise ValueError("invalid admitted CUDA driver proof")
@@ -72,7 +72,7 @@ def activate() -> tuple:
     else:
         if any(Path("/dev").glob("nvidia[0-9]*")):
             raise ValueError("CPU runtime activation requires no NVIDIA devices")
-        driver = Path(values["TF_FOUNDATION_CPU_DRIVER"]).resolve(strict=True)
+        driver = Path(values["P1_FOUNDATION_CPU_DRIVER"]).resolve(strict=True)
         driver_role = "cpu-compatibility-load-only; no device eligibility claim"
     # This phase runs in the final consumer interpreter, after driver selection.
     # Both driver and core handles remain strongly owned until process exit.

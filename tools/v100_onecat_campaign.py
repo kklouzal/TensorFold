@@ -266,7 +266,7 @@ def wheel(root, output, base, cpus, memory, timeout):
                 path.chmod(0o755)
             else:
                 path.chmod(record["files"][str(path.relative_to(stage))]["mode"])
-        argv = ["docker", "create", "--name", "tf-onecat-wheel-" + uuid.uuid4().hex[:12], "--runtime", "runc",
+        argv = ["docker", "create", "--name", "p1-onecat-wheel-" + uuid.uuid4().hex[:12], "--runtime", "runc",
                 "--network", "none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}",
                 "--cpus", str(cpus), "--memory", memory, "--memory-swap", memory,
                 "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777",
@@ -364,7 +364,7 @@ def check(root, wheel_output, output, selected_image, tests, gpu, cache, cpus, m
     publish(output / "check-inputs.json", {"source_uid": record["source_uid"], "image_id": image_binding["id"],
             "wheel_receipt": identity(wheel_output / "wheel.json"), "gpu": gpu,
             "tests": {name: identity(root / "source" / name) for name in tests}})
-    argv = ["docker", "create", "--name", "tf-onecat-check-" + uuid.uuid4().hex[:12],
+    argv = ["docker", "create", "--name", "p1-onecat-check-" + uuid.uuid4().hex[:12],
             "--network", "none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}",
             "--cpus", str(cpus), "--memory", memory, "--memory-swap", memory,
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=8g,mode=1777",
@@ -382,7 +382,7 @@ def check(root, wheel_output, output, selected_image, tests, gpu, cache, cpus, m
                  "--ulimit", "memlock=-1:-1", "--ulimit", "stack=67108864:67108864",
                  "-e", "NVIDIA_VISIBLE_DEVICES=" + gpu, "-e", "CUDA_VISIBLE_DEVICES=" + gpu,
                  "-e", "NVIDIA_DRIVER_CAPABILITIES=compute,utility", "-e", "TORCH_CUDA_ARCH_LIST=7.0",
-                 "-e", "TF_GGUF_ASSETS_DIR=/cache/gguf_assets", "-v", str(cache) + ":/cache:rw"]
+                 "-e", "P1_GGUF_ASSETS_DIR=/cache/gguf_assets", "-v", str(cache) + ":/cache:rw"]
     publish(output / "image-binding.json", image_binding)
     argv += ["--entrypoint", "/opt/venv/bin/python", image_binding["reference"], "-B", "-c", _INSTALLED_CHECK,
              "cpu" if gpu is None else "cuda", *("/source/" + name for name in tests)]
@@ -492,12 +492,12 @@ def inputs(root, output, selected_image, installed_check, models, target, mtp, c
     if request is not None:
         (output/'preparation-request.json').write_bytes(request)
         (output/'preparation-request.json').chmod(0o444)
-    argv = ["docker", "create", "--name", "tf-onecat-inputs-" + uuid.uuid4().hex[:12],
+    argv = ["docker", "create", "--name", "p1-onecat-inputs-" + uuid.uuid4().hex[:12],
             "--runtime", "runc", "--network", "none", "--read-only", "--user", f"{os.getuid()}:{os.getgid()}",
             "--cpus", str(cpus), "--memory", memory, "--memory-swap", memory,
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=2g,mode=1777", "-e", "NVIDIA_VISIBLE_DEVICES=void",
             "-e", "CUDA_VISIBLE_DEVICES=", "-e", "PYTHONDONTWRITEBYTECODE=1",
-            "-e", "TF_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "HF_HUB_OFFLINE=1",
+            "-e", "P1_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "HF_HUB_OFFLINE=1",
             "-v", str(models) + ":/models:ro", "-v", str(cache) + ":/cache:rw",
             "-v", str(root / "source/tools") + ":/tools:ro", "-v", str(output) + ":/evidence:rw",
             *([] if request is None else ['-v',str(preparation)+':/operator/preparation.json:ro']),
@@ -1305,7 +1305,7 @@ def model(root, output, selected_image, settings_path, installed_check, cpus, me
     cache = Path(settings["cache"]).absolute()
     cache.mkdir(parents=True, exist_ok=True)
     gpus = ",".join(settings["gpus"])
-    argv = ["docker", "create", "--name", "tf-onecat-model-" + uuid.uuid4().hex[:12],
+    argv = ["docker", "create", "--name", "p1-onecat-model-" + uuid.uuid4().hex[:12],
             *(diagnostic_module.docker_log_options(diagnostic)if diagnostic is not None else []),
             "--runtime", "nvidia", "--gpus", '"device=' + gpus + '"', "--network", "none", "--read-only",
             "--user", f"{os.getuid()}:{os.getgid()}", "--cpus", str(cpus), "--memory", memory,
@@ -1321,7 +1321,7 @@ def model(root, output, selected_image, settings_path, installed_check, cpus, me
             "-e", "PROVIDERONE_NO_UPDATE_CHECK=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
             "-e", "PYTHONUNBUFFERED=1", "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
             "-e", "MKL_NUM_THREADS=1", "-e", f"MAX_JOBS={cpus}", "-e", f"CMAKE_BUILD_PARALLEL_LEVEL={cpus}",
-            "-e", "TF_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "PROVIDERONE_SM70_PROFILE=reference",
+            "-e", "P1_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "PROVIDERONE_SM70_PROFILE=reference",
             "-e", "PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1",
             "-e", "PROVIDERONE_PREFILL_ROWS=" + str(settings["prefill_rows"]),
             *(["-e", "PROVIDERONE_EXACT_GRAPH_PIECE_DIAGNOSTIC=1"] if diagnostic_graph_pieces else []),

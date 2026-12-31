@@ -5,4 +5,4 @@ services:
     gpus: !override
       - driver: nvidia
         device_ids:
-          - ${TF_GPU_UUID:?Set TF_GPU_UUID to the NVIDIA GPU UUID}
+          - ${P1_GPU_UUID:?Set P1_GPU_UUID to the NVIDIA GPU UUID}

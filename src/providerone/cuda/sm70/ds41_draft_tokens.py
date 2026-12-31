@@ -27,7 +27,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_draft_tokens.cpp", here / "ds41_draft_tokens.cu"]
     headers = [here / "ds41_draft_tokens_launch.h", here / "ds41_meeting.h", here.parent / "small_gather_lines.cuh"]
-    module = load_extension("tf_ds41_draft_tokens_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+    module = load_extension("p1_ds41_draft_tokens_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
                             cuda_flags=CUDA_FLAGS)
     if module.MAILBOX_LINES != MAILBOX_LINES:
         raise RuntimeError("the draft token kernel's mailbox differs from its Python contract")

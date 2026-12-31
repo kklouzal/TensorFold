@@ -3,7 +3,7 @@
 ``rank_sum`` (the gather path's consumer) under TRITON_INTERPRET=1: bitwise the rank-ordered FP32 adds rounded once
 (what the LL and bulk row all-reduces produce), including signed zeros, infinities, NaN and subnormals. Path
 selection: by elements per rank, each path only where the communicator's mailbox admits the shape (else NCCL), and
-no LL row all-reduce when TF_SMALL_ALLREDUCE=0 disabled it. The 8-GPU in-graph comparison against
+no LL row all-reduce when P1_SMALL_ALLREDUCE=0 disabled it. The 8-GPU in-graph comparison against
 NCCL and the gathered rank-order oracle is the K3 microbenchmark (ledger).
 """
 
@@ -67,7 +67,7 @@ def test_path_selection_by_elements_and_admission():
     c = C.Collectives(_Comm())
     shapes = [(1, 5120), (2, 5120), (8, 5120), (9, 5120), (11, 5120), (12, 5120), (1, 32768), (1, 65536), (2, 2560)]
     assert [c.path(r * d, d) for r, d in shapes] == ["gather", "ll", "ll", "nccl", "nccl", "nccl", "ll", "nccl", "gather"]
-    c.reduce = False                                     # TF_SMALL_ALLREDUCE=0
+    c.reduce = False                                     # P1_SMALL_ALLREDUCE=0
     assert [c.path(r * 5120, 5120) for r in (1, 2)] == ["gather", "nccl"]
     c = C.Collectives(object())                          # no small collectives: NCCL everywhere
     assert c.path(5120, 5120) == "nccl"
@@ -76,7 +76,7 @@ def test_path_selection_by_elements_and_admission():
     c.world = type("_HierComm", (_Comm,), {"small_gather": type("_H", (_Small,), {"hier": True})()})()
     assert [c.path(r * d, d) for r, d in [(1, 5120), (16, 5120), (34, 5120), (35, 5120), (1, 32768), (2, 2560)]] == [
         "hier", "hier", "hier", "nccl", "hier", "hier"]
-    c.reduce = False                                     # TF_SMALL_ALLREDUCE=0 also disables it
+    c.reduce = False                                     # P1_SMALL_ALLREDUCE=0 also disables it
     assert c.path(5120, 5120) == "gather"
     assert C.HIER_MAX == 34 * 5120
     # its mailbox of 128-byte lines takes every shape it admits from 7 rows of 5120 (FP32 sums: 9)

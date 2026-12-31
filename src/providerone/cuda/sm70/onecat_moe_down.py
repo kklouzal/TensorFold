@@ -153,6 +153,6 @@ def prepare(device):
         root = Path(__file__).parent
         sources = [root / "onecat_moe_down.cpp", root / "onecat_moe_down.cu"]
         headers = [root.parent / "kernels/tensor_contracts.cuh", root / "gguf_decode_tables.cuh"]
-        module = load_extension("tf_onecat_down_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
+        module = load_extension("p1_onecat_down_", sources, headers, seed=b"", cuda_flags=["-O3", "--fmad=false"])
         module.prepare()
     return Prepared(module, device)

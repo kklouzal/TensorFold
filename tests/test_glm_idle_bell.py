@@ -108,13 +108,13 @@ def test_idle_timeouts_are_retried_and_other_errors_raise():
         def delete_key(self, key):
             self.deleted.append(key)
 
-    store = Store([DistStoreError("wait timeout after 3600000ms, keys: /tf_glm_request_1"),
-                   DistStoreError("wait timeout after 3600000ms, keys: /tf_glm_request_1")])
+    store = Store([DistStoreError("wait timeout after 3600000ms, keys: /p1_glm_request_1"),
+                   DistStoreError("wait timeout after 3600000ms, keys: /p1_glm_request_1")])
     r = SimpleNamespace(comm=SimpleNamespace(store=store))
     for name in ("_store", "_ring", "_await_bell"):
         setattr(r, name, getattr(GlmEngine, name).__get__(r))
     r._await_bell()                                     # two idle hours, then the request
-    assert r._bell == 1 and store.deleted == ["tf_glm_request_1"]
+    assert r._bell == 1 and store.deleted == ["p1_glm_request_1"]
     r.comm.store = Store([RuntimeError("Connection reset by peer")])
     with pytest.raises(RuntimeError, match="Connection reset"):
         r._await_bell()                                 # rank 0 is gone: rank 1 stops instead of waiting forever

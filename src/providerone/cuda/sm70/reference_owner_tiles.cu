@@ -22,10 +22,10 @@ __device__ __half decode(const void* data, const void* scales, int bits, int cod
         const float scale = __half2float(static_cast<const __half*>(scales)[at / 32]);
         valid = isfinite(scale) && scale >= 0.f;
     } else {
-        valid = tf_rq4::valid_metadata<9>(static_cast<const float*>(scales)[at / 128]);
+        valid = p1_rq4::valid_metadata<9>(static_cast<const float*>(scales)[at / 128]);
     }
     if (!valid) { fail(status, 8, layer); return __float2half_rn(0.f); }
-    const __half value = tf_sm70::decoded_half(data, scales, bits, codec, at);
+    const __half value = p1_sm70::decoded_half(data, scales, bits, codec, at);
     if (!isfinite(__half2float(value))) { fail(status, 8, layer); return __float2half_rn(0.f); }
     return value;
 }

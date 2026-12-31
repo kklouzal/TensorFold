@@ -22,7 +22,7 @@ from providerone.cleanup import raise_failures, rollback
 
 _DTYPES = {torch.float32: 7, torch.bfloat16: 9, torch.int32: 2, torch.int64: 4,
            torch.uint8: 1, torch.int8: 0, torch.float16: 6}
-BACKEND_ENV = "TF_COMM_BACKEND"
+BACKEND_ENV = "P1_COMM_BACKEND"
 
 
 def validate_store_backend(store, expected: bool) -> None:
@@ -66,14 +66,14 @@ def _guard_owned_server(port):
 
 
 
-# Small row all-reduce for tensor-parallel partials (small_gather.cu); TF_SMALL_ALLREDUCE=0 keeps the gather.
-_SMALL_ALLREDUCE = os.environ.get("TF_SMALL_ALLREDUCE", "1") != "0"
+# Small row all-reduce for tensor-parallel partials (small_gather.cu); P1_SMALL_ALLREDUCE=0 keeps the gather.
+_SMALL_ALLREDUCE = os.environ.get("P1_SMALL_ALLREDUCE", "1") != "0"
 # Its two dependent phases cost a fixed ~14 us on 8x V100-SXM2 (isolated in-graph, [rows, 2560] FP32): the
 # gather is faster at 1-2 rows (6.6-7.6/8.1-9.4 us) and slower from five (5/8/16 rows 18.1/22-23/60 us vs
 # 14.1-14.2/14.4-14.8/22.2-22.4 us). In serving (cross-rank skew included) the median five-row call took
 # 16.7 vs 18.6 us; four rows is about break-even, so the gather keeps them.
 _SMALL_ALLREDUCE_MIN_ROWS = 5
-# From this many rows the bulk row all-reduce (plain-store chunks, TF_SMALL_ALLREDUCE_BYTES mailbox) takes
+# From this many rows the bulk row all-reduce (plain-store chunks, P1_SMALL_ALLREDUCE_BYTES mailbox) takes
 # decode partials. In-graph on 8x V100-SXM2 at [rows, 2560], bulk vs LL: 17/24/28 rows 33/36/40 vs 23/30/34 us,
 # 32 rows 40.3 vs 40.4 (a tie keeps the LL kernel), 36/39/40 rows 41/42/45 vs 46/51/52; past the LL mailbox,
 # 80/120/160 rows 60/77/94 vs 95/132/150 us for the NCCL FP32 all-gather alone (before its 8-partial sum).
@@ -177,7 +177,7 @@ def _verify_owned_store_endpoint(origin, *, timeout_s):
     from datetime import timedelta
     from torch.distributed import TCPStore
 
-    key, value = "tf_owned_store/v1/" + secrets.token_hex(16), secrets.token_bytes(32)
+    key, value = "p1_owned_store/v1/" + secrets.token_hex(16), secrets.token_bytes(32)
     client, attempted, primary = None, False, None
     try:
         host = "::1" if origin.listener.socket.family == socket.AF_INET6 else "127.0.0.1"
@@ -248,7 +248,7 @@ def _python_nccl_library() -> str | None:
         return str(path)
     if missing is not None:
         raise RuntimeError("active nvidia.nccl package has no lib/libnccl.so.2; repair that environment "
-                           "or select TF_NCCL_LIB explicitly") from missing
+                           "or select P1_NCCL_LIB explicitly") from missing
     return None
 
 
@@ -257,9 +257,9 @@ def _library() -> ctypes.CDLL:
     if os.name == "nt":
         raise RuntimeError("ProviderOne does not run tensor-parallel (NCCL) on Windows: CUDA on Windows has no "
                            "libnccl to wrap; use one GPU per process there")
-    override = os.environ.get("TF_NCCL_LIB")
+    override = os.environ.get("P1_NCCL_LIB")
     if override:
-        return _load_library(override, "TF_NCCL_LIB")
+        return _load_library(override, "P1_NCCL_LIB")
     packaged = _python_nccl_library()
     if packaged is not None:
         return _load_library(packaged, "the active Python environment")
@@ -281,7 +281,7 @@ def _library() -> ctypes.CDLL:
             return ctypes.CDLL(path)
         except OSError as error:
             last_error = error
-    raise RuntimeError("libnccl not found in the active environment or system (set TF_NCCL_LIB)") from last_error
+    raise RuntimeError("libnccl not found in the active environment or system (set P1_NCCL_LIB)") from last_error
 
 
 class NCCL:
@@ -331,13 +331,13 @@ class NCCL:
             self.native_state_slots_highwater = max(self.native_state_slots_highwater, count)
 
     def open(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
-             key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
+             key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
              row_reduce: bool = False, fp32_rows: bool = False,
              hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
         """Acquire into a published slot; failure closes or retains that slot.
 
         ``row_reduce``: this communicator reduces tensor-parallel decode partials (``all_reduce_rows``), so
-        it also opens the bulk row all-reduce mailbox (``TF_SMALL_ALLREDUCE_BYTES``). ``fp32_rows`` (with
+        it also opens the bulk row all-reduce mailbox (``P1_SMALL_ALLREDUCE_BYTES``). ``fp32_rows`` (with
         ``row_reduce``) sizes that mailbox for FP32 sums as well (``all_reduce_rows_f32``). ``hier128`` = (rows,
         dims): on a cohort with the hierarchical all-reduce, its mailbox of 128-byte lines for that many FP32 partials
         (``all_reduce_rows_hier128``; ``small_gather.hier128_mailbox_bytes``). ``lines`` > 0: on such a cohort, a
@@ -366,7 +366,7 @@ class NCCL:
             store = store_origin = None  # Failure tracebacks cannot keep a retired owned listener alive.
 
     def _initialize(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
-                    key: str = "tf_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
+                    key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
                     row_reduce: bool = False, fp32_rows: bool = False,
                     hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
         try:
@@ -839,9 +839,9 @@ class NCCL:
         from datetime import timedelta
         from providerone.cuda.store_wait import timed_out
 
-        self.store.set(f"tf_ready/{label}/{self.rank}", "1")
+        self.store.set(f"p1_ready/{label}/{self.rank}", "1")
         others = [r for r in range(self.world) if r != self.rank]
-        keys = [f"tf_ready/{label}/{r}" for r in others]
+        keys = [f"p1_ready/{label}/{r}" for r in others]
         interval = timedelta(seconds=every)
         started = time.monotonic()
         while True:
@@ -1005,7 +1005,7 @@ def agree_eos(all_gather: Callable[[torch.Tensor, torch.Tensor], None], stops, *
 
 def open_comm(rank: int, world: int, master: str, port: int, *, use_libuv: bool | None = None,
               register: Callable[[NCCL], None] | None = None, **nccl) -> NCCL:
-    """The NCCL communicator; TF_COMM_BACKEND, when set, must name nccl and the ranks check they agree."""
+    """The NCCL communicator; P1_COMM_BACKEND, when set, must name nccl and the ranks check they agree."""
 
     name = os.environ.get(BACKEND_ENV, "").strip().lower()
     if name not in ("", "nccl"):
@@ -1022,8 +1022,8 @@ def open_comm(rank: int, world: int, master: str, port: int, *, use_libuv: bool 
             # Configuration agreement is not daemon attestation. Every rank
             # takes this existing CPU phase before any optional GPU collective.
             advertised = "nccl" + ("\0owned-unique-store-v1" if use_libuv is False else "")
-            store.set(f"tf_comm_backend/{rank}", advertised)
-            names = [store.get(f"tf_comm_backend/{r}").decode() for r in range(world)]
+            store.set(f"p1_comm_backend/{rank}", advertised)
+            names = [store.get(f"p1_comm_backend/{r}").decode() for r in range(world)]
             if len(set(names)) > 1:
                 raise RuntimeError("the ranks selected different communication or adaptive unique profile Store policies")
         if use_libuv is False:

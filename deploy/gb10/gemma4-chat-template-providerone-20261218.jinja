@@ -123,7 +123,7 @@
             {%- set nullable = nullable or others[0].get('nullable') -%}
             {{- format_schema(dict(others[0], **dict(rest, nullable=nullable)), defs, chain, root) -}}
         {%- else -%}
-            {{- format_schema(dict(rest, nullable=nullable, tf_any_of=others), defs, chain, root) -}}
+            {{- format_schema(dict(rest, nullable=nullable, p1_any_of=others), defs, chain, root) -}}
         {%- endif -%}
     {%- elif 'type' in s and s['type'] is sequence and s['type'] is not string -%}
         {%- set others = s['type'] | reject('equalto', 'null') | list -%}
@@ -135,7 +135,7 @@
             {%- for t in others -%}
                 {%- set each.l = each.l + [{'type': t}] -%}
             {%- endfor -%}
-            {{- format_schema(dict(s, type=none, nullable=nullable, tf_any_of=each.l), defs, chain, root) -}}
+            {{- format_schema(dict(s, type=none, nullable=nullable, p1_any_of=each.l), defs, chain, root) -}}
         {%- endif -%}
     {%- elif 'const' in s and s['const'] is not none -%}
         {{- format_schema(dict(s, const=none, enum=[s['const']]), defs, chain, root) -}}
@@ -153,9 +153,9 @@
             {{- sep -}}{%- set sep = ',' -%}{{- 'additionalProperties:' -}}
             {{- format_schema(s['additionalProperties'], defs, chain) -}}
         {%- endif -%}
-        {%- if 'tf_any_of' in s and s['tf_any_of'] -%}
+        {%- if 'p1_any_of' in s and s['p1_any_of'] -%}
             {{- sep -}}{%- set sep = ',' -%}{{- 'anyOf:[' -}}
-            {%- for member in s['tf_any_of'] -%}
+            {%- for member in s['p1_any_of'] -%}
                 {{- ',' if not loop.first -}}{{- format_schema(member, defs, chain) -}}
             {%- endfor -%}
             {{- ']' -}}

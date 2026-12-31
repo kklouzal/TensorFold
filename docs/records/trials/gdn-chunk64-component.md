@@ -91,7 +91,7 @@ must supply finite nonpositive raw log gates directly; `log(saved_exp_gate)`
 loses information after underflow and is not a valid adapter. Beta rounding
 must be explicitly retained or qualified by that producer's numerical contract.
 Any arbitrary FP32 initial state is read from its own bank; final state is
-written separately. The core does not change TF conv history, select current
+written separately. The core does not change P1 conv history, select current
 banks, preserve interior cuts or publish speculative state.
 
 `bound.run()` is inference-only, serial on the preparation CPU thread/CUDA
@@ -117,7 +117,7 @@ reported without an invented tolerance; a zero process exit does not qualify
 the numerical mode. Use only a coordinator-granted GPU/resource lease and keep
 all failures. Compiler failure produces a structured failure report.
 
-Before integration, establish a guarded TF frontend exposing raw gates and
+Before integration, establish a guarded P1 frontend exposing raw gates and
 preserving conv/norm/scale/beta behavior; retain current-bank ownership and
 saved prefix/cut/conv-tail semantics or keep refusing unsupported cuts. Actual
 protected-toolchain generated instructions/shared memory/retention, native
@@ -130,7 +130,7 @@ whole-model TPS observation qualifies this component.
 
 - Objective/region: prefill-only component discovery for required V100 TP8
   Hq2/HV6/D128, before any engine selection. The named oracle is the independent
-  float64 serial recurrence on the component's actual inputs. Existing TF
+  float64 serial recurrence on the component's actual inputs. Existing P1
   scalar/native recurrence remains the admissible serving baseline.
 - Candidate: exact source-scoped original chunk64 algorithm, new numerical
   trial. Status: source implemented; unproven, not adopted.

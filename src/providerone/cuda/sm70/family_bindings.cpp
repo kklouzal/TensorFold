@@ -317,7 +317,7 @@ void owned_q8_prepare(const T& p, const T& axes, const T& qw, const T& kw, const
 // which retains every referenced State tensor through capture/replay retirement.
 void check_descriptors(const T& descriptors, const T& owner, int64_t rows) {
     check(descriptors, owner, at::kLong, "owner descriptors");
-    TORCH_CHECK(descriptors.dim() == 2 && descriptors.size(0) >= rows && descriptors.size(1) == tf_sm70_paged::WORD_COUNT,
+    TORCH_CHECK(descriptors.dim() == 2 && descriptors.size(0) >= rows && descriptors.size(1) == p1_sm70_paged::WORD_COUNT,
                 "owner descriptor table geometry");
 }
 

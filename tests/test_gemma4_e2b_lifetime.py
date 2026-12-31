@@ -278,7 +278,7 @@ def test_target_bootstrap_guard_precedes_weights_and_policy(monkeypatch, tmp_pat
     import transformers
     import providerone.checkpoint_metadata as metadata
     from providerone.families.gemma4.cuda import e2b_policy
-    monkeypatch.delenv("TF_FOUNDATION_STATE", raising=False)
+    monkeypatch.delenv("P1_FOUNDATION_STATE", raising=False)
     monkeypatch.setattr(metadata, "read_config", lambda _: e2b_config())
     monkeypatch.setattr(e2b_policy, "E2BBlasPolicy", lambda *_: pytest.fail("policy acquired before guard"))
     monkeypatch.setattr(transformers.Gemma4ForConditionalGeneration, "from_pretrained",

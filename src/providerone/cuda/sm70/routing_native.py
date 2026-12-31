@@ -39,7 +39,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "routing_bindings.cpp", root / "routing.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
-    return load_extension("tf_sm70_routing_", sources, [header], seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_routing_", sources, [header], seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false"])
 
 

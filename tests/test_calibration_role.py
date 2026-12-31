@@ -155,8 +155,8 @@ def test_runner_preserves_primary_and_attempts_all_failed_cleanup(tmp_path, monk
 
 
 def test_provider_phase_text_cannot_replace_activation_ownership(monkeypatch):
-    monkeypatch.setenv("TF_FOUNDATION_RUNTIME_PHASE", "cuda")
-    monkeypatch.setenv("TF_FOUNDATION_STATE", "/fixture/state.json")
+    monkeypatch.setenv("P1_FOUNDATION_RUNTIME_PHASE", "cuda")
+    monkeypatch.setenv("P1_FOUNDATION_STATE", "/fixture/state.json")
     monkeypatch.delitem(role.sys.modules, "providerone_foundation_bootstrap", raising=False)
     monkeypatch.setattr(role, "read", lambda path: {
         "files": {"profile": {"sha256": "expected"}}, "runtime_profile_path": "profile"})

@@ -155,7 +155,7 @@ class Session:
                     or len({p[0] for p in peers}) != ranks):
                 raise ValueError("expert ranks require distinct GPUs and matching checkpoint, geometry and expert pin policy")
             self.comm = NCCL()
-            self.comm.open(rank, ranks, master, port, store=self.store, key="tf_ep_nccl_uid")
+            self.comm.open(rank, ranks, master, port, store=self.store, key="p1_ep_nccl_uid")
         except BaseException as error:  # noqa: BLE001 - rollback re-raises cancellation and failure
             rollback(self, error, lambda: self.close(abort=True))
 

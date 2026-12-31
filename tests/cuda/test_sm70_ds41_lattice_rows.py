@@ -17,7 +17,7 @@ from test_sm70_onecat_ds41 import GGML_COMMON, reference
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
                                 or not GGML_COMMON.is_file(),
-                                reason="needs an SM70 GPU and TF_GGML_COMMON_H (llama.cpp's ggml/src/ggml-common.h)")
+                                reason="needs an SM70 GPU and P1_GGML_COMMON_H (llama.cpp's ggml/src/ggml-common.h)")
 
 BLOCK = {16: 66, 17: 74, 29: 56}
 CUTS = [(576, 0), (576, 64), (576, 128), (576, 192), (1152, 0), (1152, 128), (2304, 0)]    # (input columns, left)

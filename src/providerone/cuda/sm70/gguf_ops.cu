@@ -64,12 +64,12 @@ __device__ __forceinline__ float value(const uint8_t* p, int type, int i) {
         const int scale = int(((p[4 + group / 2] >> (4 * (group % 2))) & 15)
                              | (((u16(p + 2) >> (2 * group)) & 3) << 4)) - 32;
         const int code = (p[8 + group * 16 + element % 16] >> (4 * (element / 16))) & 15;
-        return (half_value(p) * float(scale)) * float(tf_kvalues_iq4nl[code]);
+        return (half_value(p) * float(scale)) * float(p1_kvalues_iq4nl[code]);
     }
     if (type == 22) {
         const int group = i / 32, sub = (i % 32) / 8, element = i % 8;
         const int code = p[2 + group * 4 + sub] | ((uint32_t(p[66 + group]) << (8 - 2 * sub)) & 0x300);
-        const uint64_t grid = tf_iq2s_grid[code];
+        const uint64_t grid = p1_iq2s_grid[code];
         const int magnitude = int((grid >> (8 * element)) & 255);
         const int scale = (p[74 + group] >> (4 * (sub / 2))) & 15;
         const float d = (half_value(p) * (0.5f + float(scale))) * 0.25f;
@@ -78,8 +78,8 @@ __device__ __forceinline__ float value(const uint8_t* p, int type, int i) {
     if (type == 18) {
         const int group = i / 32, sub = (i % 32) / 8, element = i % 8;
         const uint32_t auxiliary = u32(p + 66 + group * 4);
-        const uint8_t signs = tf_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
-        const uint32_t grid = tf_iq3xxs_grid[p[2 + group * 8 + sub * 2 + element / 4]];
+        const uint8_t signs = p1_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
+        const uint32_t grid = p1_iq3xxs_grid[p[2 + group * 8 + sub * 2 + element / 4]];
         const float d = (half_value(p) * (0.5f + float(auxiliary >> 28))) * 0.5f;
         return (d * float((grid >> (8 * (element % 4))) & 255)) * ((signs & (1 << element)) ? -1.0f : 1.0f);
     }
@@ -87,7 +87,7 @@ __device__ __forceinline__ float value(const uint8_t* p, int type, int i) {
         const int group = i / 32, sub = (i % 32) / 8, element = i % 8;
         const int code = p[2 + group * 8 + sub * 2 + element / 4]
             | ((uint32_t(p[66 + group]) << (8 - 2 * sub - element / 4)) & 256);
-        const uint32_t grid = tf_iq3s_grid[code];
+        const uint32_t grid = p1_iq3s_grid[code];
         const int scale = (p[106 + group / 2] >> (4 * (group % 2))) & 15;
         const float d = half_value(p) * float(1 + 2 * scale);
         return (d * float((grid >> (8 * (element % 4))) & 255))
@@ -96,7 +96,7 @@ __device__ __forceinline__ float value(const uint8_t* p, int type, int i) {
     if (type == 20) {
         // The same exact signed integers already live in module read-only storage.
         const int q = (p[2 + i % 16] >> (4 * (i / 16))) & 15;
-        return half_value(p) * float(tf_kvalues_iq4nl[q]);
+        return half_value(p) * float(p1_kvalues_iq4nl[q]);
     }
     if (type == 7) {
         const int q = ((p[8 + i % 16] >> (4 * (i / 16))) & 15) | (((u32(p + 4) >> i) & 1) << 4);
@@ -1011,7 +1011,7 @@ __device__ __forceinline__ uint4 decode8_block(const uint8_t* p, int i) {
         const float d = half_value(p);
         const int shift = 4 * (i / 16);
         #pragma unroll
-        for (int j = 0; j < 8; ++j) v[j] = d * float(tf_kvalues_iq4nl[(p[2 + i % 16 + j] >> shift) & 15]);
+        for (int j = 0; j < 8; ++j) v[j] = d * float(p1_kvalues_iq4nl[(p[2 + i % 16 + j] >> shift) & 15]);
     } else if constexpr (Kind == 42) {
         const float d = half_value(p);
         const uint32_t bits = uint32_t(p[2 + i / 4]) | (uint32_t(p[3 + i / 4]) << 8);
@@ -1025,11 +1025,11 @@ __device__ __forceinline__ uint4 decode8_block(const uint8_t* p, int i) {
         const int shift = 4 * (element / 16);
         #pragma unroll
         for (int j = 0; j < 8; ++j)
-            v[j] = d * float(tf_kvalues_iq4nl[(p[8 + group * 16 + element % 16 + j] >> shift) & 15]);
+            v[j] = d * float(p1_kvalues_iq4nl[(p[8 + group * 16 + element % 16 + j] >> shift) & 15]);
     } else if constexpr (Kind == 22) {
         const int group = i / 32, sub = (i % 32) / 8;
         const int code = p[2 + group * 4 + sub] | ((uint32_t(p[66 + group]) << (8 - 2 * sub)) & 0x300);
-        const uint64_t grid = tf_iq2s_grid[code];
+        const uint64_t grid = p1_iq2s_grid[code];
         const int scale = (p[74 + group] >> (4 * (sub / 2))) & 15;
         const float d = (half_value(p) * (0.5f + float(scale))) * 0.25f;
         const int signs = p[34 + group * 4 + sub];
@@ -1039,9 +1039,9 @@ __device__ __forceinline__ uint4 decode8_block(const uint8_t* p, int i) {
     } else if constexpr (Kind == 18) {
         const int group = i / 32, sub = (i % 32) / 8;
         const uint32_t auxiliary = u32(p + 66 + group * 4);
-        const int signs = tf_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
-        const uint32_t grid0 = tf_iq3xxs_grid[p[2 + group * 8 + sub * 2]];
-        const uint32_t grid1 = tf_iq3xxs_grid[p[3 + group * 8 + sub * 2]];
+        const int signs = p1_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
+        const uint32_t grid0 = p1_iq3xxs_grid[p[2 + group * 8 + sub * 2]];
+        const uint32_t grid1 = p1_iq3xxs_grid[p[3 + group * 8 + sub * 2]];
         const float d = (half_value(p) * (0.5f + float(auxiliary >> 28))) * 0.5f;
         #pragma unroll
         for (int j = 0; j < 8; ++j)
@@ -1050,8 +1050,8 @@ __device__ __forceinline__ uint4 decode8_block(const uint8_t* p, int i) {
     } else if constexpr (Kind == 21) {
         const int group = i / 32, sub = (i % 32) / 8;
         const uint32_t high = p[66 + group];
-        const uint32_t grid0 = tf_iq3s_grid[p[2 + group * 8 + sub * 2] | ((high << (8 - 2 * sub)) & 256)];
-        const uint32_t grid1 = tf_iq3s_grid[p[3 + group * 8 + sub * 2] | ((high << (7 - 2 * sub)) & 256)];
+        const uint32_t grid0 = p1_iq3s_grid[p[2 + group * 8 + sub * 2] | ((high << (8 - 2 * sub)) & 256)];
+        const uint32_t grid1 = p1_iq3s_grid[p[3 + group * 8 + sub * 2] | ((high << (7 - 2 * sub)) & 256)];
         const int scale = (p[106 + group / 2] >> (4 * (group % 2))) & 15;
         const float d = half_value(p) * float(1 + 2 * scale);
         const int signs = p[74 + group * 4 + sub];
@@ -1287,21 +1287,21 @@ __device__ __forceinline__ float int8_block(const uint8_t* p, int i, int& q0, in
         float d;
         if constexpr (Kind == 22) {
             const int code = p[2 + group * 4 + sub] | ((uint32_t(p[66 + group]) << (8 - 2 * sub)) & 0x300);
-            const uint64_t grid = tf_iq2s_grid[code];
+            const uint64_t grid = p1_iq2s_grid[code];
             lo = uint32_t(grid); hi = uint32_t(grid >> 32);
             const int scale = (p[74 + group] >> (4 * (sub / 2))) & 15;
             d = (half_value(p) * (0.5f + float(scale))) * 0.25f;
             signs = p[34 + group * 4 + sub];
         } else if constexpr (Kind == 18) {
             const uint32_t auxiliary = u16s(p + 66 + group * 4) | (u16s(p + 68 + group * 4) << 16);
-            signs = tf_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
-            lo = tf_iq3xxs_grid[p[2 + group * 8 + sub * 2]];
-            hi = tf_iq3xxs_grid[p[3 + group * 8 + sub * 2]];
+            signs = p1_ksigns_iq2xs[(auxiliary >> (7 * sub)) & 127];
+            lo = p1_iq3xxs_grid[p[2 + group * 8 + sub * 2]];
+            hi = p1_iq3xxs_grid[p[3 + group * 8 + sub * 2]];
             d = (half_value(p) * (0.5f + float(auxiliary >> 28))) * 0.5f;
         } else {  // 21
             const uint32_t high = p[66 + group];
-            lo = tf_iq3s_grid[p[2 + group * 8 + sub * 2] | ((high << (8 - 2 * sub)) & 256)];
-            hi = tf_iq3s_grid[p[3 + group * 8 + sub * 2] | ((high << (7 - 2 * sub)) & 256)];
+            lo = p1_iq3s_grid[p[2 + group * 8 + sub * 2] | ((high << (8 - 2 * sub)) & 256)];
+            hi = p1_iq3s_grid[p[3 + group * 8 + sub * 2] | ((high << (7 - 2 * sub)) & 256)];
             const int scale = (p[106 + group / 2] >> (4 * (group % 2))) & 15;
             d = half_value(p) * float(1 + 2 * scale);
             signs = p[74 + group * 4 + sub];
@@ -1402,17 +1402,17 @@ __device__ __forceinline__ uint4 load8(const __half* src, bool vector) {
                       s[4] | (uint32_t(s[5]) << 16), s[6] | (uint32_t(s[7]) << 16));
 }
 
-#define TF_INT_KINDS(X) X(8, 32, 34) X(18, 256, 98) X(20, 32, 18) X(21, 256, 110) X(22, 256, 82) \
+#define P1_INT_KINDS(X) X(8, 32, 34) X(18, 256, 98) X(20, 32, 18) X(21, 256, 110) X(22, 256, 82) \
     X(23, 256, 136) X(42, 64, 18)
-#define TF_GATE_UP_KINDS(X) X(18, 256, 98) X(21, 256, 110) X(22, 256, 82) X(23, 256, 136)
+#define P1_GATE_UP_KINDS(X) X(18, 256, 98) X(21, 256, 110) X(22, 256, 82) X(23, 256, 136)
 
 template <int GK, int GB, int GBytes>
 __device__ __forceinline__ void gate_up_dispatch_up(const GateUpShared& s, int up_kind, int gate_raw, int n,
                                                     int lane, float (&g)[GU_SLICE], float (&u)[GU_SLICE]) {
     switch (up_kind) {
-#define TF_UP_CASE(K, B, BYTES) case K: gate_up_int<GK, GB, GBytes, K, B, BYTES>(s, gate_raw, n, lane, g, u); return;
-        TF_GATE_UP_KINDS(TF_UP_CASE)
-#undef TF_UP_CASE
+#define P1_UP_CASE(K, B, BYTES) case K: gate_up_int<GK, GB, GBytes, K, B, BYTES>(s, gate_raw, n, lane, g, u); return;
+        P1_GATE_UP_KINDS(P1_UP_CASE)
+#undef P1_UP_CASE
     }
 }
 
@@ -1439,7 +1439,7 @@ void expert_gate_up_decode(const __half* x, PackedView gate, PackedView up, int 
     s.xs = reinterpret_cast<const float*>(decode_smem + slice * 320 * 16);
     s.raw = decode_smem + slice * (320 * 16 + 80 * 4) + warp * row_bytes;
     s.kvs = kvs;
-    if (thread < 16) kvs[thread] = tf_kvalues_iq4nl[thread];
+    if (thread < 16) kvs[thread] = p1_kvalues_iq4nl[thread];
     if (thread < count) pairs[thread] = group.pairs[begin + thread];
     {  // every load of both rows in flight before the first store
         constexpr int WORDS = GU_RAW / 4 / 32 + 1;
@@ -1472,9 +1472,9 @@ void expert_gate_up_decode(const __half* x, PackedView gate, PackedView up, int 
         __syncthreads();
         float g[GU_SLICE] = {}, u[GU_SLICE] = {};
         switch (gate.kind) {  // the launcher admits only compiled integer pairs
-#define TF_GATE_CASE(K, B, BYTES) case K: gate_up_dispatch_up<K, B, BYTES>(s, up.kind, gate_raw, n, lane, g, u); break;
-            TF_GATE_UP_KINDS(TF_GATE_CASE)
-#undef TF_GATE_CASE
+#define P1_GATE_CASE(K, B, BYTES) case K: gate_up_dispatch_up<K, B, BYTES>(s, up.kind, gate_raw, n, lane, g, u); break;
+            P1_GATE_UP_KINDS(P1_GATE_CASE)
+#undef P1_GATE_CASE
         }
         #pragma unroll
         for (int r = 0; r < GU_SLICE; ++r) {
@@ -1594,7 +1594,7 @@ void expert_down160_decode(const __half* activation, PackedView down, int dims, 
     const int skip = down.offset / down.block * down.bytes / 4 * 4;  // superset start within each row
     const int row = lane / Split, part = lane % Split;
     uint8_t* raw = down_smem + warp * WARP_ROWS * row_bytes;
-    if (thread < 16) kvs[thread] = tf_kvalues_iq4nl[thread];
+    if (thread < 16) kvs[thread] = p1_kvalues_iq4nl[thread];
     if (thread < count) pairs[thread] = group.pairs[begin + thread];
     {
         const int words = row_bytes / 4, total = WARP_ROWS * words;
@@ -1653,9 +1653,9 @@ void expert_down160_decode(const __half* activation, PackedView down, int dims, 
             down_exact<42, 64, 18>(mine, skip, down.offset, chunks, xf, count, kvs, sum);
         } else {
             switch (down.kind) {  // the launcher admits only integer kinds with a staged span
-#define TF_DOWN_CASE(K, B, BYTES) case K: down_int<K, B, BYTES>(mine, skip, down.offset, chunks, xq, xs, count, kvs, sum); break;
-                TF_INT_KINDS(TF_DOWN_CASE)
-#undef TF_DOWN_CASE
+#define P1_DOWN_CASE(K, B, BYTES) case K: down_int<K, B, BYTES>(mine, skip, down.offset, chunks, xq, xs, count, kvs, sum); break;
+                P1_INT_KINDS(P1_DOWN_CASE)
+#undef P1_DOWN_CASE
             }
         }
     };
@@ -1700,11 +1700,11 @@ void launch_down_decode(const __half* activation, int rows, const PackedView& do
     const int row_bytes = down_row_bytes(down);
     if (!row_bytes) {  // formats/views outside the integer path: reference one-warp WMMA kernel
         const dim3 grid(dims / 16, group.max_tiles);
-        #define TF_GROUPED_DOWN(FLOAT, KIND) \
+        #define P1_GROUPED_DOWN(FLOAT, KIND) \
             expert_down160_grouped<FLOAT, KIND><<<grid, 32, 0, stream>>>(activation, down, dims, group, output)
-        if (f32) { if (down.kind == 7) TF_GROUPED_DOWN(true, 7); else TF_GROUPED_DOWN(true, -1); }
-        else { if (down.kind == 7) TF_GROUPED_DOWN(false, 7); else TF_GROUPED_DOWN(false, -1); }
-        #undef TF_GROUPED_DOWN
+        if (f32) { if (down.kind == 7) P1_GROUPED_DOWN(true, 7); else P1_GROUPED_DOWN(true, -1); }
+        else { if (down.kind == 7) P1_GROUPED_DOWN(false, 7); else P1_GROUPED_DOWN(false, -1); }
+        #undef P1_GROUPED_DOWN
         return;
     }
     // Split choice is a speed-only decision (both form the same summation tree; see the kernel):
@@ -1713,17 +1713,17 @@ void launch_down_decode(const __half* activation, int rows, const PackedView& do
     const dim3 grid(dims / (DOWN_WARPS * (narrow ? 8 : 32)), group.max_tiles);
     const int bytes = DOWN_WARPS * (narrow ? 8 : 32) * row_bytes;
     // Wide spans (Q8_0 rank slices: 172-byte rows) exceed the 48 KiB default shared memory.
-    #define TF_DOWN_LAUNCH(F, S, E) do { \
+    #define P1_DOWN_LAUNCH(F, S, E) do { \
         if (bytes > 32 * 1024) C10_CUDA_CHECK(cudaFuncSetAttribute( \
             expert_down160_decode<F, S, E>, cudaFuncAttributeMaxDynamicSharedMemorySize, bytes)); \
         expert_down160_decode<F, S, E><<<grid, DOWN_WARPS * 32, bytes, stream>>>( \
             activation, down, dims, group, output, row_bytes); } while (0)
-    #define TF_DOWN_SPLIT(F, E) do { if (narrow) TF_DOWN_LAUNCH(F, 4, E); else TF_DOWN_LAUNCH(F, 1, E); } while (0)
+    #define P1_DOWN_SPLIT(F, E) do { if (narrow) P1_DOWN_LAUNCH(F, 4, E); else P1_DOWN_LAUNCH(F, 1, E); } while (0)
     const bool exact = down.kind == 42;
-    if (f32) { if (exact) TF_DOWN_SPLIT(true, true); else TF_DOWN_SPLIT(true, false); }
-    else { if (exact) TF_DOWN_SPLIT(false, true); else TF_DOWN_SPLIT(false, false); }
-    #undef TF_DOWN_SPLIT
-    #undef TF_DOWN_LAUNCH
+    if (f32) { if (exact) P1_DOWN_SPLIT(true, true); else P1_DOWN_SPLIT(true, false); }
+    else { if (exact) P1_DOWN_SPLIT(false, true); else P1_DOWN_SPLIT(false, false); }
+    #undef P1_DOWN_SPLIT
+    #undef P1_DOWN_LAUNCH
 }
 
 // publish_owned for prompt-sized calls: one thread per 8 consecutive outputs of one pair (dims % 8
@@ -2163,16 +2163,16 @@ void gguf_experts_owned_impl(const at::Tensor& x, const at::Tensor& picks,
                 return v.offset == 0 && v.stride % 4 == 0 && (reinterpret_cast<uintptr_t>(v.data) & 3) == 0;
             };
             const int kind = g.kind == u.kind && aligned(g) && aligned(u) ? g.kind : -1;
-            #define TF_GU_PREFILL(K) expert_gate_up_prefill<K><<<grid, PREFILL_THREADS, 0, stream>>>( \
+            #define P1_GU_PREFILL(K) expert_gate_up_prefill<K><<<grid, PREFILL_THREADS, 0, stream>>>( \
                 input, g, u, int(picks.size(1)), group, act)
             switch (kind) {  // SC117 expert banks: IQ3_XXS, IQ3_S, IQ2_S, IQ4_XS gate/up pairs
-                case 18: TF_GU_PREFILL(18); break;
-                case 21: TF_GU_PREFILL(21); break;
-                case 22: TF_GU_PREFILL(22); break;
-                case 23: TF_GU_PREFILL(23); break;
-                default: TF_GU_PREFILL(-1);
+                case 18: P1_GU_PREFILL(18); break;
+                case 21: P1_GU_PREFILL(21); break;
+                case 22: P1_GU_PREFILL(22); break;
+                case 23: P1_GU_PREFILL(23); break;
+                default: P1_GU_PREFILL(-1);
             }
-            #undef TF_GU_PREFILL
+            #undef P1_GU_PREFILL
         }
         else  // the 2- and 4-row selectors share one decode-size kernel (per-row results are slice independent)
             launch_gate_up_decode(input, int(x.size(0)), g, u, int(picks.size(1)), group, act, stream);
@@ -2185,16 +2185,16 @@ void gguf_experts_owned_impl(const at::Tensor& x, const at::Tensor& picks,
     if (grouping.defined()) {
         auto act = reinterpret_cast<const __half*>(activation.data_ptr());
         const bool prefill = x.size(0) > DECODE_MAX_ROWS && (reinterpret_cast<uintptr_t>(act) & 15) == 0;
-        #define TF_DOWN_PREFILL(F, K) expert_down160_prefill<F, K><<<dim3(dims / 256, group.max_tiles), \
+        #define P1_DOWN_PREFILL(F, K) expert_down160_prefill<F, K><<<dim3(dims / 256, group.max_tiles), \
             PREFILL_THREADS, 0, stream>>>(act, d, dims, group, output.data_ptr())
-        #define TF_DOWN_PREFILL_KIND(F) do { switch (d.kind) {  /* SC117 down banks: IQ4_NL, Q2_0 */ \
-            case 20: TF_DOWN_PREFILL(F, 20); break; \
-            case 42: TF_DOWN_PREFILL(F, 42); break; \
-            default: TF_DOWN_PREFILL(F, -1); } } while (0)
-        if (prefill && output.scalar_type() == at::kFloat) TF_DOWN_PREFILL_KIND(true);
-        else if (prefill) TF_DOWN_PREFILL_KIND(false);
-        #undef TF_DOWN_PREFILL_KIND
-        #undef TF_DOWN_PREFILL
+        #define P1_DOWN_PREFILL_KIND(F) do { switch (d.kind) {  /* SC117 down banks: IQ4_NL, Q2_0 */ \
+            case 20: P1_DOWN_PREFILL(F, 20); break; \
+            case 42: P1_DOWN_PREFILL(F, 42); break; \
+            default: P1_DOWN_PREFILL(F, -1); } } while (0)
+        if (prefill && output.scalar_type() == at::kFloat) P1_DOWN_PREFILL_KIND(true);
+        else if (prefill) P1_DOWN_PREFILL_KIND(false);
+        #undef P1_DOWN_PREFILL_KIND
+        #undef P1_DOWN_PREFILL
         else
             launch_down_decode(act, int(x.size(0)), d, dims, group, output.data_ptr(), output.scalar_type() == at::kFloat, stream);
         C10_CUDA_KERNEL_LAUNCH_CHECK();

@@ -9,7 +9,7 @@ import types
 import unittest
 from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
-ROOT = Path(os.environ.get('TF_DECISION_TEST_SRC', Path(__file__).resolve().parents[1] / 'src'))
+ROOT = Path(os.environ.get('P1_DECISION_TEST_SRC', Path(__file__).resolve().parents[1] / 'src'))
 
 
 def load_source(name, path, injected=None):

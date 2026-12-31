@@ -108,7 +108,7 @@ def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monk
     )
     declared = b"".join(path.name.encode() + b"\0" + path.read_bytes() for path in [*sources, *headers])
     expected = hashlib.sha256(b"verified-pinned-foundation" + declared).hexdigest()[:20]
-    assert built[0][0][0] == f"tf_sm70_paged_attention_{expected}"
+    assert built[0][0][0] == f"p1_sm70_paged_attention_{expected}"
     assert built[0][1]["need"] == (7, 0)
     assert built[0][1]["extra_cuda_cflags"] == list(operator.RN_CUDA_FLAGS)
 

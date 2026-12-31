@@ -65,11 +65,11 @@ docker build --network=none \
 last stage: `/opt/providerone-native` and `/opt/python3.15` live in it.
 
 ```bash
-docker run -d --name tf-foundation-build --entrypoint sleep -e "MAX_JOBS=${MAX_JOBS:-4}" \
+docker run -d --name p1-foundation-build --entrypoint sleep -e "MAX_JOBS=${MAX_JOBS:-4}" \
   -v /path/to/foundation-state:/work -v "$PWD:/src:ro" providerone-v100:source-builder-cu1292 infinity
 for stage in lint-prepare acquire-bootstrap prepare-bootstrap owned-wheels nccl-bootstrap \
     framework-bootstrap finalize framework probes export; do
-  docker exec tf-foundation-build bash /src/deploy/v100/source_build.sh "$stage" || break
+  docker exec p1-foundation-build bash /src/deploy/v100/source_build.sh "$stage" || break
 done
 ```
 
@@ -131,7 +131,7 @@ the project read-only at `/src`, and a private folder that nobody else writes to
 python3 -I -B /src/deploy/v100/fetch_source_artifacts.py \
   --source-directory /src/deploy/v100 \
   --destination /work/release \
-  --max-total-bytes "${TF_SOURCE_INPUT_BYTE_CAP:?Set a positive logical input-byte cap}" \
+  --max-total-bytes "${P1_SOURCE_INPUT_BYTE_CAP:?Set a positive logical input-byte cap}" \
   --timeout-seconds 60 --total-seconds 7200 > /work/artifact-staging.json
 ```
 
@@ -216,7 +216,7 @@ build context the source that the wheel was built from.
 
 ```bash
 docker build --network=none \
-  --build-arg "APPLICATION_IMAGE=${TF_APPLICATION_IMAGE:?Set the image to update}" \
+  --build-arg "APPLICATION_IMAGE=${P1_APPLICATION_IMAGE:?Set the image to update}" \
   --build-context application_artifacts=/path/to/folder-with-the-wheel \
   -f deploy/v100/Dockerfile.application-wheel -t providerone-v100:app .
 ```
@@ -246,7 +246,7 @@ with it:
 - `revise-audit-policy` lets a later image carry a newer audit script. `Dockerfile.media` uses it; it keeps and checks the old script
   and manifest.
 
-`TF_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2` makes ProviderOne use the NCCL built here. PyTorch's own library path
+`P1_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2` makes ProviderOne use the NCCL built here. PyTorch's own library path
 does not do that for it.
 
 Tools can report another version than their package: Nsight Compute 2025.2.1.3 calls itself 2025.2.1.0 (build 35987062), and Compute
@@ -308,9 +308,9 @@ the rest, and `validate_spec` in each tool defines its JSON file.
 
 ```bash
 python tools/v100_native_contract_driver.py \
-  --spec "$TF_CONTRACT_SPEC" --spec-sha256 "$TF_CONTRACT_SPEC_SHA256" \
-  --spec-bytes "$TF_CONTRACT_SPEC_BYTES" --source "$TF_CONTRACT_SOURCE" \
-  --evidence "$TF_CONTRACT_EVIDENCE"
+  --spec "$P1_CONTRACT_SPEC" --spec-sha256 "$P1_CONTRACT_SPEC_SHA256" \
+  --spec-bytes "$P1_CONTRACT_SPEC_BYTES" --source "$P1_CONTRACT_SOURCE" \
+  --evidence "$P1_CONTRACT_EVIDENCE"
 ```
 
 ### Host controller and cancellation
@@ -320,18 +320,18 @@ Check first, then run, with a new evidence folder for each attempt:
 ```bash
 set -e
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE" --validate-only
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE" --validate-only
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE"
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE"
 ```
 
 To cancel, use the `run_token` from `controller-identity.json` of that run, never a process number:
 
 ```bash
 python -B -m tools.v100_native_contract_host \
-  --out "$TF_HOST_EVIDENCE" --cancel-token "$TF_RETAINED_RUN_TOKEN"
+  --out "$P1_HOST_EVIDENCE" --cancel-token "$P1_RETAINED_RUN_TOKEN"
 ```
 
 The request alone does not mean that the run has ended. `host-result.json` says how it ended and lists every error.
@@ -344,10 +344,10 @@ capabilities.
 
 ```bash
 docker build --pull=false --network=none \
-  --build-arg "QUALIFICATION_BASE_IMAGE=${TF_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
+  --build-arg "QUALIFICATION_BASE_IMAGE=${P1_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
   -f deploy/v100/Dockerfile.mapfile-capability \
-  --iidfile "${TF_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
-  -t "${TF_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
+  --iidfile "${P1_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
+  -t "${P1_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
 ```
 
 This adds a small launcher ([source](../../tools/native_mapfile_cap_launcher.c)) to an exact application image. The container drops all

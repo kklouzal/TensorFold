@@ -23,7 +23,7 @@ if torch.cuda.is_initialized():
     raise RuntimeError("producer API import initialized CUDA")
 from providerone_foundation_runtime import mapped_runtime  # noqa: E402 - supplied by managed foundation activation.
 
-state = json.loads(Path(os.environ["TF_FOUNDATION_STATE"]).read_text())
+state = json.loads(Path(os.environ["P1_FOUNDATION_STATE"]).read_text())
 providers = mapped_runtime(state["runtime"], allow_vision=True)
 print(json.dumps({"scope": "CPU imports/API/recipe availability only; no calibration or model proof",
     "modelopt": md.version("nvidia-modelopt"), "torch": torch.__version__,

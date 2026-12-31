@@ -279,7 +279,7 @@ def _distributed_graphs(rank, world, port, outcomes, reference_context=None):
         family_ops._NATIVE_FAMILY = True
         family_ops._NATIVE_ATTENTION = False
         torch.cuda.set_device(rank)
-        comm.open(rank, world, "127.0.0.1", port, timeout_s=60, key="tf_bound_graphs_uid")
+        comm.open(rank, world, "127.0.0.1", port, timeout_s=60, key="p1_bound_graphs_uid")
         print(f"[bound-gate rank={rank}] communicator-open", file=sys.stderr, flush=True)
         w = _small_weights(include_ple=True)
         width = w.cfg.vocab // world

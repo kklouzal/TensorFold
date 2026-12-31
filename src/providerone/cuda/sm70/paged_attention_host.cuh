@@ -4,9 +4,9 @@
 #include <cstdint>
 #include "paged_attention_descriptor.cuh"
 
-namespace tf_sm70_paged_host {
+namespace p1_sm70_paged_host {
 using T = at::Tensor;
-constexpr int WORLD = 8, WORDS = tf_sm70_paged::WORD_COUNT;
+constexpr int WORLD = 8, WORDS = p1_sm70_paged::WORD_COUNT;
 
 inline void check(const T& value, const T& owner, at::ScalarType dtype, const char* name) {
     TORCH_CHECK(value.is_cuda() && value.device() == owner.device() && value.scalar_type() == dtype
@@ -30,4 +30,4 @@ inline void selections(const T& selected, const T& owner, int rows) {
                 && selected.size(2) >= 2 && selected.size(2) <= INT32_MAX,
                 "canonical selections require [8,rows,id_width+2]");
 }
-}  // namespace tf_sm70_paged_host
+}  // namespace p1_sm70_paged_host

@@ -134,10 +134,10 @@ def validate_spec(spec):
             or not all(_positive(value) for value in diagnostics.values()) or diagnostics['sample_limit'] > 4096):
         raise ValueError('explicit positive diagnostic bounds and at most 4096 samples are required')
     prefixes = spec['required_native_elf_prefixes']
-    if (type(prefixes) is not list or any(type(p) is not str or not p.startswith('tf_')
+    if (type(prefixes) is not list or any(type(p) is not str or not p.startswith('p1_')
             or not all(c.isascii() and (c.isalnum() or c == '_') for c in p) for p in prefixes)
             or len(set(prefixes)) != len(prefixes)):
-        raise ValueError('required parent ELF prefixes must name distinct owned tf_ modules')
+        raise ValueError('required parent ELF prefixes must name distinct owned p1_ modules')
     if 'verification_launcher' in spec:
         _verification_contract(spec['verification_launcher'])
     if model:
@@ -451,7 +451,7 @@ def _native_map_rows(text, provider_paths=(), *, limits=None):
         if limits is not None and len(path) > limits['path_characters']:
             raise ValueError('model observer path budget exceeded')
         name = Path(path).name
-        if not ('x' in permissions and ((name.startswith('tf_') and name.endswith('.so')) or path in provider_paths)):
+        if not ('x' in permissions and ((name.startswith('p1_') and name.endswith('.so')) or path in provider_paths)):
             continue
         if deleted or not Path(path).is_absolute():
             raise ValueError('mapped native ELF has no stable ordinary pathname')
@@ -661,7 +661,7 @@ def observe_native_elfs(required, *, provider_paths=(), limits=None):
     """
     if limits is not None and limits != model_contract.MODEL_OBSERVER_LIMITS:
         raise ValueError('unknown model observer resource contract')
-    if (type(required) is not list or any(type(prefix) is not str or not prefix.startswith('tf_')
+    if (type(required) is not list or any(type(prefix) is not str or not prefix.startswith('p1_')
             or not all(c.isascii() and (c.isalnum() or c == '_') for c in prefix) for prefix in required)
             or len(set(required)) != len(required)):
         raise ValueError('distinct owned native prefixes required')
@@ -727,7 +727,7 @@ def observe_native_elfs(required, *, provider_paths=(), limits=None):
     if limits is not None and len(sys.modules) > limits['modules']:
         raise ValueError('model observer module snapshot budget exceeded')
     for name, module in tuple(sys.modules.items()):
-        if name.startswith('tf_') and isinstance(module, types.ModuleType):
+        if name.startswith('p1_') and isinstance(module, types.ModuleType):
             if limits is not None and len(name) > limits['path_characters']:
                 raise ValueError('model observer module name budget exceeded')
             value = module.__dict__.get('__file__')
@@ -1222,7 +1222,7 @@ def _accept_model_native_records(root, result, spec, source, *, role):
                     **observer}
                 or record.get('operation_limits') != contract.MODEL_OBSERVER_LIMITS
                 or record.get('missing_required_prefixes') != [] or not record.get('mapped_elfs')
-                or not any(row.get('name', '').startswith('tf_gguf_') for row in record['mapped_elfs'])
+                or not any(row.get('name', '').startswith('p1_gguf_') for row in record['mapped_elfs'])
                 or not isinstance(record.get('observer'), dict)
                 or any(record['observer'].get(key) != observer[key] for key in ('bytes', 'sha256'))
                 or access != {'uids': [1000]*4, 'gids': [1000]*4, 'NoNewPrivs': '0',
@@ -1483,7 +1483,7 @@ def _run_model(spec, source, evidence, *, runtime_loader=None, helpers_loader=_h
                 if spec['mode'] == model_contract.WINDOW_TEACHER_MODE and (
                         type(teacher_binding) is not dict or teacher_binding.get('mode') != 'forced-window'):
                     raise ValueError('target-window operation must retain its explicit forced-window binding')
-            if os.environ.get('TF_GGUF_ASSETS_DIR') != '/frontend':
+            if os.environ.get('P1_GGUF_ASSETS_DIR') != '/frontend':
                 raise ValueError('model operation requires separate readonly prepared frontend')
             prepared = _prepare_model_frontend(operation)
             if Path(prepared) != Path(operation['frontend_root']):

@@ -30,8 +30,8 @@ def compiler_environment(**values):
     # Synthetic compiler contracts deliberately run outside the real image's
     # managed Python .pth activation. Never pass its publication into fixtures.
     inherited = {key: value for key, value in os.environ.items()
-                 if not key.startswith(("TF_FOUNDATION_", "PYTHON"))
-                 and key not in ("TF_NCCL_LIB", "TF_CUDA_DRIVER_PROOF", "COMPILER_STATUS", "COMPILER_SIGNAL")}
+                 if not key.startswith(("P1_FOUNDATION_", "PYTHON"))
+                 and key not in ("P1_NCCL_LIB", "P1_CUDA_DRIVER_PROOF", "COMPILER_STATUS", "COMPILER_SIGNAL")}
     return {**inherited, **values}
 
 
@@ -92,9 +92,9 @@ def test_complete_environment_and_cache_identity(foundation, tmp_path):
 
 
 def test_compiler_children_receive_only_their_synthetic_publication(foundation, monkeypatch):
-    ambient = {"TF_FOUNDATION_STATE": "/actual/state.json", "TF_FOUNDATION_RUNTIME_PHASE": "cpu",
-               tools.CONTRACT_ENV: "/actual/toolchain.json", "TF_NCCL_LIB": "/actual/libnccl.so",
-               "TF_CUDA_DRIVER_PROOF": "/actual/driver-proof", "PYTHONPATH": "/actual/python",
+    ambient = {"P1_FOUNDATION_STATE": "/actual/state.json", "P1_FOUNDATION_RUNTIME_PHASE": "cpu",
+               tools.CONTRACT_ENV: "/actual/toolchain.json", "P1_NCCL_LIB": "/actual/libnccl.so",
+               "P1_CUDA_DRIVER_PROOF": "/actual/driver-proof", "PYTHONPATH": "/actual/python",
                "PYTHONHOME": "/actual/home", "COMPILER_STATUS": "78", "COMPILER_SIGNAL": "15"}
     for key, value in ambient.items():
         monkeypatch.setenv(key, value)

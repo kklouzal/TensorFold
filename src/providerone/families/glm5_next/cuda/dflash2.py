@@ -92,7 +92,7 @@ class Drafter:
 
     def __init__(self, draft_dir: str | Path, w: Weights, *, capacity: int = 2560,
                  ring: bool = False) -> None:
-        """``ring`` (TF_GLM_DRAFT_RING): the context in a ring of the window and block, the same drafts."""
+        """``ring`` (P1_GLM_DRAFT_RING): the context in a ring of the window and block, the same drafts."""
 
         path = Path(draft_dir)
         cfg = json.loads((path / "config.json").read_text())

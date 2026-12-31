@@ -64,7 +64,7 @@ SHA256 of each path, a NUL byte, and file bytes, in this order:
 - AEON NVFP4 target revision `90c8601b`, DFlash revision `77d42027`;
   numerical profile `gemma4-sm70-w4a16-v1`.
 - TP8/ETP4, one request lane, 32,768-token allocated context, FP16 KV,
-  `TF_SMALL_GATHER_BYTES=262144`, `OMP_NUM_THREADS=1`, CUDA graphs;
+  `P1_SMALL_GATHER_BYTES=262144`, `OMP_NUM_THREADS=1`, CUDA graphs;
   DFlash uses `--drafter-bits 8 --draft-rows 5`.
 - Google chat template SHA256
   `ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4`.

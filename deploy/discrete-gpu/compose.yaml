@@ -51,36 +51,36 @@ services:
       PYTHONUNBUFFERED: '1'
     volumes:
       - type: bind
-        source: ${TF_MODEL_DIR:?Set TF_MODEL_DIR to the absolute immutable model path}
+        source: ${P1_MODEL_DIR:?Set P1_MODEL_DIR to the absolute immutable model path}
         target: /model
         read_only: true
         bind:
           create_host_path: false
       - type: bind
-        source: ${TF_CACHE_DIR:?Set TF_CACHE_DIR to the absolute writable cache path}
+        source: ${P1_CACHE_DIR:?Set P1_CACHE_DIR to the absolute writable cache path}
         target: /cache
         bind:
           create_host_path: false
       - type: bind
-        source: ${TF_TMP_DIR:?Set TF_TMP_DIR to the absolute writable temporary path}
+        source: ${P1_TMP_DIR:?Set P1_TMP_DIR to the absolute writable temporary path}
         target: /tmp
         bind:
           create_host_path: false
       - type: bind
-        source: ${TF_WORK_DIR:?Set TF_WORK_DIR to the absolute writable work path}
+        source: ${P1_WORK_DIR:?Set P1_WORK_DIR to the absolute writable work path}
         target: /work
         bind:
           create_host_path: false
     ports:
       - target: 8080
-        published: '${TF_PORT:-8080}'
-        host_ip: ${TF_BIND_IP:-127.0.0.1}
+        published: '${P1_PORT:-8080}'
+        host_ip: ${P1_BIND_IP:-127.0.0.1}
         protocol: tcp
     gpus: all
-    mem_limit: '${TF_RAM_BYTES:-56000000000}'
-    memswap_limit: '${TF_RAM_BYTES:-56000000000}'
+    mem_limit: '${P1_RAM_BYTES:-56000000000}'
+    memswap_limit: '${P1_RAM_BYTES:-56000000000}'
     pids_limit: 256
-    restart: '${TF_RESTART_POLICY:-unless-stopped}'
+    restart: '${P1_RESTART_POLICY:-unless-stopped}'
     stop_signal: SIGINT
     stop_grace_period: 60s
     ulimits:

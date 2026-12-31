@@ -41,8 +41,8 @@ FROM resolver AS verification
 COPY deploy/v100/requirements-source-runtime-offline-amd64.lock /locks/requirements-source-runtime.lock
 # The standalone runtime interpreter's sysconfig names clang; the pinned image toolchain is GCC13.
 ENV PATH="/opt/venv/bin:${PATH}" CC=gcc CXX=g++ \
-    TF_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2 \
-    TF_FOUNDATION_PROFILE=volta-sm70 \
+    P1_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2 \
+    P1_FOUNDATION_PROFILE=volta-sm70 \
     TORCH_EXTENSIONS_DIR=/cache/volta-sm70-source-57faae4a14a19b474912e5aacbab449c93632f8a61e51a0543845cc783127760 \
     TRITON_PTXAS_PATH=/usr/local/cuda/bin/ptxas \
     TRITON_LIBDEVICE_PATH=/usr/local/cuda/nvvm/libdevice/libdevice.10.bc \

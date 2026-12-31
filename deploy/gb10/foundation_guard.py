@@ -24,7 +24,7 @@ from pathlib import Path
 
 from foundation_policy import canonical_name, is_accelerator_package
 
-STATE_ENV = "TF_FOUNDATION_STATE"
+STATE_ENV = "P1_FOUNDATION_STATE"
 CACHE_ROOT = "/cache"
 MAX_JSON = 64 * 2**20
 COMPILER_PACKAGES = r"^(gcc|g\+\+|cpp|binutils|libgcc|libstdc\+\+|libc6|libc-bin|libc-dev|linux-libc-dev|libgomp|libasan|libtsan|libubsan|libquadmath|libatomic|libcc1|libitm)([0-9]|-|:|$)"
@@ -299,8 +299,8 @@ def publish_state(state: dict, path: Path) -> None:
     """Build-exclusive publication; a partial failure invalidates that image layer."""
     from foundation_tools import toolchain_environment
     values = toolchain_environment(state["toolchain"], cache_root="/cache/" + state["cache_key"], verify_content=False)
-    values.update(TF_FOUNDATION_STATE=str(path), TF_NCCL_LIB=state["nccl_library"],
-                  TF_FOUNDATION_RUNTIME_PROFILE=state["runtime_profile_path"], TF_FOUNDATION_CPU_DRIVER=state["cpu_driver"],
+    values.update(P1_FOUNDATION_STATE=str(path), P1_NCCL_LIB=state["nccl_library"],
+                  P1_FOUNDATION_RUNTIME_PROFILE=state["runtime_profile_path"], P1_FOUNDATION_CPU_DRIVER=state["cpu_driver"],
                   TORCH_USE_RTLD_GLOBAL="1", CUDA_PATH=state["toolchain"]["cuda_home"],
                   PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     environment_file = site_directory(Path(state["application"])) / "providerone-foundation-environment.json"
@@ -342,11 +342,11 @@ def environment(state: dict) -> dict[str, str]:
     from foundation_tools import toolchain_environment
     verify(state)
     values = toolchain_environment(state["toolchain"], cache_root=str(Path(CACHE_ROOT) / state["cache_key"]), verify_content=False)
-    override = os.environ.get("TF_NCCL_LIB")
+    override = os.environ.get("P1_NCCL_LIB")
     if override and Path(override).resolve(strict=True) != Path(state["nccl_library"]):
-        raise ValueError("TF_NCCL_LIB conflicts with selected foundation provider")
-    values.update(TF_NCCL_LIB=state["nccl_library"], TF_FOUNDATION_RUNTIME_PROFILE=state["runtime_profile_path"],
-                  TF_FOUNDATION_CPU_DRIVER=state["cpu_driver"], TORCH_USE_RTLD_GLOBAL="1",
+        raise ValueError("P1_NCCL_LIB conflicts with selected foundation provider")
+    values.update(P1_NCCL_LIB=state["nccl_library"], P1_FOUNDATION_RUNTIME_PROFILE=state["runtime_profile_path"],
+                  P1_FOUNDATION_CPU_DRIVER=state["cpu_driver"], TORCH_USE_RTLD_GLOBAL="1",
                   CUDA_PATH=state["toolchain"]["cuda_home"], PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
     cupti = Path(state["toolchain"]["cupti"]["path"]).resolve(strict=True)
     requested_nvtx = os.environ.get("NVTX_INJECTION64_PATH")
@@ -392,8 +392,8 @@ def native_proof(state: dict) -> dict:
         if not Path(module.__file__).resolve().is_relative_to(root):
             raise ValueError(f"native module does not come from foundation: {module.__name__}")
     tools = verify_triton_selection(state["toolchain"], triton)
-    if Path(os.environ.get("TF_NCCL_LIB", "")).resolve(strict=True) != Path(state["nccl_library"]):
-        raise ValueError("TF_NCCL_LIB conflicts with selected foundation provider")
+    if Path(os.environ.get("P1_NCCL_LIB", "")).resolve(strict=True) != Path(state["nccl_library"]):
+        raise ValueError("P1_NCCL_LIB conflicts with selected foundation provider")
     import ctypes
 
     from providerone.cuda.comm import _library
@@ -546,23 +546,23 @@ def main() -> None:
             if not argv:
                 parser.error("run requires an executable after --")
             values = dict(os.environ, **environment(state))
-            values.pop("TF_FOUNDATION_RUNTIME_PHASE", None)
+            values.pop("P1_FOUNDATION_RUNTIME_PHASE", None)
             if args.command == "checked-run":
-                expected = json.loads(values["TF_CUDA_DRIVER_PROOF"])
+                expected = json.loads(values["P1_CUDA_DRIVER_PROOF"])
                 selected = subprocess.run([sys.executable, str(Path(__file__).with_name("cuda_driver_probe.py")),
                     "--library", "libcuda.so.1", "--required-api", str(state["toolchain"]["header_version"])],
                     env=values, check=True, capture_output=True, text=True, timeout=35)
                 actual = json.loads(selected.stdout)
                 if actual["library"] != expected["library"]:
                     raise ValueError("post-entrypoint driver provider differs from admitted CUDA proof")
-                values["TF_CUDA_DRIVER_PROOF"] = json.dumps(dict(actual, mode=expected["mode"]))
-                values["TF_FOUNDATION_RUNTIME_PHASE"] = "cuda"
+                values["P1_CUDA_DRIVER_PROOF"] = json.dumps(dict(actual, mode=expected["mode"]))
+                values["P1_FOUNDATION_RUNTIME_PHASE"] = "cuda"
                 subprocess.run([sys.executable, str(Path(__file__).resolve()), "native-proof"],
                                env=values, check=True, stdout=subprocess.DEVNULL)
             else:
                 if any(Path("/dev").glob("nvidia[0-9]*")):
                     raise RuntimeError("CPU guard run has NVIDIA devices; use the CUDA launcher for actual driver admission")
-                values["TF_FOUNDATION_RUNTIME_PHASE"] = "cpu"
+                values["P1_FOUNDATION_RUNTIME_PHASE"] = "cpu"
             os.execvpe(argv[0], argv, values)
         elif args.command in ("verify", "audit"):
             verify(state, full=args.command == "audit")

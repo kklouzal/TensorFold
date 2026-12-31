@@ -20,7 +20,7 @@ class TemplateTokens:
 
     def apply_chat_template(self, messages: list[dict[str, Any]], tokenize: bool = True,
                             add_generation_prompt: bool = False, **kwargs: Any):
-        tools = kwargs.pop("tools", [{"type": "function", "function": {"name": "tf_template_probe",
+        tools = kwargs.pop("tools", [{"type": "function", "function": {"name": "p1_template_probe",
                            "parameters": {"type": "object", "properties": {}}}}] if self.tools else None)
         text = self.template.selected(tools=tools).template.render(**self.template.specials, messages=messages, tools=tools,
                                              add_generation_prompt=add_generation_prompt, **kwargs)
@@ -35,7 +35,7 @@ class TemplateTokens:
         kwargs.pop("tokenize", None)
         generation = kwargs.pop("add_generation_prompt", False)
         thinking = kwargs.pop("enable_thinking", False)
-        tools = kwargs.pop("tools", [{"type": "function", "function": {"name": "tf_template_probe",
+        tools = kwargs.pop("tools", [{"type": "function", "function": {"name": "p1_template_probe",
             "parameters": {"type": "object", "properties": {}}}}] if self.tools else None)
         text = self.template.render(messages, tools=tools, enable_thinking=thinking, extra=kwargs,
                                     add_generation_prompt=generation)

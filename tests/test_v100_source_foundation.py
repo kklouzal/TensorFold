@@ -80,37 +80,37 @@ import sys
 args = sys.argv[1:]
 if args[0] == "-":
     os.execv({sys.executable!r}, [{sys.executable!r}, *args])
-with open(os.environ["TF_TEST_COMMAND_LOG"], "a") as log:
+with open(os.environ["P1_TEST_COMMAND_LOG"], "a") as log:
     log.write(json.dumps({{"args": args, "arch": os.environ.get("TORCH_CUDA_ARCH_LIST"),
                          "nccl": os.environ.get("NCCL_LIB_DIR"),
                          "parallel": {{name: os.environ.get(name) for name in
                              ("MAX_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "OMP_NUM_THREADS")}}}}) + "\\n")
 if args[0].endswith("source_foundation.py"):
     if args[1] == "source-configuration":
-        print("tf_torch_wheel_version=2.14.1+tfcu129sm70")
-        print("tf_nccl_version=2.32.3")
-        print("tf_lint_python_version=3.15.2")
-        print("tf_lint_python_build=20261110")
-        print("tf_lint_python_sha256=" + "a" * 64)
-        print("tf_lint_tools_sha256=" + "b" * 64)
+        print("p1_torch_wheel_version=2.14.1+tfcu129sm70")
+        print("p1_nccl_version=2.32.3")
+        print("p1_lint_python_version=3.15.2")
+        print("p1_lint_python_build=20261110")
+        print("p1_lint_python_sha256=" + "a" * 64)
+        print("p1_lint_tools_sha256=" + "b" * 64)
         sys.exit(0)
     if args[1] == "verify-bootstrap-sources":
-        (Path(os.environ["TF_SOURCE_STATE"]) / "receipts/bootstrap-sources.json").write_text(
+        (Path(os.environ["P1_SOURCE_STATE"]) / "receipts/bootstrap-sources.json").write_text(
             '{{"phase":"precommit-build-inputs"}}\\n')
-    if args[1] == "capture-sources" and os.environ.get("TF_TEST_FINAL_OUTCOME") == "source-rejection":
+    if args[1] == "capture-sources" and os.environ.get("P1_TEST_FINAL_OUTCOME") == "source-rejection":
         sys.exit(7)
-    if args[1] == "verify-ninja" and os.environ.get("TF_TEST_FINAL_OUTCOME") == "tool-rejection":
+    if args[1] == "verify-ninja" and os.environ.get("P1_TEST_FINAL_OUTCOME") == "tool-rejection":
         sys.exit(9)
 elif args[:2] == ["-m", "pip"]:
-    if "wheel" in args and os.environ.get("TF_TEST_FINAL_OUTCOME") == "pip-failure":
+    if "wheel" in args and os.environ.get("P1_TEST_FINAL_OUTCOME") == "pip-failure":
         sys.exit(8)
 else:
     raise RuntimeError("unexpected shell boundary: " + repr(args))
 ''')
     python.chmod(0o755)
     log = tmp_path / "commands.jsonl"
-    environment = {**os.environ, "TF_SOURCE_STATE": str(state), "TF_SOURCE_PREFIX": str(prefix),
-                   "TF_PROJECT_ROOT": str(ROOT), "TF_TEST_COMMAND_LOG": str(log),
+    environment = {**os.environ, "P1_SOURCE_STATE": str(state), "P1_SOURCE_PREFIX": str(prefix),
+                   "P1_PROJECT_ROOT": str(ROOT), "P1_TEST_COMMAND_LOG": str(log),
                    "GIT_CONFIG_GLOBAL": str(tmp_path / "gitconfig")}
     if jobs is None:
         environment.pop("MAX_JOBS", None)
@@ -125,7 +125,7 @@ else:
     assert marker.is_file()
     assert (state / "receipts/framework-bootstrap-environment.json").is_file()
     assert not (state / "receipts/framework-build-environment.json").exists()
-    environment["TF_TEST_FINAL_OUTCOME"] = final_outcome
+    environment["P1_TEST_FINAL_OUTCOME"] = final_outcome
     final = subprocess.run([*driver, "framework"], env=environment, capture_output=True, text=True)
     assert final.returncode == {"success": 0, "source-rejection": 7, "pip-failure": 8, "tool-rejection": 9}[final_outcome], final.stderr
     assert marker.exists() == (final_outcome != "success")
@@ -162,8 +162,8 @@ else:
 @pytest.mark.parametrize("jobs", ["0", "-1", "65", "2147483648", "9" * 1000, "1.5", "04", " 4", "4;false"])
 def test_framework_jobs_refuse_outside_supported_policy_before_side_effects(tmp_path, jobs):
     state, prefix = tmp_path / "state", tmp_path / "prefix"
-    environment = {**os.environ, "MAX_JOBS": jobs, "TF_SOURCE_STATE": str(state),
-                   "TF_SOURCE_PREFIX": str(prefix), "TF_PROJECT_ROOT": str(tmp_path / "missing-project")}
+    environment = {**os.environ, "MAX_JOBS": jobs, "P1_SOURCE_STATE": str(state),
+                   "P1_SOURCE_PREFIX": str(prefix), "P1_PROJECT_ROOT": str(tmp_path / "missing-project")}
     result = subprocess.run(["bash", str(ROOT / "deploy/v100/source_build.sh"), "framework"],
                             env=environment, capture_output=True, text=True)
     assert result.returncode == 2
@@ -526,12 +526,12 @@ args=sys.argv[1:]
 if args[0] == '-':
     os.execv(sys.executable,[sys.executable,*args])
 if args[1] == 'source-configuration':
-    print('tf_torch_wheel_version=2.16.0.dev20261111+tfcu129sm70')
-    print('tf_nccl_version=2.32.6')
-    print('tf_lint_python_version=3.15.2')
-    print('tf_lint_python_build=20261110')
-    print('tf_lint_python_sha256='+'a'*64)
-    print('tf_lint_tools_sha256='+'b'*64)
+    print('p1_torch_wheel_version=2.16.0.dev20261111+tfcu129sm70')
+    print('p1_nccl_version=2.32.6')
+    print('p1_lint_python_version=3.15.2')
+    print('p1_lint_python_build=20261110')
+    print('p1_lint_python_sha256='+'a'*64)
+    print('p1_lint_tools_sha256='+'b'*64)
 elif args[1] == 'capture-build':
     Path(os.environ['CAPTURE_MARKER']).write_text('validated export reached capture')
     sys.exit(23)
@@ -542,7 +542,7 @@ elif args[1] == 'capture-build':
                      "else printf 'pkg\\t1\\tamd64\\n'; fi\n"
                      "if test \"$OBSERVATION_FAULT\" = producer; then exit 42; fi\n")
     query.chmod(0o755)
-    environment = {**os.environ, "TF_SOURCE_STATE": str(state), "TF_PROJECT_ROOT": str(ROOT),
+    environment = {**os.environ, "P1_SOURCE_STATE": str(state), "P1_PROJECT_ROOT": str(ROOT),
                    "CAPTURE_MARKER": str(marker), "OBSERVATION_FAULT": fault, "MAX_JOBS": "4"}
     result = subprocess.run(["bash", str(ROOT / "deploy/v100/source_build.sh"), "export"],
                             env=environment, capture_output=True, text=True)

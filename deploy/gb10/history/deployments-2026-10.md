@@ -68,7 +68,7 @@ the reference replies at ~30k through ~650k, and a container A/B against the rep
 +2.0% (geometric mean +1.7%), prompt passes +0.2 to +0.7%. After the swap, reference replies at ~30k and ~150k
 matched, live tokenization, thinking-off, thinking and tool-call checks passed, and Harness reports the provider
 compatible. Every Triton kernel run since the swap has machine code already run on this GB10. The replaced container
-(`52b8f229`) is retained stopped as `qwen38-flash-next-tf-rollback-bw-20261014`. See
+(`52b8f229`) is retained stopped as `qwen38-flash-next-p1-rollback-bw-20261014`. See
 [the deployment receipt](receipts/deployment-bw2-20261014.json) and the
 [selection evidence](../../../docs/records/optimization-validation.md).
 
@@ -81,7 +81,7 @@ build's tokens. On GB10 a staged test container reproduced the previous build's 
 ~650k, and a container A/B measured decode +5.9% (5.4 to 6.5%) and prompt passes 1.44 to 1.59x. After the swap,
 reference replies at ~30k and ~150k matched, live tokenization, thinking-off, thinking and tool-call checks passed,
 and Harness reports the provider compatible. Every Triton kernel run since the swap has machine code already run on
-this GB10. The replaced container is retained stopped as `qwen38-flash-next-tf-rollback-rq8-20261014`. The
+this GB10. The replaced container is retained stopped as `qwen38-flash-next-p1-rollback-rq8-20261014`. The
 memory reserve then rose from 6 to 8 GiB (owner decision): 110.11 GiB startup budget, 28.4 GiB for stream caches. See
 [the deployment receipt](receipts/deployment-bw-20261014.json) and the
 [selection evidence](../../../docs/records/optimization-validation.md).
@@ -102,7 +102,7 @@ watch the service. The GB10 had gone down at 02:57:49Z under the RotorQuant 6
 service on a host-wide out-of-memory (NVRM `NV_ERR_NO_MEMORY`, then the kernel
 OOM killer) while one conversation stood at ~608k tokens. RotorQuant 8 keys and
 values take about 32% more memory per token. The RotorQuant 6 container is
-retained stopped as `qwen38-flash-next-tf-rollback-rq6-20261014`. See
+retained stopped as `qwen38-flash-next-p1-rollback-rq6-20261014`. See
 [the deployment receipt](receipts/deployment-rq8norm-20261014.json).
 
 ## Performance build deployment, 2026-10-14
@@ -128,7 +128,7 @@ metadata, thinking-off, thinking and tool-call checks passed, and Harness
 reports the provider compatible. Four-stream throughput at the default graph
 budget, full-model quality and filled-window capacity remain unmeasured. The
 replaced container is retained stopped as
-`qwen38-flash-next-tf-rollback-perf-20261013` (image `sha256:ca62f894…`,
+`qwen38-flash-next-p1-rollback-perf-20261013` (image `sha256:ca62f894…`,
 audit cache directory). See
 [the deployment receipt](receipts/deployment-perf-20261014.json).
 
@@ -145,7 +145,7 @@ for one stream at the full 1,048,576 window. Live tokenization matched the previ
 service's count and discovery metadata; short thinking-off, thinking and tool-call
 checks passed, and Harness resolved its thinking profile. Full-window and
 RotorQuant 6 quality and performance comparisons remain unrun. The replaced
-container is retained stopped as `qwen38-flash-next-tf-rollback-audit-20261013`
+container is retained stopped as `qwen38-flash-next-p1-rollback-audit-20261013`
 (image `sha256:55a38d89…`, `rotorquant8-norm`, old cache directory). See
 [the deployment receipt](receipts/deployment-audit-rq6-20261013.json).
 
@@ -166,7 +166,7 @@ Live tokenization returned the fingerprint of the served template and its
 reasoning efforts, with tokens identical to the previous service; a complete
 generation passed, and Harness resolved its thinking profile from the metadata.
 The replaced container's exact configuration is retained, stopped and outside
-Compose ownership, as `qwen38-flash-next-tf-rollback-bridge-20261012` (image
+Compose ownership, as `qwen38-flash-next-p1-rollback-bridge-20261012` (image
 `sha256:8e1fe707…`); that image lacks the metadata, so Harness refuses its
 thinking-off maintenance against it. See
 [the deployment receipt](receipts/deployment-harness-bridge-20261012.json).
@@ -199,7 +199,7 @@ zero restarts and the observed container flag `OOMKilled=false`. Image/video/too
 queries and filled-1M stress were not part of this deployment batch.
 
 The exact previous image/configuration/cache is retained in
-`qwen38-flash-next-tf-rollback-python-20261012`, created and stopped, outside
+`qwen38-flash-next-p1-rollback-python-20261012`, created and stopped, outside
 Compose ownership. Its immutable image is
 `sha256:5b6627ba69d9cd7107016b55e37503a356e108a1ef5ec91bf6ce7740b478efec`.
 Stop and verify retirement of the active service before starting that rollback
@@ -487,13 +487,13 @@ ownership labels can still cause replacement or removal. During the historical
 the old container was renamed and then removed by that label match. The saved
 old image `sha256:089bfba448433506ec3e2fe6332848824c299e7358f76996af44e4e6b6df389f`
 and exact saved container/host configuration were used to recreate
-`qwen38-flash-next-tf-rollback-20261010`, with only Compose ownership labels
+`qwen38-flash-next-p1-rollback-20261010`, with only Compose ownership labels
 removed. It is retained in **Created/stopped** state. Stop the current service
 before starting a rollback on the same ports; validate its health and complete
 generations. Capture the previous configuration before future replacements,
 and keep rollback containers outside the active Compose ownership labels.
 For that Python deployment, use the old `5b6627ba…` image and
-`qwen38-flash-next-tf-rollback-python-20261012` identified in
+`qwen38-flash-next-p1-rollback-python-20261012` identified in
 [the 2026-10-12 deployment section](#python-integration-deployment-2026-10-12).
 The earlier recipe and Harness launch scripts manage their captured images;
 use this fork's Compose configuration for the new deployment.

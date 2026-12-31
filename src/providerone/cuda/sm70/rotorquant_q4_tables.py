@@ -25,7 +25,7 @@ def render():
 #pragma once
 #include <cstdint>
 
-namespace tf_rq4 {{
+namespace p1_rq4 {{
 static __device__ __constant__ uint32_t centroid_bits[16] = {{{_bits(ref.CENTROIDS_4)}}};
 static __device__ __constant__ uint32_t threshold_bits[15] = {{{_bits(ref.THRESHOLDS_4)}}};
 static __device__ __constant__ uint32_t planar_cos_bits[4] = {{{_bits(ref.PLANAR_COS)}}};
@@ -49,7 +49,7 @@ static __device__ __constant__ uint32_t compact_qw_bits[32] = {{{_bits(compact.Q
 static __device__ __constant__ uint32_t compact_qx_bits[32] = {{{_bits(compact.QX)}}};
 static __device__ __constant__ uint32_t compact_qy_bits[32] = {{{_bits(compact.QY)}}};
 static __device__ __constant__ uint32_t compact_qz_bits[32] = {{{_bits(compact.QZ)}}};
-}}  // namespace tf_rq4
+}}  // namespace p1_rq4
 '''
 
 

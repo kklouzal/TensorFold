@@ -80,7 +80,7 @@ Run all commands from the repository root on a native ARM64 machine, in one Bash
 
 ### Full build
 
-1. Run the [input preparation](foundation.md#prepare-the-tracked-selected-inputs) with `TF_BUILD_ARCH=arm64`. It copies the seven
+1. Run the [input preparation](foundation.md#prepare-the-tracked-selected-inputs) with `P1_BUILD_ARCH=arm64`. It copies the seven
    pinned lock files, downloads three pinned archives, checks their hashes and exports the variables for the build.
 2. In the same shell, run the [build command](foundation.md#build-and-audit) with `--target runtime` and your own tag, for example
    `--tag providerone-gb10-fork:candidate`.
@@ -102,10 +102,10 @@ through the guarded installer and audits the unchanged foundation. A change of a
 Build from a clean checkout, because the whole directory is copied into the image:
 
 ```bash
-TF_BASE=providerone-gb10-fork:local           # a runtime image with matching dependencies; a tag, not an ID
-docker image inspect --format '{{.Id}}' "$TF_BASE"
+P1_BASE=providerone-gb10-fork:local           # a runtime image with matching dependencies; a tag, not an ID
+docker image inspect --format '{{.Id}}' "$P1_BASE"
 test -z "$(git status --porcelain)" && docker build --pull=false \
-  --build-arg APPLICATION_BASE_IMAGE="$TF_BASE" \
+  --build-arg APPLICATION_BASE_IMAGE="$P1_BASE" \
   --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" \
   --target runtime --tag providerone-gb10-fork:candidate \
   --file deploy/gb10/Dockerfile.application .
@@ -119,14 +119,14 @@ verification` adds the test packages. Test the result like a full build before y
 The example is the Gemma profile. For another one, change the two variables.
 
 ```bash
-TF_PROFILE=deploy/gb10/compose.gemma4.yaml
-TF_ENV=/absolute/path/to/gemma4.env          # outside the checkout
-cp deploy/gb10/gemma4.env.example "$TF_ENV"
+P1_PROFILE=deploy/gb10/compose.gemma4.yaml
+P1_ENV=/absolute/path/to/gemma4.env          # outside the checkout
+cp deploy/gb10/gemma4.env.example "$P1_ENV"
 # Edit it: image ID, model, drafter, cache directory, GPU UUID.
 
-docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" config --quiet
-docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" up -d
-docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" logs --tail 100 -f providerone
+docker compose --env-file "$P1_ENV" -f "$P1_PROFILE" config --quiet
+docker compose --env-file "$P1_ENV" -f "$P1_PROFILE" up -d
+docker compose --env-file "$P1_ENV" -f "$P1_PROFILE" logs --tail 100 -f providerone
 ```
 
 The first start of an image compiles kernels and can take many minutes. The health check waits 15 minutes before it counts failures.
@@ -232,7 +232,7 @@ Do not run them beside a service that needs the memory:
 
 ```bash
 docker run --rm --network none --gpus all \
-  -e MAX_JOBS="$TF_BUILD_JOBS" -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
+  -e MAX_JOBS="$P1_BUILD_JOBS" -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
   --entrypoint python3 \
   providerone-fork:verification /opt/harness/cuda_entrypoint.py python3 -m pytest \
   -o pythonpath=tests \
@@ -260,13 +260,13 @@ directory and records all their hashes. It compiles nothing and does not start D
 3. Capture. The output directory and the bytecode directory must not exist yet:
 
    ```bash
-   TF_CAPTURE_OUTPUT=/absolute/path/to/new/capture
-   TF_CAPTURE_PYCACHE=/absolute/path/to/absent/pycache
-   python3 -I -S -B -X "pycache_prefix=$TF_CAPTURE_PYCACHE" tools/gb10_capture.py \
-     --architecture "$TF_BUILD_ARCH" --repo "$PWD" \
-     --revision "$(git rev-parse HEAD)" --output "$TF_CAPTURE_OUTPUT" \
-     --foundation-pins "$TF_FOUNDATION_PINS" \
-     --foundation-artifacts "$TF_FOUNDATION_ARTIFACTS"
+   P1_CAPTURE_OUTPUT=/absolute/path/to/new/capture
+   P1_CAPTURE_PYCACHE=/absolute/path/to/absent/pycache
+   python3 -I -S -B -X "pycache_prefix=$P1_CAPTURE_PYCACHE" tools/gb10_capture.py \
+     --architecture "$P1_BUILD_ARCH" --repo "$PWD" \
+     --revision "$(git rev-parse HEAD)" --output "$P1_CAPTURE_OUTPUT" \
+     --foundation-pins "$P1_FOUNDATION_PINS" \
+     --foundation-artifacts "$P1_FOUNDATION_ARTIFACTS"
    ```
 
 4. Continue only if the command succeeded and `capture-status.json` says `"complete": true`. A failed attempt stays for diagnosis;

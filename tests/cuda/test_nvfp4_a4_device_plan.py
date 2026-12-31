@@ -95,8 +95,8 @@ def test_captured_device_plan_replays_new_routes_without_host_reads(prefill):
 
 
 # A deliberate device trap: the driver logs it as Xid 43 (an application fault; the GPU stays healthy), which the GB10
-# job guard treats as fatal, so GB10 runs set TF_NO_DEVICE_TRAPS=1 and this check runs on a desktop GPU.
-@pytest.mark.skipif(os.environ.get("TF_NO_DEVICE_TRAPS") == "1", reason="deliberate device trap (Xid 43) disabled")
+# job guard treats as fatal, so GB10 runs set P1_NO_DEVICE_TRAPS=1 and this check runs on a desktop GPU.
+@pytest.mark.skipif(os.environ.get("P1_NO_DEVICE_TRAPS") == "1", reason="deliberate device trap (Xid 43) disabled")
 @pytest.mark.parametrize("rows,bad", [(1, 4), (129, -1)])
 def test_plan_refuses_out_of_range_expert_ids_on_the_device(rows, bad):
     import subprocess

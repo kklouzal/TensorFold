@@ -109,6 +109,6 @@ def prepare(device):
         here = Path(__file__).parent
         sources = [here/'onecat_gpu_packing.cpp', here/'onecat_gpu_packing.cu']
         headers = [here/'gguf_decode_tables.cuh']
-        module = load_extension('tf_onecat_pack_', sources, headers, seed=b'', cuda_flags=['-O3', '--fmad=false'])
+        module = load_extension('p1_onecat_pack_', sources, headers, seed=b'', cuda_flags=['-O3', '--fmad=false'])
         module.prepare()
     return Prepared(module, device)

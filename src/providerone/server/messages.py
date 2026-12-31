@@ -21,8 +21,8 @@ def validate_modalities(body: dict[str, Any]) -> None:
         raise RequestError("this server accepts and produces text only; image, audio and video are unsupported")
 
 
-_LATE_SYSTEM_PROBES = ("tf_probe_prior_user_82a1", "tf_probe_prior_assistant_73b2",
-                       "tf_probe_late_system_64c3", "tf_probe_following_user_55d4")
+_LATE_SYSTEM_PROBES = ("p1_probe_prior_user_82a1", "p1_probe_prior_assistant_73b2",
+                       "p1_probe_late_system_64c3", "p1_probe_following_user_55d4")
 
 
 def late_system_role(render: Callable[[list[dict[str, Any]]], str]) -> str:

@@ -192,7 +192,7 @@ def qualifier_argv(spec):
 
 def container_argv(spec, source, bundle, operator, output):
     gpus = ','.join(spec['model']['gpus'])
-    args = ['docker', 'create', '--name', 'tf-ragged-' + output.name, '--runtime', 'nvidia', '--gpus', '"device=' + gpus + '"',
+    args = ['docker', 'create', '--name', 'p1-ragged-' + output.name, '--runtime', 'nvidia', '--gpus', '"device=' + gpus + '"',
         '--network', 'none', '--read-only', '--user', '1000:1000', '--cpus', str(spec['resources']['cpus']),
         '--memory', spec['resources']['memory'], '--memory-swap', spec['resources']['memory'],
         '--cpuset-cpus', bundle['cpuset_cpus'], '--cpuset-mems', bundle['cpuset_mems'],
@@ -203,7 +203,7 @@ def container_argv(spec, source, bundle, operator, output):
         'PROVIDERONE_NUMA_RECEIPT_DIR': '/evidence/numa', 'NCCL_IGNORE_CPU_AFFINITY': '0',
         'PROVIDERONE_NO_UPDATE_CHECK': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1',
         'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
-        'TF_GGUF_ASSETS_DIR': '/cache/gguf_assets', 'PROVIDERONE_SM70_PROFILE': 'reference',
+        'P1_GGUF_ASSETS_DIR': '/cache/gguf_assets', 'PROVIDERONE_SM70_PROFILE': 'reference',
         'PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN': 'grouped-v1', 'PROVIDERONE_PREFILL_ROWS': '256'}
     for name, value in env.items():
         args += ['-e', name + '=' + value]

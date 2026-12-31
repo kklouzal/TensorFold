@@ -18,7 +18,7 @@ import re
 import subprocess
 from pathlib import Path
 
-CONTRACT_ENV = "TF_FOUNDATION_TOOLCHAIN_CONTRACT"
+CONTRACT_ENV = "P1_FOUNDATION_TOOLCHAIN_CONTRACT"
 _SCHEMA = 1
 _TOOLS = ("ptxas", "cuobjdump", "nvdisasm", "nvcc", "nvlink")
 _TRITON_TOOLS = {

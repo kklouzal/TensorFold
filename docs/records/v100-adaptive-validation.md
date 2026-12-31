@@ -185,7 +185,7 @@ Evidence:
 | `sm-v100-startup-repeat-v1/startup-comparison-actual-gate-v2.json` | `80c49245087901ba444debc736149d59ab402347c4703559120f87d4f6bcaaea` |
 
 The maintained Compose and candidate Bash recipe expose this backend knob as
-optional `TF_PREFILL_ROWS`; `providerone serve --prefill-rows N` sets the same value.
+optional `P1_PREFILL_ROWS`; `providerone serve --prefill-rows N` sets the same value.
 At the time of this pilot, unset/empty kept the engine's own plan (2,048). Since
 2026-11-18 it resolves to 1,024 on SM70. See
 [the prefill-rows configuration](../../deploy/v100/README.md#prefill-rows-prompt-piece-size).
@@ -1799,7 +1799,7 @@ while a reference fallback remains reachable; prove an exclusive prepared
 provider or charge the overlapping lifetimes before reusing those reserves.
 
 The V100 Compose profile now forwards an explicitly set
-`TF_EXPERT_TENSOR_PARALLEL_SIZE=4` through its existing Bash argument array to
+`P1_EXPERT_TENSOR_PARALLEL_SIZE=4` through its existing Bash argument array to
 the server's existing option. Unset/empty behavior is preserved, including legacy
 profiles; the CLI remains the authority for supported degrees and ownership
 compatibility. Ten actual Compose-render/argv controls pass, including degree

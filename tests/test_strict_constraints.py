@@ -142,10 +142,10 @@ def test_nullable_unique_array_keeps_null_and_array_contracts(grammars):
 
 def test_unique_substitutions_do_not_collide_with_user_definition_names(grammars):
     schema = {"type": "object", "properties": {
-        "other": {"$ref": "#/properties/value/$defs/tf_helpers_0_0_root"},
+        "other": {"$ref": "#/properties/value/$defs/p1_helpers_0_0_root"},
         "keys": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "uniqueItems": True}},
         "required": ["other", "keys"], "additionalProperties": False,
-        "$defs": {"tf_helpers_0_0_root": {"type": "integer"}},
+        "$defs": {"p1_helpers_0_0_root": {"type": "integer"}},
         "description": "__providerone_constraint_0_ __providerone_constraint_1_"}
     plan = _plan(schema)
     compiled = grammars.compile(plan.spec)

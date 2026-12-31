@@ -689,7 +689,7 @@ template, and effort does not set a token budget. With thinking off, GLM-5.3's p
 reasoning-effort line and an empty think block. GLM-5.3 keeps every earlier assistant turn's reasoning in the prompt, as zai-org's
 template does by default (`clear_thinking` false), also on checkpoints whose template still clears it before the last user
 message, so a new user message leaves the earlier turns' tokens, and their kept prompt states, as they were. A request's
-`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat; `TF_GLM_CLEAR_THINKING=1` makes
+`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat; `P1_GLM_CLEAR_THINKING=1` makes
 that the server default.
 
 The template of the [DavidAU E4B checkpoint](recipes/gemma-4-e4b.md) always turns thinking on. A request that turns it off gets
@@ -793,7 +793,7 @@ nothing names them. A capacity refusal (a full request queue under `--max-pendin
 started. An unknown route is HTTP 404.
 
 Flash Next on eight V100s with the adaptive runtime does not start without `--max-pending-requests` and `--max-http-connections`
-(`TF_MAX_PENDING_REQUESTS` and `TF_MAX_HTTP_CONNECTIONS` in its Compose file). The first counts queued, running and canceled
+(`P1_MAX_PENDING_REQUESTS` and `P1_MAX_HTTP_CONNECTIONS` in its Compose file). The first counts queued, running and canceled
 requests until the engine released them; the second also counts slow readers.
 
 Each CUDA engine sequence owns at most its validated reply allowance in queued

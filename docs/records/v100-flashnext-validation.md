@@ -921,8 +921,8 @@ selection are separate pending qualification.
 
 The maintained code now retains DSpark, explicit launch method selection and
 shared State/graph ownership. Default kernel flags and the optional proposal
-graph flag are still unpromoted. Compose accepts `TF_DRAFT_METHOD`,
-`DRAFTER_DIRECTORY`, `TF_DRAFTS` and `TF_DRAFT_CONFIDENCE`; the legacy
+graph flag are still unpromoted. Compose accepts `P1_DRAFT_METHOD`,
+`DRAFTER_DIRECTORY`, `P1_DRAFTS` and `P1_DRAFT_CONFIDENCE`; the legacy
 `MTP_DIRECTORY` path remains a fallback.
 
 

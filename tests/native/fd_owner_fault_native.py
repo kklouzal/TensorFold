@@ -210,15 +210,15 @@ def load_suppliers(args, provider_module=None):
     if hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled():
         raise ValueError("provider contract requires the declared GIL-enabled CPython runtime")
     library = ctypes.CDLL(str(shim), use_errno=True)
-    library.tf_fd_fault_arm.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
-    library.tf_fd_fault_arm.restype = ctypes.c_int
-    library.tf_fd_fault_snapshot.argtypes = [ctypes.POINTER(Stats)]
-    library.tf_fd_fault_snapshot.restype = ctypes.c_int
-    library.tf_fd_fault_reset.argtypes = []
-    library.tf_fd_fault_reset.restype = ctypes.c_int
-    library.tf_fd_fault_stats_size.argtypes = []
-    library.tf_fd_fault_stats_size.restype = ctypes.c_uint
-    if library.tf_fd_fault_stats_size() != ctypes.sizeof(Stats):
+    library.p1_fd_fault_arm.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+    library.p1_fd_fault_arm.restype = ctypes.c_int
+    library.p1_fd_fault_snapshot.argtypes = [ctypes.POINTER(Stats)]
+    library.p1_fd_fault_snapshot.restype = ctypes.c_int
+    library.p1_fd_fault_reset.argtypes = []
+    library.p1_fd_fault_reset.restype = ctypes.c_int
+    library.p1_fd_fault_stats_size.argtypes = []
+    library.p1_fd_fault_stats_size.restype = ctypes.c_uint
+    if library.p1_fd_fault_stats_size() != ctypes.sizeof(Stats):
         raise ValueError("shim stats protocol size mismatch")
     if ctypes.cast(ctypes.CDLL(None).close, ctypes.c_void_p).value != ctypes.cast(library.close, ctypes.c_void_p).value:
         raise ValueError("LD_PRELOAD close symbol is not the approved shim")
@@ -260,17 +260,17 @@ class Controls(unittest.TestCase):
         self.journal = []
         self.marker_reset_failed = False
         self.addCleanup(self.drain_journal)
-        self.assertEqual(self.shim.tf_fd_fault_reset(), 0)
+        self.assertEqual(self.shim.p1_fd_fault_reset(), 0)
         self.assertIs(threading.current_thread(), threading.main_thread())
 
     def snapshot(self):
         stats = Stats()
-        self.assertEqual(self.shim.tf_fd_fault_snapshot(ctypes.byref(stats)), 0)
+        self.assertEqual(self.shim.p1_fd_fault_snapshot(ctypes.byref(stats)), 0)
         self.assertEqual(stats.version, 1)
         return {name: getattr(stats, name) for name in STATS_FIELDS}
 
     def arm(self, descriptor, code):
-        self.assertEqual(self.shim.tf_fd_fault_arm(descriptor, code, os.fsencode(self.replacement)), 0)
+        self.assertEqual(self.shim.p1_fd_fault_arm(descriptor, code, os.fsencode(self.replacement)), 0)
 
     def new_slot(self):
         owner = self.api.OwnedFD()
@@ -311,7 +311,7 @@ class Controls(unittest.TestCase):
         except BaseException as error:
             errors.append(error)
         try:
-            self.assertEqual(self.shim.tf_fd_fault_reset(), 0)
+            self.assertEqual(self.shim.p1_fd_fault_reset(), 0)
             self.marker_reset_failed = False
         except BaseException as error:
             # A reset failure leaves dependent marked authority unusable. Keep
@@ -393,12 +393,12 @@ class Controls(unittest.TestCase):
 
     def test_arm_reset_and_unrelated_real_closes_are_scoped(self):
         with self.fixture(errno.EIO) as (owner, descriptor):
-            self.assertEqual(self.shim.tf_fd_fault_arm(descriptor, errno.EINTR, os.fsencode(self.replacement)), errno.EBUSY)
+            self.assertEqual(self.shim.p1_fd_fault_arm(descriptor, errno.EINTR, os.fsencode(self.replacement)), errno.EBUSY)
             others = [os.open(self.sentinel, os.O_RDONLY | os.O_CLOEXEC) for _ in range(64)]
             with ThreadPoolExecutor(max_workers=8) as executor:
                 futures = [executor.submit(os.close, fd) for fd in others]
                 self.assertTrue(all(future.result(timeout=5) is None for future in futures))
-                refusal = executor.submit(self.shim.tf_fd_fault_reset).result(timeout=5)
+                refusal = executor.submit(self.shim.p1_fd_fault_reset).result(timeout=5)
             self.assertEqual(refusal, errno.EPERM)
             stats = self.snapshot()
             self.assertEqual((stats["phase"], stats["underlying_calls"]), (1, 0))

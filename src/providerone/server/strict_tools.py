@@ -844,7 +844,7 @@ class _Schema:
             from providerone.engine.grammar import _message
 
             raise _refuse(where, f"the grammar cannot be enforced: {_message(exc)}") from None
-        prefix = _namespace(text, "tf_helpers_")
+        prefix = _namespace(text, "p1_helpers_")
         for i, (word, replacement) in enumerate(replacements):
             # EBNF identifiers are lexical tokens; rewrite only them, never a terminal or a character class.
             rules = {}
@@ -893,10 +893,10 @@ class _Schema:
         copied = sum(self._copy(key, name)[2] for key in defs for name in defs[key])
         nodes = _count(node) + sum(self._copy(key, name)[3] for key in defs for name in defs[key])
         if rooted:
-            if "__tf_root" in defs.get("$defs", {}):
-                raise _refuse(self.where, "$defs may not name __tf_root")
+            if "__p1_root" in defs.get("$defs", {}):
+                raise _refuse(self.where, "$defs may not name __p1_root")
             root = self._copy("", "")
-            defs["$defs"] = {**defs.get("$defs", {}), "__tf_root": root[0]}
+            defs["$defs"] = {**defs.get("$defs", {}), "__p1_root": root[0]}
             copied, nodes = copied + root[2], nodes + root[3]
         if nodes > MAX_SUBSCHEMAS:
             raise _refuse(where, f"this parameter's schema holds {nodes} subschemas with the definitions it refers to: "
@@ -1066,12 +1066,12 @@ def _refs(node: dict[str, Any]) -> set[str]:
 
 
 def _rebase(node: dict[str, Any]) -> dict[str, Any]:
-    """A copy of a checked schema whose refs into the tool's schema root point at ``#/$defs/__tf_root`` instead."""
+    """A copy of a checked schema whose refs into the tool's schema root point at ``#/$defs/__p1_root`` instead."""
 
     out = dict(node)
     ref = node.get("$ref")
     if ref is not None and not ref.startswith(("#/$defs/", "#/definitions/")):
-        out["$ref"] = "#/$defs/__tf_root" + ("" if ref in ("#", "#/") else ref[1:])
+        out["$ref"] = "#/$defs/__p1_root" + ("" if ref in ("#", "#/") else ref[1:])
     for keyword in ("properties", "$defs", "definitions"):
         if keyword in node:
             out[keyword] = {name: _rebase(sub) for name, sub in node[keyword].items()}

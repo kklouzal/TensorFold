@@ -238,7 +238,7 @@ __device__ __forceinline__ uint32_t rotor_pair(uint32_t codes, float scale, cons
 
 __device__ __forceinline__ float rotor_scale(const uint8_t* row, int dim) {
   const uint32_t word = load_scale_word(row + kCodeBytes + sizeof(uint32_t) * (dim / kRotorGroup));
-  return tf_rq4::half_group_scale(__uint_as_float(word), (dim % kRotorGroup) / kRotorHalf);
+  return p1_rq4::half_group_scale(__uint_as_float(word), (dim % kRotorGroup) / kRotorHalf);
 }
 
 // Four codes of a window row (two's complement bytes) as FP16 pairs of code * 2^E, the first two codes in x: with its sign
@@ -492,7 +492,7 @@ __global__ __launch_bounds__(kThreads, 6) void attend_kernel(Args a) {
   if constexpr (Rotor && W > kWindow) {
     centroids = reinterpret_cast<float*>(smem + G::kShared);
     // Different lanes may read different codes; preload the constant table once per CTA.
-    if (threadIdx.x < kRotorTable) centroids[threadIdx.x] = tf_rq4::selected_centroid<kRotorCodec>(threadIdx.x);
+    if (threadIdx.x < kRotorTable) centroids[threadIdx.x] = p1_rq4::selected_centroid<kRotorCodec>(threadIdx.x);
   }
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
   const Token k = token_of<Rotor>(a, a.first + blockIdx.x);
@@ -684,8 +684,8 @@ constexpr float kSpread = 1.3338508605957031f;
 
 // Entry c: the FP16 values kSpread * centroid of a code byte's two values (low nibble first).
 __device__ __forceinline__ uint32_t centroid_pair(int c) {
-  const half2 v = __floats2half2_rn(__fmul_rn(tf_rq4::selected_centroid<kRotorCodec>(c & 15), kSpread),
-                                    __fmul_rn(tf_rq4::selected_centroid<kRotorCodec>(c >> 4), kSpread));
+  const half2 v = __floats2half2_rn(__fmul_rn(p1_rq4::selected_centroid<kRotorCodec>(c & 15), kSpread),
+                                    __fmul_rn(p1_rq4::selected_centroid<kRotorCodec>(c >> 4), kSpread));
   return uint32_t(__half_as_ushort(__low2half(v))) | (uint32_t(__half_as_ushort(__high2half(v))) << 16);
 }
 
@@ -742,7 +742,7 @@ __device__ __forceinline__ void score_tile(const Args& a, const Split& s, int bk
   }
 #pragma unroll
   for (int j = 0; j < 2; ++j) {
-    const float top = warp_max(d ? tf_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
+    const float top = warp_max(d ? p1_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
     if (lane == 0) stats[2 * kHeads + 2 * warp + j] = WINDOW ? __fmul_rn(top, kUnitScale) : top;
   }
   __syncthreads();
@@ -774,7 +774,7 @@ __device__ __forceinline__ void score_tile(const Args& a, const Split& s, int bk
     if (e & 2) continue;  // the key of e and e + 2
     const int key = cbase + (e & 4) + (e & 1);
     const uint32_t w = __shfl_sync(0xffffffffu, word, (key & 3) | ((key >> 2 & 1) << 4) | ((key >> 3 & 3) << 2));
-    const float s0 = tf_rq4::half_group_scale(__uint_as_float(w), 0), s1 = tf_rq4::half_group_scale(__uint_as_float(w), 1);
+    const float s0 = p1_rq4::half_group_scale(__uint_as_float(w), 0), s1 = p1_rq4::half_group_scale(__uint_as_float(w), 1);
     value[e] = __fmaf_rn(acc[1][e], s1, __fmul_rn(acc[0][e], s0));
     value[e + 2] = __fmaf_rn(acc[1][e + 2], s1, __fmul_rn(acc[0][e + 2], s0));
   }
@@ -819,7 +819,7 @@ __global__ __launch_bounds__(kThreads, 8) void split_scores(Args a, Split s) {
 
 constexpr int kValueWarps = 8, kValueThreads = 32 * kValueWarps;
 
-// One stage of the inverse H64 basis (tf_rq4::quaternion<LOW, true> without its * 0.5) on a head's 64 values, by the
+// One stage of the inverse H64 basis (p1_rq4::quaternion<LOW, true> without its * 0.5) on a head's 64 values, by the
 // warp: lane i + 16 p computes results 2 p and 2 p + 1 of quad i.
 template <int LOW>
 __device__ __forceinline__ float2 quad_stage(const float* x, int lane) {
@@ -915,7 +915,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
     const uint64_t d = rows[key];
     const bool window = key < kWindow;
     const uint32_t word = load_scale_word<true>(readable(a, d) + (window ? kDim : kCodeBytes) + sizeof(uint32_t) * (group / 2));
-    const float weight = d ? __fmul_rn(__fmul_rn(tf_rq4::half_group_scale(__uint_as_float(word), group & 1), down),
+    const float weight = d ? __fmul_rn(__fmul_rn(p1_rq4::half_group_scale(__uint_as_float(word), group & 1), down),
                                        window ? kUnitScale : 1.f / kSpread)
                            : 0.f;
     const float4* v = reinterpret_cast<const float4*>(s.scores + (at * W + key) * kHeads);

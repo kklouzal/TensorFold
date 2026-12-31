@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <cuda_fp16.h>
 
-namespace tf_exl3 {
+namespace p1_exl3 {
 
 enum Codebook : int { CB_3INST = 0, CB_MCG = 1, CB_MUL1 = 2 };
 
@@ -143,4 +143,4 @@ __device__ __forceinline__ void fwht128(float (&v)[4], int lane) {
 
 constexpr float HAD_SCALE = 0.08838834764831845f;   // 1 / sqrt(128)
 
-}  // namespace tf_exl3
+}  // namespace p1_exl3

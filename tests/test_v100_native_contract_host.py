@@ -994,7 +994,7 @@ assert 'torch' not in sys.modules
         spec = self.verification_spec()
         ids = ['GPU-00000000-0000-0000-0000-' + format(i, '012x') for i in range(8)]
         spec['uuids'] = ids
-        spec['environment'].update(CUDA_VISIBLE_DEVICES=','.join(ids), NVIDIA_VISIBLE_DEVICES=','.join(ids), TF_GGUF_ASSETS_DIR='/frontend')
+        spec['environment'].update(CUDA_VISIBLE_DEVICES=','.join(ids), NVIDIA_VISIBLE_DEVICES=','.join(ids), P1_GGUF_ASSETS_DIR='/frontend')
         spec['health_baseline'] = {u: [i, 0, 0, 0, 0, 'No'] for i, u in enumerate(ids)}
         spec['resources'].update(nano_cpus=64*10**9, memory_bytes=340 << 30, memory_swap_bytes=340 << 30)
         spec['timeouts'].update(run=7800, retire=90, poll=1, monitor=120)

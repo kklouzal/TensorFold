@@ -13,11 +13,11 @@
 using T = at::Tensor;
 
 namespace {
-constexpr int HEADS = 12, PAD_HEADS = 16, DIM = 256, TILE = 32, THREADS = 128, WORDS = tf_sm70_paged::WORD_COUNT;
+constexpr int HEADS = 12, PAD_HEADS = 16, DIM = 256, TILE = 32, THREADS = 128, WORDS = p1_sm70_paged::WORD_COUNT;
 namespace wmma = nvcuda::wmma;
-namespace meta = tf_sm70_paged;
+namespace meta = p1_sm70_paged;
 
-using namespace tf_sm70_paged_device;
+using namespace p1_sm70_paged_device;
 
 struct __align__(32) Storage {
     __half query[PAD_HEADS * DIM];
@@ -67,8 +67,8 @@ __device__ __forceinline__ bool load_keys(Storage& storage, const int64_t* descr
         const int key = item / DIM, col = item % DIM;
         const int64_t physical = storage.physical[key];
         storage.tile.kv[item] = physical < 0 ? __float2half_rn(0.f)
-            : tf_sm70::decoded_half(pointer<const void>(descriptor[meta::K_DATA]), pointer<const void>(descriptor[meta::K_METADATA]),
-                                   tf_sm70::codec_bits(codec), codec, physical * DIM + col);
+            : p1_sm70::decoded_half(pointer<const void>(descriptor[meta::K_DATA]), pointer<const void>(descriptor[meta::K_METADATA]),
+                                   p1_sm70::codec_bits(codec), codec, physical * DIM + col);
     }
     __syncthreads();
     return true;
@@ -221,8 +221,8 @@ __global__ void values_kernel(const __half* queries, const int* selections, cons
             const int key = item / DIM, col = item % DIM;
             const int64_t physical = storage.physical[key];
             storage.tile.kv[item] = physical < 0 ? __float2half_rn(0.f)
-                : tf_sm70::decoded_half(pointer<const void>(descriptor[meta::V_DATA]), pointer<const void>(descriptor[meta::V_METADATA]),
-                                       tf_sm70::codec_bits(value_codec), value_codec, physical * DIM + col);
+                : p1_sm70::decoded_half(pointer<const void>(descriptor[meta::V_DATA]), pointer<const void>(descriptor[meta::V_METADATA]),
+                                       p1_sm70::codec_bits(value_codec), value_codec, physical * DIM + col);
         }
         __syncthreads();
         #pragma unroll
@@ -276,19 +276,19 @@ __global__ void merge_values_kernel(const float* gathered, const int64_t* table,
     for (int j = 1; j < 4; ++j)
         value = __fadd_rn(value, gathered[((int64_t(group + peers[j]) * rows + row) * HEADS + head) * DIM + col]);
     if (codec == 9) {
-        value = tf_rq4::rotate_component<9, true>(value, col, rotated);
+        value = p1_rq4::rotate_component<9, true>(value, col, rotated);
     } else if (codec == 10) {
-        value = tf_rq4::rotate_component<10, true>(value, col, rotated);
-    } else if (codec == 4 || tf_rq4::eight_bit(codec)) {
-        value = tf_rq4::rotate_component<4, true>(value, col, rotated);  // signed Iso128 basis
+        value = p1_rq4::rotate_component<10, true>(value, col, rotated);
+    } else if (codec == 4 || p1_rq4::eight_bit(codec)) {
+        value = p1_rq4::rotate_component<4, true>(value, col, rotated);  // signed Iso128 basis
     } else if (codec == 5) {
-        value = tf_rq4::rotate_component<5, true>(value, col, rotated);
+        value = p1_rq4::rotate_component<5, true>(value, col, rotated);
     } else if (codec == 1) {
-        value = tf_rq4::rotate_component<1, true>(value, col, rotated);
+        value = p1_rq4::rotate_component<1, true>(value, col, rotated);
     } else if (codec == 2) {
-        value = tf_rq4::rotate_component<2, true>(value, col, rotated);
+        value = p1_rq4::rotate_component<2, true>(value, col, rotated);
     } else if (codec == 3 || codec == 11) {
-        value = tf_rq4::rotate_component<3, true>(value, col, rotated);
+        value = p1_rq4::rotate_component<3, true>(value, col, rotated);
     } else {
         #pragma unroll
         for (int offset = 1; offset <= 16; offset *= 2) {
@@ -413,7 +413,7 @@ template<int H> struct RNTileRuns {
             raw[i] = make_uint4(0u, 0u, 0u, 0u);
             scale[i] = 0u;
             if (task < RUNS && physical[task / RUNS_PER_KEY] >= 0)
-                tf_sm70::load_run<RN_RUN>(data, scales, codec,
+                p1_sm70::load_run<RN_RUN>(data, scales, codec,
                     physical[task / RUNS_PER_KEY] * DIM + task % RUNS_PER_KEY * RN_RUN, raw[i], scale[i]);
         }
     }
@@ -432,7 +432,7 @@ template<int H> struct RNTileRuns {
             for (int c = 0; c < RN_RUN; ++c) {
                 __half value = __float2half_rn(0.f);
                 if (local) {
-                    value = tf_sm70::decode_run_value<RN_RUN>(raw[i], scale[i], codec, c, table);
+                    value = p1_sm70::decode_run_value<RN_RUN>(raw[i], scale[i], codec, c, table);
                     if (!isfinite(__half2float(value))) {
                         latch(descriptor, 2, layer);
                         value = __float2half_rn(0.f);
@@ -536,7 +536,7 @@ __global__ void rn_scores_kernel(const __half* queries, const int* selections, c
         enabled = rn_domain(descriptor, selections, rows, width, row, page_tokens, layer, end, count, ids);
     __syncthreads();
     if (!enabled) return;
-    const float* centroids = tf_sm70::stage_centroids(codec, rn_centroid_table);
+    const float* centroids = p1_sm70::stage_centroids(codec, rn_centroid_table);
     rn_load_query(storage, queries, rows, row, group, head_base, descriptor, layer);  // latches as the serial form
     const int tiles = (count + TILE - 1) / TILE;
     if (split >= tiles) return;
@@ -645,7 +645,7 @@ __global__ void rn_probability_kernel(const __half* queries, const int* selectio
         enabled = rn_domain(descriptor, selections, rows, width, row, page_tokens, layer, end, count, ids);
     __syncthreads();
     if (!enabled) return;
-    const float* centroids = tf_sm70::stage_centroids(codec, rn_centroid_table);
+    const float* centroids = p1_sm70::stage_centroids(codec, rn_centroid_table);
     rn_load_query(storage, queries, rows, row, group, head_base, descriptor, layer);  // latches as the serial form
     const int tiles = (count + TILE - 1) / TILE;
     if (split >= tiles) return;
@@ -744,7 +744,7 @@ __global__ void __launch_bounds__(RN_PV_THREADS, 2) rn_pv_kernel(const __half* p
     __shared__ __align__(16) __half staged[2][RN_PV_GROUP][TILE][RN_PV_PITCH];
     if (!threadIdx.x) enabled = rn_domain(descriptor, selections, rows, width, row, page_tokens, layer, end, count, ids);
     __syncthreads();
-    const float* centroid_table = tf_sm70::stage_centroids(codec, rn_centroid_table);
+    const float* centroid_table = p1_sm70::stage_centroids(codec, rn_centroid_table);
     float result[RN_PV_COLUMNS];
     #pragma unroll
     for (int c = 0; c < RN_PV_COLUMNS; ++c) result[c] = 0.f;
@@ -799,7 +799,7 @@ __global__ void __launch_bounds__(RN_PV_THREADS, 2) rn_pv_kernel(const __half* p
             const int source = at < n_live ? physical[live[at] * TILE + task_key] : -1;
             loaded = source >= 0;
             if (loaded)
-                tf_sm70::load_run<RN_RUN>(v_data, v_meta, codec, int64_t(source) * DIM + column_base + run * RN_RUN,
+                p1_sm70::load_run<RN_RUN>(v_data, v_meta, codec, int64_t(source) * DIM + column_base + run * RN_RUN,
                                           raw, scale);
             #pragma unroll
             for (int i = 0; i < RN_PV_GROUP; ++i) {
@@ -815,8 +815,8 @@ __global__ void __launch_bounds__(RN_PV_THREADS, 2) rn_pv_kernel(const __half* p
                 __half2* destination = reinterpret_cast<__half2*>(&staged[buffer][slot][task_key][run * RN_RUN]);
                 #pragma unroll
                 for (int c = 0; c < RN_RUN; c += 2)
-                    destination[c / 2] = __halves2half2(tf_sm70::decode_run_value<RN_RUN>(raw, scale, codec, c, centroid_table),
-                                                        tf_sm70::decode_run_value<RN_RUN>(raw, scale, codec, c + 1, centroid_table));
+                    destination[c / 2] = __halves2half2(p1_sm70::decode_run_value<RN_RUN>(raw, scale, codec, c, centroid_table),
+                                                        p1_sm70::decode_run_value<RN_RUN>(raw, scale, codec, c + 1, centroid_table));
             }
             __half p_current[RN_PV_GROUP];
             #pragma unroll
@@ -902,9 +902,9 @@ __global__ void aten_gather_q8_kernel(const int* selections, const int64_t* tabl
         const int64_t physical = enabled ? local_row(descriptor, logical, end, page_tokens, layer) : -1;
         __half k = __float2half_rn(0.f), v = __float2half_rn(0.f);
         if (physical >= 0) {
-            k = tf_sm70::decoded_half(pointer<const void>(descriptor[meta::K_DATA]),
+            k = p1_sm70::decoded_half(pointer<const void>(descriptor[meta::K_DATA]),
                 pointer<const void>(descriptor[meta::K_METADATA]), 8, 0, physical * DIM + col);
-            v = tf_sm70::decoded_half(pointer<const void>(descriptor[meta::V_DATA]),
+            v = p1_sm70::decoded_half(pointer<const void>(descriptor[meta::V_DATA]),
                 pointer<const void>(descriptor[meta::V_METADATA]), 8, 0, physical * DIM + col);
             if (!isfinite(__half2float(k))) { latch(descriptor, 2, layer); k = __float2half_rn(0.f); }
             if (!isfinite(__half2float(v))) { latch(descriptor, 4, layer); v = __float2half_rn(0.f); }

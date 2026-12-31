@@ -5,7 +5,7 @@ The template's first revision (sha256 41cff9af, in ``Mia-AiLab/GLM-5.3-Flash-EXL
 turn's reasoning only after the last user message unless ``clear_thinking`` is passed as false; the current one
 (``Vontra/GLM-5.3-Flash-MLX-4bit-MTP``) keeps it unless it is passed as true. With the default false, a new user
 message leaves the earlier turns' tokens as they were, so the prompt extends the previous one and its kept state.
-The real-checkpoint cases need the template files (``TF_GLM5_MODEL`` / ``TF_GLM5_TR3_MODEL`` or the Hugging Face
+The real-checkpoint cases need the template files (``P1_GLM5_MODEL`` / ``P1_GLM5_TR3_MODEL`` or the Hugging Face
 cache) and are skipped without them."""
 
 from __future__ import annotations
@@ -143,8 +143,8 @@ def test_the_checkpoints_templates_render_one_prompt(monkeypatch):
     prompt token for token; given true (the opt-out), it renders exactly what it rendered before."""
 
     monkeypatch.delenv(CLEAR_THINKING, raising=False)
-    first = ChatTemplate(_checkpoint("TF_GLM5_TR3_MODEL", "Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw"))
-    current = ChatTemplate(_checkpoint("TF_GLM5_MODEL", "Vontra/GLM-5.3-Flash-MLX-4bit-MTP"))
+    first = ChatTemplate(_checkpoint("P1_GLM5_TR3_MODEL", "Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw"))
+    current = ChatTemplate(_checkpoint("P1_GLM5_MODEL", "Vontra/GLM-5.3-Flash-MLX-4bit-MTP"))
     for thinking in (True, False):
         def served(inner, **extra):
             return ThinkingOffTemplate(inner).render(TURN_2, tools=None, enable_thinking=thinking, extra=extra)

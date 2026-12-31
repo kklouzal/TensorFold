@@ -38,7 +38,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / 'prefill_dense_simt.cpp', root / 'prefill_dense_simt.cu']
     headers = [root / 'prefill_dense_simt.cuh', root / 'prefill_dense_contracts.cuh']
-    return load_extension('tf_sm70_prefill_simt_', sources, headers,
+    return load_extension('p1_sm70_prefill_simt_', sources, headers,
                           seed=prepared.__name__.encode() + selected.headers_sha256.encode(),
                           cuda_flags=['-O3', '--fmad=false', '--ftz=false'])
 

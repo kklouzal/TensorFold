@@ -60,7 +60,7 @@ def probe(configs):
 
     # A tiny independently specified uncompressed Y4M fixture needs no encoder
     # capability. CPU PyAV must return RGB pixels and reliable 2fps timestamps.
-    with tempfile.TemporaryDirectory(prefix="tf-media-decoder-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="p1-media-decoder-") as temporary:
         path = Path(temporary) / "constant.y4m"
         raw = bytearray(b"YUV4MPEG2 W4 H4 F2:1 Ip A1:1 C444\n")
         for index in range(4):

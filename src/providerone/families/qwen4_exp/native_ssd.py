@@ -22,7 +22,7 @@ def load_reader():
     from torch.utils.cpp_extension import load
     source = Path(__file__).with_name("ssd_read.cpp")
     identity = hashlib.sha256(source.read_bytes()).hexdigest()[:16]
-    return load(name="tf_ssd_read_" + identity, sources=[str(source)],
+    return load(name="p1_ssd_read_" + identity, sources=[str(source)],
                 extra_cflags=["-O3", "-std=c++17"], with_cuda=False, verbose=False)
 
 

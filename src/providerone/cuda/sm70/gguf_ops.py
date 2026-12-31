@@ -43,7 +43,7 @@ def extension():
     from .source_cache import stage_sources
 
     staged = stage_sources(sources, headers=[contracts, tables])
-    return build.load("tf_gguf_" + key.hexdigest()[:20], staged, need=(7, 0),
+    return build.load("p1_gguf_" + key.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=host_flags, extra_cuda_cflags=flags)
 
 

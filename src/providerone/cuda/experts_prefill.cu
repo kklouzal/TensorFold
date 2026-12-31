@@ -12,13 +12,13 @@ void experts_prefill_cuda(int64_t gs, int64_t epi, const at::Tensor& x, int64_t 
   const int b = static_cast<int>(nb), nn = static_cast<int>(n);
   const float lim = static_cast<float>(limit);
   // 8 warps a CTA, 64 pairs x 128 columns: two row tiles a warp, two warps down, four across
-#define TF_PRE(GS_, M_, EPI_)                                                                                  \
+#define P1_PRE(GS_, M_, EPI_)                                                                                  \
   if (gs == GS_ && epi == EPI_) {                                                                              \
     launch_prefill<GS_, M_, EPI_, 2, 2, 4, 0>(x, xs, sl, w, k, b, items, counts, members, out, nn, lim,        \
                                               max_items, pdl);                                                 \
     return;                                                                                                    \
   }
-  TF_PREFILL_FORMS(TF_PRE)
-#undef TF_PRE
+  P1_PREFILL_FORMS(P1_PRE)
+#undef P1_PRE
   TORCH_CHECK(false, "experts: no prefill kernel for group ", gs, " and epilogue ", epi);
 }

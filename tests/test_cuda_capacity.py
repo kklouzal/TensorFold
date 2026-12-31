@@ -349,12 +349,12 @@ def test_real_constructors_shrink_default_and_refuse_explicit_before_loading(tmp
 @pytest.mark.torch
 @pytest.mark.parametrize("room,wanted", [(8, None), (1.25, None), (8, "0.5")])
 def test_glm_keeps_other_conversations_in_what_the_window_leaves(tmp_path, monkeypatch, fake_runtime, room, wanted):
-    """GLM's kept conversations get min(TF_GLM_CACHE_GIB, budget - estimate) in whole MiB, inside the reported estimate,
+    """GLM's kept conversations get min(P1_GLM_CACHE_GIB, budget - estimate) in whole MiB, inside the reported estimate,
     so an optional cache never shrinks the window and never pushes the engine past its budget."""
     checkpoint(tmp_path, small_config(), [("lm_head.weight", "U32", [64, 8], 2048)])
     calls, capacity = fake_runtime
     if wanted is not None:
-        monkeypatch.setenv("TF_GLM_CACHE_GIB", wanted)
+        monkeypatch.setenv("P1_GLM_CACHE_GIB", wanted)
     obj, start = construct("mla", tmp_path, None, None, 2)
     with pytest.raises(Loaded):
         start()                                    # 16 GiB: the geometry's own estimate

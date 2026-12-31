@@ -21,7 +21,7 @@ def extension():
     headers = [root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh"]   # quantized KV codec (Flash Next's)
     # nvcc's default precise math (no --use_fast_math); the identity hashes exactly these flags
     flags = ["-O3", f"-DG4_MAX_PROMPT_ROWS={MAX_PROMPT_ROWS}"]
-    module = load_extension("tf_sm70_gemma4_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
+    module = load_extension("p1_sm70_gemma4_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
     if module.profile != PROFILE:
         raise RuntimeError("compiled Gemma 4 SM70 numerical profile differs from the declared source")
     return module

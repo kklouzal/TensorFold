@@ -62,7 +62,7 @@ services:
       OMP_NUM_THREADS: '1'
       MAX_JOBS: '32'
       # NVLink small all-gather for the per-layer FP32 decode partials (6.2 -> 5.0 ms per serial step, measured).
-      TF_SMALL_GATHER_BYTES: '262144'
+      P1_SMALL_GATHER_BYTES: '262144'
       TORCH_EXTENSIONS_DIR: /cache/extensions
       GEMMA4_PORT: ${GEMMA4_PORT:-8000}
     volumes:

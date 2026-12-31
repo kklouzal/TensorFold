@@ -14,5 +14,5 @@ def extension():
     sources = [root / "greedy_bindings.cpp", root / "greedy.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
     flags = ["-O3", "--fmad=false"]
-    return load_extension("tf_sm70_greedy_", sources, [header], seed=prepared.__name__.encode() + repr(flags).encode(),
+    return load_extension("p1_sm70_greedy_", sources, [header], seed=prepared.__name__.encode() + repr(flags).encode(),
                           cuda_flags=flags, source_root=root.parent)

@@ -25,7 +25,7 @@ def _worker(rank, port, format_name):
     torch.cuda.set_device(rank)
     owner, failed = NCCL(), False
     try:
-        owner.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="tf_unique_history_uid")
+        owner.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="p1_unique_history_uid")
         device = torch.device("cuda", rank)
         cfg = NS(hidden=512, streams=4, conv_kernel=4, conv_dim=1024, nk=2, nv=4, dk=128, dv=128,
                  kv_heads=1, head_dim=256, index_dim=128, index_ratio=4, ple_kernel=4, ngram_size=3,
@@ -130,7 +130,7 @@ def _empty_prefix_worker(rank, port, format_name, start):
     torch.cuda.set_device(rank)
     comm, primary, errors = NCCL(), None, []
     try:
-        comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="tf_empty_prefix_uid", use_libuv=False)
+        comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="p1_empty_prefix_uid", use_libuv=False)
         comm.verify_store_cohort()
         validate_store_origin(comm.store_origin, comm.store, rank, 8, verified=True)
         assert comm.store_origin.record() == {

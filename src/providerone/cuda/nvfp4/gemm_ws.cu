@@ -44,13 +44,13 @@ __device__ __forceinline__ void mbar_wait(uint64_t* b, uint32_t parity) {
 // for remote blocks, and that call has the driver reserve 14.5 KB of stack a resident thread. Older toolkits (a
 // CUDA 12.0-12.6 pip route on sm_90) keep the shared::cluster form and that stack.
 #if (__CUDACC_VER_MAJOR__ > 12 || (__CUDACC_VER_MAJOR__ == 12 && __CUDACC_VER_MINOR__ >= 8)) && \
-    !defined(TF_BULK_CLUSTER)
-#define TF_BULK_DST "shared::cta"
+    !defined(P1_BULK_CLUSTER)
+#define P1_BULK_DST "shared::cta"
 #else
-#define TF_BULK_DST "shared::cluster"
+#define P1_BULK_DST "shared::cluster"
 #endif
 __device__ __forceinline__ void bulk(void* dst, const void* src, uint32_t bytes, uint64_t* b) {
-    WS_ASM("cp.async.bulk." TF_BULK_DST ".global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];\n"
+    WS_ASM("cp.async.bulk." P1_BULK_DST ".global.mbarrier::complete_tx::bytes [%0], [%1], %2, [%3];\n"
            ::"r"(smem(dst)), "l"(src), "r"(bytes), "r"(smem(b)) : "memory");
 }
 

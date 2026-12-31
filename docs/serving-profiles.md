@@ -51,18 +51,18 @@ Run the helper from the root of the repository in an environment with the pinned
 metadata, hashes all files and writes the profile in one step. It downloads nothing.
 
 ```bash
-: "${TF_PROFILE_MODEL:?Set the existing local target input}"
-: "${TF_PROFILE_ID:?Set the profile identity}"
-: "${TF_PROFILE_OPTIONS:?Set the bounded options JSON file}"
-: "${TF_PROFILE_OUT:?Set the new profile manifest path}"
-: "${TF_MAX_WAITING_INPUT_BYTES:?Set the same FIFO input budget as startup}"
+: "${P1_PROFILE_MODEL:?Set the existing local target input}"
+: "${P1_PROFILE_ID:?Set the profile identity}"
+: "${P1_PROFILE_OPTIONS:?Set the bounded options JSON file}"
+: "${P1_PROFILE_OUT:?Set the new profile manifest path}"
+: "${P1_MAX_WAITING_INPUT_BYTES:?Set the same FIFO input budget as startup}"
 python tools/prepare_serving_profile.py \
   --tp 8 --adaptive-sessions \
-  --model "$TF_PROFILE_MODEL" \
-  --id "$TF_PROFILE_ID" \
-  --options "$TF_PROFILE_OPTIONS" \
-  --max-waiting-input-bytes "$TF_MAX_WAITING_INPUT_BYTES" \
-  --out "$TF_PROFILE_OUT"
+  --model "$P1_PROFILE_MODEL" \
+  --id "$P1_PROFILE_ID" \
+  --options "$P1_PROFILE_OPTIONS" \
+  --max-waiting-input-bytes "$P1_MAX_WAITING_INPUT_BYTES" \
+  --out "$P1_PROFILE_OUT"
 ```
 
 - The options file holds the `options` object, with `max_len` at least. `--api FILE` adds the `api` object.

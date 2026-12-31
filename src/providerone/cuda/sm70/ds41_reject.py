@@ -38,7 +38,7 @@ def extension():
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("DSpark rejection sampling requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
-    return load_extension("tf_ds41_reject_", [here / "ds41_reject.cpp", here / "ds41_reject.cu"],
+    return load_extension("p1_ds41_reject_", [here / "ds41_reject.cpp", here / "ds41_reject.cu"],
                           [here / "ds41_reject_launch.h"], seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

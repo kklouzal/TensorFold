@@ -13,11 +13,11 @@ from tools import v100_probe
 def test_native_receipt_hashes_actual_binary_and_requires_sm70_cubin(tmp_path, monkeypatch):
     binary = tmp_path / "native.so"
     binary.write_bytes(b"the native module under qualification")
-    module = SimpleNamespace(__file__=str(binary), __name__="tf_native", decode=lambda: None)
+    module = SimpleNamespace(__file__=str(binary), __name__="p1_native", decode=lambda: None)
     monkeypatch.setattr(v100_probe.subprocess, "check_output", lambda *a, **k: "ELF file: kernels.sm_70.cubin")
     result = v100_probe.native_receipt(module)
     assert result["sha256"] == hashlib.sha256(binary.read_bytes()).hexdigest()
-    assert result["module"] == "tf_native" and result["operators"] == ["decode"]
+    assert result["module"] == "p1_native" and result["operators"] == ["decode"]
     monkeypatch.setattr(v100_probe.subprocess, "check_output", lambda *a, **k: "ELF file: kernels.sm_80.cubin")
     with pytest.raises(RuntimeError, match="SM70 cubin"):
         v100_probe.native_receipt(module)

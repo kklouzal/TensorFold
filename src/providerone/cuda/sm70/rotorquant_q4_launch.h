@@ -5,7 +5,7 @@
 #include <cuda_runtime_api.h>
 #include <cstdint>
 
-namespace tf_rq4_launch {
+namespace p1_rq4_launch {
 
 cudaError_t encode(bool half_input, int codec, bool trap_on_error, const void* x, uint8_t* codes, float* scales,
                    const void* position, bool position64, int* status, const int* valid, int rows, int heads,
@@ -26,4 +26,4 @@ cudaError_t copy(const uint8_t* x, uint8_t* target, const void* position, bool p
                  const int* valid, int rows, int64_t capacity, int64_t source_stride, int64_t row_bytes, int layer,
                  cudaStream_t stream);
 
-}  // namespace tf_rq4_launch
+}  // namespace p1_rq4_launch

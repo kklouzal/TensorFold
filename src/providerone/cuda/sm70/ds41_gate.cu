@@ -160,13 +160,13 @@ void launch(const __half* x, const void* weight, float* parts, int m, int n, int
 template <bool BF16>
 bool dispatch(int64_t rt, int64_t eb, const __half* x, const void* weight, float* parts, int m, int n, int k,
               cudaStream_t stream) {
-#define TF_GATE_TILE(R, E)                                         \
+#define P1_GATE_TILE(R, E)                                         \
     if (rt == R && eb == E) {                                      \
         launch<BF16, R, E>(x, weight, parts, m, n, k, stream);     \
         return true;                                               \
     }
-    TF_GATE_TILE(4, 4) TF_GATE_TILE(8, 4) TF_GATE_TILE(4, 8)   // ds41_gate.TILES (measured)
-#undef TF_GATE_TILE
+    P1_GATE_TILE(4, 4) P1_GATE_TILE(8, 4) P1_GATE_TILE(4, 8)   // ds41_gate.TILES (measured)
+#undef P1_GATE_TILE
     return false;
 }
 

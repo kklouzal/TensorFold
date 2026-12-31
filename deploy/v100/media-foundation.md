@@ -36,20 +36,20 @@ host), and an empty state folder outside the project.
 
 ```bash
 set -euo pipefail
-: "${TF_MEDIA_SDK_IMAGE:?Set the explicit immutable source SDK image}"
-: "${TF_MEDIA_PROJECT:?Set the immutable current producer snapshot path}"
-: "${TF_MEDIA_STATE:?Set a new owned external media state directory}"
-: "${TF_MEDIA_CPUS:?Set the actual CPU quota}"
-: "${TF_MEDIA_MEMORY:?Set the actual container memory limit}"
-mkdir -p "$TF_MEDIA_STATE/native"
+: "${P1_MEDIA_SDK_IMAGE:?Set the explicit immutable source SDK image}"
+: "${P1_MEDIA_PROJECT:?Set the immutable current producer snapshot path}"
+: "${P1_MEDIA_STATE:?Set a new owned external media state directory}"
+: "${P1_MEDIA_CPUS:?Set the actual CPU quota}"
+: "${P1_MEDIA_MEMORY:?Set the actual container memory limit}"
+mkdir -p "$P1_MEDIA_STATE/native"
 
 docker run -d --name providerone-v100-media-build --runtime runc \
-  --cpus "$TF_MEDIA_CPUS" --memory "$TF_MEDIA_MEMORY" --network bridge \
+  --cpus "$P1_MEDIA_CPUS" --memory "$P1_MEDIA_MEMORY" --network bridge \
   -e "MAX_JOBS=${MAX_JOBS:-4}" -e NVIDIA_VISIBLE_DEVICES=void \
   -e CUDA_VISIBLE_DEVICES=-1 --entrypoint sleep \
-  --mount type=bind,src="$TF_MEDIA_STATE",dst=/media \
-  --mount type=bind,src="$TF_MEDIA_PROJECT",dst=/src,readonly \
-  "$TF_MEDIA_SDK_IMAGE" infinity
+  --mount type=bind,src="$P1_MEDIA_STATE",dst=/media \
+  --mount type=bind,src="$P1_MEDIA_PROJECT",dst=/src,readonly \
+  "$P1_MEDIA_SDK_IMAGE" infinity
 docker exec providerone-v100-media-build ln -s /media/native /opt/providerone-media
 docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh acquire
 docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh prepare
@@ -59,10 +59,10 @@ docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh da
 docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh ffmpeg
 docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh pyav
 docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh export
-docker build --network=none --build-arg "SOURCE_IMAGE=$TF_MEDIA_SDK_IMAGE" \
-  --build-context "media_artifacts=$TF_MEDIA_STATE" \
-  -f "$TF_MEDIA_PROJECT/deploy/v100/Dockerfile.media" \
-  -t providerone-v100:media "$TF_MEDIA_PROJECT"
+docker build --network=none --build-arg "SOURCE_IMAGE=$P1_MEDIA_SDK_IMAGE" \
+  --build-context "media_artifacts=$P1_MEDIA_STATE" \
+  -f "$P1_MEDIA_PROJECT/deploy/v100/Dockerfile.media" \
+  -t providerone-v100:media "$P1_MEDIA_PROJECT"
 docker image inspect providerone-v100:media --format '{{.Id}}'
 ```
 

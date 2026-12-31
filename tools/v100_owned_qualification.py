@@ -4034,7 +4034,7 @@ def _owned_q8_preparation_receipt(engine):
             or not family_matches
             or policy != {'policy': 'owned-q8-decode-preparation-v1', 'module': name,
                           'rows_per_call': 1, 'qualified': False}
-            or type(name) is not str or not name.startswith('tf_sm70_family_')
+            or type(name) is not str or not name.startswith('p1_sm70_family_')
             or type(path) is not str or not Path(path).is_absolute()
             or not callable(getattr(module, 'owned_q8_prepare', None))):
         raise ValueError('owned Q8 native policy/module metadata differs from its retained capability')

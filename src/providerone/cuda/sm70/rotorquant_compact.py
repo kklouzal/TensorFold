@@ -157,11 +157,11 @@ def variant_codec(variant):
 def descriptor(codec=CODEC):
     codec = _codec(codec)
     if codec == CODEC:
-        authority = ("tf-sm70-planar4-compact-v1|" + SOURCE_REVISION +
+        authority = ("p1-sm70-planar4-compact-v1|" + SOURCE_REVISION +
                      "|cuda-rotation|fp16-corrected-l2|reserved-zero|even-low-nibble")
         tables = struct.pack("<144f", *(CENTROIDS + COS + SIN))
         return CompactDescriptor("rq-planar4-compact-v1-" + hashlib.sha256(authority.encode() + tables).hexdigest())
-    authority = ("tf-sm70-iso4-compact-v1|" + SOURCE_REVISION +
+    authority = ("p1-sm70-iso4-compact-v1|" + SOURCE_REVISION +
                  "|cuda-quaternion32|fp16-corrected-l2|reserved-zero|even-low-nibble")
     tables = struct.pack("<144f", *(CENTROIDS + QW + QX + QY + QZ))
     return CompactDescriptor("rq-iso4-compact-v1-" + hashlib.sha256(authority.encode() + tables).hexdigest(),

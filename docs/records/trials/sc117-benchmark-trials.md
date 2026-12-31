@@ -75,7 +75,7 @@ their commit/byte identities. Add the plan to the existing private supervised
 launch, preserving the profile's ordinary model/context/method/cache arguments:
 
 ```bash
-python tools/v100_owned_qualification.py --gpus "$TF_RANK_GPUS" \
+python tools/v100_owned_qualification.py --gpus "$P1_RANK_GPUS" \
   --out /qualification-output/new-run --benchmark-plan matrix-plan-8k.json \
   -- "${serve_args[@]}" --expert-tensor-parallel-size 4
 ```
@@ -938,8 +938,8 @@ retirement. The bounded completed controls below do not replace those gates
 for other workloads or profiles.
 
 ```bash
-python tools/v100_owned_qualification.py --gpus "$TF_RANK_GPUS" \
-  --out "$TF_TEACHER_FRESH_OUTPUT" --teacher-plan "$TF_TEACHER_PLAN" \
+python tools/v100_owned_qualification.py --gpus "$P1_RANK_GPUS" \
+  --out "$P1_TEACHER_FRESH_OUTPUT" --teacher-plan "$P1_TEACHER_PLAN" \
   -- "${serve_args[@]}"
 ```
 
@@ -1025,9 +1025,9 @@ arguments; its output is a fresh identity **file** with an existing owned parent
 
 ```bash
 python -m tools.v100_quality_data --capture-identity \
-  --input-identity "$TF_QUALITY_BASE_IDENTITY" \
-  --input-identity-sha "$TF_QUALITY_BASE_IDENTITY_SHA" \
-  --frontend "$TF_MODEL_FRONTEND_DIR" --output "$TF_QUALITY_IDENTITY_FILE"
+  --input-identity "$P1_QUALITY_BASE_IDENTITY" \
+  --input-identity-sha "$P1_QUALITY_BASE_IDENTITY_SHA" \
+  --frontend "$P1_MODEL_FRONTEND_DIR" --output "$P1_QUALITY_IDENTITY_FILE"
 ```
 
 This preserves the pinned base target/MTP declarations as declared history; it
@@ -1039,14 +1039,14 @@ list is forced into the process. Publication refuses existing output and
 fsyncs the file and directory. Use the new identity only after its CLI exits
 successfully; a complete-looking file can survive a later failure.
 
-Bind `TF_INPUT_IDENTITY` and its SHA below to that new file. Normal mode keeps
+Bind `P1_INPUT_IDENTITY` and its SHA below to that new file. Normal mode keeps
 its existing six required arguments and writes a fresh corpus **directory**:
 
 ```bash
 python -m tools.v100_quality_data \
-  --corpus "$TF_C27_CORPUS" --short-contract "$TF_SHORT_CONTRACT" \
-  --input-identity "$TF_INPUT_IDENTITY" --input-identity-sha "$TF_INPUT_IDENTITY_SHA" \
-  --frontend "$TF_MODEL_FRONTEND_DIR" --output "$TF_QUALITY_FRESH_OUTPUT"
+  --corpus "$P1_C27_CORPUS" --short-contract "$P1_SHORT_CONTRACT" \
+  --input-identity "$P1_INPUT_IDENTITY" --input-identity-sha "$P1_INPUT_IDENTITY_SHA" \
+  --frontend "$P1_MODEL_FRONTEND_DIR" --output "$P1_QUALITY_FRESH_OUTPUT"
 ```
 
 Supply the immutable original corpus/short inputs and a distinct, matching

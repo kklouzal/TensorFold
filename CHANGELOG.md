@@ -354,7 +354,7 @@ Newest first within each part.
   widths. `--dspark-fixed-depth` keeps its former bucket (table `5,4,3,2,1`) and runs without a bypass width.
   Superseded by the rows by confidence above. See [the recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 - **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
-  (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
+  (`P1_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
   which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.
   Arrived data never reaches the check.
 - **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
@@ -549,8 +549,8 @@ Newest first within each part.
   now refuse it naming the limit (one definition, compiled into the kernel's guard: the Gemma 4 SM70 extension
   rebuilds once). CPU-tested; the V100 reruns are pending.
 
-- **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
-  (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
+- **GLM-5.3-Flash always attends on the latent cache; `P1_GLM_LATENT` is gone.** The per-head key and value path
+  (`P1_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
   the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head
   `kv_b` copies or allocates their key buffers.
 - **Flash Next on eight V100s keeps evicted prompt points in host RAM by default** (`--prefix-host-bytes`, 64 GiB
@@ -657,7 +657,7 @@ Newest first within each part.
   prompts filled, beside the cohort output rate. `tools/agent_replay.py` compare refuses runs with errors or unequal
   workloads, and the quality compare adds a cluster-robust interval. See
   [benchmarking](docs/benchmarking.md#metrics).
-- **Removed never-adopted experiments.** `TF_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
+- **Removed never-adopted experiments.** `P1_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
   batches, off by default) and the private Flash Next V100 switches `PROVIDERONE_PRIVATE_SM70_MOE_PARTIAL` and
   `PROVIDERONE_PRIVATE_SM70_EMPTY_PREFIX` are gone. Flash Next's `/v1/runtime` drops the history-degree migration
   fields (`migration`, `applied_migration`, `deferred_migration`; per slot `pending_attention_degree`,
@@ -731,7 +731,7 @@ Newest first within each part.
   thinking and cache usage (#223, closes #168). Thanks to @kky42.
 - **Control Room.** `providerone service` runs a model as a launchd service, and `providerone tui` shows its decode and
   prefill speed and its connections live.
-- **Flash Next on Macs before M5:** `TF_FLASH_DENSE=matrix` runs every dense projection on the matrix units, and the
+- **Flash Next on Macs before M5:** `P1_FLASH_DENSE=matrix` runs every dense projection on the matrix units, and the
   fused DeltaNet stack uses the matrix kernel by default (#149). Thanks to @gilby.
 - **Vision:** `--vision-offload` keeps the CUDA image tower in host RAM between images (#187, closes #185); image
   parts are accepted inside tool results (#235); `--vision-image-tokens` lets many images share a larger budget
@@ -903,7 +903,7 @@ Newest first within each part.
     both.
   - SSD expert streaming builds its extension with the nanobind each MLX was built with (the `ssd` extra brings it).
   - A prompt kernel that doesn't build prints a warning naming the MLX version and the fix, and
-    `TF_REQUIRE_KERNELS=1` stops at startup instead.
+    `P1_REQUIRE_KERNELS=1` stops at startup instead.
 - **DeepSeek-V4-Flash draft heads on Hugging Face.** `Vontra/DeepSeek-V4-Flash-DSpark-MLX` (the default once pulled)
   and `Vontra/DeepSeek-V4-Flash-MTP-MLX`, converted from DeepSeek's MIT releases. A head is a folder holding
   `model.safetensors` and a `config.json` that names it.

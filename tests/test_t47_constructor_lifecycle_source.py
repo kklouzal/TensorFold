@@ -291,11 +291,11 @@ class ConstructorLifecycleTests(unittest.TestCase):
                 raise cleanup
         owned = Owner()
         namespace = {"NCCL": lambda: owned, "os": SimpleNamespace(environ={}),
-                     "rollback": rollback, "BACKEND_ENV": "TF_COMM_BACKEND"}
+                     "rollback": rollback, "BACKEND_ENV": "P1_COMM_BACKEND"}
         exec(compile(ast.fix_missing_locations(ast.Module([ast.ImportFrom("__future__", [ast.alias("annotations")], 0), function], [])), str(path), "exec"), namespace)
         with self.assertRaisesRegex(RuntimeError, "different communication") as caught:
             namespace["open_comm"](0, 2, "host", 1)
-        self.assertEqual(calls, ["open", ("set", "tf_comm_backend/0"), ("close", True)])
+        self.assertEqual(calls, ["open", ("set", "p1_comm_backend/0"), ("close", True)])
         self.assertIs(caught.exception.__dict__["_providerone_retained_owners"][0], owned)
         self.assertIs(caught.exception.__cause__, cleanup)
 

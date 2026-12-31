@@ -321,7 +321,7 @@ def _native():
     source = Path(__file__).with_suffix(".cpp")
     key = hashlib.sha256(source.read_bytes()+str(torch.__version__).encode()).hexdigest()[:20]
     staged = stage_sources([source], source_root=source.parent)
-    return load_cpu("tf_host_numa_"+key, staged, with_cuda=False, extra_cflags=["-O2"], verbose=False)
+    return load_cpu("p1_host_numa_"+key, staged, with_cuda=False, extra_cflags=["-O2"], verbose=False)
 
 
 def _proc_nodes(mapping):

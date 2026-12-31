@@ -40,7 +40,7 @@ def extension():
     headers = [here / "onecat_ds41_launch.h", here / "onecat_ds41_dp4a.cuh", here / "onecat_ds41_codebooks.cuh"]
     # Upstream's compile options (torch's defaults, -O3; FMA contraction on).
     flags = ["-O3"]
-    return load_extension("tf_onecat_ds41_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
+    return load_extension("p1_onecat_ds41_", sources, headers, seed=repr(flags).encode(), cuda_flags=flags)
 
 
 def prepare():

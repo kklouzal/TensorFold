@@ -1,4 +1,4 @@
-"""TF_GLM_PROFILE=1: time (with device syncs) and memory of each block kind of every prompt chunk, printed after each prefill; never inside decode or capture."""
+"""P1_GLM_PROFILE=1: time (with device syncs) and memory of each block kind of every prompt chunk, printed after each prefill; never inside decode or capture."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import torch
 
-ENABLED = os.environ.get("TF_GLM_PROFILE", "0") == "1"
+ENABLED = os.environ.get("P1_GLM_PROFILE", "0") == "1"
 active = False                     # set only around prefill chunks
 totals: dict[str, float] = {}
 peaks: dict[str, int] = {}         # the most memory a block allocated on top of what was live before it

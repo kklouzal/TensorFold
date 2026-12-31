@@ -22,8 +22,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
 
 @pytest.fixture(scope='module')
 def pair():
-    path = Path(os.environ['TF_GDN_BATCH_INCUMBENT_BINARY']).resolve(strict=True)
-    digest = os.environ['TF_GDN_BATCH_INCUMBENT_SHA256']
+    path = Path(os.environ['P1_GDN_BATCH_INCUMBENT_BINARY']).resolve(strict=True)
+    digest = os.environ['P1_GDN_BATCH_INCUMBENT_SHA256']
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
     spec = importlib.util.spec_from_file_location(path.name.split('.', 1)[0], path)
     old = importlib.util.module_from_spec(spec)
@@ -43,10 +43,10 @@ def capture_component():
     Only the two new Python descriptor/submission modules are explicit readonly
     component inputs; all CUDA arithmetic and real commit use the genuine SDK.
     """
-    binary = Path(os.environ['TF_GDN_CAPTURE_BINARY']).resolve(strict=True)
-    digest = os.environ['TF_GDN_CAPTURE_SHA256']
+    binary = Path(os.environ['P1_GDN_CAPTURE_BINARY']).resolve(strict=True)
+    digest = os.environ['P1_GDN_CAPTURE_SHA256']
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == digest
-    root = Path(os.environ['TF_GDN_CAPTURE_SOURCE_ROOT']).resolve(strict=True)
+    root = Path(os.environ['P1_GDN_CAPTURE_SOURCE_ROOT']).resolve(strict=True)
     import providerone.cuda.sm70.gdn_native as installed_native
     import providerone.families.qwen4_exp.cuda.forward as installed_forward
 

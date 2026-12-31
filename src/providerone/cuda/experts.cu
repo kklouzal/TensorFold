@@ -346,12 +346,12 @@ void experts_run_cuda(int64_t gs, int64_t epi, const at::Tensor& x, int64_t x_st
   const int xs = static_cast<int>(x_stride), sl = static_cast<int>(slots), k = static_cast<int>(kg);
   const int b = static_cast<int>(nb), nn = static_cast<int>(n);
   const float lim = static_cast<float>(limit);
-#define TF_RUN(GS_, M_, EPI_)                                                                        \
+#define P1_RUN(GS_, M_, EPI_)                                                                        \
   if (gs == GS_ && epi == EPI_) {                                                                    \
     launch<GS_, M_, EPI_>(x, xs, sl, w, k, b, items, counts, members, out, nn, lim, max_units, pdl); \
     return;                                                                                          \
   }
-  TF_RUN(32, 1, 0) TF_RUN(32, 2, 2) TF_RUN(64, 1, 0) TF_RUN(64, 1, 1) TF_RUN(64, 2, 2)
-#undef TF_RUN
+  P1_RUN(32, 1, 0) P1_RUN(32, 2, 2) P1_RUN(64, 1, 0) P1_RUN(64, 1, 1) P1_RUN(64, 2, 2)
+#undef P1_RUN
   TORCH_CHECK(false, "experts: no kernel for group ", gs, " and epilogue ", epi);
 }

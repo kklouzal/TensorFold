@@ -134,7 +134,7 @@ __device__ __forceinline__ float2 rope(float2 pair, float2 v) {
   return make_float2(__fmaf_rn(v.x, c, -__fmul_rn(v.y, s)), __fmaf_rn(v.x, s, __fmul_rn(v.y, c)));
 }
 
-// A stage of the H64 basis (tf_rq4::quaternion<LOW, false> without its * 0.5) on x[64] by one warp: lane i + 16 p
+// A stage of the H64 basis (p1_rq4::quaternion<LOW, false> without its * 0.5) on x[64] by one warp: lane i + 16 p
 // computes values 2 p and 2 p + 1 of quad i.
 template <int LOW>
 __device__ __forceinline__ float2 stage(const float* x, int lane) {
@@ -169,7 +169,7 @@ __device__ __forceinline__ float2 basis(float* x, int lane, float2 v) {
   return v;
 }
 
-// A half group of a page's row: tf_rq4::encode_component<11> of v by one warp with scratch x[64]: the lane's byte of a packed
+// A half group of a page's row: p1_rq4::encode_component<11> of v by one warp with scratch x[64]: the lane's byte of a packed
 // row's codes and the half group's scale. Returns rotorquant_q4.cu's error bits (the outputs are then undefined): 2 a value is
 // not finite, 8 FP16 does not hold the scale.
 __device__ __forceinline__ int encode(float* x, int lane, float2 v, uint8_t& code, __half& half) {
@@ -180,11 +180,11 @@ __device__ __forceinline__ int encode(float* x, int lane, float2 v, uint8_t& cod
   const float energy = warp_reduce<false>(__fadd_rn(__fmul_rn(v.x, v.x), __fmul_rn(v.y, v.y)));
   const float norm = __fsqrt_rn(__fmul_rn(energy, 1.f / count)), unit = norm > 0.f ? norm : 1.f;
   v = basis(x, lane, make_float2(__fdiv_rn(v.x, unit), __fdiv_rn(v.y, unit)));
-  const int lo = tf_rq4::index(v.x), hi = tf_rq4::index(v.y);
-  const float p = tf_rq4::centroid(lo), q = tf_rq4::centroid(hi);
+  const int lo = p1_rq4::index(v.x), hi = p1_rq4::index(v.y);
+  const float p = p1_rq4::centroid(lo), q = p1_rq4::centroid(hi);
   const float coded = warp_reduce<false>(__fadd_rn(__fmul_rn(p, p), __fmul_rn(q, q)));
   half = __float2half_rn(__fmul_rn(__fmul_rn(maximum, norm), __fsqrt_rn(__fdiv_rn(float(count), coded))));
-  const float scale = __half2float(half), largest = __fmul_rn(tf_rq4::centroid(15), scale);
+  const float scale = __half2float(half), largest = __fmul_rn(p1_rq4::centroid(15), scale);
   int* const codes = reinterpret_cast<int*>(x);
   codes[first_of<16>(lane)] = lo;
   codes[first_of<16>(lane) + 16] = hi;

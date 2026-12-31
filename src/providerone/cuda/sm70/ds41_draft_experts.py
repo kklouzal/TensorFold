@@ -30,7 +30,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 draft experts require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_draft_experts.cpp", here / "ds41_draft_experts.cu"]
-    return load_extension("tf_ds41_draft_experts_", sources, [here / "ds41_draft_experts_launch.h"],
+    return load_extension("p1_ds41_draft_experts_", sources, [here / "ds41_draft_experts_launch.h"],
                           seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

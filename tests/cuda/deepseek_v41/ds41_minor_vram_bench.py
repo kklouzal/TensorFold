@@ -226,7 +226,7 @@ def _base_dense(base_dir):
     identity = hashlib.sha256(repr(["-O3"]).encode())
     update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=base)
-    ext = build.load("tf_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0), extra_cflags=["-O3"],
+    ext = build.load("p1_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0), extra_cflags=["-O3"],
                      extra_cuda_cflags=["-O3"])
     module.extension = lambda: ext
     return module

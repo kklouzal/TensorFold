@@ -49,11 +49,11 @@ def side(root, mode, selector, reference=None, *, fault=None):
                            **{key: source['completion'][key] for key in ('bytes', 'sha256')}}}
     activation = ('8' if mode == 'capture' else '9') * 64
     family = operation['prepared_execution']
-    native = {'tf_gguf_fixture.so': '7'*64}
+    native = {'p1_gguf_fixture.so': '7'*64}
     if selector['gu'] not in ('incumbent', 'providerone'):
-        native.update({'tf_onecat_gu_fixture.so': '5'*64, 'tf_onecat_pack_fixture.so': '6'*64})
+        native.update({'p1_onecat_gu_fixture.so': '5'*64, 'p1_onecat_pack_fixture.so': '6'*64})
     if selector['down'] != 'providerone':
-        native['tf_onecat_down_fixture.so'] = '4'*64
+        native['p1_onecat_down_fixture.so'] = '4'*64
     # Hundreds of real-shaped source entries exercise complete registration
     # metadata and the existing prepaid JSON envelope, not a two-field toy.
     contents = {f'source/providerone/families/fixture/module_{i:04d}.py': {
@@ -119,11 +119,11 @@ def side(root, mode, selector, reference=None, *, fault=None):
                 'additional_device_bytes': 117976064 if gu else 0, 'original_raw_retained': True,
                 'baseline_grouped_gate_up_rows': 4, 'packer_workspace_bytes': 0, 'mtp_provider': 'providerone-fp32-mtp',
                 'down_format_policy': {'20': selector['down'], '42': 'providerone'}}
-            origins = {name: {'path': '/native/tf_gguf_fixture.so'} for name in ('gate_up', 'down')}
+            origins = {name: {'path': '/native/p1_gguf_fixture.so'} for name in ('gate_up', 'down')}
             if gu:
-                origins.update(gate_up={'path': '/native/tf_onecat_gu_fixture.so'}, packer={'path': '/native/tf_onecat_pack_fixture.so'})
+                origins.update(gate_up={'path': '/native/p1_onecat_gu_fixture.so'}, packer={'path': '/native/p1_onecat_pack_fixture.so'})
             if selector['down'] != 'providerone':
-                origins['q8_down'] = {'path': '/native/tf_onecat_down_fixture.so'}
+                origins['q8_down'] = {'path': '/native/p1_onecat_down_fixture.so'}
             if selector['iq2_source'] == 'raw':
                 origins['raw_iq2_gate_up'] = origins['gate_up']
             startup['onecat_experts'] = {'schema': 'providerone.private-onecat-frame-binding-v1', 'rank': r, 'world': 8,

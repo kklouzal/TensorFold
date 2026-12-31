@@ -295,7 +295,7 @@ def _update_editable(clone: Path, tag: str) -> int:
 def update(*, check_only: bool = False, force: bool = False) -> int:
     """``providerone update``: install the newest release (or say this one is current)."""
 
-    if os.environ.get("TF_FOUNDATION_STATE") and not check_only:
+    if os.environ.get("P1_FOUNDATION_STATE") and not check_only:
         print("[providerone] this managed CUDA image protects its foundation; rebuild the image with "
               "the selected foundation inputs to update ProviderOne", file=sys.stderr)
         return 1

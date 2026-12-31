@@ -42,7 +42,7 @@ def extension():
                                         "ds41_index_select.cuh", "ds41_index_select_launch.h", "ds41_meeting.cuh",
                                         "ds41_meeting.h")]
     headers += [here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh", "small_gather_lines128.cuh")]
-    return load_extension("tf_ds41_indexer_", [here / "ds41_indexer.cpp", here / "ds41_indexer.cu"], headers,
+    return load_extension("p1_ds41_indexer_", [here / "ds41_indexer.cpp", here / "ds41_indexer.cu"], headers,
                           seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

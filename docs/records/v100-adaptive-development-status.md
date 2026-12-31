@@ -79,7 +79,7 @@ generated into tmpfs at container start (native owner families and the 227-key
 exact-graph catalogue, captured at startup), RotorQuant Q4 `rotorquant-iso64-norm4-h64`
 KV and 32 complete 262,144-token windows. The previous default (ordinary launcher,
 FP16 KV, Torch reference experts) took 266 s to the first token of a 2,014-token
-prompt; it remains available as `TF_V100_LAUNCH=reference` for teacher and
+prompt; it remains available as `P1_V100_LAUNCH=reference` for teacher and
 qualification tools. Thinking-on requests (the default) are admitted on all 32 lanes:
 HTTP host payload grows with each reply instead of reserving the whole 262,144-token
 window up front (32 simultaneous thinking requests ran at once). Numbers and limits: [production launch](../../deploy/v100/README.md#production-launch-compose-default).
@@ -501,7 +501,7 @@ skip; all 782 installed runtime files match the frozen source. See
 
 Current delivery work prioritizes one-server TP8/ETP4 before further PP2 work.
 The V100 Compose profile accepts the explicit
-`TF_EXPERT_TENSOR_PARALLEL_SIZE=4` setting while preserving unset defaults.
+`P1_EXPERT_TENSOR_PARALLEL_SIZE=4` setting while preserving unset defaults.
 An owned-expert native ETP4 component separates routed and shared widths and
 uses bounded caller-owned scratch; it remains unselected pending target/method
 admission and actual SM70/model qualification. The existing reference path stays
@@ -1072,7 +1072,7 @@ without rebuilding or reloading that runtime. Its canonical pilot completed all
 15 exchanges with baseline-identical outputs/IDs, while preserving the two
 known-answer failures (five of seven cases pass); independent same-GGUF CPU
 llama references reproduce both wrong answers. This is not a quality pass.
-`TF_PREFILL_ROWS=256` now exposes an opt-in measured development configuration;
+`P1_PREFILL_ROWS=256` now exposes an opt-in measured development configuration;
 unset/empty retains the backend plan. [Pilot observations](v100-adaptive-validation.md#prefill-row-development-pilot)
 and the A-B-B-A control select 256 for the recorded eager development workflow,
 with 73.785% less mean readiness time; no global default or long-prompt claim changes.

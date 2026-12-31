@@ -8,8 +8,8 @@ from jinja2 import TemplateError
 
 from providerone.server.errors import RequestError
 
-_OLDER = ("tf_probe_older_reasoning_a93f", "tf_probe_older_reasoning_b75d")
-_CURRENT = ("tf_probe_current_reasoning_a63c", "tf_probe_current_reasoning_b81e")
+_OLDER = ("p1_probe_older_reasoning_a93f", "p1_probe_older_reasoning_b75d")
+_CURRENT = ("p1_probe_current_reasoning_a63c", "p1_probe_current_reasoning_b81e")
 
 
 def _stable(render, messages, tools, thinking):
@@ -28,10 +28,10 @@ def _history(variant):
         {"role": "user", "content": "An earlier question."},
         {"role": "assistant", "content": "An earlier answer."},
         {"role": "user", "content": "Use the probe tool for this question."},
-        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_tf_probe", "type": "function",
-         "function": {"name": "tf_capability_probe", "arguments": {}}}]},
-        {"role": "tool", "content": "The probe tool result.", "name": "tf_capability_probe",
-         "tool_call_id": "call_tf_probe"},
+        {"role": "assistant", "content": "", "tool_calls": [{"id": "call_p1_probe", "type": "function",
+         "function": {"name": "p1_capability_probe", "arguments": {}}}]},
+        {"role": "tool", "content": "The probe tool result.", "name": "p1_capability_probe",
+         "tool_call_id": "call_p1_probe"},
     ]
     if variant is not None:
         messages[1]["reasoning_content"] = _OLDER[variant]
@@ -54,7 +54,7 @@ def discover_chat_capabilities(render, *, fixed=(None, None), reasoning_replay_r
             type(reasoning_replay_routes) is not tuple or len(reasoning_replay_routes) != 2
             or any(type(value) is not bool for value in reasoning_replay_routes)):
         raise ValueError("native reasoning replay requires two boolean route policies")
-    tools_spec = [{"type": "function", "function": {"name": "tf_capability_probe",
+    tools_spec = [{"type": "function", "function": {"name": "p1_capability_probe",
                    "description": "A deterministic capability-discovery probe.",
                    "parameters": {"type": "object", "properties": {}, "required": [],
                                   "additionalProperties": False}, "strict": False}}]

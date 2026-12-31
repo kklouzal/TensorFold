@@ -8,7 +8,7 @@ its output. ``manifest`` writes a complete ``--execution-profile-manifest``: the
 artifact inventory the loader verifies (``execution_identity.artifact_files`` and
 ``artifact_record`` on the actual target GGUF, prepared metadata and MTP drafter)
 plus that preparation. Run ``manifest`` with the serving image and the serving
-``TF_GGUF_ASSETS_DIR`` so the prepared metadata is the file set the server reads.
+``P1_GGUF_ASSETS_DIR`` so the prepared metadata is the file set the server reads.
 """
 from __future__ import annotations
 

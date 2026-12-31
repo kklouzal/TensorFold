@@ -394,7 +394,7 @@ class Target:
         # The warm-up's widest shapes may all take an all-reduce: reserve the gather's largest shape below `high` on
         # every decode call, so no captured shape grows (reallocates) it. That is below `low` unless the mailbox
         # refuses the LL tier's widest shape (LL admission shrinks as rows grow, so it then refuses an upper run of
-        # the tier, e.g. at TF_SMALL_GATHER_BYTES=131072). Bulk refusals likewise run from some row count up, so they
+        # the tier, e.g. at P1_SMALL_GATHER_BYTES=131072). Bulk refusals likewise run from some row count up, so they
         # include the warm-up's widest shape, which sizes the gather itself.
         small = getattr(self.comm, "small_gather", None)
         ll_all = small is not None and small.reduce_lines(high - 1, part.numel() // rows, True) > 0

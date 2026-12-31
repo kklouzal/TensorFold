@@ -21,7 +21,7 @@ const int* valid_ptr(const O& valid) { return valid ? valid->data_ptr<int>() : n
 void sm70_rq4_encode_cuda(const T& x, T& codes, T& scales, const O& position, const O& status,
                           const O& valid, int codec, int rows, int error, int layer, bool trap_on_error) {
     const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
-    C10_CUDA_CHECK(tf_rq4_launch::encode(
+    C10_CUDA_CHECK(p1_rq4_launch::encode(
         x.scalar_type() == at::kHalf, codec, trap_on_error, x.data_ptr(), codes.data_ptr<uint8_t>(),
         scales.data_ptr<float>(), position ? position->data_ptr() : nullptr,
         position && position->scalar_type() == at::kLong, status_ptr(status), valid_ptr(valid), rows, x.size(1),
@@ -32,7 +32,7 @@ void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int l
     if (!x.size(0)) return;
     const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
     const int blocks = int(x.size(0) * 4);
-    C10_CUDA_CHECK(tf_rq4_launch::pack_h64(
+    C10_CUDA_CHECK(p1_rq4_launch::pack_h64(
         x.scalar_type() == at::kHalf, x.data_ptr(), valid.data_ptr<bool>(), out.data_ptr<uint8_t>(),
         status.data_ptr<int>(), x.stride(0), x.stride(1), valid.stride(0), layer, blocks, stream));
 }
@@ -40,7 +40,7 @@ void sm70_rq4_pack_h64_cuda(const T& x, const T& valid, T& out, T& status, int l
 void sm70_rq4_rotate_cuda(const T& x, T& out, const O& status, const O& valid,
                           int codec, int rows, bool inverse, int error, int layer, bool trap_on_error) {
     const auto stream = at::cuda::getCurrentCUDAStream(x.get_device());
-    C10_CUDA_CHECK(tf_rq4_launch::rotate(
+    C10_CUDA_CHECK(p1_rq4_launch::rotate(
         x.scalar_type() == at::kHalf, out.scalar_type() == at::kHalf, codec, trap_on_error, x.data_ptr(),
         out.data_ptr(), status_ptr(status), valid_ptr(valid), rows, x.size(1), x.size(2), x.stride(0), inverse,
         error, layer, stream));
@@ -52,7 +52,7 @@ void sm70_rq4_rotate_h64_cuda(const T& x, const T& valid, T& out, T& status, boo
     const int blocks = int(x.size(0) * x.size(1) * (x.size(2) / 128));
     const bool half = x.scalar_type() == at::kHalf;
     void* const output = half ? out.data_ptr() : out.data_ptr<float>();
-    C10_CUDA_CHECK(tf_rq4_launch::rotate_h64(half, x.data_ptr(), valid.data_ptr<bool>(), output,
+    C10_CUDA_CHECK(p1_rq4_launch::rotate_h64(half, x.data_ptr(), valid.data_ptr<bool>(), output,
                                              status.data_ptr<int>(), blocks, x.size(1), x.size(2), x.stride(0),
                                              x.stride(1), x.stride(2), valid.stride(0), inverse, layer, stream));
 }
@@ -60,7 +60,7 @@ void sm70_rq4_rotate_h64_cuda(const T& x, const T& valid, T& out, T& status, boo
 void sm70_rq4_decode_cuda(const T& codes, const T& scales, T& out, const O& status, const O& valid,
                           int codec, int rows, bool inverse, int error, int layer) {
     const auto stream = at::cuda::getCurrentCUDAStream(out.get_device());
-    C10_CUDA_CHECK(tf_rq4_launch::decode(
+    C10_CUDA_CHECK(p1_rq4_launch::decode(
         out.scalar_type() == at::kHalf, codec, codes.data_ptr<uint8_t>(), scales.data_ptr<float>(), out.data_ptr(),
         status_ptr(status), valid_ptr(valid), rows, out.size(1), out.size(2), inverse, error, layer, stream));
 }
@@ -68,7 +68,7 @@ void sm70_rq4_decode_cuda(const T& codes, const T& scales, T& out, const O& stat
 void sm70_rq4_copy_cuda(const T& x, T& target, const O& position, const O& status, const O& valid, int layer) {
     if (!x.size(0)) return;
     const int64_t row_bytes = target.numel() / std::max<int64_t>(target.size(0), 1) * target.element_size();
-    C10_CUDA_CHECK(tf_rq4_launch::copy(
+    C10_CUDA_CHECK(p1_rq4_launch::copy(
         static_cast<const uint8_t*>(x.data_ptr()), static_cast<uint8_t*>(target.data_ptr()),
         position ? position->data_ptr() : nullptr, position && position->scalar_type() == at::kLong,
         status_ptr(status), valid_ptr(valid), x.size(0), target.size(0), x.stride(0) * x.element_size(), row_bytes,

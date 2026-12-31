@@ -40,7 +40,7 @@ def extension():
     headers = [here / name for name in (
         "ds41_sparse_attention_launch.h", "ds41_rotor_rope.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     flags = ["-O3", "--fmad=false"]
-    return load_extension("tf_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),
+    return load_extension("p1_ds41_sparse_attention_", sources, headers, seed=repr(flags).encode(),
                           cuda_flags=flags)
 
 

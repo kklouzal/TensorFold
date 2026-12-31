@@ -69,7 +69,7 @@ def _values(rows, heads, seed, top=2.5):
 
 
 def _basis(x):
-    """The forward H64 basis (tf_rq4::rotate_component<11>) in FP32 on [..., 512]."""
+    """The forward H64 basis (p1_rq4::rotate_component<11>) in FP32 on [..., 512]."""
     shape = x.shape
     x = x.reshape(*shape[:-1], 4, 128)
     for low in (1, 4, 16):
@@ -243,7 +243,7 @@ def _oracle():
     from providerone.cuda.sm70 import ds41_rotor_rope as native
 
     here = Path(native.__file__).parent
-    return load_inline("tf_ds41_rotor_rope_qdq_check", cpp_sources="void e4m3(torch::Tensor, int64_t);\n"
+    return load_inline("p1_ds41_rotor_rope_qdq_check", cpp_sources="void e4m3(torch::Tensor, int64_t);\n"
                        "void qdq(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor);",
                        cuda_sources=_ORACLE, functions=["e4m3", "qdq"], extra_include_paths=[str(here)],
                        extra_cuda_cflags=[*native.CUDA_FLAGS, "-gencode=arch=compute_70,code=sm_70"])

@@ -67,7 +67,7 @@ MODEL`:
   devices for one port; name both: `NCCL_IB_HCA=rocep1s0f1,roceP2p1s0f1`. With `rocep1s0f1` alone, the 27B read a 7k-token prompt
   about 8% slower in our runs, and decoded at the same speed.
 - NCCL comes from the active Python's `nvidia.nccl` package, then from Torch, then from the system. A package that is there but
-  does not load stops the start: repair it, or set `TF_NCCL_LIB=/absolute/path/to/libnccl.so.2`.
+  does not load stops the start: repair it, or set `P1_NCCL_LIB=/absolute/path/to/libnccl.so.2`.
 - "Address already in use" after a restart means that an old server still listens, or that an old connection has to expire. The
   server does not switch to another port by itself.
 

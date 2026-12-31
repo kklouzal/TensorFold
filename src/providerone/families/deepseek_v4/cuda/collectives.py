@@ -2,7 +2,7 @@
 and the routed experts' ETP x EP placement: ETP 1, 2 or 4).
 
 The communicator carries the Flash Next / Gemma 4 NVLink small all-gather mailbox (``engine.py`` sets
-``TF_SMALL_GATHER_BYTES``): every all-gather up to its capacity per rank (decode logits rows, Engram projections,
+``P1_SMALL_GATHER_BYTES``): every all-gather up to its capacity per rank (decode logits rows, Engram projections,
 control exchanges) takes it instead of NCCL (exact copies either way). ``Collectives.sum(partial, torch.float16)``
 (attention output, MoE output, indexer scores) and ``exact_sum_half`` (embedding rows) select by the partial's
 element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledger candidate K3, us per call):
@@ -116,7 +116,7 @@ class Collectives:
         self.world = world
         from providerone.cuda import comm
         self.small = getattr(world, "small_gather", None) is not None
-        self.reduce = self.small and comm._SMALL_ALLREDUCE          # TF_SMALL_ALLREDUCE=0: no LL row all-reduce
+        self.reduce = self.small and comm._SMALL_ALLREDUCE          # P1_SMALL_ALLREDUCE=0: no LL row all-reduce
         # The LL path's element limit; DSpark verify frames select with VERIFY_LL_MAX (``SpecShape._body``, at
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX

@@ -1,4 +1,4 @@
-"""Unselected TF-exact H2/HV6 GDN component with eight value rows per CTA.
+"""Unselected exact H2/HV6 GDN component with eight value rows per CTA.
 
 Only an explicit ``prepare`` selects this component. Incumbent dispatch is
 untouched. Caller owns every tensor and the funded Q workspace exclusively on
@@ -244,7 +244,7 @@ def prepare(device, *, batch=False):
         here = Path(__file__).parent
         sources = [here / "gdn_value8.cpp", here / "gdn_value8.cu"]
         headers = [here.parent / "kernels/tensor_contracts.cuh"]
-        module = load_extension("tf_sm70_gdn_value8_", sources, headers, seed=b"",
+        module = load_extension("p1_sm70_gdn_value8_", sources, headers, seed=b"",
                                 cuda_flags=["-O3", "--fmad=false"], source_root=here.parent)
         module.prepare()
         if batch:

@@ -78,7 +78,7 @@ RUN --mount=type=cache,id=providerone-foundation-pip-${TARGETARCH},target=/root/
     && python3 /opt/providerone-pins/foundation_guard.py install --role runtime --lock /opt/providerone-pins/requirements-runtime.lock \
          --owned-wheels /opt/providerone-owned-wheels \
     && python3 -m pip check
-ENV TF_FOUNDATION_STATE=/opt/providerone-pins/foundation-state.json \
+ENV P1_FOUNDATION_STATE=/opt/providerone-pins/foundation-state.json \
     PIP_CONSTRAINT=/opt/providerone-pins/foundation-constraints.txt \
     CUDA_HOME=/usr/local/cuda
 

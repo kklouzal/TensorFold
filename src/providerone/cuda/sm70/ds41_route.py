@@ -26,7 +26,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_route.cpp", here / "ds41_route.cu"]
     headers = [here / "ds41_route_launch.h", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
-    return load_extension("tf_ds41_route_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+    return load_extension("p1_ds41_route_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def prepare():

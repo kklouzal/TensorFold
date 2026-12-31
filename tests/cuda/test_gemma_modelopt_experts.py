@@ -105,9 +105,9 @@ def test_synthetic_direct_scales_geglu_and_ordered_combine(shared):
 
 
 def test_real_26b_layer0_direct_scales_geglu_and_ordered_combine():
-    directory = os.environ.get("TF_GEMMA_MODELOPT_TEST_MODEL")
+    directory = os.environ.get("P1_GEMMA_MODELOPT_TEST_MODEL")
     if not directory:
-        pytest.skip("set TF_GEMMA_MODELOPT_TEST_MODEL to the verified pinned 26B snapshot")
+        pytest.skip("set P1_GEMMA_MODELOPT_TEST_MODEL to the verified pinned 26B snapshot")
     from providerone.checkpoint_metadata import read_config, read_json
     from providerone.cuda.direct_read import SafeTensors
     from providerone.tensor_file import checkpoint_path

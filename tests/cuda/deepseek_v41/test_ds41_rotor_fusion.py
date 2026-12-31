@@ -34,7 +34,7 @@ STARTS = (0, 127, 16_380, 65_535, 999_000)
 
 # ------------------------------------------------------------------------------------------------ references
 def _basis(x, inverse):
-    """CPU restatement of tf_rq4::rotate_component<11> on FP32 [..., 128]."""
+    """CPU restatement of p1_rq4::rotate_component<11> on FP32 [..., 128]."""
     for low in ((16, 4, 1) if inverse else (1, 4, 16)):
         shape = x.shape
         a, b, c, d = x.reshape(*shape[:-1], 128 // (4 * low), 4, low).unbind(-2)

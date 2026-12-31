@@ -69,7 +69,7 @@ def extension():
     for path in [*sources, *headers]:
         identity.update(str(path.relative_to(_HERE)).encode() + b"\0" + path.read_bytes())
     staged = stage_sources(sources, headers=headers)
-    return build.load("tf_ds41_lattice_moe_" + identity.hexdigest()[:20], staged, need=(7, 0),
+    return build.load("p1_ds41_lattice_moe_" + identity.hexdigest()[:20], staged, need=(7, 0),
                       extra_cflags=["-O3"], extra_cuda_cflags=flags)
 
 

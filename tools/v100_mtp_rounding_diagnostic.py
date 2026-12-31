@@ -122,7 +122,7 @@ def validate_report(report, *, case, image_id, source_commit):
             and step["difference"].get("first_observed_retained_stage") == "attention_output"):
         validate_arithmetic_probe(step)
     origin = report.get("native_origin", {})
-    require(origin.get("missing_required_prefixes") == [] and any(row.get("name", "").startswith("tf_sm70_family_")
+    require(origin.get("missing_required_prefixes") == [] and any(row.get("name", "").startswith("p1_sm70_family_")
             for row in origin.get("mapped_elfs", [])) and not report.get("native_origin_failure_type"),
             "post-use native origin observation incomplete; not a numerical cause waiver")
     return "CONDITIONAL_MECHANISM_DIAGNOSTIC_ONLY"
@@ -1012,7 +1012,7 @@ def execute(args):
                 from .v100_native_contract_driver import observe_native_elfs
             else:
                 from v100_native_contract_driver import observe_native_elfs
-            origin = observe_native_elfs(["tf_sm70_family_"])
+            origin = observe_native_elfs(["p1_sm70_family_"])
             if report is not None:
                 report["native_origin"] = origin
             require(not origin["missing_required_prefixes"], "required post-use native origin absent")

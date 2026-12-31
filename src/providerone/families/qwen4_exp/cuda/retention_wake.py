@@ -17,8 +17,8 @@ from providerone.cuda.store_wait import timed_out
 from providerone.thread_work import ThreadWork
 
 MAX_WORD = (1 << 63) - 1
-TRANSPORT_LEASE = "tf_retention/wake/v1/receiver-owner"
-TRANSPORT_DOORBELL = "tf_retention/wake/v2/doorbell"
+TRANSPORT_LEASE = "p1_retention/wake/v1/receiver-owner"
+TRANSPORT_DOORBELL = "p1_retention/wake/v2/doorbell"
 
 
 class RetentionWakeRelay:

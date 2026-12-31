@@ -35,7 +35,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "dense_small_bindings.cpp", root / "dense_small.cu"]
     headers = [root / "dense_small_launch.h"]
-    return load_extension("tf_sm70_dense_small_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
+    return load_extension("p1_sm70_dense_small_", sources, headers, seed=repr(CUDA_FLAGS).encode(),
                           cuda_flags=CUDA_FLAGS, source_root=root.parent)
 
 

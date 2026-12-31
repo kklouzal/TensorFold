@@ -4,7 +4,7 @@ services:
   providerone:
     gpus: !reset []
     devices: !override
-      - ${TF_CDI_DEVICE:?Set TF_CDI_DEVICE to an exact NVIDIA CDI device name}
+      - ${P1_CDI_DEVICE:?Set P1_CDI_DEVICE to an exact NVIDIA CDI device name}
     environment:
       # The NGC image defaults to all; prevent a second legacy-hook injection.
       NVIDIA_VISIBLE_DEVICES: void

@@ -10,8 +10,8 @@ from providerone.families.gemma4.cuda.e2b_runtime import (
 def runtime(monkeypatch, tmp_path):
     state = tmp_path / "externally-verified-foundation.json"
     state.write_text("{}")  # This boundary never substitutes for launcher seal verification.
-    monkeypatch.setenv("TF_FOUNDATION_STATE", str(state))
-    monkeypatch.setenv("TF_FOUNDATION_RUNTIME_PHASE", "cuda")
+    monkeypatch.setenv("P1_FOUNDATION_STATE", str(state))
+    monkeypatch.setenv("P1_FOUNDATION_RUNTIME_PHASE", "cuda")
     return SimpleNamespace(version=SimpleNamespace(git_version=TORCH_COMMIT, cuda="13.4"),
                            cuda=SimpleNamespace(is_available=lambda: True,
                                                 get_device_capability=lambda _: (12, 1)),
@@ -29,9 +29,9 @@ def test_unqualified_runtime_has_actionable_error(monkeypatch, tmp_path, part):
     torch = runtime(monkeypatch, tmp_path)
     hf, triton = TRANSFORMERS_VERSION, TRITON_VERSION
     if part == "phase":
-        monkeypatch.setenv("TF_FOUNDATION_RUNTIME_PHASE", "cpu")
+        monkeypatch.setenv("P1_FOUNDATION_RUNTIME_PHASE", "cpu")
     elif part == "state":
-        monkeypatch.delenv("TF_FOUNDATION_STATE")
+        monkeypatch.delenv("P1_FOUNDATION_STATE")
     elif part == "torch":
         torch.version.git_version = "unqualified"
     elif part == "toolkit":

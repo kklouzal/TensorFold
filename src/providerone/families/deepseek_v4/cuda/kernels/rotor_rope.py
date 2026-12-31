@@ -14,7 +14,7 @@ kernels):
   FP16 rounding of each former store kept as an explicit ``.to(tl.float16)``. A program holds one 128-value group
   of a (row, head). RoPE pairs (columns 448..511 of a head) and the 32-value QDQ groups never cross a 128-value
   group.
-* The H64 basis (``tf_rq4::rotate_component<11>``, the Iso64 basis of codec 3: quaternion stages 1, 4, 16 per 128
+* The H64 basis (``p1_rq4::rotate_component<11>``, the Iso64 basis of codec 3: quaternion stages 1, 4, 16 per 128
   values; inverse 16, 4, 1) is the CUDA source's FP32 expressions in its order, as separate round-to-nearest
   operations (launched with ``enable_fp_fusion=False``, Triton's FP32 ``+ - *`` emit ``add/sub/mul.rn.f32`` without
   FTZ, as nvcc's ``__fadd_rn`` etc. under ``--ftz=false``). Negation multiplies by -1.0 (exact and keeps the sign of
@@ -73,7 +73,7 @@ def _finite_half(x):
 
 @jit
 def _quaternion(x, G: tl.constexpr, LOW: tl.constexpr, INVERSE: tl.constexpr):
-    """``tf_rq4::quaternion<LOW, INVERSE>`` on FP32 [G, 128]: within each 4*LOW block, component k of offset l is
+    """``p1_rq4::quaternion<LOW, INVERSE>`` on FP32 [G, 128]: within each 4*LOW block, component k of offset l is
     value k*LOW + l; every result is ``op(op(op(a, b), c), d) * 0.5`` in the CUDA order."""
     ordered = tl.trans(tl.reshape(x, (G, 32 // LOW, 4, LOW)), 0, 1, 3, 2)
     ac, bd = tl.split(tl.reshape(ordered, (G * 32, 2, 2)))
@@ -97,7 +97,7 @@ def _quaternion(x, G: tl.constexpr, LOW: tl.constexpr, INVERSE: tl.constexpr):
 
 @jit
 def _h64_basis(x, G: tl.constexpr, INVERSE: tl.constexpr):
-    """``tf_rq4::rotate_component<11, INVERSE>`` (the Iso64 basis of codec 3) on FP32 [G, 128]."""
+    """``p1_rq4::rotate_component<11, INVERSE>`` (the Iso64 basis of codec 3) on FP32 [G, 128]."""
     if INVERSE:
         x = _quaternion(x, G, 16, True)
         x = _quaternion(x, G, 4, True)

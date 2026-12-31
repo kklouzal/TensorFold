@@ -2,10 +2,10 @@
 #pragma once
 #include <cstdint>
 
-namespace tf_sm70_paged {
+namespace p1_sm70_paged {
 constexpr int ABI_VERSION = 2;
 constexpr int WORD_BYTES = 8;
-constexpr const char* SCHEMA_ID = "tf-sm70-paged-8a49fe84fa00271477b4c87d9245781a37e075a44e4e2e6c92317adc53414ddd";
+constexpr const char* SCHEMA_ID = "p1-sm70-paged-8a49fe84fa00271477b4c87d9245781a37e075a44e4e2e6c92317adc53414ddd";
 static_assert(sizeof(int64_t) == WORD_BYTES);
 static_assert(sizeof(uintptr_t) == WORD_BYTES);
 enum Word : int {
@@ -27,4 +27,4 @@ enum Word : int {
     MERGE_ORDER = 15,
     WORD_COUNT = 16
 };
-}  // namespace tf_sm70_paged
+}  // namespace p1_sm70_paged

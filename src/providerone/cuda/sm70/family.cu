@@ -19,7 +19,7 @@ using T = at::Tensor;
 using O = std::optional<T>;
 
 namespace {
-namespace owner_words = tf_sm70_paged;
+namespace owner_words = p1_sm70_paged;
 constexpr int THREADS = 256;
 __device__ __forceinline__ float half_round(float x) { return __half2float(__float2half_rn(x)); }
 __device__ __forceinline__ float sigmoid(float x) { return 1.f / (1.f + expf(-x)); }
@@ -498,24 +498,24 @@ __device__ __forceinline__ void owned_q8_prepare_row(const __half* p, const int6
     if constexpr (CODEC != 0) {
         if (kind != 3) {  // Q/K/V widths are the whole CTA: every thread reaches each barrier.
             __shared__ int votes[2];
-            const tf_rq4::GroupAny any{votes};
+            const p1_rq4::GroupAny any{votes};
             if (kind == 0) {
                 const bool bad_source = any(!isfinite(value), col);
-                value = tf_rq4::rotate_component<CODEC, false>(bad_source ? 0.f : value, col, shared);
+                value = p1_rq4::rotate_component<CODEC, false>(bad_source ? 0.f : value, col, shared);
                 const bool bad_output = any(!isfinite(value) || !isfinite(__half2float(__float2half_rn(value))), col);
                 if (!(col & 127) && (bad_source || bad_output)) { atomicOr(status, 1); atomicCAS(status + 1, -2, layer); }
                 queries[head * 256 + col] = __float2half_rn(bad_source || bad_output ? 0.f : value);
                 return;
             }
-            const auto item = tf_rq4::encode_component<CODEC>(value, col, shared, kind == 1 ? 2 : 4, any);
+            const auto item = p1_rq4::encode_component<CODEC>(value, col, shared, kind == 1 ? 2 : 4, any);
             if (!(col & 127) && item.errors) { atomicOr(status, item.errors); atomicCAS(status + 1, -2, layer); }
             uint8_t* codes = static_cast<uint8_t*>(kind == 1 ? kc : vc);
             float* scales = static_cast<float*>(kind == 1 ? ks : vs);
-            if constexpr (tf_rq4::eight_bit(CODEC))
-                tf_rq4::store_encoded8(item, col, codes, scales, destination * 256, 256, destination >= 0);
+            if constexpr (p1_rq4::eight_bit(CODEC))
+                p1_rq4::store_encoded8(item, col, codes, scales, destination * 256, 256, destination >= 0);
             else if constexpr (CODEC == 11)
-                tf_rq4::store_encoded_halves(item, col, shared, codes, scales, destination * 256, 256, destination >= 0);
-            else tf_rq4::store_encoded(item, col, shared, codes, scales, destination * 256, 256, destination >= 0);
+                p1_rq4::store_encoded_halves(item, col, shared, codes, scales, destination * 256, 256, destination >= 0);
+            else p1_rq4::store_encoded(item, col, shared, codes, scales, destination * 256, 256, destination >= 0);
             return;
         }
     }
@@ -672,41 +672,41 @@ __global__ void prep_q4_kernel(const __half* p, const void* position, bool pos_l
     if constexpr (COMPACT_POSSIBLE) {
         if ((kind == 1 && (kcodec == 9 || kcodec == 10)) || (kind == 2 && (vcodec == 9 || vcodec == 10))) {
             const int selected = kind == 1 ? kcodec : vcodec;
-            const auto item = selected == 10 ? tf_rq4::encode_component<10>(value, col, shared, flag)
-                                              : tf_rq4::encode_component<9>(value, col, shared, flag);
+            const auto item = selected == 10 ? p1_rq4::encode_component<10>(value, col, shared, flag)
+                                              : p1_rq4::encode_component<9>(value, col, shared, flag);
             if (item.errors && status) { atomicOr(status, item.errors); atomicCAS(status + 1, -2, layer); }
             const int64_t base = (cache_row * kvheads + head) * dim;
-            tf_rq4::store_encoded(item, col, shared,
+            p1_rq4::store_encoded(item, col, shared,
                 static_cast<uint8_t*>(kind == 1 ? kc : vc), static_cast<float*>(kind == 1 ? ks : vs),
                 base, dim, true);
             return;
         }
         if (kind == 0 && (kcodec == 9 || kcodec == 10)) {
-            value = half_round(kcodec == 10 ? tf_rq4::rotate_component<10, false>(value, col, shared)
-                                           : tf_rq4::rotate_component<9, false>(value, col, shared));
+            value = half_round(kcodec == 10 ? p1_rq4::rotate_component<10, false>(value, col, shared)
+                                           : p1_rq4::rotate_component<9, false>(value, col, shared));
             value = guarded(value, status, flag, layer, row, live);
         }
     }
     if ((kind == 1 && (kcodec == 4 || (NORM5_POSSIBLE && kcodec == 5)))
             || (kind == 2 && (vcodec == 4 || (NORM5_POSSIBLE && vcodec == 5)))) {
-        tf_rq4::Encoded item;
+        p1_rq4::Encoded item;
         if constexpr (NORM5_POSSIBLE) {
             const int selected = kind == 1 ? kcodec : vcodec;
-            item = selected == 5 ? tf_rq4::encode_component<5>(value, col, shared, flag)
-                                 : tf_rq4::encode_component<4>(value, col, shared, flag);
-        } else item = tf_rq4::encode_component<4>(value, col, shared, flag);
+            item = selected == 5 ? p1_rq4::encode_component<5>(value, col, shared, flag)
+                                 : p1_rq4::encode_component<4>(value, col, shared, flag);
+        } else item = p1_rq4::encode_component<4>(value, col, shared, flag);
         if (item.errors && status) { atomicOr(status, item.errors); atomicCAS(status + 1, -2, layer); }
         const int64_t base = (cache_row * kvheads + head) * dim;
-        tf_rq4::store_encoded(item, col, shared,
+        p1_rq4::store_encoded(item, col, shared,
             static_cast<uint8_t*>(kind == 1 ? kc : vc), static_cast<float*>(kind == 1 ? ks : vs),
             base, dim, true);
         return;
     }
     if (kind == 0 && (kcodec == 4 || (NORM5_POSSIBLE && kcodec == 5))) {
         if constexpr (NORM5_POSSIBLE) {
-            value = kcodec == 5 ? tf_rq4::rotate_component<5, false>(value, col, shared)
-                                : tf_rq4::rotate_component<4, false>(value, col, shared);
-        } else value = tf_rq4::rotate_component<4, false>(value, col, shared);
+            value = kcodec == 5 ? p1_rq4::rotate_component<5, false>(value, col, shared)
+                                : p1_rq4::rotate_component<4, false>(value, col, shared);
+        } else value = p1_rq4::rotate_component<4, false>(value, col, shared);
         value = half_round(value);
         value = guarded(value, status, flag, layer, row, live);
     }

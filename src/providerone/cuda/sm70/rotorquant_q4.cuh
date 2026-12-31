@@ -4,7 +4,7 @@
 #include <cuda_fp16.h>
 #include "rotorquant_q4_tables.cuh"
 
-namespace tf_rq4 {
+namespace p1_rq4 {
 
 __device__ __forceinline__ float centroid(int code) {
     return __uint_as_float(centroid_bits[code]);
@@ -366,4 +366,4 @@ __device__ __forceinline__ void store_encoded8(Encoded item, int col, uint8_t* c
     }
 }
 
-}  // namespace tf_rq4
+}  // namespace p1_rq4

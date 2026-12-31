@@ -48,8 +48,8 @@ The default CPU set is `0-19`, all cores, as in the measurements. A host service
 Check the result after each start:
 
 ```bash
-TF_CONTAINER_ID=$(docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps -q providerone)
-docker inspect --format '{{.HostConfig.CpusetCpus}}' "$TF_CONTAINER_ID"
+P1_CONTAINER_ID=$(docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps -q providerone)
+docker inspect --format '{{.HostConfig.CpusetCpus}}' "$P1_CONTAINER_ID"
 ```
 
 A run on the ten fast cores (`5-9,15-19`) was not measured with this profile.

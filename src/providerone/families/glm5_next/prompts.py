@@ -13,11 +13,11 @@ EFFORT_PREFIX = "<|system|>Reasoning Effort: "
 EFFORT_LINES = (EFFORT_LINE, EFFORT_PREFIX+"Low", EFFORT_PREFIX+"High")
 _EFFORT_FOLLOWERS = ("<|system|>", "<|user|>", "<|assistant|>", "<|observation|>")
 OPENED = "<|assistant|><think>"
-CLEAR_THINKING = "TF_GLM_CLEAR_THINKING"
+CLEAR_THINKING = "P1_GLM_CLEAR_THINKING"
 
 
 def clear_thinking() -> bool:
-    """The template's ``clear_thinking`` when a request leaves it unset: False unless ``TF_GLM_CLEAR_THINKING=1``.
+    """The template's ``clear_thinking`` when a request leaves it unset: False unless ``P1_GLM_CLEAR_THINKING=1``.
 
     zai-org's GLM-5.3-Flash template defaults it to false, keeping every assistant turn's reasoning in the prompt
     (its model card: pass ``clear_thinking=true`` for chat). Checkpoints that carry the template's first revision

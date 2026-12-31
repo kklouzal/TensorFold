@@ -63,7 +63,7 @@ def test_candidate_header_joins_existing_verified_family_source_identity_without
     identity = hashlib.sha256(b'verified_sm70_provider')
     for path in [*captured['sources'], *captured['headers']]:
         identity.update(path.name.encode() + b'\0' + path.read_bytes())
-    assert captured['name'] == 'tf_sm70_family_' + identity.hexdigest()[:20]
+    assert captured['name'] == 'p1_sm70_family_' + identity.hexdigest()[:20]
     assert captured['options']['need'] == (7, 0)
     assert '--fmad=false' in captured['options']['extra_cuda_cflags']
     assert torch.cuda.is_initialized() is before

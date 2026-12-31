@@ -16,7 +16,7 @@
 
 namespace providerone::ds41_planes {
 
-#define TF_DS41_PLANES __host__ __device__ __forceinline__
+#define P1_DS41_PLANES __host__ __device__ __forceinline__
 
 constexpr int kCodeStride = 16;  // bytes between the codes of neighbouring groups, in every plane of codes but `last`
 
@@ -27,24 +27,24 @@ struct GateUpPlanes {
   enum : int { kCodes, kSecond, kScales, kPlanes };
   static constexpr int kTileRows = 4, kSteps = 5;
   static constexpr int codes = T == 29 ? 512 : 1024, second = T == 29 ? 256 : T == 17 ? 128 : 0, scales = T == 29 ? 128 : 32;  // bytes a step
-  TF_DS41_PLANES static constexpr int tile_bytes(int plane) { return kSteps * (plane == kCodes ? codes : plane == kSecond ? second : scales); }
+  P1_DS41_PLANES static constexpr int tile_bytes(int plane) { return kSteps * (plane == kCodes ? codes : plane == kSecond ? second : scales); }
   // Where a plane starts in an expert (or a part of it) of `tiles` tiles; kPlanes: its bytes.
-  TF_DS41_PLANES static constexpr int64_t at(int plane, int tiles) {
+  P1_DS41_PLANES static constexpr int64_t at(int plane, int tiles) {
     return int64_t(tiles) * kSteps * ((plane > kCodes ? codes : 0) + (plane > kSecond ? second : 0) + (plane > kScales ? scales : 0));
   }
 
   const uint8_t* bank;
   int tiles;
-  TF_DS41_PLANES GateUpPlanes(const uint8_t* bank_, int tiles_) : bank(bank_), tiles(tiles_) {}
-  TF_DS41_PLANES int64_t step(int row, int group) const { return int64_t(row / kTileRows) * kSteps + group / 32; }
-  TF_DS41_PLANES const uint8_t* code(int row, int group) const {
+  P1_DS41_PLANES GateUpPlanes(const uint8_t* bank_, int tiles_) : bank(bank_), tiles(tiles_) {}
+  P1_DS41_PLANES int64_t step(int row, int group) const { return int64_t(row / kTileRows) * kSteps + group / 32; }
+  P1_DS41_PLANES const uint8_t* code(int row, int group) const {
     const int i = row % kTileRows;
     return bank + step(row, group) * codes + group % 32 * kCodeStride + (T == 29 ? i * 4 : i / 2 * 512 + i % 2 * 8);
   }
-  TF_DS41_PLANES const uint8_t* fine(int row, int group) const {
+  P1_DS41_PLANES const uint8_t* fine(int row, int group) const {
     return bank + at(kSecond, tiles) + step(row, group) * second + group % 32 * (second / 32) + row % kTileRows * (second / 128);
   }
-  TF_DS41_PLANES const uint8_t* scale(int row, int block) const {
+  P1_DS41_PLANES const uint8_t* scale(int row, int block) const {
     return bank + at(kScales, tiles) + step(row, 8 * block) * scales + block % 4 * (scales / 4) + row % kTileRows * (scales / 16);
   }
 };
@@ -59,32 +59,32 @@ struct DownPlanes {
   static constexpr int kTileRows = 16, kGroups = 18, kTiles = 5120 / kTileRows;
   static constexpr int codes = T == 29 ? 1024 : 2048, scales = T == 29 ? 384 : 96, second = T == 29 ? 512 : T == 17 ? 256 : 0;  // bytes a tile
   static constexpr int last = codes / 8, last_second = second / 8;
-  TF_DS41_PLANES static constexpr int tile_bytes(int plane) {
+  P1_DS41_PLANES static constexpr int tile_bytes(int plane) {
     return plane == kCodes ? codes : plane == kScales ? scales : plane == kSecond ? second : plane == kLast ? last : last_second;
   }
-  TF_DS41_PLANES static constexpr int64_t at(int plane, int tiles) {
+  P1_DS41_PLANES static constexpr int64_t at(int plane, int tiles) {
     return int64_t(tiles) * ((plane > kCodes ? codes : 0) + (plane > kScales ? scales : 0) + (plane > kSecond ? second : 0) +
                              (plane > kLast ? last : 0) + (plane > kLastSecond ? last_second : 0));
   }
 
   const uint8_t* bank;
   int tiles;
-  TF_DS41_PLANES explicit DownPlanes(const uint8_t* bank_, int tiles_ = kTiles) : bank(bank_), tiles(tiles_) {}
-  TF_DS41_PLANES const uint8_t* code(int row, int group) const {
+  P1_DS41_PLANES explicit DownPlanes(const uint8_t* bank_, int tiles_ = kTiles) : bank(bank_), tiles(tiles_) {}
+  P1_DS41_PLANES const uint8_t* code(int row, int group) const {
     const int64_t tile = row / kTileRows;
     const int side = row % 2, step = row % kTileRows / 2;
     const uint8_t* const wide = bank + tile * codes + (16 * side + group) * kCodeStride + (T == 29 ? step / 4 * 512 + step % 4 * 4 : step / 2 * 512 + step % 2 * 8);
     const uint8_t* const end = bank + at(kLast, tiles) + tile * last + (16 * side + 2 * step + group - 16) * (last / 32);
     return group < 16 ? wide : end;
   }
-  TF_DS41_PLANES const uint8_t* fine(int row, int group) const {
+  P1_DS41_PLANES const uint8_t* fine(int row, int group) const {
     const int64_t tile = row / kTileRows;
     const int side = row % 2, step = row % kTileRows / 2;
     const uint8_t* const wide = bank + at(kSecond, tiles) + tile * second + (16 * side + group) * (second / 32) + step * (second / 256);
     const uint8_t* const end = bank + at(kLastSecond, tiles) + tile * last_second + (16 * side + 2 * step + group - 16) * (last_second / 32);
     return group < 16 ? wide : end;
   }
-  TF_DS41_PLANES const uint8_t* scale(int row, int block) const {
+  P1_DS41_PLANES const uint8_t* scale(int row, int block) const {
     return bank + at(kScales, tiles) + int64_t(row / kTileRows) * scales + row % 2 * (scales / 2) + (8 * block + row % kTileRows / 2) * (scales / 48);
   }
 };
@@ -100,5 +100,5 @@ __device__ __forceinline__ uint32_t iq1_fine(uint2 scales, int group) {
   return (from < 32 ? __funnelshift_r(scales.x, scales.y, from) : scales.y >> (from - 32)) & 63;
 }
 
-#undef TF_DS41_PLANES
+#undef P1_DS41_PLANES
 }  // namespace providerone::ds41_planes

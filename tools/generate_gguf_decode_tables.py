@@ -14,7 +14,7 @@ def render(root):
                        ("IQ2S_GRID", "uint64_t"), ("IQ3XXS_GRID", "uint32_t"),
                        ("IQ3S_GRID", "uint32_t"), ("KVALUES_IQ4NL", "int8_t")):
         values = source[name]
-        result.append(f"static const __device__ {kind} tf_{name.lower()}[{len(values)}] = {{")
+        result.append(f"static const __device__ {kind} p1_{name.lower()}[{len(values)}] = {{")
         suffix = "ULL" if kind == "uint64_t" else "U" if kind == "uint32_t" else ""
         for start in range(0, len(values), 8):
             result.append("    " + ", ".join(str(value) + suffix for value in values[start:start + 8]) + ",")

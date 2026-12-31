@@ -116,7 +116,7 @@ __global__ void scores_kernel(const __half* q, const void* keys, const void* sca
     for (int at = threadIdx.x; at < SCORE_TILE * DIM; at += blockDim.x) {
         int key = first_key + at / DIM, col = at % DIM;
         key_tile[at] = key < min(context, position0 + max_row + 1)
-            ? tf_sm70::decoded_half(keys, scales, bits, codec, (int64_t(key) * kvheads + kvhead) * DIM + col) : __float2half_rn(0.f);
+            ? p1_sm70::decoded_half(keys, scales, bits, codec, (int64_t(key) * kvheads + kvhead) * DIM + col) : __float2half_rn(0.f);
         serial_keys[col * (SCORE_TILE + 1) + at / DIM] = key_tile[at];
     }
     __syncthreads();
@@ -261,7 +261,7 @@ __global__ void values_kernel(const __half* probabilities, int probability_strid
                 for (int key = part * chunk; key < min(end, (part + 1) * chunk); ++key) {
                     bool keep = visible(key, row, end, qsa, sparse, counts, ids, id_stride);
                     float p = __half2float(probabilities[int64_t(query) * probability_stride + key]);
-                    float v = keep ? __half2float(tf_sm70::decoded_half(values, scales, bits, codec,
+                    float v = keep ? __half2float(p1_sm70::decoded_half(values, scales, bits, codec,
                                 (int64_t(key) * kvheads + kvhead) * DIM + col)) : 0.f;
                     accum[part] = __fadd_rn(accum[part], __fmul_rn(p, v));
                 }
@@ -295,7 +295,7 @@ __global__ void values_kernel(const __half* probabilities, int probability_strid
             for (int at = threadIdx.x; at < 16 * VALUE_DIMS; at += blockDim.x) {
                 const int key = first_key + at / VALUE_DIMS, col = at % VALUE_DIMS;
                 const bool keep = key < high && visible(key, row, end, qsa, sparse, counts, ids, id_stride);
-                value_tile[at] = keep ? tf_sm70::decoded_half(values, scales, bits, codec,
+                value_tile[at] = keep ? p1_sm70::decoded_half(values, scales, bits, codec,
                     (int64_t(key) * kvheads + kvhead) * DIM + first_col + col) : __float2half_rn(0.f);
             }
             __syncthreads();
@@ -324,13 +324,13 @@ __global__ void reduce_kernel(const float* partials, __half* out, const void* po
         value += partials[(int64_t(query) * partial_stride + tile) * DIM + col];
     if (col >= DIM) return;
     if (codec == 4) {
-        value = tf_rq4::inverse_component(value, col, rotor);
+        value = p1_rq4::inverse_component(value, col, rotor);
     } else if (codec == 5) {
-        value = tf_rq4::rotate_component<5, true>(value, col, rotor);
+        value = p1_rq4::rotate_component<5, true>(value, col, rotor);
     } else if (codec == 9) {
-        value = tf_rq4::rotate_component<9, true>(value, col, rotor);
+        value = p1_rq4::rotate_component<9, true>(value, col, rotor);
     } else if (codec == 10) {
-        value = tf_rq4::rotate_component<10, true>(value, col, rotor);
+        value = p1_rq4::rotate_component<10, true>(value, col, rotor);
     } else if (bits) {
 #pragma unroll
         for (int offset = 1; offset <= 16; offset *= 2) {

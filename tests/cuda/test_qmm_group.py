@@ -21,7 +21,7 @@ GROUPS = {"gdn": [(10240, 5120), (6144, 5120), (48, 5120), (48, 5120)],      # K
           "mlp": [(17408, 5120), (17408, 5120)],                             # 1, 1
           "out": [(5120, 6144)], "down": [(5120, 17408)],                    # 4; 4
           "drafter_attention": [(4096, 5120), (1024, 5120), (1024, 5120)], "drafter_o": [(5120, 4096)]}
-MODEL = Path(os.environ.get("TF_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
+MODEL = Path(os.environ.get("P1_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
 
 
 def _weights(n: int, k: int, seed: int):
@@ -76,7 +76,7 @@ def test_rows_past_the_tile_and_strided_rows():
         assert all(torch.equal(a, b) for a, b in zip(got, want)), f32
 
 
-@pytest.mark.skipif(not MODEL.exists(), reason=f"needs the 27B checkpoint at {MODEL} (set TF_QWEN27_MODEL)")
+@pytest.mark.skipif(not MODEL.exists(), reason=f"needs the 27B checkpoint at {MODEL} (set P1_QWEN27_MODEL)")
 def test_real_27b_projections_keep_their_bits():
     from providerone.families.qwen3_5.cuda.weights import _Tensors
 

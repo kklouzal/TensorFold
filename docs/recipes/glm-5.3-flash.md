@@ -32,7 +32,7 @@ Without it, the engine uses MTP drafts; `--drafter none` explicitly selects MTP-
 Give both ranks the same drafter setting. `--no-drafts` disables all drafting for the serial reference.
 A checkpoint with neither an MTP head nor a supplied DFlash2 model is refused unless drafts are disabled.
 
-`TF_GLM_MTP` decides whether the CUDA engine loads the MTP head: `1` (the default) keeps it beside DFlash2, so MTP
+`P1_GLM_MTP` decides whether the CUDA engine loads the MTP head: `1` (the default) keeps it beside DFlash2, so MTP
 policies and `auto`'s per-round choice stay available; `auto` leaves it out when DFlash2 is loaded or drafts are
 disabled; `0` leaves it out. Left out, it saves each rank the head's weights (about 2 GiB for this checkpoint), its
 cache rows and decode buffers, and prompts skip its absorb; MTP policies (and `--mtp-drafts N`) then draft with
@@ -59,13 +59,13 @@ kernel's BF16 activation mode; its default FP32 mode uses an FMA slot sum.
 ### Draft policies
 
 For the affine checkpoint with its MTP head loaded, the default `auto` policy uses MTP for sampled requests.
-For greedy requests with DFlash2 loaded beside the head (`TF_GLM_MTP=1`, the default),
+For greedy requests with DFlash2 loaded beside the head (`P1_GLM_MTP=1`, the default),
 it compares committed tokens per estimated round time and chooses a drafter. It periodically probes
 the other drafter and discards its old rate after switching away, so later probes can change the choice.
-Without the head (`TF_GLM_MTP=auto` beside DFlash2, or `0`), `auto` drafts with DFlash2.
+Without the head (`P1_GLM_MTP=auto` beside DFlash2, or `0`), `auto` drafts with DFlash2.
 Every policy verifies against the same target, and `"draft": false` selects the serial reference.
 A request can select a policy after `@` in its model ID, such as `bench@c3:0.35` for a server started with
-`--name bench` (the ID before `@` must be served: `--name` or an `--alias`), or with `tf_policy`.
+`--name bench` (the ID before `@` must be served: `--name` or an `--alias`), or with `p1_policy`.
 `--mtp-drafts N` selects a fixed depth at startup. With DFlash2 available, `--mtp-drafts 0` selects
 `fc5:0.3`; without it, zero selects the serial reference.
 
@@ -91,9 +91,9 @@ The engine keeps the prompts of several conversations, so that the next turn doe
 
 | Variable | Default | Meaning |
 | --- | --- | --- |
-| `TF_GLM_CACHE_ENTRIES` | 8 | Conversations kept. |
-| `TF_GLM_CACHE_GIB` | 3 | Memory for kept states and saved rows. The startup log says when a large window leaves less. |
-| `TF_GLM_CLEAR_THINKING` | off | `1` drops the reasoning of earlier turns from the prompt, as the TR3 checkpoint's template does by default. |
+| `P1_GLM_CACHE_ENTRIES` | 8 | Conversations kept. |
+| `P1_GLM_CACHE_GIB` | 3 | Memory for kept states and saved rows. The startup log says when a large window leaves less. |
+| `P1_GLM_CLEAR_THINKING` | off | `1` drops the reasoning of earlier turns from the prompt, as the TR3 checkpoint's template does by default. |
 
 By default earlier turns keep their reasoning (`clear_thinking` false, zai-org's default), so an agent's next message resumes from its previous tool
 loop. `chat_template_kwargs.clear_thinking` in a request wins over the variable. Both ranks finish a started reply after a client disconnects.
@@ -101,7 +101,7 @@ loop. `chat_template_kwargs.clear_thinking` in a request wins over the variable.
 DFlash2 attends only its 2,048-row sliding window: a block pass reads only the window's tiles, and the drafter keeps
 its context in a ring of that window, its block and a tile (2,176 rows, 21 MiB a rank whatever the window, instead
 of 10 KiB a rank for every token of the window). A kept prompt DFlash2 can resume from holds a copy of the window
-(20 MiB a rank, within `TF_GLM_CACHE_GIB`). The drafts are the same bits. `TF_GLM_DRAFT_RING=0` keeps the
+(20 MiB a rank, within `P1_GLM_CACHE_GIB`). The drafts are the same bits. `P1_GLM_DRAFT_RING=0` keeps the
 whole-window buffer instead (give both ranks the same value). The memory estimate counts the draft model as it is
 held (4-bit copies and its selector's codebooks, 0.63 GiB a rank), not at 4 bytes a checkpoint value.
 

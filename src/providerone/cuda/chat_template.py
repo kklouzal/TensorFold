@@ -97,7 +97,7 @@ class ChatTemplate:
         env.globals["strftime_now"] = lambda fmt: datetime.now().strftime(fmt)
         env = origin_environment(env)
         compiled, routes, pure = {}, [], True
-        probe_tools = [{"type": "function", "function": {"name": "tf_template_probe",
+        probe_tools = [{"type": "function", "function": {"name": "p1_template_probe",
                         "parameters": {"type": "object", "properties": {}}}}]
         for route, source in enumerate(sources):
             if source not in compiled:

@@ -25,8 +25,8 @@ def test_real_native_preparation_is_strict_json_without_changing_selector_identi
 
     def operator(name):
         return NS(module=NS(__name__=name))
-    monkeypatch.setattr(gguf_ops, 'prepare_owned_gate_up', lambda device: operator('tf-gu'))
-    monkeypatch.setattr(gguf_ops, 'prepare_owned_from_activation', lambda device: operator('tf-down'))
+    monkeypatch.setattr(gguf_ops, 'prepare_owned_gate_up', lambda device: operator('p1-gu'))
+    monkeypatch.setattr(gguf_ops, 'prepare_owned_from_activation', lambda device: operator('p1-down'))
     monkeypatch.setattr(onecat_moe_gu, 'prepare', lambda device: operator('onecat-gu'))
     monkeypatch.setattr(onecat_moe_gu, 'prepare_raw_iq2', lambda device: operator('raw-iq2'))
     monkeypatch.setattr(onecat_moe_down, 'prepare', lambda device: operator('q8-down'))

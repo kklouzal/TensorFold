@@ -205,9 +205,9 @@ def test_native_single_frame_video_is_opt_in_without_changing_legacy_minimum():
 def native_frontend():
     pytest.importorskip("torch")
     pytest.importorskip("transformers")
-    root = os.environ.get("TF_GEMMA_E2B_TEST_MODEL")
+    root = os.environ.get("P1_GEMMA_E2B_TEST_MODEL")
     if not root or not (Path(root) / "processor_config.json").is_file():
-        pytest.skip("set TF_GEMMA_E2B_TEST_MODEL to a local complete E2B processor snapshot")
+        pytest.skip("set P1_GEMMA_E2B_TEST_MODEL to a local complete E2B processor snapshot")
     from providerone.vision.gemma4_e2b import GemmaE2BProcessor
 
     return GemmaE2BProcessor.from_directory(root)

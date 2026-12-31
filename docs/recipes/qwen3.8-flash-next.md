@@ -215,7 +215,7 @@ setting of the container. What the engine offers there:
 | GPUs | `--tp 1`, `2`, `4` or `8`. The model needs the memory of eight 32 GB cards. |
 | Routed experts | `--expert-tensor-parallel-size 8`, `4` or `2` with `--tp 8`; everything else stays split over eight GPUs. The production launch uses 4 with its own native kernels. The plain server option uses slow reference kernels. |
 | KV | `fp16`, `int8` and the RotorQuant formats per side. Production used `rotorquant-iso64-norm4-h64`. The older `rotorquant-signed128-4` and `rotorquant-signed64-norm4` do not reuse prompts. |
-| Full windows | `--context LIMIT --parallel N --kv-full-windows N` reserves N complete windows. `TF_KV_FULL_WINDOWS` in Compose. |
+| Full windows | `--context LIMIT --parallel N --kv-full-windows N` reserves N complete windows. `P1_KV_FULL_WINDOWS` in Compose. |
 | Indexer history | `--indexer-history ram` keeps old attention-index rows in system RAM instead of GPU memory ([setup](../../deploy/v100/README.md#numa-local-indexer-archive)). |
 | Kept chats over a restart | `--kv-persist-dir DIR` with the host-RAM tier. Use one directory per deployment; files of another configuration are deleted. Allow `docker stop -t 203`. Tested on the CPU only: the first V100 try discarded its files, and the fix has not been run there. |
 | Kernels | `PROVIDERONE_SM70_PROFILE=optimized` selects the native operators; the default is the reference profile. |

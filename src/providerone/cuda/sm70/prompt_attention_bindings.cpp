@@ -13,9 +13,9 @@ void sm70_prompt_attention_weight_cuda(const T&, const T&, const T&, const T&, T
 
 namespace {
 constexpr int WORLD = 8, HEADS = 12, DIM = 256;
-using tf_sm70_paged_host::check;
-using tf_sm70_paged_host::controls;
-using tf_sm70_paged_host::selections;
+using p1_sm70_paged_host::check;
+using p1_sm70_paged_host::controls;
+using p1_sm70_paged_host::selections;
 
 void sm70(const T& owner) {
     const auto* properties = at::cuda::getDeviceProperties(owner.get_device());
@@ -89,9 +89,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, module) {
     module.attr("family") = "sm70-paged-owner-tc884-q8-exact-code-v1";
     module.attr("max_selected") = 2051;
     module.attr("log2e_bits") = uint32_t(0x3fb8aa3b);
-    module.attr("descriptor_abi") = tf_sm70_paged::ABI_VERSION;
-    module.attr("descriptor_words") = int(tf_sm70_paged::WORD_COUNT);
-    module.attr("descriptor_schema_id") = tf_sm70_paged::SCHEMA_ID;
+    module.attr("descriptor_abi") = p1_sm70_paged::ABI_VERSION;
+    module.attr("descriptor_words") = int(p1_sm70_paged::WORD_COUNT);
+    module.attr("descriptor_schema_id") = p1_sm70_paged::SCHEMA_ID;
     module.def("fused_local", &fused_local);
     module.def("weight_values", &weight_values);
 }

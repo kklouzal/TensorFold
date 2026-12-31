@@ -14,7 +14,7 @@ with the same special values, and 11 x 5120 inside the graph) and the one on 128
 16-byte lines) against the halves' ordered sums; once from a fresh generation sequence with the FP16-only mailbox
 (FP32 sums refused), once seeded just before the 32-bit generation wrap with the wide mailbox, and once with the gather on
 128-byte lines (rows sent in part, and 19200 replayed calls with new values against NCCL).
-``TF_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
+``P1_TEST_SMALL_GATHER_WORLD`` selects the rank count (default: all visible
 GPUs, at most 8); the visible GPUs must form a cohort with NVLink routes.
 """
 
@@ -38,7 +38,7 @@ def _devices():
     visible = os.environ.get("CUDA_VISIBLE_DEVICES")
     devices = [value for value in visible.split(",") if value] if visible else [
         str(index) for index in range(torch.cuda.device_count())]
-    world = int(os.environ.get("TF_TEST_SMALL_GATHER_WORLD", min(8, len(devices))))
+    world = int(os.environ.get("P1_TEST_SMALL_GATHER_WORLD", min(8, len(devices))))
     return devices[:world]
 
 

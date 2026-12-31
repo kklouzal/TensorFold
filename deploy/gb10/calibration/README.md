@@ -227,16 +227,16 @@ Put `manifest.json`, `requirements.lock` and `wheels/` into one directory, the n
 
 ```bash
 set -euo pipefail
-TF_CALIBRATION_BASE=local/providerone-e2b-verification-base:20261030
-TF_CALIBRATION_BASE_ID=sha256:2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c
-test "$(docker image inspect --format '{{.Id}}' "$TF_CALIBRATION_BASE")" = "$TF_CALIBRATION_BASE_ID"
+P1_CALIBRATION_BASE=local/providerone-e2b-verification-base:20261030
+P1_CALIBRATION_BASE_ID=sha256:2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c
+test "$(docker image inspect --format '{{.Id}}' "$P1_CALIBRATION_BASE")" = "$P1_CALIBRATION_BASE_ID"
 # Use the inspected default docker driver; a separate docker-container builder
 # does not inherit this engine's local image store. Do not retag concurrently.
 docker buildx build --builder default --pull=false --load --network=none \
-  --build-arg CALIBRATION_BASE_IMAGE="$TF_CALIBRATION_BASE" \
+  --build-arg CALIBRATION_BASE_IMAGE="$P1_CALIBRATION_BASE" \
   --build-context producer-inputs=/ABSOLUTE/GENERATED_INPUT_CONTEXT \
   -f deploy/gb10/Dockerfile.calibration -t local/providerone-calibration:candidate .
-test "$(docker image inspect --format '{{.Id}}' "$TF_CALIBRATION_BASE")" = "$TF_CALIBRATION_BASE_ID"
+test "$(docker image inspect --format '{{.Id}}' "$P1_CALIBRATION_BASE")" = "$P1_CALIBRATION_BASE_ID"
 ```
 
 Retain both inspected IDs and the complete build log. The tag is a local lookup

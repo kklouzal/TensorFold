@@ -333,7 +333,7 @@ def compare(reference, candidate, *, control):
             startup, mapped = side['startups'][rank], side['native'][rank].values()
             if operation['numerical_trial']['native_family']:
                 module = startup['native_family']['actual'].get('module')
-                require(type(module) is str and module.startswith('tf_sm70_family_')
+                require(type(module) is str and module.startswith('p1_sm70_family_')
                         and any(Path(item['path']).name == module + '.so' for item in mapped),
                         'retained native family has no matching executable VMA provider')
             if operation['numerical_trial']['owned_q8_window_prepare']:
@@ -343,7 +343,7 @@ def compare(reference, candidate, *, control):
         old_native, new_native = left['native'][rank], right['native'][rank]
         require(all(name in new_native and new_native[name]['sha256'] == item['sha256'] for name, item in old_native.items()),
                 'numerical trial changed a baseline mapped native provider')
-        allowed = ('tf_sm70_family_', 'tf_onecat_gu_', 'tf_onecat_pack_', 'tf_onecat_down_')
+        allowed = ('p1_sm70_family_', 'p1_onecat_gu_', 'p1_onecat_pack_', 'p1_onecat_down_')
         require(all(name.startswith(allowed) for name in new_native.keys() - old_native.keys()),
                 'numerical trial introduced an unrelated native provider')
     rows, metrics = quality._candidate_teacher_metrics(left, right, control,

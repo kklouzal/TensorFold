@@ -20,7 +20,7 @@ from test_sm70_gguf_exact import bits
 
 MODEL = Path(
     os.environ.get(
-        "TF_FLASHNEXT_GGUF",
+        "P1_FLASHNEXT_GGUF",
         "/models/huihui-v2/unsloth-UD-Q4_K_XL-V2/Qwen3.8-Flash-Next-UD-Q4_K_XL-00001-of-00004.gguf",
     )
 )

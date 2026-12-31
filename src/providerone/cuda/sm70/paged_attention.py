@@ -86,7 +86,7 @@ def extension():
     sources = [root / "paged_attention_bindings.cpp", root / "paged_attention.cu"]
     headers = [root / name for name in ("paged_attention_host.cuh", "paged_attention_descriptor.cuh", "paged_attention_device.cuh",
                                        "packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
-    module = load_extension("tf_sm70_paged_attention_", sources, headers, seed=prepared.__name__.encode(),
+    module = load_extension("p1_sm70_paged_attention_", sources, headers, seed=prepared.__name__.encode(),
                             cuda_flags=RN_CUDA_FLAGS, source_root=root.parent)
     if (getattr(module, "descriptor_abi", None), getattr(module, "descriptor_words", None),
             getattr(module, "descriptor_schema_id", None)) != (ABI_VERSION, WORDS, SCHEMA_ID):

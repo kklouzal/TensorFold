@@ -31,7 +31,7 @@ def extension():
     sources = [root / "reference_owner_tiles_bindings.cpp", root / "reference_owner_tiles.cu"]
     headers = [root / n for n in ("packed_kv_decode.cuh", "rotorquant_q4.cuh", "rotorquant_q4_tables.cuh")]
     headers.append(root.parent / "kernels/tensor_contracts.cuh")
-    return load_extension("tf_sm70_reference_tiles_", sources, headers, seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_reference_tiles_", sources, headers, seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false", "--ftz=false"], source_root=root.parent)
 
 

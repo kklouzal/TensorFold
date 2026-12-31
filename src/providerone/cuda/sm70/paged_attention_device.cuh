@@ -8,7 +8,7 @@
 #include <cstdint>
 #include "paged_attention_descriptor.cuh"
 
-namespace tf_sm70_paged_device {
+namespace p1_sm70_paged_device {
 
 // Pointer words are produced only by the canonical owner, which retains every
 // backing tensor through stream/capture retirement. Device data is checked
@@ -19,7 +19,7 @@ template<typename V> __device__ __forceinline__ V* pointer(int64_t word) {
 }
 
 __device__ __forceinline__ void latch(const int64_t* descriptor, int bits, int layer) {
-    int* status = pointer<int>(descriptor[tf_sm70_paged::STATUS]);
+    int* status = pointer<int>(descriptor[p1_sm70_paged::STATUS]);
     if (status == nullptr) {
         asm volatile("trap;");  // A live descriptor lost its required failure owner.
         return;
@@ -29,7 +29,7 @@ __device__ __forceinline__ void latch(const int64_t* descriptor, int bits, int l
 }
 
 __device__ __forceinline__ bool active(const int64_t* descriptor, int layer) {
-    namespace meta = tf_sm70_paged;
+    namespace meta = p1_sm70_paged;
     const int* live = pointer<const int>(descriptor[meta::LIVE_ROWS]);
     if (live == nullptr) return false;
     const int count = *live;
@@ -54,7 +54,7 @@ __device__ __forceinline__ bool active(const int64_t* descriptor, int layer) {
 // function of the logical history, never of which session slot (and therefore
 // which rank rotation) holds it. Returns false (latched) for a non-permutation.
 __device__ __forceinline__ bool merge_order(const int64_t* descriptor, int layer, int (&peers)[4]) {
-    const int64_t word = descriptor[tf_sm70_paged::MERGE_ORDER];
+    const int64_t word = descriptor[p1_sm70_paged::MERGE_ORDER];
     int seen = 0;
     #pragma unroll
     for (int j = 0; j < 4; ++j) {
@@ -72,7 +72,7 @@ __device__ __forceinline__ bool merge_order(const int64_t* descriptor, int layer
 __device__ __forceinline__ bool domain(const int64_t* descriptor, const int* selections,
                                       int rows, int width, int row, int page_tokens,
                                       int layer, int& end, int& count, const int*& ids) {
-    namespace meta = tf_sm70_paged;
+    namespace meta = p1_sm70_paged;
     if (!active(descriptor, layer)) return false;
     const int* position = pointer<const int>(descriptor[meta::POSITION]);
     const int64_t logical = descriptor[meta::LOGICAL_CAPACITY], physical = descriptor[meta::PHYSICAL_ROWS], pages = descriptor[meta::PAGE_COUNT];
@@ -107,7 +107,7 @@ __device__ __forceinline__ bool domain(const int64_t* descriptor, const int* sel
 // performs the only dependent load (0 when no page entry is read) and
 // local_row_from applies every check of the one-step form to that word.
 __device__ __forceinline__ int64_t page_offset_word(const int64_t* descriptor, int logical, int end, int page_tokens) {
-    namespace meta = tf_sm70_paged;
+    namespace meta = p1_sm70_paged;
     if (logical < 0 || logical >= end) return 0;
     const int page = logical / page_tokens;
     if (page >= descriptor[meta::PAGE_COUNT]) return 0;
@@ -116,7 +116,7 @@ __device__ __forceinline__ int64_t page_offset_word(const int64_t* descriptor, i
 
 __device__ __forceinline__ int64_t local_row_from(const int64_t* descriptor, int logical, int end, int page_tokens,
                                                  int layer, int64_t offset) {
-    namespace meta = tf_sm70_paged;
+    namespace meta = p1_sm70_paged;
     if (logical < 0 || logical >= end) return -1;
     const int page = logical / page_tokens, within = logical % page_tokens;
     if (page >= descriptor[meta::PAGE_COUNT]) {
@@ -151,4 +151,4 @@ __device__ __forceinline__ float rn_exp(float x, const int64_t* descriptor, int 
     return result;
 }
 
-}  // namespace tf_sm70_paged_device
+}  // namespace p1_sm70_paged_device

@@ -2143,8 +2143,8 @@
           "hypothesis>=6.70.2 ; extra == 'testing'",
           "fsspec>=2024.6.0 ; extra == 'testing'",
           "s3fs>=2024.6.0 ; extra == 'testing'",
-          "safetensors[numpy] ; extra == 'tf-nightly'",
-          "tf-nightly ; extra == 'tf-nightly'",
+          "safetensors[numpy] ; extra == 'p1-nightly'",
+          "p1-nightly ; extra == 'p1-nightly'",
           "safetensors[numpy] ; extra == 'torch'",
           "torch>=2.4 ; extra == 'torch'"
         ],
@@ -2165,7 +2165,7 @@
           "quality",
           "tensorflow",
           "testing",
-          "tf-nightly",
+          "p1-nightly",
           "torch"
         ]
       }

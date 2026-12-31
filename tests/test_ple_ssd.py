@@ -125,7 +125,7 @@ def test_a_prompt_chunks_gather_on_threads_gives_the_same_bytes(tmp_path, monkey
 
 def test_from_checkpoint_picks_the_reader_by_argument_not_environment(tmp_path, monkeypatch):
     _, table = _checkpoint(tmp_path)
-    monkeypatch.setenv("TF_NGRAM_HOST", "0")
+    monkeypatch.setenv("P1_NGRAM_HOST", "0")
     mapped = host_table.from_checkpoint(tmp_path, "emb", len(COUNTS))
     read = host_table.from_checkpoint(tmp_path, "emb", len(COUNTS), ssd=True)
     assert type(mapped) is HostTable and type(read) is SSDTable

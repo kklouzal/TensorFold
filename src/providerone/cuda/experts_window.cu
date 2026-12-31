@@ -14,14 +14,14 @@ void experts_window_cuda(int64_t gs, int64_t epi, const at::Tensor& x, int64_t x
   const int xs = static_cast<int>(x_stride), sl = static_cast<int>(slots), k = static_cast<int>(kg);
   const int b = static_cast<int>(nb), nn = static_cast<int>(n);
   const float lim = static_cast<float>(limit);
-#define TF_WIN(GS_, M_, EPI_)                                                                                  \
+#define P1_WIN(GS_, M_, EPI_)                                                                                  \
   if (gs == GS_ && epi == EPI_) {                                                                              \
     constexpr int WN = M_ == 1 ? 4 : 8, ST = M_ == 1 ? 2 : 3;                                                  \
     launch_prefill<GS_, M_, EPI_, 1, 1, WN, ST>(x, xs, sl, w, k, b, items, counts, members, out, nn, lim,      \
                                                 max_items, pdl);                                               \
     return;                                                                                                    \
   }
-  TF_PREFILL_FORMS(TF_WIN)
-#undef TF_WIN
+  P1_PREFILL_FORMS(P1_WIN)
+#undef P1_WIN
   TORCH_CHECK(false, "experts: no 16-pair prefill kernel for group ", gs, " and epilogue ", epi);
 }

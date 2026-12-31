@@ -47,7 +47,7 @@ Run the following from the repository root in Bash with Git, Python 3.11+, curl,
 GNU coreutils and Docker Buildx available. Choose `amd64` for a native AMD64
 builder or `arm64` for a native ARM64 builder. A client can use a remote native
 builder; the platform flag alone does not establish native hardware execution.
-For a remote builder, set `TF_BUILD_JOBS` from that builder's available CPU count,
+For a remote builder, set `P1_BUILD_JOBS` from that builder's available CPU count,
 rather than the client's `nproc`.
 
 This prepares minimal named contexts outside the checkout and prints their
@@ -58,20 +58,20 @@ into another configuration file.
 ```bash
 set -euo pipefail
 
-TF_BUILD_ARCH=amd64       # Use arm64 with the corresponding native builder.
-TF_BUILD_JOBS="$(nproc)"  # Available CPUs for this local native builder.
-TF_BUILD_INPUTS="$(mktemp -d -t providerone-foundation.XXXXXXXX)"
-printf 'Foundation build inputs: %s\n' "$TF_BUILD_INPUTS"
-TF_FOUNDATION_PINS="$TF_BUILD_INPUTS/pins"
-TF_FOUNDATION_ARTIFACTS="$TF_BUILD_INPUTS/artifacts"
-mkdir -p "$TF_FOUNDATION_PINS" "$TF_FOUNDATION_ARTIFACTS"
+P1_BUILD_ARCH=amd64       # Use arm64 with the corresponding native builder.
+P1_BUILD_JOBS="$(nproc)"  # Available CPUs for this local native builder.
+P1_BUILD_INPUTS="$(mktemp -d -t providerone-foundation.XXXXXXXX)"
+printf 'Foundation build inputs: %s\n' "$P1_BUILD_INPUTS"
+P1_FOUNDATION_PINS="$P1_BUILD_INPUTS/pins"
+P1_FOUNDATION_ARTIFACTS="$P1_BUILD_INPUTS/artifacts"
+mkdir -p "$P1_FOUNDATION_PINS" "$P1_FOUNDATION_ARTIFACTS"
 
 # Copy the seven existing selected files using their maintained filename mapping.
 # The same pin JSON supplies the base reference, the interpreter archive and both
 # exact addon identities; all three downloads use the same checked loop below.
-python3 - "$TF_BUILD_ARCH" "$TF_FOUNDATION_PINS" \
-  "$TF_BUILD_INPUTS/base-image.txt" "$TF_BUILD_INPUTS/python-sha256.txt" \
-  > "$TF_BUILD_INPUTS/native-addons.tsv" <<'PY'
+python3 - "$P1_BUILD_ARCH" "$P1_FOUNDATION_PINS" \
+  "$P1_BUILD_INPUTS/base-image.txt" "$P1_BUILD_INPUTS/python-sha256.txt" \
+  > "$P1_BUILD_INPUTS/native-addons.tsv" <<'PY'
 import json
 from pathlib import Path
 import shutil
@@ -93,25 +93,25 @@ for addon in [*pins["native_addons"], pins["interpreter"]]:
     print(addon["artifact"], addon["url"], addon["sha256"], sep="\t")
 PY
 
-git rev-parse HEAD > "$TF_BUILD_INPUTS/source-revision.txt"
-sha256sum "$TF_FOUNDATION_PINS"/* > "$TF_BUILD_INPUTS/pin-inputs.sha256"
+git rev-parse HEAD > "$P1_BUILD_INPUTS/source-revision.txt"
+sha256sum "$P1_FOUNDATION_PINS"/* > "$P1_BUILD_INPUTS/pin-inputs.sha256"
 
 # Download only the two addon records and the interpreter archive declared by the
 # current selected pins. A canonical name is published only after the complete
 # checksum succeeds.
-while IFS=$'\t' read -r TF_DEB_NAME TF_DEB_URL TF_DEB_SHA; do
-  TF_DEB_TMP="$(mktemp "$TF_FOUNDATION_ARTIFACTS/.${TF_DEB_NAME}.XXXXXXXX")"
+while IFS=$'\t' read -r P1_DEB_NAME P1_DEB_URL P1_DEB_SHA; do
+  P1_DEB_TMP="$(mktemp "$P1_FOUNDATION_ARTIFACTS/.${P1_DEB_NAME}.XXXXXXXX")"
   curl --fail --show-error --location --proto '=https' --proto-redir '=https' \
-    --output "$TF_DEB_TMP" "$TF_DEB_URL"
-  printf '%s  %s\n' "$TF_DEB_SHA" "$TF_DEB_TMP" | \
-    sha256sum --check | tee -a "$TF_BUILD_INPUTS/native-addon-checks.log"
-  mv -- "$TF_DEB_TMP" "$TF_FOUNDATION_ARTIFACTS/$TF_DEB_NAME"
-done < "$TF_BUILD_INPUTS/native-addons.tsv"
+    --output "$P1_DEB_TMP" "$P1_DEB_URL"
+  printf '%s  %s\n' "$P1_DEB_SHA" "$P1_DEB_TMP" | \
+    sha256sum --check | tee -a "$P1_BUILD_INPUTS/native-addon-checks.log"
+  mv -- "$P1_DEB_TMP" "$P1_FOUNDATION_ARTIFACTS/$P1_DEB_NAME"
+done < "$P1_BUILD_INPUTS/native-addons.tsv"
 
-TF_BASE_IMAGE="$(cat "$TF_BUILD_INPUTS/base-image.txt")"
-TF_PYTHON_SHA256="$(cat "$TF_BUILD_INPUTS/python-sha256.txt")"
-TF_SOURCE_REVISION="$(cat "$TF_BUILD_INPUTS/source-revision.txt")"
-export TF_FOUNDATION_PINS TF_FOUNDATION_ARTIFACTS TF_SOURCE_REVISION TF_BUILD_JOBS TF_PYTHON_SHA256
+P1_BASE_IMAGE="$(cat "$P1_BUILD_INPUTS/base-image.txt")"
+P1_PYTHON_SHA256="$(cat "$P1_BUILD_INPUTS/python-sha256.txt")"
+P1_SOURCE_REVISION="$(cat "$P1_BUILD_INPUTS/source-revision.txt")"
+export P1_FOUNDATION_PINS P1_FOUNDATION_ARTIFACTS P1_SOURCE_REVISION P1_BUILD_JOBS P1_PYTHON_SHA256
 ```
 
 A failed transfer or checksum ends the shell before the file gets its final
@@ -127,13 +127,13 @@ for every target and architecture; other guides link here rather than
 repeating it. The example builds the verification target:
 
 ```bash
-docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verification \
-  --build-context "foundation_pins=$TF_FOUNDATION_PINS" \
-  --build-context "foundation_artifacts=$TF_FOUNDATION_ARTIFACTS" \
-  --build-arg "BASE_IMAGE=$TF_BASE_IMAGE" \
-  --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
-  --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
-  --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
+docker buildx build --platform "linux/$P1_BUILD_ARCH" --load --target verification \
+  --build-context "foundation_pins=$P1_FOUNDATION_PINS" \
+  --build-context "foundation_artifacts=$P1_FOUNDATION_ARTIFACTS" \
+  --build-arg "BASE_IMAGE=$P1_BASE_IMAGE" \
+  --build-arg "PYTHON_SHA256=$P1_PYTHON_SHA256" \
+  --build-arg "SOURCE_REVISION=$P1_SOURCE_REVISION" \
+  --build-arg "MAX_JOBS=$P1_BUILD_JOBS" \
   --tag providerone-fork:verification --file deploy/gb10/Dockerfile .
 ```
 
@@ -199,7 +199,7 @@ The C++ runtimes come from the protected compiler-package inventory; private
 copies bundled with SDK tools remain protected but cannot supply that runtime.
 
 `nccl_provider` explicitly selects `native` (default) or protected
-`nvidia-nccl-cu13`. The image binds `TF_NCCL_LIB` to that physical library,
+`nvidia-nccl-cu13`. The image binds `P1_NCCL_LIB` to that physical library,
 refuses a conflicting override, verifies its native version against the exact
 nightly dependency when present, and refuses a second physical NCCL provider.
 An older base NCCL cannot silently satisfy a newer nightly requirement.
@@ -287,21 +287,21 @@ preparation](#prepare-the-tracked-selected-inputs), which downloads the interpre
 
 ```bash
 # ARM64. For AMD64: foundation-manifest-amd64.json and nightly-pins-amd64.json.
-TF_MANIFEST=deploy/gb10/foundation-manifest.json
-TF_PINS=deploy/gb10/nightly-pins.json
-TF_REFRESH="$(mktemp -d -t providerone-refresh.XXXXXXXX)"
+P1_MANIFEST=deploy/gb10/foundation-manifest.json
+P1_PINS=deploy/gb10/nightly-pins.json
+P1_REFRESH="$(mktemp -d -t providerone-refresh.XXXXXXXX)"
 
 # Keep every version except Torch, TorchVision, Triton and their CUDA wheels.
 jq '.roles |= map_values(with_entries(select(.key as $k | ($k|IN("torch","torchvision","triton","cuda-toolkit") or startswith("nvidia-")) | not)))' \
-  "$TF_MANIFEST" > "$TF_REFRESH/constraints.json"
+  "$P1_MANIFEST" > "$P1_REFRESH/constraints.json"
 
-python3 deploy/gb10/resolve_dependencies.py --architecture "$TF_BUILD_ARCH" \
-  --archive "$(ls "$TF_FOUNDATION_ARTIFACTS"/cpython-*-install_only_stripped.tar.gz)" \
-  --pins "$TF_PINS" --constraints-manifest "$TF_REFRESH/constraints.json" \
-  --output "$TF_REFRESH/resolver-$TF_BUILD_ARCH.json"
-python3 deploy/gb10/lock_dependencies.py --architecture "$TF_BUILD_ARCH" \
-  --pins "$TF_PINS" --report "$TF_REFRESH/resolver-$TF_BUILD_ARCH.json" \
-  --output-directory "$TF_REFRESH/generated"
+python3 deploy/gb10/resolve_dependencies.py --architecture "$P1_BUILD_ARCH" \
+  --archive "$(ls "$P1_FOUNDATION_ARTIFACTS"/cpython-*-install_only_stripped.tar.gz)" \
+  --pins "$P1_PINS" --constraints-manifest "$P1_REFRESH/constraints.json" \
+  --output "$P1_REFRESH/resolver-$P1_BUILD_ARCH.json"
+python3 deploy/gb10/lock_dependencies.py --architecture "$P1_BUILD_ARCH" \
+  --pins "$P1_PINS" --report "$P1_REFRESH/resolver-$P1_BUILD_ARCH.json" \
+  --output-directory "$P1_REFRESH/generated"
 ```
 
 The generator still accepts a declared `--cross-report` for wheel-only selections,
@@ -327,11 +327,11 @@ byte hash.
 Take the pinned interpreter for the tools, too. After the input preparation:
 
 ```bash
-TF_TOOLS="$(mktemp -d -t providerone-tools.XXXXXXXX)"
-tar -xzf "$TF_FOUNDATION_ARTIFACTS"/cpython-*-install_only_stripped.tar.gz -C "$TF_TOOLS"
-"$TF_TOOLS/python/bin/python3.15" -m venv "$TF_TOOLS/venv"
-grep '^packaging @' deploy/gb10/requirements-runtime.lock > "$TF_TOOLS/packaging.lock"
-"$TF_TOOLS/venv/bin/python" -m pip install --require-hashes --no-deps -r "$TF_TOOLS/packaging.lock"
+P1_TOOLS="$(mktemp -d -t providerone-tools.XXXXXXXX)"
+tar -xzf "$P1_FOUNDATION_ARTIFACTS"/cpython-*-install_only_stripped.tar.gz -C "$P1_TOOLS"
+"$P1_TOOLS/python/bin/python3.15" -m venv "$P1_TOOLS/venv"
+grep '^packaging @' deploy/gb10/requirements-runtime.lock > "$P1_TOOLS/packaging.lock"
+"$P1_TOOLS/venv/bin/python" -m pip install --require-hashes --no-deps -r "$P1_TOOLS/packaging.lock"
 ```
 
-Then run the two tools above with `"$TF_TOOLS/venv/bin/python"` instead of `python3`.
+Then run the two tools above with `"$P1_TOOLS/venv/bin/python"` instead of `python3`.

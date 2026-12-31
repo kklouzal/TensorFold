@@ -33,7 +33,7 @@ def _qualify(native, rank, world, port, results):
         torch.cuda.set_per_process_memory_fraction(0.05, rank)
         family_ops._NATIVE_FAMILY = family_ops._NATIVE_ATTENTION = True
         padded_linears._ENABLED = True
-        comm.open(rank, world, "127.0.0.1", port, timeout_s=120, key="tf_device_greedy_uid")
+        comm.open(rank, world, "127.0.0.1", port, timeout_s=120, key="p1_device_greedy_uid")
         receipts = []
         for depth, tied in ((2, False), (7, False), (3, True)):
             w = _weights_with_stock_mtp_protocol()

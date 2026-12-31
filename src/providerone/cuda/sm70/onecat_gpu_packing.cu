@@ -86,10 +86,10 @@ template<int Kind> __device__ __forceinline__ uint32_t code_word(const uint8_t* 
         if constexpr (Kind == 21) signs = u32(b + 74 + (half*4+word)*4);
         else {
             const uint32_t aux = u32(b + 66 + (half*4+word)*4);
-            signs = uint32_t(tf_ksigns_iq2xs[aux & 127u])
-                | (uint32_t(tf_ksigns_iq2xs[(aux >> 7) & 127u]) << 8)
-                | (uint32_t(tf_ksigns_iq2xs[(aux >> 14) & 127u]) << 16)
-                | (uint32_t(tf_ksigns_iq2xs[(aux >> 21) & 127u]) << 24);
+            signs = uint32_t(p1_ksigns_iq2xs[aux & 127u])
+                | (uint32_t(p1_ksigns_iq2xs[(aux >> 7) & 127u]) << 8)
+                | (uint32_t(p1_ksigns_iq2xs[(aux >> 14) & 127u]) << 16)
+                | (uint32_t(p1_ksigns_iq2xs[(aux >> 21) & 127u]) << 24);
         }
         return split_signs(signs);
     }

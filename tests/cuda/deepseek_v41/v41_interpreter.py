@@ -13,7 +13,7 @@ def install():
         return
     from triton.runtime import interpreter
 
-    if getattr(interpreter, "_tf_v41_index_fix", False):
+    if getattr(interpreter, "_p1_v41_index_fix", False):
         return
     original = interpreter._patch_lang_tensor
 
@@ -64,7 +64,7 @@ def install():
         return _all_ones(self, type)
 
     interpreter.InterpreterBuilder.get_all_ones_value = get_all_ones_value
-    interpreter._tf_v41_index_fix = True
+    interpreter._p1_v41_index_fix = True
 
     # The index scores' SM70 extensions have no CPU form: the Triton kernels they replaced, or torch, stand in.
     import ds41_index_scan_torch

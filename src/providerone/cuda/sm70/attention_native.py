@@ -45,7 +45,7 @@ def extension():
     sources = [root / "attention_bindings.cpp", root / "attention.cu"]
     headers = [root.parent / "kernels/tensor_contracts.cuh", root / "pv_dispatch.cuh",
                root / "rotorquant_q4.cuh", root / "rotorquant_q4_tables.cuh", root / "packed_kv_decode.cuh"]
-    return load_extension("tf_sm70_attention_", sources, headers, seed=prepared.__name__.encode(),
+    return load_extension("p1_sm70_attention_", sources, headers, seed=prepared.__name__.encode(),
                           cuda_flags=["-O3", "--fmad=false"], source_root=root.parent)
 
 

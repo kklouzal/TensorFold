@@ -66,8 +66,8 @@ def test_missing_token_does_not_launch(capsys, monkeypatch):
         return real(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", preflight_only)
-    monkeypatch.delenv("TF_TEST_NO_TOKEN", raising=False)
-    assert main(["tui", "--token-env", "TF_TEST_NO_TOKEN"]) == 1
+    monkeypatch.delenv("P1_TEST_NO_TOKEN", raising=False)
+    assert main(["tui", "--token-env", "P1_TEST_NO_TOKEN"]) == 1
     assert "unset or empty" in capsys.readouterr().err
 
 

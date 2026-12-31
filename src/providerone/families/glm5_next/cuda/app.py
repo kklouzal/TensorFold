@@ -83,6 +83,6 @@ class GlmApp(App):
     def run(self, body: dict[str, Any], chat: bool, emit: Callable[[dict[str, Any]], bool], *,
             prepared: PreparedRequest | None = None, **request: Any) -> dict[str, Any]:
         model = str(body.get("model") or "")
-        self.engine.request.policy = body.get("tf_policy") or (model.split("@", 1)[1] if "@" in model else None)
+        self.engine.request.policy = body.get("p1_policy") or (model.split("@", 1)[1] if "@" in model else None)
         self.engine.request.stop_eos = not bool(body.get("ignore_eos", False))
         return super().run(body, chat, emit, prepared=prepared, **request)

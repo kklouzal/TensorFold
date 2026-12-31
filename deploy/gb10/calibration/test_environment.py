@@ -78,7 +78,7 @@ def inventory(directory):
 
 def old_state():
     r = role()
-    state = r.read(Path(os.environ['TF_FOUNDATION_STATE']))
+    state = r.read(Path(os.environ['P1_FOUNDATION_STATE']))
     return r, state
 
 
@@ -442,14 +442,14 @@ def run(script, arguments):
 
 
 def prove_guarded_collection(torch):
-    if os.environ.get('TF_FOUNDATION_RUNTIME_PHASE') != 'cuda' or not os.environ.get('TF_DIAG_GUARD_NONCE'):
+    if os.environ.get('P1_FOUNDATION_RUNTIME_PHASE') != 'cuda' or not os.environ.get('P1_DIAG_GUARD_NONCE'):
         raise RuntimeError('GPU test collection requires the existing guarded CUDA bootstrap')
     r = role()
     r.provider_proof()
     if r.sha(ALLOCATOR_SOURCE) != ALLOCATOR_SHA:
         raise ValueError('frozen allocator admission helper changed')
     helper = runpy.run_path(str(ALLOCATOR_SOURCE))
-    receipt = helper['read_receipt'](os.environ['TF_DIAG_GUARD_RECEIPT'])
+    receipt = helper['read_receipt'](os.environ['P1_DIAG_GUARD_RECEIPT'])
     budgets = helper['check_live'](os.environ, receipt, time.monotonic_ns())
     total = int(torch.cuda.get_device_properties(0).total_memory)
     fraction = float(torch.cuda.memory.get_per_process_memory_fraction(0))
@@ -604,7 +604,7 @@ def run_pytest(source, output):
 
 def cpu_smoke():
     manifest = verify_runtime()
-    if os.environ.get('TF_FOUNDATION_RUNTIME_PHASE') != 'cpu':
+    if os.environ.get('P1_FOUNDATION_RUNTIME_PHASE') != 'cpu':
         raise RuntimeError('CPU test-environment smoke requires the managed no-device CPU phase')
     modules = {name: importlib.import_module(name) for name in
         ('torch', 'triton', 'transformers', 'pytest', 'coverage', 'pytest_cov',

@@ -1,4 +1,4 @@
-"""Nemotron-H CUDA forward on a tiny model and TF_NEMOTRON_MODEL: windows, graphs, drafts and resumes stay serial."""
+"""Nemotron-H CUDA forward on a tiny model and P1_NEMOTRON_MODEL: windows, graphs, drafts and resumes stay serial."""
 
 import os
 from pathlib import Path
@@ -18,7 +18,7 @@ from providerone.families.nemotron_h.cuda import glue as G  # noqa: E402
 from providerone.families.nemotron_h.cuda.engine import Engine  # noqa: E402
 from providerone.families.nemotron_h.cuda.mtp import MTPHead  # noqa: E402
 
-MODEL = os.environ.get("TF_NEMOTRON_MODEL", "/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit")
+MODEL = os.environ.get("P1_NEMOTRON_MODEL", "/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit")
 
 
 @pytest.fixture(scope="module")

@@ -92,7 +92,7 @@ def running_cohort(blockage="none", *, pool_size=2):
     # construction omits it because bare component callers can settle directly;
     # this automatic actor must receive every follower completion notification.
     for catalog in catalogs:
-        RetentionWakeRelay.create(catalog.comm, "tf_retention/" + catalog.identity,
+        RetentionWakeRelay.create(catalog.comm, "p1_retention/" + catalog.identity,
             wake=catalog._wake_local, fatal=catalog._wake_failed,
             register=lambda relay, owner=catalog: setattr(owner, "_wake_relay", relay))
         catalog._wake_relay.start()

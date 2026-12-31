@@ -24,7 +24,7 @@ def sealed(tmp_path, monkeypatch):
         (tmp_path / 'owned' / name).write_bytes(artifact.owned_path(name).read_bytes())
         owned[name] = artifact.file_record(tmp_path / 'owned' / name)
     (tmp_path / 'native').mkdir()
-    native = tmp_path / 'native' / ('tf_fa_v100_forward_' + '0' * 20 + '.so')
+    native = tmp_path / 'native' / ('p1_fa_v100_forward_' + '0' * 20 + '.so')
     native.write_bytes(b'not executable: host fixture only')
     abi = {'torch': '2.16.fixture', 'torch_git': '0' * 40, 'cuda': '12.9', 'cxx11_abi': True,
            'torch_cxx_flags_sha256': '1' * 64, 'torch_python_binding_sha256': '3' * 64,
@@ -66,7 +66,7 @@ def test_manifest_is_complete_immutable_identity_and_import_does_not_need_torch(
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize('target', ['foreign/kernel/forward.cu', 'native/tf_fa_v100_forward_' + '0'*20 + '.so',
+@pytest.mark.parametrize('target', ['foreign/kernel/forward.cu', 'native/p1_fa_v100_forward_' + '0'*20 + '.so',
                                   'owned/flash_v100_forward.py', 'build.json', 'producer/build_flash_v100_forward.py'])
 def test_changed_payload_refused_before_native_acquisition(sealed, target):
     root, data, write = sealed; path, digest = write()

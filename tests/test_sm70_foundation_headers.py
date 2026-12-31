@@ -42,13 +42,13 @@ def test_actual_manifest_header_and_ordered_flag_identity_controls_build_cache(p
     monkeypatch.setattr(build, "arch_flags", lambda *args: ["-gencode=arch=compute_70,code=sm_70"])
     monkeypatch.setattr(build, "_toolkit", lambda: [])
     monkeypatch.setattr(build, "_load", lambda module, name, sources, kwargs: calls.append((name, kwargs)) or "module")
-    assert build.load("tf_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O3"]) == "module"
+    assert build.load("p1_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O3"]) == "module"
     first_name, options = calls[-1]
     assert options["extra_include_paths"] == [packet.roots["cccl"], packet.roots["cutlass"]]
-    assert first_name.startswith("tf_owned_h") and first_name.endswith("_sm_70")
-    build.load("tf_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O3"])
+    assert first_name.startswith("p1_owned_h") and first_name.endswith("_sm_70")
+    build.load("p1_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O3"])
     assert calls[-1][0] == first_name
-    build.load("tf_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O2"])
+    build.load("p1_owned", ["owned.cu"], need=(7, 0), extra_cuda_cflags=["-O2"])
     assert calls[-1][0] != first_name
 
 
@@ -96,7 +96,7 @@ def test_changed_header_during_build_never_publishes_the_loaded_module(packet, m
 
     monkeypatch.setattr(build, "_load", compile_and_change)
     with pytest.raises(ValueError, match="changed"):
-        build.load("tf_owned", ["owned.cu"], need=(7, 0))
+        build.load("p1_owned", ["owned.cu"], need=(7, 0))
 
 
 def test_header_mutation_refuses_final_preparation_adoption_before_state_binding(packet):
@@ -136,8 +136,8 @@ def test_other_hardware_keeps_existing_builder_contract(packet, monkeypatch):
     monkeypatch.setattr(headers, "selected_headers", lambda: pytest.fail("non-SM70 build consulted selected headers"))
     calls = []
     monkeypatch.setattr(build, "_load", lambda module, name, sources, kwargs: calls.append((name, kwargs)) or "module")
-    build.load("tf_owned", ["owned.cu"], extra_cuda_cflags=["-O3"])
-    assert calls == [("tf_owned_sm_90", {"extra_cuda_cflags": ["-O3", "-gencode=arch=compute_90,code=sm_90"]})]
+    build.load("p1_owned", ["owned.cu"], extra_cuda_cflags=["-O3"])
+    assert calls == [("p1_owned_sm_90", {"extra_cuda_cflags": ["-O3", "-gencode=arch=compute_90,code=sm_90"]})]
 
 
 def test_unselected_reference_image_does_not_acquire_include_policy(tmp_path, monkeypatch):
@@ -185,7 +185,7 @@ def test_selected_builder_refuses_header_or_response_file_injection_before_compi
     monkeypatch.setattr(build, "_toolkit", lambda: [])
     monkeypatch.setattr(build, "_load", lambda *args: pytest.fail("unbound include input reached compiler"))
     with pytest.raises(ValueError, match="unbound"):
-        build.load("tf_owned", ["owned.cu"], need=(7, 0), **options)
+        build.load("p1_owned", ["owned.cu"], need=(7, 0), **options)
 
 
 def test_cpp_jit_ignored_flag_variables_are_not_blanket_banned(packet, monkeypatch):
@@ -225,16 +225,16 @@ def test_actual_nvcc_prepend_shadow_is_refused_by_cached_and_prepared_authority(
     from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     from tests.test_owner_preparation import specification
 
-    packet.files[0].write_text("#define TF_SELECTED_CHOICE 1\n")
+    packet.files[0].write_text("#define P1_SELECTED_CHOICE 1\n")
     packet.publish()
     identity = headers.selected_identity()
     prepared = OwnerPreparation(specification(), role_rows={"decode": 4, "prefill": 4}, manifest_sha256="a" * 64)
     prepared.source_foundation, prepared.prepared = identity, True
     override = tmp_path / "override/cub"
     override.mkdir(parents=True)
-    (override / "cub.cuh").write_text("#define TF_SELECTED_CHOICE 2\n")
+    (override / "cub.cuh").write_text("#define P1_SELECTED_CHOICE 2\n")
     source = tmp_path / "shadow.cu"
-    source.write_text('#include <cub/cub.cuh>\nstatic_assert(TF_SELECTED_CHOICE == 1, "selected root shadowed");\n')
+    source.write_text('#include <cub/cub.cuh>\nstatic_assert(P1_SELECTED_CHOICE == 1, "selected root shadowed");\n')
     injected = "-I" + str(override.parent)
     result = subprocess.run([nvcc, "-std=c++20", "-arch=sm_70", "-I" + packet.roots["cccl"],
                              "-c", str(source), "-o", str(tmp_path / "shadow.o")],

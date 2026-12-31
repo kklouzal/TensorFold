@@ -64,7 +64,7 @@ SAFETY = 1 << 30                # bytes left free per rank beyond the measured p
 RING_SHARE = (1, 16)            # default keep_slots: all slots' target rings in this share of the free memory
 _HEAD = struct.Struct("<qqqqq")  # op, a, b, c, d
 PIPE_TIMEOUT = 600.0
-TRACE = os.environ.get("TF_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shape round timing lines on rank 0
+TRACE = os.environ.get("P1_GEMMA_ROUND_TRACE") == "1"     # diagnostic: per-shape round timing lines on rank 0
 # OP_BATCH device draw records: segment, kind, the policy's 9 control words (device_sampling WORDS / TOP_K_WORDS)
 DRAW_KEYED, DRAW_TOP_K = 0, 1
 DRAW_RECORD = 11
@@ -209,7 +209,7 @@ class Gemma4SM70Engine:
         torch._C._accelerator_setAllocatorSettings("expandable_segments:True")
         # The NVLink small all-gather for the per-layer FP32 decode partials is this provider's measured default
         # (6.2 -> 5.0 ms per serial step); every rank sets the same value before the communicator opens.
-        os.environ.setdefault("TF_SMALL_GATHER_BYTES", "262144")
+        os.environ.setdefault("P1_SMALL_GATHER_BYTES", "262144")
         # row_reduce/fp32_rows: the bulk mailbox of the decode rows' FP32 all-reduce (Target._reduce)
         self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port, row_reduce=True, fp32_rows=True)
         self.w = W.load(model_dir, rank, vision=bool(vision))

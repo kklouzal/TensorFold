@@ -232,7 +232,7 @@ class RetainedCatalog:
         self.minimum_future_bytes = 0
         self.identity = None
         self.evidence = "source-candidate; V100/full-model/tier-progress qualification pending"
-        channel = "tf_retention/construction"
+        channel = "p1_retention/construction"
         stages = ("preflight", "agreement", "resources", "launch")
 
         def preflight():
@@ -349,7 +349,7 @@ class RetainedCatalog:
                         if self.states[0].pos_dev.is_cuda:
                             from .retention_wake import RetentionWakeRelay
 
-                            RetentionWakeRelay.create(self.comm, "tf_retention/" + self.identity,
+                            RetentionWakeRelay.create(self.comm, "p1_retention/" + self.identity,
                                 wake=self._wake_local, fatal=self._wake_failed,
                                 register=lambda relay: setattr(self, "_wake_relay", relay))
                     self._worker = ThreadWork(self._serve)
@@ -1622,7 +1622,7 @@ class RetainedCatalog:
             self.progress()
             return
         self._settlement_generation = _next_generation(self._settlement_generation, "settlement")
-        channel = f"tf_retention/{self.identity}/settle/{self._settlement_generation}"
+        channel = f"p1_retention/{self.identity}/settle/{self._settlement_generation}"
         stages = ("ready", "validate", "published")
         rows = _phase(self._actor_cohort, channel, "ready", lambda: {
             "complete": [list(value) for value in self.completed_transfers()]}, may_refuse=False)
@@ -1887,7 +1887,7 @@ class RetainedCatalog:
                     return  # Quiesce callback; poisoned payload owners stay latched.
 
     def _channel(self, transfer):
-        return f"tf_retention/{self.identity}/{transfer.handle.serial}/{transfer.direction}/{transfer.generation}"
+        return f"p1_retention/{self.identity}/{transfer.handle.serial}/{transfer.direction}/{transfer.generation}"
 
     def _store_payload(self, key, value=None):
         """Validate actual independent native fields BEFORE publication/get.
@@ -2120,7 +2120,7 @@ class RetainedCatalog:
             self._worker.drain(self._thread, timeout=timeout, cancel_unentered=False)
         if self._wake_relay is not None:
             # All peer senders must stop before the leader retires its queue.
-            channel = "tf_retention/" + self.identity + "/close"
+            channel = "p1_retention/" + self.identity + "/close"
             self._wake_relay.fence()  # Same-sender socket processing proof.
             _phase(self._actor_cohort, channel, "workers-retired", lambda: True, may_refuse=False)
             self._wake_relay.close(timeout=timeout)

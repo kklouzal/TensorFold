@@ -15,8 +15,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-MODEL = Path(os.environ.get("TF_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
-DRAFTER = os.environ.get("TF_QWEN27_DRAFTER", "")          # the DFlash2 directory; unset serves --no-drafts
+MODEL = Path(os.environ.get("P1_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
+DRAFTER = os.environ.get("P1_QWEN27_DRAFTER", "")          # the DFlash2 directory; unset serves --no-drafts
 pytestmark = pytest.mark.skipif(not (MODEL / "config.json").is_file(), reason="real checkpoint not mounted")
 
 HI = [{"role": "user", "content": "Name three prime numbers."}]

@@ -34,7 +34,7 @@ def imported(name, directory, *args):
     return (Path(directory) / (name + '.target')).read_text()
 ext._write_ninja_file_and_build_library = compile
 ext._import_module_from_library = imported
-result = build.load(name='tf_architecture_probe', sources=[str(root / 'source.cpp')],
+result = build.load(name='p1_architecture_probe', sources=[str(root / 'source.cpp')],
                     build_directory=str(root / 'build'), with_cuda=False, verbose=False)
 assert result.endswith('code=sm_' + str(target)), result
 print('ARCHITECTURE-PASS', target, flush=True)

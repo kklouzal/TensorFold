@@ -40,11 +40,11 @@ GIB = 1024**3
 PRODUCER_ROOT = Path("/opt/providerone-calibration")
 MINIMUM_PROFILE = {"cuda": 20 * GIB, "host": 20 * GIB, "external": 2 * GIB, "margin": 4 * GIB, "reserve": 16 * GIB}
 BUDGET_ENV = {
-    "cuda": "TF_DIAG_CUDA_BUDGET_BYTES",
-    "host": "TF_DIAG_HOST_BUDGET_BYTES",
-    "external": "TF_DIAG_EXTERNAL_BUDGET_BYTES",
-    "margin": "TF_DIAG_GUARD_MARGIN_BYTES",
-    "reserve": "TF_DIAG_RESERVE_BYTES",
+    "cuda": "P1_DIAG_CUDA_BUDGET_BYTES",
+    "host": "P1_DIAG_HOST_BUDGET_BYTES",
+    "external": "P1_DIAG_EXTERNAL_BUDGET_BYTES",
+    "margin": "P1_DIAG_GUARD_MARGIN_BYTES",
+    "reserve": "P1_DIAG_RESERVE_BYTES",
 }
 
 

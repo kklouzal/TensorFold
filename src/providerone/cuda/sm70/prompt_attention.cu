@@ -41,13 +41,13 @@ using T = at::Tensor;
 
 namespace {
 constexpr int HEADS = 12, DIM = 256, CH = 32, THREADS = 128, MAX_SELECTED = 2051;
-constexpr int WORDS = tf_sm70_paged::WORD_COUNT;
+constexpr int WORDS = p1_sm70_paged::WORD_COUNT;
 constexpr int QW = DIM + 16;   // halves per query row: 136 words == 8 mod 32 (conflict-free A loads)
 constexpr int KW = DIM + 16;   // bytes per K row: 68 words == 4 mod 32 (conflict-free B loads)
 constexpr int SW = CH + 4;     // floats per score row
 constexpr unsigned FULL = 0xffffffffu;
-namespace meta = tf_sm70_paged;
-using namespace tf_sm70_paged_device;
+namespace meta = p1_sm70_paged;
+using namespace p1_sm70_paged_device;
 
 // Shared owner domain plus this family's envelope: Q8 tiles move 16-byte
 // payload/scale rows (misaligned storage is a descriptor fault) and the
@@ -235,12 +235,12 @@ __device__ __forceinline__ void stage(Shared& S, const Prefetch& f, int first, i
             bool valid;
             if constexpr (KIND == 0) { value = __half2float(scale[g]); valid = isfinite(value); }
             else if constexpr (KIND == 3) {
-                valid = tf_rq4::valid_metadata<9>(word[g / 4]);
-                value = tf_rq4::metadata_scale<9>(word[g / 4]);
+                valid = p1_rq4::valid_metadata<9>(word[g / 4]);
+                value = p1_rq4::metadata_scale<9>(word[g / 4]);
             } else if constexpr (KIND == 4) {  // per-64 FP16 scales: 32-value group g lies in half (g % 4) / 2
-                value = tf_rq4::half_group_scale(word[g / 4], (g % 4) / 2);
-                valid = tf_rq4::valid_half_group_scale(value);
-            } else { valid = tf_rq4::valid_metadata<4>(word[g / 4]); value = word[g / 4]; }
+                value = p1_rq4::half_group_scale(word[g / 4], (g % 4) / 2);
+                valid = p1_rq4::valid_half_group_scale(value);
+            } else { valid = p1_rq4::valid_metadata<4>(word[g / 4]); value = word[g / 4]; }
             if (live && !valid) {
                 latch(descriptor, key ? 2 : 4, layer);  // Every decoded element of the group is invalid.
                 value = 0.f;
@@ -297,8 +297,8 @@ __global__ void __launch_bounds__(THREADS, 2) fused_kernel(const __half* queries
     if constexpr (KIND > 0) {
         // FP16 centroids of the stored basis; codec is the RotorQuant kernel codec.
         for (int i = t; i < 256; i += THREADS)
-            prompt_centroids[i] = __float2half_rn(KIND == 1 ? tf_rq4::centroid8(i) : i >= 16 ? 0.f
-                                         : KIND == 3 ? tf_rq4::selected_centroid<9>(i) : tf_rq4::centroid(i));
+            prompt_centroids[i] = __float2half_rn(KIND == 1 ? p1_rq4::centroid8(i) : i >= 16 ? 0.f
+                                         : KIND == 3 ? p1_rq4::selected_centroid<9>(i) : p1_rq4::centroid(i));
     }
 
     // Compact local selected keys (selection order) into physical row ids.

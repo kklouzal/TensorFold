@@ -519,11 +519,11 @@ NOT set: 50/51/52 (MTP off), 76, 100, 102 variants, 104, 106.
 - MoE small-M lesson set (72/74/75/77/73): per-route compact grid beats a 512-expert grouped grid by 2.2x at M1..4, ties at M16, loses
   at M32; dedup (one slot per distinct expert) wins at M>=16 (+7.4% c32) but costs ~6% at c1/c8 (extra route launch); so they gate
   per M (band 1,16 compact; dedup from M16; stock grouped above). Isolated benches with UNIFORM routing hid the dup-stream cost: they
-  re-benched with zipf routing (seq42b). For TF verify rows C*5: C1=5 rows (stay per-route), C4=20/C8=40 rows -> dedup candidate.
+  re-benched with zipf routing (seq42b). For P1 verify rows C*5: C1=5 rows (stay per-route), C4=20/C8=40 rows -> dedup candidate.
 - 73 never ran in production for a week (needed an active runtime owner outside forward context) and the A/B "u-73 alone: no gain"
   was misread as "tuning gives nothing". Real tuned gain +1.8% c1 / +3.2% c8. Lesson: assert engagement via log counts per arm.
 - Graph bucket density (qtrim GRAPHS): with captures [1,2,4,8,16], c10 ran padded to 16 rows: 451.8 tok/s; adding 3,5,6,7,10,12,14:
-  540.5 (+19.9%), nothing else changed; capture cost +6 s. TF: owner_execution.row_buckets() default = powers of two + endpoint ->
+  540.5 (+19.9%), nothing else changed; capture cost +6 s. P1: owner_execution.row_buckets() default = powers of two + endpoint ->
   verify rows C*5 (5,10,15,20...,40) pad up to next power of two (e.g. 40 -> 64 if 64 is the bound, 20 -> 32). Check m-profile7's
   explicit row_buckets; if pow2, add the exact C*5 multiples. Expected: C2..C8 aggregate gains up to ~10-25% at non-bucket loads; C1 0.
 - 61/60: band-limited kernel selection - each specialized kernel only inside the M band where it measured faster (61 lost at M>=12).
@@ -581,7 +581,7 @@ Already have / known: 40 (TC prompt attention on Q8), 72/74 (per-route compact G
 - Is the Nov prefill drop (~-5% vs Oct 31) the 230 W power cap? (decode unchanged).
 - Their per-layer counts per decode token under TP4 (graph 5.6 ms / 24 layers ~ 0.23 ms/layer/stage) vs our verify program 25 ms for
   5 rows x 48 layers at TP8: worth a per-layer side-by-side (from LEDGER 1Cat survey data) to separate kernel vs structure gaps.
-- TF: what are m-profile7's actual row_buckets for verify/MTP roles at C2..C8? (decides item 5.1's size).
+- P1: what are m-profile7's actual row_buckets for verify/MTP roles at C2..C8? (decides item 5.1's size).
 
 
 ## Appendix C: friend's DS41 patches 80-90, 110-199, 220-276 + MULTIUSER_DESIGN/BRINGUP (read-only survey, 2026-11-14)
@@ -589,7 +589,7 @@ Already have / known: 40 (TC prompt attention on Q8), 72/74 (per-route compact G
 Paths: M=$FRIEND_1CAT ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
 R = M/bench/results ; prod config = M/misc/ds41/runtime.ds41.production.json (+ live file M/misc/ds41-knobs/decode_cap:
 `{"cap":2048,"decode_first":0,"mixed_ms":0,"step_total":2048,"prefill_share":0.5,"prefill_depth":2,"small_first":16384,"share_boost":0.8,...,"prefill_train":4}`).
-VERIFIED = a results file supports the number. TF = ProviderOne.
+VERIFIED = a results file supports the number. P1 = ProviderOne.
 
 ### 1. Architecture / how they restructured 1Cat for DS41 (MULTIUSER_DESIGN.md, BRINGUP.md, prod config)
 
@@ -655,50 +655,50 @@ Production idle pf8k ~3200 (seqdsgraph-1; share/cap knobs on).
 
 Status: P = production (env in prod config / live file), R = rejected/not adopted, S = superseded, H = hold/off, N = never active.
 
-| # | name | mechanism (short) | scope | measured (evidence) | status | TF relevance |
+| # | name | mechanism (short) | scope | measured (evidence) | status | P1 relevance |
 |---|---|---|---|---|---|---|
 | 80 | llamacpp_layout | GGUF tensor-index remap for llama.cpp DS41 layout | DS41 | functional | P | n/a (loader) |
-| 81 | ds41_pp | PP2 stages own [a,b) layers; FP32 HC residual (T,4,5120)+hc_pre cross stages; stage starts at KV source layers | DS41 | enables all-GPU experts | P | agnostic: PP stage split of an HC model; TF has pipeline_transfer.py (private, not a serving profile) |
+| 81 | ds41_pp | PP2 stages own [a,b) layers; FP32 HC residual (T,4,5120)+hc_pre cross stages; stage starts at KV source layers | DS41 | enables all-GPU experts | P | agnostic: PP stage split of an HC model; P1 has pipeline_transfer.py (private, not a serving profile) |
 | 82 | reasoning_effort | tokenizer arg mapping | DS41 | - | P | n/a |
-| 83 | engram_ram | 110.6 GB tables in mlocked memfd, mbind node, verified rows, preads | DS41 | 252-262 s load SATA (seqds3) | P | agnostic: big host table pinned+NUMA-bound; TF ram_backing/numa_memory already |
+| 83 | engram_ram | 110.6 GB tables in mlocked memfd, mbind node, verified rows, preads | DS41 | 252-262 s load SATA (seqds3) | P | agnostic: big host table pinned+NUMA-bound; P1 ram_backing/numa_memory already |
 | 84 | prefill_moe | admit MMQ/grouped dense for >=64-token prefill | DS41 | superseded by 140 | S | - |
-| 85 | multiuser | slot state + device token_req map + paged KV; batched paged indexer; dummy-batch no-op | DS41 | base 455.8 c32 | P | agnostic design = TF multi.py already per-stream; device-built token map idea maps to TF round tables |
+| 85 | multiuser | slot state + device token_req map + paged KV; batched paged indexer; dummy-batch no-op | DS41 | base 455.8 c32 | P | agnostic design = P1 multi.py already per-stream; device-built token map idea maps to P1 round tables |
 | 86 | mu_moe | dp4a op in pieces of 6 rows (batch invariant) | DS41 | 1.35x distinct bytes at M=32 | S (by 110) | - |
 | 87 | mu_packed | paged FP4 rows 534/356 B/token; per-slot window rings; one KV group | DS41 | 17.2M tokens KV (seqds3) | P | MLA-specific; agnostic: keep sliding state outside pager -> one group |
 | 88 | mu_em | expert-major dp4a 7-64 rows v1 | DS41 | c32 562 vs 456 (seqds3 d-88) | S (by 110) | - |
 | 89 | mu_invariant | row-wise norm/proj/HC/dmv13 fast paths to 64 rows | DS41 | c32 487 vs 456 alone (+7 %), with 110 669.7; greedy differs (near-tie) | P | agnostic: extend small-M fast paths to the real row band |
-| 90 | mu_prefix | slot restore at prefix hit (Engram history from ids, C2 at block) | DS41 | (230) | P | TF prefixes.py already |
-| 110 | mu_em2 | expert-major routed MoE 1..64 rows, bit-exact: codebooks in smem via 16B loads, SWAR sign, plan fused w/ Q8_1 quantizer, SwiGLU in GU epilogue, 4 launches/layer (was ~12), per-(type,M) schedule JSON from bench | DS41 IQ2_XXS/XS/IQ1_M | c32 +35 %, c16 +23 %, c8 +13 %, c1 +6 %, ~1.9x byte floor (seqds3) | P | ADOPTABLE idea for TF MoE at multi-row verify (see Top list) |
+| 90 | mu_prefix | slot restore at prefix hit (Engram history from ids, C2 at block) | DS41 | (230) | P | P1 prefixes.py already |
+| 110 | mu_em2 | expert-major routed MoE 1..64 rows, bit-exact: codebooks in smem via 16B loads, SWAR sign, plan fused w/ Q8_1 quantizer, SwiGLU in GU epilogue, 4 launches/layer (was ~12), per-(type,M) schedule JSON from bench | DS41 IQ2_XXS/XS/IQ1_M | c32 +35 %, c16 +23 %, c8 +13 %, c1 +6 %, ~1.9x byte floor (seqds3) | P | ADOPTABLE idea for P1 MoE at multi-row verify (see Top list) |
 | 111 | mu_idx | WMMA decode indexer, 16 heads | DS41 | never engaged (8 heads/rank) | N (fixed by 172) | lesson: verify engagement logs |
-| 112 | dense_rows | dmv13 with 2-4 8-row tiles per reconstructed weight fragment (9..32 rows, one weight pass, bit-identical per row) | DS41 Q5_K/Q8_0 | c32 677.7->697.8 (+3 %) (seqds6b) | P | ADOPTABLE: TF dense_small MAX_ROWS 32, split only <=16; check 17-40-row verify path |
-| 120 | moe_swiglu | prefill SwiGLU 9 torch ops -> 1 Triton | DS41 prefill | pf8k 1434 vs 1418 (+1 %) (seqds5) | P | TF prefill elementwise fusion (check gguf_prefill) |
+| 112 | dense_rows | dmv13 with 2-4 8-row tiles per reconstructed weight fragment (9..32 rows, one weight pass, bit-identical per row) | DS41 Q5_K/Q8_0 | c32 677.7->697.8 (+3 %) (seqds6b) | P | ADOPTABLE: P1 dense_small MAX_ROWS 32, split only <=16; check 17-40-row verify path |
+| 120 | moe_swiglu | prefill SwiGLU 9 torch ops -> 1 Triton | DS41 prefill | pf8k 1434 vs 1418 (+1 %) (seqds5) | P | P1 prefill elementwise fusion (check gguf_prefill) |
 | 121 | router_batch | Triton gate projection 1..64 rows | DS41 | c1 52.7 vs 57.5 (-8 %) (seqds5 d-121) | R | lesson |
-| 122 | dense_merge | merge same-input projections into one segment launch 9..40 rows; wo_a own plane slice (half bytes); head one launch | DS41 | c32 585.6 vs 567.5 (+3 %) (seqds5) | P | agnostic: merge qkv/gate-up launches at all M (TF dense_projections) |
+| 122 | dense_merge | merge same-input projections into one segment launch 9..40 rows; wo_a own plane slice (half bytes); head one launch | DS41 | c32 585.6 vs 567.5 (+3 %) (seqds5) | P | agnostic: merge qkv/gate-up launches at all M (P1 dense_projections) |
 | 123 | dense_wm | weight-major dense kernel for DS shapes 9..40 rows | DS41 | c32 569 vs 567 neutral (seqds5) | R | - |
 | 129 | kv_dump | diagnostics for rotor KV study | DS41 | - | diag | - |
-| 135 | pp_xfer | metadata-free PP hand-off: both stages derive T from scheduler output; 3-slot send ring, stream-wait reuse, irecv into persistent buffers; no gloo pickles (was 2x8.9 ms/step blocking) | PP | c32 679.6 vs 677.7, c8 318.8 vs 314.7 (seqds6 r-135) | P | agnostic: TF pipeline_transfer.py already NCCL+slots; lesson = never pickle per step |
+| 135 | pp_xfer | metadata-free PP hand-off: both stages derive T from scheduler output; 3-slot send ring, stream-wait reuse, irecv into persistent buffers; no gloo pickles (was 2x8.9 ms/step blocking) | PP | c32 679.6 vs 677.7, c8 318.8 vs 314.7 (seqds6 r-135) | P | agnostic: P1 pipeline_transfer.py already NCCL+slots; lesson = never pickle per step |
 | 137 | pp_depth | 3 micro-batches in flight (sync sched) | PP | crash (pinned-input race), then c8 219.5 / c32 461 vs 315/678 (-30 %) (seqds6c) | R | lesson: more micro-batches = more weight/expert reads per token |
 | 138 | mu_attn | fused sparse attention v1 (WMMA, 82 KB smem, 1 CTA/SM) | DS41 prefill | pf8k 1241 vs 1420 (-13 %) | R (by 181) | lesson: occupancy |
-| 140 | pf_moe | prefill MoE: device route sort (no host sync), transcode tile of 128 experts -> TurboMind grouped HMMA GEMM; ~20 launches/layer vs ~66K/step | DS41 prefill | pf8k 1440->2576 (+79 %), 32K 2217->2734 (seqds7c/7r) | P | TF prefill MoE: check host syncs / per-expert loops in gguf_prefill.py |
+| 140 | pf_moe | prefill MoE: device route sort (no host sync), transcode tile of 128 experts -> TurboMind grouped HMMA GEMM; ~20 launches/layer vs ~66K/step | DS41 prefill | pf8k 1440->2576 (+79 %), 32K 2217->2734 (seqds7c/7r) | P | P1 prefill MoE: check host syncs / per-expert loops in gguf_prefill.py |
 | 141 | pp_split | cap prompt chunk to ceil(N/K) (min 2048) so chunks overlap across stages | PP prefill | pf8k 1440->1543/1564 (+8 %) | P | PP-only |
 | 150 | vision | image input path | DS41 | - | P | n/a |
-| 160 | engram_holder | sidecar holds memfd across restarts (SCM_RIGHTS), child-process load, OOM-safe fallback | DS41 | restart Engram 252 s -> ~9 s attach (seqdstune-2 "Engram holder 8.8 s") | P | agnostic: keep big host tables in a holder process across restarts (TF startup) |
+| 160 | engram_holder | sidecar holds memfd across restarts (SCM_RIGHTS), child-process load, OOM-safe fallback | DS41 | restart Engram 252 s -> ~9 s attach (seqdstune-2 "Engram holder 8.8 s") | P | agnostic: keep big host tables in a holder process across restarts (P1 startup) |
 | 161 | expert_read | threaded whole-bank expert reads | load | cold 117 s vs 87.5 s upstream (worse) | R | lesson |
-| 162 | live_knobs | HTTP knob -> collective_rpc on workers: env + module constants refreshed, graphs re-captured (~2-3 s) | tool | enables ABBA in one server | P | ADOPTABLE methodology (TF has interleaved A/B note) |
+| 162 | live_knobs | HTTP knob -> collective_rpc on workers: env + module constants refreshed, graphs re-captured (~2-3 s) | tool | enables ABBA in one server | P | ADOPTABLE methodology (P1 has interleaved A/B note) |
 | 170 | mu_reindex | upstream hierarchical indexer (Full/Reindex/Reuse) | DS41 long | with 171-173: c4x128K 67->173, c16x200K 64->413, c1x480K 14.6->54.1 tok/s (seqdslong2) | P | model-specific (DSA) |
-| 171 | mu_topk_seg | segmented top-k above 16K scores | DS41 long | part of above | P | TF compact_indexer top-k analog |
+| 171 | mu_topk_seg | segmented top-k above 16K scores | DS41 long | part of above | P | P1 compact_indexer top-k analog |
 | 172 | mu_idx8 | WMMA indexer for 8 heads/rank (+candidate mode) | DS41 long | part of above | P | model-specific |
-| 173 | pp_no_history | stop shipping every request's full token history in SchedulerOutput each PP step (pickle+unpickle x8 workers: 7.3 ms/128K req) | host | +12 ms GPU idle/step removed at 4x128K (seqdsprof7 per README); part of dslong2 gain | P | ADOPTABLE check: any O(context) per-round host work in TF control plane |
+| 173 | pp_no_history | stop shipping every request's full token history in SchedulerOutput each PP step (pickle+unpickle x8 workers: 7.3 ms/128K req) | host | +12 ms GPU idle/step removed at 4x128K (seqdsprof7 per README); part of dslong2 gain | P | ADOPTABLE check: any O(context) per-round host work in P1 control plane |
 | 180 | pf_index | prefill indexer split by query rows over TP (all_to_all queries, no [32,N] score all-reduce) | DS41 prefill | pf128K 2334->2560 (+10 %) (seqdsnext1) | P | agnostic: split by rows instead of all-reducing big score tiles |
 | 181 | pf_attn | fused sparse attn v2: raw mma.m8n8k4, keys streamed L2->fragments, 26 KB smem 3 CTA/SM | DS41 prefill | pf8k 2524->3113 (+23 %), 128K 2977->3731 (seqdsnext1b); decode-split variant c1 -4.5 % (not used) | P (prefill) | V100 lesson: HMMA.884 raw PTX, <48 KB smem for 3 CTAs |
-| 183 | input_cache | InputBatch re-add without per-step list->numpy copies; prompt cached as ndarray, outputs incremental; block row cached; penalties tensor built on device once | host | c32 741.8 vs 726.1 (+2 %); local CPU 0.93->0.10 ms per re-added 32K req (seqdsnext1) | P | ADOPTABLE check: TF per-round per-stream host staging |
-| 184 | dense_blas | dequant+cuBLAS HGEMM for dense prefill >= 2048 rows | DS41 prefill | pf8k 3226->3357, 32K 3668->4069 (+11 %) (seqdsnext2) | P | TF prefill dense: check large-M route |
-| 185 | decode_cap | cap prefill chunk while anyone decodes (live file) | sched | DSNEXT3 GO at 1024 | P (cap 2048) | TF prompt_fill decode_share already |
+| 183 | input_cache | InputBatch re-add without per-step list->numpy copies; prompt cached as ndarray, outputs incremental; block row cached; penalties tensor built on device once | host | c32 741.8 vs 726.1 (+2 %); local CPU 0.93->0.10 ms per re-added 32K req (seqdsnext1) | P | ADOPTABLE check: P1 per-round per-stream host staging |
+| 184 | dense_blas | dequant+cuBLAS HGEMM for dense prefill >= 2048 rows | DS41 prefill | pf8k 3226->3357, 32K 3668->4069 (+11 %) (seqdsnext2) | P | P1 prefill dense: check large-M route |
+| 185 | decode_cap | cap prefill chunk while anyone decodes (live file) | sched | DSNEXT3 GO at 1024 | P (cap 2048) | P1 prompt_fill decode_share already |
 | 186 | pp_nosample | skip sampling-metadata rebuild on non-last PP ranks | host | c1 60.8->61.7, c32 = (seqdsnext4 y-186 GO) | P | agnostic: only the sampling rank builds sampling state |
 | 187 | pp_decode_first | <=1 in-flight micro-batch with prefill; mixed_ms budget | sched | all settings trade TTFT ~1:1 (JUDGE w-s*/v-s*) | H (file 0) | - |
 | 190 | pf_chunk | Reindex prefill via candidate scorer; one host sync/step; src topk | DS41 prefill | w-rx NO-GO (pf32K -1 %) | R (env unset) | PF_SYNC idea: one host copy per step |
 | 191 | pf_fused | WMMA fused prefill index scores + combine epilogue | DS41 prefill | pf128K 4078->4804 (+18 %) but JUDGE NO-GO on decode-during rule (seqdsp4-1) | P (later) | - |
-| 192 | hc_exact | prefill HC transition: TOK tokens per program share fn loads (same words) | HC models | pf8k 3378->3427 (+1.5 %) (seqdsp4-2) | P | ADOPTABLE: TF HC prefill (hc_fused.py) weight reuse across tokens |
+| 192 | hc_exact | prefill HC transition: TOK tokens per program share fn loads (same words) | HC models | pf8k 3378->3427 (+1.5 %) (seqdsp4-2) | P | ADOPTABLE: P1 HC prefill (hc_fused.py) weight reuse across tokens |
 | 193 | pf_moe_buckets | tune TurboMind grouped GEMM per chunk-size bucket at startup | prefill | pf8k 3438->3605 (+5 %), 128K -1.8 % (seqdsp4-4 y-bk) | P | agnostic: per-M-bucket kernel config table |
 | 194 | ar_split | >8 MiB eager all-reduce as pieces on custom AR | prefill | pf8k 3411 vs 3438 NO-GO (seqdsp4-5 y-ar) | R | lesson |
 | 195 | dec_split | decode indexer rows split over TP + all_gather, no score all-reduce; min 4 rows | DS41 | c32 x1.020, c1 x0.976 before MIN (seqdsp4-6/7) | P | agnostic: below TP rows keep all-reduce |
@@ -706,57 +706,57 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
 | 197 | vis_graph | text steps take token-id path so embedding runs inside graph | DS41 vision | c1 x1.030 but greedy c8 0/8 [DIFF] (t-vis) | R | lesson: embedding outside graph costs ~3 % c1 |
 | 220 | model_name_fallback | unknown model name -> served | API | - | P | n/a |
 | 221 | engram_shard | separate Engram file registration | DS41 | - | P | n/a |
-| 230 | mu_pfx | prefix cache on packed KV + window-ring snapshots at anchors (scheduler AnchorStore, worker capture/restore at bind) | DS41 + any recurrent/window state | agent warm TTFT 164.5 -> 6.06 s (x0.04), decode/user x1.65 (seqpfx-1 p-pfx) | P | TF prefixes.py/state checkpoints = already-have |
-| 231 | ram_tier | /dev/shm host store of KV pages + ring snapshots surviving restarts; identity hash; crc+gen commit; async side-stream gathers, writer thread | host tier | agent-resume TTFT 140.6 -> 8.46 s (x0.06); sync saves c4x128K x0.890 (rev3) -> async rev4 x0.978 (seqram4-t1) | P | TF retained_catalog/ram_backing = in-process; restart durability = user decision |
+| 230 | mu_pfx | prefix cache on packed KV + window-ring snapshots at anchors (scheduler AnchorStore, worker capture/restore at bind) | DS41 + any recurrent/window state | agent warm TTFT 164.5 -> 6.06 s (x0.04), decode/user x1.65 (seqpfx-1 p-pfx) | P | P1 prefixes.py/state checkpoints = already-have |
+| 231 | ram_tier | /dev/shm host store of KV pages + ring snapshots surviving restarts; identity hash; crc+gen commit; async side-stream gathers, writer thread | host tier | agent-resume TTFT 140.6 -> 8.46 s (x0.06); sync saves c4x128K x0.890 (rev3) -> async rev4 x0.978 (seqram4-t1) | P | P1 retained_catalog/ram_backing = in-process; restart durability = user decision |
 | 240 | mu_em3 | EM3: replicated IQ2 tables per lane, window activation layout, persistent CTAs | DS41 | alone c32 +0.95 % (DMOE T1 NOT POSITIVE); micro 1.06x | P (combo) | V100 lesson: codebook LDS bank conflicts dominate |
 | 255 | host_probe | CUDA-event probe of wait/prep/forward per stage; bind() numpy trim | tool/host | trim +0.21 % (HOSTPATH T1) | probe P(off), trim R | ADOPTABLE tool: per-rank idle/prep/forward line |
 | 256 | moe_sum2 | shared+routed add fused into TP all-reduce push kernel in graphs; stale-slot reset | collective | +0.76 % (noise 2.1 %) screen | P (combo) | ADOPTABLE small: fuse residual add into custom AR |
-| 257 | hc_dec | gate projection + HC parts share weight loads across rows (RB rows/program) | HC models | gate 19.7->12.9 us (8 rows, 4080); +1.05 % c32 screen | P (combo) | ADOPTABLE: TF HC/router at multi-row verify |
+| 257 | hc_dec | gate projection + HC parts share weight loads across rows (RB rows/program) | HC models | gate 19.7->12.9 us (8 rows, 4080); +1.05 % c32 screen | P (combo) | ADOPTABLE: P1 HC/router at multi-row verify |
 | 260 | pfx_mm | prefix hits for image requests | DS41 | - | P | n/a |
-| 261 | pfx_retain | value-tiered anchor retention per conversation | sched | 8322 captures/8194 evictions before | P | TF prefixes.py GreedyDual already |
+| 261 | pfx_retain | value-tiered anchor retention per conversation | sched | 8322 captures/8194 evictions before | P | P1 prefixes.py GreedyDual already |
 | 262 | pp_async_out | last stage: enqueue token D2H+event, output thread replies; defer top-k/p `.any()` fences, recompute exactly in thread; input-prep event | host/PP | c8 +9.2 %, c16 +6.3 %, c32 +4.3 %, c4x128K +12 % (seqppovl-t2); ASYNCOUT T1 +7.34 % noise 0.44 % | P | ADOPTABLE (see Top list) |
 | 263 | dec_fuse | fuse norm/RoPE/QDQ glue: -83 launches/stage-step in graph | DS41 | SCREEN -1.05 % NEGATIVE | R | lesson: launch-count cuts inside graphs ~0 |
 | 267 | ctx_1m | 1M max-model-len | DS41 | CTX1M GO, short-ctx x0.99 | P | n/a |
 | 268 | long_prefill_mem | bounded transient allocations at 1M (granules, tile caps, empty_cache policy) | DS41 | MEMFIX FAIL (min free 1089 MiB < 1100) then adopted | P | agnostic: allocator fragmentation at long prefill |
-| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst 7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | TF prompt_fill: one chunk per gap already |
+| 269 | step_prefill | per-pass total prefill tokens while decoding | sched | burst 7 gap max 3.96->0.94 s (STEPBUD T1) | P (2048) | P1 prompt_fill: one chunk per gap already |
 | 270 | image_trim | drop oldest images | API | - | P | n/a |
-| 271 | prefill_share | prefill passes owe decode-only cool-down C(1-S)/S | sched | mixed8 decode/user during 128K 2.43 -> 21.9 tok/s, 128K TTFT x2.78 (SHARE2 T1) | P (0.5) | TF decode_share credit = already-have |
-| 272 | ram_numa | mbind tmpfs store files to node 1 (stage 0 on node 0 was OOM-killed with Engram) | NUMA | c32 x1.00, placement only (DSNUMA) | P (stage0:1) | TF numa_memory placement; lesson below |
-| 273 | small_first | small prefills first, large yield w/ ageing | sched | DSADMIT-2 GO=False (warm p50 x0.05 but cold x1.13) | P (16384, owner) | TF _next_fill fewest-left already |
+| 271 | prefill_share | prefill passes owe decode-only cool-down C(1-S)/S | sched | mixed8 decode/user during 128K 2.43 -> 21.9 tok/s, 128K TTFT x2.78 (SHARE2 T1) | P (0.5) | P1 decode_share credit = already-have |
+| 272 | ram_numa | mbind tmpfs store files to node 1 (stage 0 on node 0 was OOM-killed with Engram) | NUMA | c32 x1.00, placement only (DSNUMA) | P (stage0:1) | P1 numa_memory placement; lesson below |
+| 273 | small_first | small prefills first, large yield w/ ageing | sched | DSADMIT-2 GO=False (warm p50 x0.05 but cold x1.13) | P (16384, owner) | P1 _next_fill fewest-left already |
 | 274 | share_boost | raise share when queue long | sched | time-to-clear +35 % but decoder gap 3.8 s > 3 s limit (shareboost-1) | P (owner) | - |
 | 275 | lookup_skip | no prefix lookup in held passes | sched | lookups x0.006, dec x1.25 (DSADMIT 275) | P | agnostic: don't redo cache lookup for refused requests |
 | 276 | image_text | allow literal `<image>` text | API | - | P | n/a |
 
-### 4. Notes on performance-relevant items (model-agnostic part -> TF mapping)
+### 4. Notes on performance-relevant items (model-agnostic part -> P1 mapping)
 
 - 110/240 expert-major MoE. Their calc (MULTIUSER_DESIGN s4): distinct experts D(M)=E(1-(1-k/E)^M); expert-major reads D(M)
-  experts once vs pieces/route-major ~1.35x at M=32. For TF Qwen (E=512, top-10): C1 verify 5 rows -> 50 routes, D=~48;
-  C8 x 5 rows = 40 rows -> 400 routes, D=~279: route-major MoE reads ~1.43x the distinct bytes. If TF onecat_moe_gu/down
+  experts once vs pieces/route-major ~1.35x at M=32. For P1 Qwen (E=512, top-10): C1 verify 5 rows -> 50 routes, D=~48;
+  C8 x 5 rows = 40 rows -> 400 routes, D=~279: route-major MoE reads ~1.43x the distinct bytes. If P1 onecat_moe_gu/down
   (cuda/sm70/onecat_moe_gu.cu, onecat_moe_down.cu) iterate per route row, an expert-major plan (sort routes by expert on device,
   decode each expert block once per 8-16 routes, fixed FP32 order) cuts MoE bytes ~30 % at C8. Expected: C1 ~0 (MoE GU 6.3 +
   down 3.0 ms, already ~1 route/expert), C8 MoE share of round -25-30 %. Their extra V100 lessons: codebook lookups from one
   smem copy are bank-conflict bound (~6 wavefronts; per-lane replicated tables -34 %), fold scales into activation scale,
   fuse quantizer into plan and SwiGLU into GU epilogue (4 launches/layer), schedule variants per (type, M) from a bench JSON.
 - 112/122/89 dense at 9-40 rows: reconstruct quantized weight fragment once and run 2-4 8-row MMA tiles on it (bytes x1 instead of
-  x M/8); merge same-input projections at all M. TF: dense_small.py MAX_ROWS 32 and splits >16; C8xMTP4 verify = 40 rows ->
+  x M/8); merge same-input projections at all M. P1: dense_small.py MAX_ROWS 32 and splits >16; C8xMTP4 verify = 40 rows ->
   likely dense_backends path; worth a microbench of 24/40-row dense with one-weight-pass tiling.
 - 262 async output: mechanism = sampled-token D2H + event enqueued, a worker output thread waits/replies in RPC order, main thread
   immediately prepares/launches next micro-batch; host-fence ops in the sampler (`.any()` on top-p reference rows) deferred and
-  resolved exactly in the thread. TF analog: post-verify sample+commit 1.5 ms and MTP picks readback on the rank-0 critical
+  resolved exactly in the thread. P1 analog: post-verify sample+commit 1.5 ms and MTP picks readback on the rank-0 critical
   path; already-known as "one async D2H/round" (1Cat survey item 1) - friend's numbers confirm magnitude: +4-9 % at c8-c32 when
   2 micro-batches exist; c1 x0.995 (no overlap possible at one micro-batch). Without a second in-flight batch the gain at C1 is
-  ~0 -> TF C1 needs the device-side chain instead.
+  ~0 -> P1 C1 needs the device-side chain instead.
 - Two micro-batches in flight (PP + balance 18 + no idle sleep 17) is THE host-hiding mechanism; 137 (three) lost 30 % because
-  each extra micro-batch re-reads weights/experts. TF TP8 single stage: the equivalent is splitting streams into 2 groups and
-  alternating rounds so group B's host prep overlaps group A's GPU program. Cost: weights read twice per token-pair. At C8 TF host
+  each extra micro-batch re-reads weights/experts. P1 TP8 single stage: the equivalent is splitting streams into 2 groups and
+  alternating rounds so group B's host prep overlaps group A's GPU program. Cost: weights read twice per token-pair. At C8 P1 host
   is ~16 ms of a ~46 ms round -> potential large gain, but needs measurement (their stage forward 1->4 rows +13 % only).
 - 173/183/186 host O(context)/O(requests) work: history shipped every step (31 ms per 480K request), per-request list->numpy
   re-copies on every PP re-add (5.3 ms per 200K request), sampling metadata rebuilt on non-sampling ranks. Combined with
-  indexer fixes: c16x200K 64 -> 413 tok/s. TF check: per-round per-stream host staging (coordinate issuance 1.0 ms, PLE ids
+  indexer fixes: c16x200K 64 -> 413 tok/s. P1 check: per-round per-stream host staging (coordinate issuance 1.0 ms, PLE ids
   0.45, stage_round 0.57) - measure at 128K vs 4K context to see if any grows with context.
-- Graph capture grid: filling holes (5,6,7,9-15,24) +4.5-9.6 % at those concurrencies, 0.33 GiB graphs; TF multi_graphs.py keys
+- Graph capture grid: filling holes (5,6,7,9-15,24) +4.5-9.6 % at those concurrencies, 0.33 GiB graphs; P1 multi_graphs.py keys
   (streams, rows): confirm every live stream count has a key (else padded/eager).
-- 256 sum 2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> TF
+- 256 sum 2: one launch + gap less per MoE layer by doing shared+routed FP16 add inside the AR push kernel (same rounding) -> P1
   custom all-reduce / small_gather could fuse the residual add. Small (+0.5-1 %).
 - Collectives seen in their c32 decode profile (R/prof-ds41-ref-c32-summary.txt): custom 1-stage push AR = 12.7 % of stage-0
   kernel time (63 us mean rank 0 vs 35.7 us rank 1 -> rank skew absorbed in the AR), NCCL AllGather RING_LL 293 us x80.
@@ -769,15 +769,15 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
   (CONSTRAINT_MEMORY_POLICY) -> mbind the shared file mapping (inode policy) to node 1 (272). Neutral for speed. DSUTIL
   (R/ds41/seqdsutil-1.log): numa_balancing=0 x1.004 c32, EngineCore on node 1 x1.0065, no logging x1.001 -> all noise.
   hostclk-1: friend runs governor PERFORMANCE (hot CPUs ~2.9 GHz); thread "herding" (pin hot threads to dedicated CPUs, rest to
-  housekeeping) c8 -12.3 % -> aborted. TF uses powersave by USER DECISION: governor effect on our 16 ms host path is a user
+  housekeeping) c8 -12.3 % -> aborted. P1 uses powersave by USER DECISION: governor effect on our 16 ms host path is a user
   decision item, not a recommendation.
 
 ### 5. Top adoptable for ProviderOne (ranked by expected effect on OUR bottlenecks)
 
 1. MTP off / depth-limited at concurrency (agnostic lesson from DS41 spec analysis + Qwen production no-MTP at 32 users).
-   Their projection: drafts at c8 x0.748. TF C8 117 aggregate with MTP4 verify of 40 rows. Action: measure C4/C8 with MTP0/1/2
+   Their projection: drafts at c8 x0.748. P1 C8 117 aggregate with MTP4 verify of 40 rows. Action: measure C4/C8 with MTP0/1/2
    (serving_profiles / speculation.py policy keyed on active stream count). Potentially the largest C8 lever; zero kernel work.
-2. Host-work overlap via a second in-flight group (their PP2 two-micro-batch mechanism; 262 output thread). TF tp_scheduler.py /
+2. Host-work overlap via a second in-flight group (their PP2 two-micro-batch mechanism; 262 output thread). P1 tp_scheduler.py /
    multi.py: at C>=2 alternate two stream groups so rank-0 control plane + staging of group B runs during group A's GPU program;
    move post-verify readback/sample to an output thread. Already-known as 1Cat survey item 1; friend evidence: idle 7-10 % with
    2.2 ms host prep hidden; +4-9 % c8-c32 from the output thread alone. C1 unaffected.
@@ -788,11 +788,11 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
 5. Graph-key coverage for every stream count (seqdsgraph-1/tune-2: +4.5-9.6 % at uncovered sizes). Map multi_graphs.py.
 6. Audit O(context)/O(streams) host work per round (173/183/186). Map input_preparation.py, tp_scheduler.py, compact indexer
    span issuance. Relevant to long-context and C8.
-7. Row-shared weight loads in HC/router small kernels (257, 192): TF hc_fused.py / router at R=5..40 (C1 small, C8 more).
+7. Row-shared weight loads in HC/router small kernels (257, 192): P1 hc_fused.py / router at R=5..40 (C1 small, C8 more).
 8. Residual add fused into custom all-reduce (256, +0.5-1 %).
 9. Methodology tools: live knob switch with graph re-capture in one server (162) + per-stage wait/prep/forward event probe (255).
 
-Already-have in TF (no action): decode-share prefill credit (271), fewest-left-first fill + guard ageing (273), prefix retention
+Already-have in P1 (no action): decode-share prefill credit (271), fewest-left-first fill + guard ageing (273), prefix retention
 with GreedyDual value (261), state checkpoints for recurrent prefixes (230), in-process RAM retention tier (231 minus restart
 durability), NUMA host allocator (272), pinned staging.
 
@@ -828,8 +828,8 @@ durability), NUMA host allocator (272), pinned staging.
 
 ### 8. Open questions
 
-- Whether TF's onecat MoE kernels are already expert-major (not verified here; grep found no expert grouping).
-- TF C8 round composition (host vs GPU, MTP acceptance at C8) - needed to rank items 1 vs 2.
+- Whether P1's onecat MoE kernels are already expert-major (not verified here; grep found no expert grouping).
+- P1 C8 round composition (host vs GPU, MTP acceptance at C8) - needed to rank items 1 vs 2.
 - Exact contribution of 240/256/257 individually in production (only combo + screens measured).
 - 191 PF_FUSED and 274 share_boost are in production despite NO-GO/NEGATIVE verdicts (owner overrides); adoption evidence beyond
   the verdicts not found.
@@ -915,39 +915,39 @@ production keeps 450 ON (so production C1 pays ~2 %).
 
 Status key: PROD = env + live knob on in c1es8; OFF = installed but off; NOT = not in image/env.
 
-| # | name | mechanism (agnostic part) | model scope | evidence (R=bench/results) | status | TF relevance |
+| # | name | mechanism (agnostic part) | model scope | evidence (R=bench/results) | status | P1 relevance |
 |---|---|---|---|---|---|---|
 | 300 | ds41_step_timer | per-phase host timer at TP rank 0 of each PP stage (gap/update_states/bind/prepare_inputs/slot_mappings/attn_metadata/preprocess/launch/forward/sample) | any V1 runner | seqdsstep-1: stage-0 p50 ms gap 10.86, worker 2.58, runner 2.20, update_states 0.24, bind 0.18, prepare_inputs 0.65, attn_metadata 0.19, preprocess 0.50, launch 2.09 (host; GPU starts 0.14 ms in). seqdsfloor-2 arm T: timer+prod c8 x0.982 (cost) | NOT (measurement tool) | already-have (dec4 diag timers) |
 | 301 | bind_trim | per-row Python loop -> one NumPy slice assignment; md5-guarded equivalence | DS41 MuContext | seqdsstep-1 T(301+302): c1 x1.001, c8 x1.002, c32 x1.003 (noise 0.2-0.6 %) = neutral; bind -0.054 ms | PROD | idea only (vectorize per-row host loops) |
-| 302 | vocab_mask_eager | replace torch.compile'd mask on an EAGER path (25 us dynamo guard + 0.24 ms) with 6 aten ops | any eager embed | same window; -0.02 ms preprocess | PROD | check TF host path for torch.compile/dynamo guards on eager calls (probably none) |
-| 310 | prompt_tok_cache r2 | API server encode reuses the token ids of the longest previously-encoded text prefix at an added-token boundary (exact by construction; 600/600 fuzz) | any (plain-text prompts) | seqdstok-2 POSITIVE: TTFT -1.12 s at 402K, -0.34 s at 118K, burst round-max -1.22 s, API CPU -0.69 s/req, 0 verify mismatch (rev1 seqdstok-1 had 1 mismatch / did not engage; seqdsengine-1 rev1 never ran) | PROD | TF has a template segment cache (cuda/server.py:290 segment_cache, server/prompt_literals.py credit path): verify it reuses token ids across turns of a growing agent conversation; if it re-encodes the full text, adopt (~0.3-1 s TTFT at 100-400K; not C1 decode) |
+| 302 | vocab_mask_eager | replace torch.compile'd mask on an EAGER path (25 us dynamo guard + 0.24 ms) with 6 aten ops | any eager embed | same window; -0.02 ms preprocess | PROD | check P1 host path for torch.compile/dynamo guards on eager calls (probably none) |
+| 310 | prompt_tok_cache r2 | API server encode reuses the token ids of the longest previously-encoded text prefix at an added-token boundary (exact by construction; 600/600 fuzz) | any (plain-text prompts) | seqdstok-2 POSITIVE: TTFT -1.12 s at 402K, -0.34 s at 118K, burst round-max -1.22 s, API CPU -0.69 s/req, 0 verify mismatch (rev1 seqdstok-1 had 1 mismatch / did not engage; seqdsengine-1 rev1 never ran) | PROD | P1 has a template segment cache (cuda/server.py:290 segment_cache, server/prompt_literals.py credit path): verify it reuses token ids across turns of a growing agent conversation; if it re-encodes the full text, adopt (~0.3-1 s TTFT at 100-400K; not C1 decode) |
 | 320 | pf_overlap | per 128-expert tile: dequant/transcode on a side stream overlapped with grouped GEMM of the previous tile (events), bit-identical | DS41 140 prefill MoE | seqdsprefill-1 arm O (320 alone): pf8k x0.972, pf32k x0.997, pf128k x0.993 = NO GAIN (verify 0 mismatches) | OFF (overlap 0) | rejected-pattern: side-stream overlap of DRAM-bound dequant vs smem-bound GEMM did not pay on V100 |
-| 321 r1-3 | pf_empty | gate upstream per-pass torch.cuda.empty_cache() (cudaFree = device sync + re-malloc: ~33 ms GPU idle + 7-12 ms per 2048-token pass, ~8 %) by floor/adaptive | DS41 upstream model code | seqdsprefill-1 arm E (floor): pf8k x1.047, pf32k x1.031, pf128k x1.030, load x1.058, min free 690 vs 1294 MiB; seqdsfloor-2 arm A (adaptive r3): pf32k x1.032, pf128k x1.028 (verdict "gain < 2 % beyond noise: keep off", adopted anyway 2026-11-09) | PROD (rev 3 superseded by rev 4) | already-have: TF qwen4_exp forward has no per-pass empty_cache (only reference/exl3/hc_readout setup paths); lesson = never release allocator per pass |
-| 321 r4 | pf_empty4 | probe gate: skip release only if measured growth bound fits above floor (rev 3 was inert: 1786/1788 passes released) | DS41 | seqtrain-2 arm D alone NEUTRAL (+4.1 % clear, +4.3 % cold prefill, < 8 % bar); arm E with 277 "NEGATIVE" (worst gap +0.48 s > +0.3 s limit) but owner adopted (steady 85.3 vs 85.1 tok/s) | PROD (probe_mb 256) | n/a (no per-pass release in TF) |
+| 321 r1-3 | pf_empty | gate upstream per-pass torch.cuda.empty_cache() (cudaFree = device sync + re-malloc: ~33 ms GPU idle + 7-12 ms per 2048-token pass, ~8 %) by floor/adaptive | DS41 upstream model code | seqdsprefill-1 arm E (floor): pf8k x1.047, pf32k x1.031, pf128k x1.030, load x1.058, min free 690 vs 1294 MiB; seqdsfloor-2 arm A (adaptive r3): pf32k x1.032, pf128k x1.028 (verdict "gain < 2 % beyond noise: keep off", adopted anyway 2026-11-09) | PROD (rev 3 superseded by rev 4) | already-have: P1 qwen4_exp forward has no per-pass empty_cache (only reference/exl3/hc_readout setup paths); lesson = never release allocator per pass |
+| 321 r4 | pf_empty4 | probe gate: skip release only if measured growth bound fits above floor (rev 3 was inert: 1786/1788 passes released) | DS41 | seqtrain-2 arm D alone NEUTRAL (+4.1 % clear, +4.3 % cold prefill, < 8 % bar); arm E with 277 "NEGATIVE" (worst gap +0.48 s > +0.3 s limit) but owner adopted (steady 85.3 vs 85.1 tok/s) | PROD (probe_mb 256) | n/a (no per-pass release in P1) |
 | 340 | kern340 | TurboMind lattice MoE prefill GEMM re-instantiated as 9 tile variants (padded A rows +8 halves, warp 32x64, CTA_K 64, 16x128...) to remove smem bank conflicts (ncu: 5.75 wavefronts/LDS, L1/shared pipe 87-92 %, tensor 29-34 %); rule table per (n,k,routes) from a micro bench; same K order = bit-identical | kernel shapes DS41-specific; method generic | seqdskern-1: micro x1.308 (234.6 -> 180.5 ms at 2K), server K/B pf8k x1.056, pf32k x1.064, load x1.045 (noise 0.3-1.6 %), greedy+PPL identical, verify 0 mismatch | PROD (rule enabled, 24 rules, speedups 1.15-1.42) | ADOPTABLE method: ncu our sm70 prefill/MoE mma kernels (cuda/sm70/gguf_ops.cu, onecat_moe_gu.cu/onecat_moe_down.cu, prefill_dense.cu) for shared-load wavefronts/request > ~4 and bank-conflict share; pad A rows / widen warp N tile. Expected prefill +5-6 % if same conflict class; decode untouched |
-| 350 r2 | input_fast | pure-decode steps: NumPy-computed inputs written into the SAME persistent buffers via one torch._foreach_copy_; block table = only [rows, used blocks] rectangle packed into pinned memory -> 1 H2D + 1 D2D (was 1 MiB full table + 11 H2Ds); logits idx = view of device arange; memoised batch descriptor; reused metadata objects; md5 guards + verify-N on GPU | generic V1 runner | seqdsinput-2 (rev 2) vs base: c1 x1.0225, c8 x1.030, c13 x1.017, c14 x1.024, c32 x1.018 (noise 0.1-0.9 %); stage-0 prepare_inputs -0.31 ms, attn_metadata -0.15, launch -0.57, runner -0.57 ms; CPU 1.70 -> 0.41 ms at 16 rows; rev 1 broke (import-hook recursion with 300) | PROD (+VERIFY 200) | ADOPTABLE: maps to TF verify staging 3.1 ms/round (issue_coordinates pageable torch.tensor H2D syncs the stream - LEDGER dec4). Pack all per-round small inputs into one pinned staging buffer -> one async H2D into persistent device buffers. Expected 1-2 ms of the ~16 ms host/round (+2-4 % C1). Overlaps LEDGER survey item 1 (persistent device metadata) - same family, concrete recipe |
+| 350 r2 | input_fast | pure-decode steps: NumPy-computed inputs written into the SAME persistent buffers via one torch._foreach_copy_; block table = only [rows, used blocks] rectangle packed into pinned memory -> 1 H2D + 1 D2D (was 1 MiB full table + 11 H2Ds); logits idx = view of device arange; memoised batch descriptor; reused metadata objects; md5 guards + verify-N on GPU | generic V1 runner | seqdsinput-2 (rev 2) vs base: c1 x1.0225, c8 x1.030, c13 x1.017, c14 x1.024, c32 x1.018 (noise 0.1-0.9 %); stage-0 prepare_inputs -0.31 ms, attn_metadata -0.15, launch -0.57, runner -0.57 ms; CPU 1.70 -> 0.41 ms at 16 rows; rev 1 broke (import-hook recursion with 300) | PROD (+VERIFY 200) | ADOPTABLE: maps to P1 verify staging 3.1 ms/round (issue_coordinates pageable torch.tensor H2D syncs the stream - LEDGER dec4). Pack all per-round small inputs into one pinned staging buffer -> one async H2D into persistent device buffers. Expected 1-2 ms of the ~16 ms host/round (+2-4 % C1). Overlaps LEDGER survey item 1 (persistent device metadata) - same family, concrete recipe |
 | 351 | input_parity | twin persistent InputBatch per PP parity to avoid remove/re-add of 16 rows per step | PP2 only | never measured (seqdsinput-1/2: "P not run") | NOT | n/a (no PP) |
-| 390 | pfx_ladder | anchor (state snapshot) every 32768 tokens inside long prefills, ladder rungs protected from STALE eviction, host-ring refresh | any model whose prefix reuse needs a state snapshot (DS41 window rings; = GDN state for Qwen) | seqdsladder-1 POSITIVE: fork TTFT 17.7 -> 4.0 s (x0.226), cached 0 -> 65536; host-tier fork 8.3 vs 21.4 s; exact identical | PROD | already-have concept: TF prefixes.py LADDER (doubling-distance points per chain, GreedyDual-Size) |
-| 410 | cache_output | reasoning-mode requests also cache OUTPUT blocks (fork cached prompt blocks only) so the next agent turn reuses the reply | any agent/thinking workload | seqdsreply-1 NOT POSITIVE (uncached/turn x0.723, TTFT med x0.449 but mean x0.906); seqdsreply-2 NOT POSITIVE (uncached x0.797, TTFT med x1.37 worse); adopted anyway (cache_output.json enabled) | PROD (contradiction: both windows not positive) | check TF retention captures at reply end (decode anchor), not just prompt end; evidence weak |
+| 390 | pfx_ladder | anchor (state snapshot) every 32768 tokens inside long prefills, ladder rungs protected from STALE eviction, host-ring refresh | any model whose prefix reuse needs a state snapshot (DS41 window rings; = GDN state for Qwen) | seqdsladder-1 POSITIVE: fork TTFT 17.7 -> 4.0 s (x0.226), cached 0 -> 65536; host-tier fork 8.3 vs 21.4 s; exact identical | PROD | already-have concept: P1 prefixes.py LADDER (doubling-distance points per chain, GreedyDual-Size) |
+| 410 | cache_output | reasoning-mode requests also cache OUTPUT blocks (fork cached prompt blocks only) so the next agent turn reuses the reply | any agent/thinking workload | seqdsreply-1 NOT POSITIVE (uncached/turn x0.723, TTFT med x0.449 but mean x0.906); seqdsreply-2 NOT POSITIVE (uncached x0.797, TTFT med x1.37 worse); adopted anyway (cache_output.json enabled) | PROD (contradiction: both windows not positive) | check P1 retention captures at reply end (decode anchor), not just prompt end; evidence weak |
 | 450 r3 | expert_stats | 1 graph-safe Triton atomic histogram per MoE call (+ exact distinct experts per <=32-row call) | MoE generic | seqcycle2rs-2 arm E (off) vs A: C1 +2.0 %, C2 +1.6 %, C8 +0.8 %, C32 -0.6 % = it COSTS ~2 % at low concurrency | PROD (observation) | lesson: even "one atomic launch per MoE layer" costs ~1 %/launch-class at C1; keep diagnostics out of C1 graphs |
 | 460 | cold_experts | cold routed experts in pinned host RAM, in-graph PCIe copy into pool slots, VRAM -> KV | MoE generic | seqcoldx-1c: th0.10 KV x1.118, decode c8 x0.685, c32 x0.571; th0.05 KV x1.055, c8 x0.850, c32 x0.820; seqcoldx-2b r2 (10.7 GB/s copy) c8 x0.873 c32 x0.835 | OFF (rejected) | REJECTED path: on-demand PCIe expert fetch at 2-11 GB/s costs 13-43 % decode; 1-6 % miss rate already too much |
-| 470 | ring_keep | host ring table: superseded-first victim (ancestor rings of a continuing conversation evicted before LRU), 390 rungs exempt | any prefix-state host tier | seqcburst-1 POSITIVE: return after churn cached 0 -> 49600, TTFT 12.09 -> 0.36 s, cold prime x0.962 (no clear cost); replay of 36 h opencode: LRU lost 6/110 returns, superseded-first 0 even at 512 rings | PROD | ADOPTABLE concept for TF retained_catalog.py / prefixes.py: mark an entry superseded when a descendant of its chain is saved, evict those first (no "superseded" notion found in TF). Effect: TTFT of returning agents, not decode |
-| 277 | prefill_train | 271 admitted prefill only in PAIRS (owed cool-down holds the gate) -> both PP stages idle 0.3-0.5 s per pair in anti-phase; trains of N passes, owed cool-downs accumulate, time share unchanged | PP2 + 271 | seqtrain-2 arm B (train 4) POSITIVE: cold clear +13.9 %, cold prefill +16.1 %, decoders +3.7 %, worst gap -0.06 s, GPU<50 % util 26 -> 15 % (stage 0); train 6 NEGATIVE (gap +0.37 s) | PROD (train 4) | lesson only: TF has no PP; analogous check = any admission rule that idles the GPU between prefill chunks (tp_scheduler.py / lane_admission.py) |
-| 480 | readd_tail | when a decoder is removed/re-added to the persistent batch (PP micro-batch balancing), copy only the row tail from prompt end instead of the whole prompt; condense moves only tail | V1 runner generic | seqcycle2ab-2 (verify mode): live decode x1.031 POSITIVE; seqcycle2rs-2 B: live x1.052 (verdict INVALID-by-env-check), 8.6e9 prompt tokens not copied | PROD | check TF for O(context) per-round host copies (canonical_tokens / ngram context / stream.context in state_retention.py, ngram.py); only matters at long ctx |
+| 470 | ring_keep | host ring table: superseded-first victim (ancestor rings of a continuing conversation evicted before LRU), 390 rungs exempt | any prefix-state host tier | seqcburst-1 POSITIVE: return after churn cached 0 -> 49600, TTFT 12.09 -> 0.36 s, cold prime x0.962 (no clear cost); replay of 36 h opencode: LRU lost 6/110 returns, superseded-first 0 even at 512 rings | PROD | ADOPTABLE concept for P1 retained_catalog.py / prefixes.py: mark an entry superseded when a descendant of its chain is saved, evict those first (no "superseded" notion found in P1). Effect: TTFT of returning agents, not decode |
+| 277 | prefill_train | 271 admitted prefill only in PAIRS (owed cool-down holds the gate) -> both PP stages idle 0.3-0.5 s per pair in anti-phase; trains of N passes, owed cool-downs accumulate, time share unchanged | PP2 + 271 | seqtrain-2 arm B (train 4) POSITIVE: cold clear +13.9 %, cold prefill +16.1 %, decoders +3.7 %, worst gap -0.06 s, GPU<50 % util 26 -> 15 % (stage 0); train 6 NEGATIVE (gap +0.37 s) | PROD (train 4) | lesson only: P1 has no PP; analogous check = any admission rule that idles the GPU between prefill chunks (tp_scheduler.py / lane_admission.py) |
+| 480 | readd_tail | when a decoder is removed/re-added to the persistent batch (PP micro-batch balancing), copy only the row tail from prompt end instead of the whole prompt; condense moves only tail | V1 runner generic | seqcycle2ab-2 (verify mode): live decode x1.031 POSITIVE; seqcycle2rs-2 B: live x1.052 (verdict INVALID-by-env-check), 8.6e9 prompt tokens not copied | PROD | check P1 for O(context) per-round host copies (canonical_tokens / ngram context / stream.context in state_retention.py, ngram.py); only matters at long ctx |
 | 481 | ram_plan_fast | host-save planner converts only the saved pages' ids (not the whole prompt) and lazy chunked stable argsort for victims (was full 196,608-slot argsort per saving step, 30-70 ms) | any host tier | seqcycle2ab-2: gap MAX x1.044 better, decode x0.996 | PROD | check retained_catalog.py victim selection for full sorts per step |
 | 482 | mm_once | ship image pixel payloads to workers only with the step that encodes them | vision | seqcycle2ab-2 NEUTRAL | PROD (enabled anyway) | low |
-| 483 | worker_gc (288) | gc.freeze after graph capture in workers + 60 s GC pause stats everywhere | Python engine | seqcycle2rs-2 arm C (freeze): no gain (c1 x0.997, live x1.003; worker gen-2 MAX 404 -> 422 ms, frozen objects only 375). Stats: worker gen-2 152 x/2 h, MAX 405-463 ms, ~320 ms per process-minute; engine 115-130; API 95-105 | PROD as stats only (=2) | ADOPTABLE measurement: TF runs 8 lockstep TP rank processes; any rank's 300-450 ms gen-2 pause stalls every rank at the next collective. Measure gc.callbacks pause stats per rank; if similar, gc.freeze after warmup + gen-2 threshold/idle collection. Effect on p99 token gap, ~0.5 % mean |
-| 490 | detok_tail_prime | streaming detokenizer primed with the last 24 prompt tokens instead of whole prompt (whole-prompt decode cost 66-194 ms at 140-460K on the event loop) | any HF DecodeStream server | seqcycle2ab-2: gap MAX x1.251 better (0.73 -> 0.58 s); 3030 synthetic streams identical | PROD (1) | already-have: TF cuda/reply_text.py StreamDecoder decodes only generated ids |
-| 491 | toolcall_stream | DSML tool-call streaming parser no longer buffers whole scalar params; skips unmatched text | DS41 parser | seqcycle2ab-2 VERDICT FAILED-EXACTNESS (greedy c8 on differs from off, 2 real); tool delta 2534 -> 265 chars, gap 21.2 -> 2.5 s | PROD (CONTRADICTION: enabled despite failed exactness gate) | TF own parser; low |
+| 483 | worker_gc (288) | gc.freeze after graph capture in workers + 60 s GC pause stats everywhere | Python engine | seqcycle2rs-2 arm C (freeze): no gain (c1 x0.997, live x1.003; worker gen-2 MAX 404 -> 422 ms, frozen objects only 375). Stats: worker gen-2 152 x/2 h, MAX 405-463 ms, ~320 ms per process-minute; engine 115-130; API 95-105 | PROD as stats only (=2) | ADOPTABLE measurement: P1 runs 8 lockstep TP rank processes; any rank's 300-450 ms gen-2 pause stalls every rank at the next collective. Measure gc.callbacks pause stats per rank; if similar, gc.freeze after warmup + gen-2 threshold/idle collection. Effect on p99 token gap, ~0.5 % mean |
+| 490 | detok_tail_prime | streaming detokenizer primed with the last 24 prompt tokens instead of whole prompt (whole-prompt decode cost 66-194 ms at 140-460K on the event loop) | any HF DecodeStream server | seqcycle2ab-2: gap MAX x1.251 better (0.73 -> 0.58 s); 3030 synthetic streams identical | PROD (1) | already-have: P1 cuda/reply_text.py StreamDecoder decodes only generated ids |
+| 491 | toolcall_stream | DSML tool-call streaming parser no longer buffers whole scalar params; skips unmatched text | DS41 parser | seqcycle2ab-2 VERDICT FAILED-EXACTNESS (greedy c8 on differs from off, 2 real); tool delta 2534 -> 265 chars, gap 21.2 -> 2.5 s | PROD (CONTRADICTION: enabled despite failed exactness gate) | P1 own parser; low |
 | 492 | toolcall_stats | observation counters | DS41 | n/a | PROD | n/a |
-| 500 | miss_reason | one log line per request whose prefix hit is >16K below the block-cache hit, per tier why (dropped when/age, slot reused, pages missing...) | any multi-tier prefix cache | no GPU gate (observation) | PROD | ADOPTABLE cheap diagnostic for TF retention misses |
+| 500 | miss_reason | one log line per request whose prefix hit is >16K below the block-cache hit, per tier why (dropped when/age, slot reused, pages missing...) | any multi-tier prefix cache | no GPU gate (observation) | PROD | ADOPTABLE cheap diagnostic for P1 retention misses |
 | 501 | turn_anchor | pin per conversation the anchor its latest burst restored from (<=48 snapshots/rings) | prefix tier | CPU only (32 checks), never GPU-tested | NOT (deliberately absent) | idea |
-| 502 | tail_anchor | learn per conversation a constant "moving tail" L (client re-renders last L tokens); place an extra anchor at P-L in the prefill step containing it | any state-snapshot prefix cache | CPU replay -71 % trimmed; seqtail-2 POSITIVE: trimmed/turn t850 2517 -> 21, t5100 1664 -> 21, switch 587 -> 11; TTFT p50 1.69 -> 0.84 s (t850); clean unchanged | PROD | ADOPTABLE for TF hybrid-GDN prefix reuse (GDN state must be snapshotted at an exact position, like DS41 rings): agent clients re-render the tail -> learn L and snapshot at P-L. Effect: TTFT/prefill work on agent turns (17 % of their prefill work was this pattern) |
+| 502 | tail_anchor | learn per conversation a constant "moving tail" L (client re-renders last L tokens); place an extra anchor at P-L in the prefill step containing it | any state-snapshot prefix cache | CPU replay -71 % trimmed; seqtail-2 POSITIVE: trimmed/turn t850 2517 -> 21, t5100 1664 -> 21, switch 587 -> 11; TTFT p50 1.69 -> 0.84 s (t850); clean unchanged | PROD | ADOPTABLE for P1 hybrid-GDN prefix reuse (GDN state must be snapshotted at an exact position, like DS41 rings): agent clients re-render the tail -> learn L and snapshot at P-L. Effect: TTFT/prefill work on agent turns (17 % of their prefill work was this pattern) |
 | 503 | session_pin | one host checkpoint per conversation pinned from LRU for 2 h (<=128 pins, <=40 % pages), sidecar survives restart | prefix tier | CPU only (64 checks), store-gate OK; never GPU-tested | NOT | idea (owner policy) |
 
 Overlays with earlier numbers (2xx, 420/430) in my overlay list - one line each (status from production env/knobs):
 262 pp_async_out PROD: last PP stage returns sampled tokens via async D2H + event instead of a blocking _to_list
-(cudaEventSynchronize 16 ms at c32) -> seqppovl-t2 GO c8 x1.092, c16 x1.063, c32 x1.043, c1 x0.995 (PP-generic; TF
+(cudaEventSynchronize 16 ms at c32) -> seqppovl-t2 GO c8 x1.092, c16 x1.063, c32 x1.043, c1 x0.995 (PP-generic; P1
 equivalent = LEDGER survey item 1 "one async D2H/round", already known). 263 dec_fuse NOT (DEC_FUSE absent). 266 async_sched
 NOT POSITIVE (seqasched-t1c sampled c8 x0.878, c32 x0.927; c1 x1.10). 255 host_probe (CUDA events at execute_model entry to
 measure true GPU idle; torch profiler inflates host 2-3x) - methodology, not prod. 256 moe_sum2 PROD (shared+routed add fused
@@ -990,8 +990,8 @@ covered above only at status level.
    in our lockstep TP8 one rank's pause stalls all. Tail-latency + ~0.5 % mean. Cheap to measure (gc.callbacks).
 4. Agent-workload prefix retention for hybrid GDN state (the DS41 window ring is the same problem): 502 tail anchors
    (seqtail-2 trimmed/turn 2517 -> 21), 470 superseded-first eviction (returning agent TTFT 12.1 -> 0.36 s), 500 miss-reason log.
-   TF already has the 390-like ladder (prefixes.py LADDER) and GreedyDual retention. Effect: TTFT / prefill work, not decode.
-5. 310 prompt-tokenization prefix reuse (verify TF segment cache covers growing conversations): -0.34 s TTFT at 118K,
+   P1 already has the 390-like ladder (prefixes.py LADDER) and GreedyDual retention. Effect: TTFT / prefill work, not decode.
+5. 310 prompt-tokenization prefix reuse (verify P1 segment cache covers growing conversations): -0.34 s TTFT at 118K,
    -1.1 s at 402K.
 6. Lesson-level: keep observation kernels out of decode graphs (450 costs 2 % at C1); 480/481 = remove O(context) host work
    from per-step paths at long context.
@@ -1023,8 +1023,8 @@ covered above only at status level.
 
 ### 8. Open questions
 - Is our V100 power limit also 225 W (their numbers are at 225 W)? (read-only nvidia-smi query; user decision to change.)
-- Does TF segment_cache reuse token ids across turns of a growing conversation (310 equivalent) or only template segments?
-- Does TF per-round host path contain O(context) copies at 262K ctx (480 analogue)? Not measured in dec4 (C1 at short ctx).
+- Does P1 segment_cache reuse token ids across turns of a growing conversation (310 equivalent) or only template segments?
+- Does P1 per-round host path contain O(context) copies at 262K ctx (480 analogue)? Not measured in dec4 (C1 at short ctx).
 - No c1es8 512/512 decode table exists; production numbers quoted are c1es6 (+older image for C16).
 - Why production enabled 491/410/274 despite failing/negative gates (owner decisions, not evidence).
 

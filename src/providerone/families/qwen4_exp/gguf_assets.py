@@ -131,7 +131,7 @@ def prepare(entrypoint: str | Path) -> Path:
     paths = checkpoint.paths
     versions = _versions(paths)
     identity = hashlib.sha256(b"providerone-gguf-assets-v4\0" + repr(versions).encode())
-    root = Path(os.environ.get("TF_GGUF_ASSETS_DIR", Path.home() / ".cache/providerone/gguf"))
+    root = Path(os.environ.get("P1_GGUF_ASSETS_DIR", Path.home() / ".cache/providerone/gguf"))
     directory = root / identity.hexdigest()
     ready = {"entrypoint": str(source), "identity": identity.hexdigest(),
              "source_versions": [list(version) for version in versions]}

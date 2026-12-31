@@ -30,7 +30,7 @@ def extension():
     here = Path(__file__).parent
     sources = [here / "ds41_experts.cpp", here / "ds41_experts.cu"]
     headers = [here / "ds41_experts_launch.h", here / "ds41_expert_planes.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h"]
-    return load_extension("tf_ds41_experts_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+    return load_extension("p1_ds41_experts_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 class Workspace:

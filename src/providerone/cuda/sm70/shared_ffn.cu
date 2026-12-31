@@ -156,10 +156,10 @@ void shared_ffn(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& u
     auto* ap = reinterpret_cast<__half*>(act.data_ptr<at::Half>());
     const int blocks = int((width + 3) / 4);
     switch (k / 256) {
-#define TF_SHARED_FFN_CASE(C) case C: gate_up_act<C><<<blocks, 128, 0, stream>>>(xp, x.stride(0), gp, upp, ap, int(rows), int(width), int(k)); break;
-        TF_SHARED_FFN_CASE(1) TF_SHARED_FFN_CASE(2) TF_SHARED_FFN_CASE(3) TF_SHARED_FFN_CASE(4) TF_SHARED_FFN_CASE(5)
-        TF_SHARED_FFN_CASE(6) TF_SHARED_FFN_CASE(7) TF_SHARED_FFN_CASE(8) TF_SHARED_FFN_CASE(9) TF_SHARED_FFN_CASE(10)
-#undef TF_SHARED_FFN_CASE
+#define P1_SHARED_FFN_CASE(C) case C: gate_up_act<C><<<blocks, 128, 0, stream>>>(xp, x.stride(0), gp, upp, ap, int(rows), int(width), int(k)); break;
+        P1_SHARED_FFN_CASE(1) P1_SHARED_FFN_CASE(2) P1_SHARED_FFN_CASE(3) P1_SHARED_FFN_CASE(4) P1_SHARED_FFN_CASE(5)
+        P1_SHARED_FFN_CASE(6) P1_SHARED_FFN_CASE(7) P1_SHARED_FFN_CASE(8) P1_SHARED_FFN_CASE(9) P1_SHARED_FFN_CASE(10)
+#undef P1_SHARED_FFN_CASE
     }
     C10_CUDA_KERNEL_LAUNCH_CHECK();
     const int j = int((width / 2 + 31) / 32);

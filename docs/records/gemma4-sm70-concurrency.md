@@ -388,7 +388,7 @@ Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine
   arithmetic independent of the row count, the tile and the outputs per warp. Each stream's attention is its own
   segment, with its own KV slot, the C1 chunk size and the C1 split rule. Per-stream results are therefore bitwise equal to the same stream alone.
   Batches beyond one row tile are compute-bound on CUDA cores (FP32 GEMVs at about 2 TFLOP/s).
-- A tensor-core decode path for wide batches (formerly `TF_GEMMA_WIDE_ROWS=N`) was evaluated and removed on
+- A tensor-core decode path for wide batches (formerly `P1_GEMMA_WIDE_ROWS=N`) was evaluated and removed on
   2026-11-20 as an unproven candidate; recover it from git history. Its forwards of at least N rows split
   activations into FP16 hi + lo (about 22 significant bits), decoded weights exactly to FP16 and accumulated in
   FP32, grouped routed experts per local expert at 96 or more rows, used an exact per-row power-of-two-scaled
@@ -396,7 +396,7 @@ Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine
   all-reduced partials. These forwards were not bitwise equal to C1. A stream's greedy reply can differ from its C1 reply once its padded batch is wide
   (observed: 1 of 8 replies at C8 and 3 of 32 at C32 diverged late in otherwise coherent text): a
   load-dependent numerical result. Quality: teacher-forced through the wide arithmetic at C1
-  (`TF_GEMMA_WIDE_ROWS=1`) against the default arithmetic, `tools/quality_eval`, draft rows 3, `--repeat 2`:
+  (`P1_GEMMA_WIDE_ROWS=1`) against the default arithmetic, `tools/quality_eval`, draft rows 3, `--repeat 2`:
   - corpus v1: prefill equivalent; decode d = −0.0049 nats/token, 95% interval [−0.0132, +0.0022],
     inconclusive;
   - BOS-sensitivity corpus: prefill equivalent; decode −0.0026 [−0.0154, +0.0076], inconclusive.

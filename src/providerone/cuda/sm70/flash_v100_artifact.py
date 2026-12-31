@@ -49,7 +49,7 @@ ABI_ORIGIN = ('seal metadata derived from unchanged protected SDK; '
               'compile receipt observes torch/cuda/SDK_headers, seal observes git/cxx11/static-cxx-flags/Python-binding')
 
 FAMILY = 'flash-v100-q8-normalized-lse-owner-v1'
-NATIVE_NAME_PATTERN = r'tf_fa_v100_forward_([0-9a-f]{20})\.so'
+NATIVE_NAME_PATTERN = r'p1_fa_v100_forward_([0-9a-f]{20})\.so'
 OWNED = ('flash_v100_forward.py', 'flash_v100_forward.cpp', 'flash_v100_forward.cu',
          'flash_v100_forward.cuh', 'prefill_dense_contracts.cuh', 'flash_v100_artifact.py',
          'flash_v100_NOTICE.txt', 'flash_v100_LICENSE.txt', 'attention_backends.py', 'history_owner.py')

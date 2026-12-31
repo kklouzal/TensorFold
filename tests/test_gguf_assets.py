@@ -43,7 +43,7 @@ def test_preparation_keeps_weights_immutable_and_reuses_completed_assets(tmp_pat
     checkpoint = tmp_path / "original.gguf"
     checkpoint.write_bytes(b"original immutable payload")
     cache = tmp_path / "cache"
-    monkeypatch.setenv("TF_GGUF_ASSETS_DIR", str(cache))
+    monkeypatch.setenv("P1_GGUF_ASSETS_DIR", str(cache))
     monkeypatch.setattr(gguf_assets, "resolve_gguf", lambda _: checkpoint)
 
     class Inventory:
@@ -183,7 +183,7 @@ def actual_gguf_frontend(path):
 
 def test_same_size_source_change_with_restored_mtime_invalidates_prepared_assets(tmp_path, monkeypatch):
     path = actual_gguf_frontend(tmp_path / "model.gguf")
-    monkeypatch.setenv("TF_GGUF_ASSETS_DIR", str(tmp_path / "cache"))
+    monkeypatch.setenv("P1_GGUF_ASSETS_DIR", str(tmp_path / "cache"))
     original = path.stat()
     first = gguf_assets.prepare(path)
     old_template = json.loads((first / "tokenizer_config.json").read_text())["chat_template"]
@@ -202,7 +202,7 @@ def test_same_size_source_change_with_restored_mtime_invalidates_prepared_assets
 def test_source_change_during_tokenizer_preparation_is_not_published(tmp_path, monkeypatch):
     path = actual_gguf_frontend(tmp_path / "model.gguf")
     cache = tmp_path / "cache"
-    monkeypatch.setenv("TF_GGUF_ASSETS_DIR", str(cache))
+    monkeypatch.setenv("P1_GGUF_ASSETS_DIR", str(cache))
     construct = gguf_assets.tokenizer_from_metadata
 
     def mutate(metadata):
@@ -260,7 +260,7 @@ def test_required_ple_segmentation_is_not_inferred_from_generation_eos(tmp_path,
 def test_created_temporary_directory_is_owned_before_path_conversion(tmp_path, monkeypatch, cleanup_fails):
     path = actual_gguf_frontend(tmp_path / "model.gguf")
     cache = tmp_path / "cache"
-    monkeypatch.setenv("TF_GGUF_ASSETS_DIR", str(cache))
+    monkeypatch.setenv("P1_GGUF_ASSETS_DIR", str(cache))
     Path = gguf_assets.Path
     primary, cleanup_error = MemoryError("path conversion"), OSError("temporary retirement")
 

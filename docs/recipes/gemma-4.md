@@ -161,7 +161,7 @@ before each start ([host settings](../../README.md#required-host-settings-for-de
 | `--prefix-host-bytes B` | 64 GiB over the eight GPUs, at most a quarter of free RAM | Host-RAM tier for kept chats; `0` turns it off. |
 | `--kv-persist-dir DIR` | off | Keeps chats over a restart. See [below](#keep-chats-over-a-restart). |
 | `--no-graphs` | off | Runs without captured CUDA graphs. |
-| `TF_SMALL_GATHER_BYTES` | 262144 | Fast NVLink path for small sums, set by the engine itself (6.2 to 5.0 ms per step without drafts). |
+| `P1_SMALL_GATHER_BYTES` | 262144 | Fast NVLink path for small sums, set by the engine itself (6.2 to 5.0 ms per step without drafts). |
 | `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS` | built-in table | Rows by batch width, for experiments. |
 | `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` | built in | From how many requests drafting pauses while a prompt fills. |
 

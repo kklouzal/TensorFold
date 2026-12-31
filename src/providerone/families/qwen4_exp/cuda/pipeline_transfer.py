@@ -256,7 +256,7 @@ class HCTransport:
             self._live()
             if self._attempt > _LIMIT:
                 raise RuntimeError('HC attempt ordinal exhausted; close this transport')
-            channel = f'tf_private_hc_v1/bank/{self._attempt % 2}'
+            channel = f'p1_private_hc_v1/bank/{self._attempt % 2}'
             chosen = None
             def preflight():
                 nonlocal chosen

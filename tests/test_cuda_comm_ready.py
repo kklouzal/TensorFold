@@ -34,9 +34,9 @@ def comm(store, rank=0):
 
 
 def test_both_ranks_loaded_passes_at_once():
-    store = Store({"tf_ready/loading/1"})
+    store = Store({"p1_ready/loading/1"})
     comm(store).ready("loading", every=0.01, timeout=1.0)
-    assert "tf_ready/loading/0" in store.keys and store.waits == 1
+    assert "p1_ready/loading/0" in store.keys and store.waits == 1
 
 
 def test_a_missing_rank_is_named_after_the_timeout(capsys):

@@ -30,7 +30,7 @@ def extension():
     root = Path(__file__).parent
     sources = [root / "shared_ffn_bindings.cpp", root / "shared_ffn.cu"]
     header = root.parent / "kernels/tensor_contracts.cuh"
-    return load_extension("tf_sm70_shared_ffn_", sources, [header],
+    return load_extension("p1_sm70_shared_ffn_", sources, [header],
                           seed=prepared.__name__.encode() + repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 

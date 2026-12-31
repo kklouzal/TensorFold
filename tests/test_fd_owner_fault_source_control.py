@@ -45,7 +45,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(header_names, python_names)
         self.assertEqual(len(header_names), 14)
         self.assertIn("14 * sizeof(int64_t)", SHIM.read_text())
-        self.assertIn("library.tf_fd_fault_stats_size() != ctypes.sizeof(Stats)", WORKER.read_text())
+        self.assertIn("library.p1_fd_fault_stats_size() != ctypes.sizeof(Stats)", WORKER.read_text())
 
     def test_actual_consumption_and_natural_same_number_reuse_are_required(self):
         source = SHIM.read_text()
@@ -210,8 +210,8 @@ class Controls(unittest.TestCase):
         class Function:
             def __call__(self):
                 return 112
-        library = SimpleNamespace(tf_fd_fault_arm=Function(), tf_fd_fault_snapshot=Function(),
-                                  tf_fd_fault_reset=Function(), tf_fd_fault_stats_size=Function(),
+        library = SimpleNamespace(p1_fd_fault_arm=Function(), p1_fd_fault_snapshot=Function(),
+                                  p1_fd_fault_reset=Function(), p1_fd_fault_stats_size=Function(),
                                   close=object())
         ctypes = SimpleNamespace(CDLL=lambda *a, **k: library, c_int=object(), c_char_p=object(),
                                  c_uint=object(), c_void_p=object(), POINTER=lambda value: value,
