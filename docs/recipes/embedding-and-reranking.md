@@ -50,7 +50,7 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 - **Beside a prompt that is still being read,** the scheduler aims at a gap of 160 ms between a reply's tokens. While
   embedding or reranking work waits, it cuts the prompt's part of that gap shorter by a slice: the gap stays, the prompt is
   read more slowly ([measured](#measured)).
-- **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
+- **Nobody replying:** slices follow each other at once, never more than one ahead of the running one, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
 - **Batches.** Inputs of about the same length run together, end to end without padding, up to 8,192 tokens. The two models take
