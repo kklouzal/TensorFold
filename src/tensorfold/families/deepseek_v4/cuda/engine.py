@@ -695,7 +695,7 @@ class DS41Engine:
         if self.companions is not None:         # after the barrier: a sum's kernels would spin until the last rank has loaded
             with clock.phase("companion-graphs"):
                 self.companions.record()
-        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
+        # The host tier's capacity (on by default: ``default_host_bytes``); a serving engine pins all of it at startup,
         # after the KV pool and any persisted image's restore (the host-pin phase below). --prefix-host-shared: one
         # copy of the tier every rank maps (host_arena.HostArena(shared=...)); the requested bytes are that copy's.
         if prefix_host_bytes is None:

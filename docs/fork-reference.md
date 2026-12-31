@@ -386,8 +386,8 @@ speed.
   match is deleted.** The recipes list what must be equal: [DeepSeek-V4.1](recipes/deepseek-v41-v100.md), [Gemma
   4](recipes/gemma-4.md), [Flash Next](recipes/qwen3.8-flash-next.md).
 - A stop needs time to write. `tools/launch_cuda_tp.py` waits for the drain, 45 seconds more, and 1.25 times the largest image of
-  a rank at 100 MiB/s, and logs the sum. Set `docker stop -t` above it: 305 with a 16 GiB share for each rank, 203 with the
-  default 8 GiB.
+  a rank at 100 MiB/s, and logs the sum. Set `docker stop -t` above it: 305 with a 16 GiB share for each rank, DeepSeek-V4.1's
+  default, and 203 with 8 GiB, the others'.
 - DeepSeek-V4.1 uses it in production. Gemma 4's restart was tested on the V100s on 2026-12-09. Flash Next's first restart there
   discarded every image; the fix is tested on the CPU only ([records](records/performance-history.md)).
 
@@ -454,6 +454,7 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 | `TENSORFOLD_FAILURE_CAPTURE_DIR` | A directory for requests whose reply [ended inside its reasoning](api.md#context-and-errors), media removed: at most 32 files and 256 MiB. It holds users' text. |
 | `TENSORFOLD_IMAGE_TOKENS`, `TENSORFOLD_VIDEO_TOKENS` | Flash Next's image and video token limits, 16,384 each ([images](recipes/flash-next-vision.md)). |
 | `TENSORFOLD_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
+| `OMP_NUM_THREADS` | CPU threads of each process. `tools/launch_cuda_tp.py` sets 1 for its ranks if it is unset. |
 | `TF_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
 | `TF_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
 | `TF_SMALL_ALLREDUCE`, `TF_SMALL_ALLREDUCE_BYTES` | Work only with the small all-gather. `TF_SMALL_ALLREDUCE=0` turns off the all-reduce kernels for the partial sums of decode rounds. `TF_SMALL_ALLREDUCE_BYTES` sets how many bytes a rank the one for large rounds takes: a multiple of 16 x ranks up to 8388608, `0` turns it off, default 1638400. For comparisons; every rank needs the same values. |
@@ -556,7 +557,7 @@ saved.
 
 | Model | Formats | Default |
 | --- | --- | --- |
-| DeepSeek-V4.1 | `rotorquant-iso64-norm4-h64` (4-bit pages, 8-bit [sliding window](recipes/deepseek-v41-v100.md#the-sliding-windows-rows)); the native `fp8-window+fp4-compressed` | `bf16`, which selects the native format. Production uses the RotorQuant one. |
+| DeepSeek-V4.1 | `rotorquant-iso64-norm4-h64` (4-bit pages, 8-bit [sliding window](recipes/deepseek-v41-v100.md#the-sliding-windows-rows)); the native `fp8-window+fp4-compressed` | the RotorQuant one. `bf16` selects the native format. |
 | Flash Next on newer GPUs | The 16 formats of the next table without an "SM70" mark, for keys and values separately | `bf16` |
 | Flash Next GGUF on V100 | `fp16`, `int8`, `rotorquant-signed128-4`, `rotorquant-signed64-norm4`, the two `-sm70-v1` formats. On eight GPUs also `rotorquant8`, `rotorquant8-norm`, `rotorquant-planar4`, `rotorquant-iso4`, `rotorquant-iso64-norm4` and `rotorquant-iso64-norm4-h64`, the same for keys and values | `fp16` |
 | Gemma 4 26B on eight V100s | `bf16` (stored as FP16), `rotorquant8-norm`, `rotorquant-iso64-norm4-h64`; the sliding windows and the drafter stay FP16 | `bf16`; the Compose file sets `rotorquant8-norm` |

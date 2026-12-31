@@ -63,6 +63,24 @@ def test_what_the_pool_refuses_goes_without_pool_and_drafts_and_says_so(model, c
     assert "slower" not in (chosen(model, *flags, "--no-drafts"), capsys.readouterr().out)[1]
 
 
+def test_a_drafter_linked_from_the_hugging_face_cache_keeps_its_name(model, tmp_path):
+    (tmp_path / "blob").touch()
+    link = tmp_path / "shards/V4.1-DSpark.gguf"
+    link.unlink(), link.symlink_to(tmp_path / "blob")
+    assert chosen(model)["drafter"] == str(link)            # serve_options.check wants the suffix
+    (tmp_path / "blob").unlink()
+    assert "drafter" not in chosen(model)
+
+
+def test_mtp_drafts_0_turns_drafting_off(model, capsys):
+    assert "draft_method" not in chosen(model, "--mtp-drafts", "0") and "slower" not in capsys.readouterr().out
+
+
+def test_the_checkpoints_own_reply_limit_goes_first(model):
+    (model / "generation_config.json").write_text('{"max_new_tokens": 8192}')
+    assert "max_tokens" not in chosen(model) and chosen(model, "--max-tokens", "9").get("max_tokens") is None
+
+
 def test_no_drafter_or_two_of_them_is_said_aloud(model, capsys):
     (model / "Other-DSpark.gguf").touch()
     assert "drafter" not in chosen(model) and "no draft model" in capsys.readouterr().out

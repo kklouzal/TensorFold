@@ -249,7 +249,8 @@ def default_host_bytes(engram_bytes: int) -> int:
 
 
 class HostSlab:
-    """The host tier's per-rank capacity: ``requested`` bytes across the ranks, each rank's share rounded down to whole 2 MiB blocks and agreed as the smallest rank's by one
+    """The host tier's per-rank capacity: ``requested`` bytes across the ranks, each rank's share rounded down to whole
+    2 MiB blocks and agreed as the smallest rank's by one
     collective (``requested_per_rank``: the share before rounding and agreement). Nothing is pinned here: ``finish``
     -> (capacity, ``HostArena``), which startup pins whole (``SlotState.hpin``) in power-of-two chunks, so the
     capacity itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to

@@ -128,7 +128,7 @@ without a GPU. Tables and limits: [diary](../records/deepseek-v41-v100-diary.md#
 
 Gemma 4 and DeepSeek-V4.1 `--tp 8` (Flash Next creates no pins; its `/stats` reports zeros). When a request
 finishes (after DeepSeek's `keep_reply`, in `retire_slot`) and its slot still keeps points, that slot chain is pinned
-for `--prefix-pin-ttl` seconds (default 300; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
+for `--prefix-pin-ttl` seconds (default 300, Gemma 4 30; 0 disables). The pin is keyed by the request's session: the OpenAI `user`
 field or the `X-Session-Id` header (which wins), carried on the stream (`Stream.session`); without one, by the slot
 chain itself. Only chat and text completions carry a session id; Responses and Anthropic Messages requests get
 the implicit chain pin. A later finish of the same session (or, implicitly, on the same chain) refreshes it; a session that
@@ -149,7 +149,7 @@ Pins only reorder the single eviction order, value within each group:
 
 An eviction that must take a pinned victim does so and counts `pin_overrides`: pins never cause `NoRoom`, never hold a request and
 never change which point a prompt resumes (lookup does not read pins). Bounds: at most `--prefix-pin-slots` pins (default
-16); the VRAM chains of pins whose slot still keeps them (ledger bytes: slot pages plus snapshots) at most `--prefix-pin-fraction`
+16, Gemma 4 keep_slots // 2); the VRAM chains of pins whose slot still keeps them (ledger bytes: slot pages plus snapshots) at most `--prefix-pin-fraction`
 (default 0.25) of the KV budget; and the host-tier entries of host-only pins (the chain left VRAM, its spilled copy remains: snapshot
 blocks plus referenced row extents, each shared extent once) at most the same fraction of the host tier's capacity per rank
 (`--prefix-host-bytes` 137438953472 on eight ranks: 4 GiB of each rank's 16 GiB at the default fraction). Past a cap the least valuable

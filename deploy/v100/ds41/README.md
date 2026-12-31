@@ -92,7 +92,7 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 | --- | --- | --- |
 | `--parallel` | 16 | rarely. It limits the requests that run at once; more of them wait in line. Drafting works up to 12 streams |
 | `--context` | 1048576 | never for speed: short chats do not pay for a large context |
-| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context. DSpark refuses to start without the option |
+| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context. Drafting needs the shared pool |
 | `--kv-dtype` | `rotorquant-iso64-norm4-h64` | never: 4-bit pages and 8-bit window rows hold several times more than the native format at the measured quality |
 | `--expert-tensor-parallel-size` | 4 | only for more KV memory at lower decode speed (2 or 1; not tuned further) |
 | `--expert-balance-state` | a file in the state folder | keep it. The server learns which experts are busy and moves them at most once an hour; the file keeps that over restarts |

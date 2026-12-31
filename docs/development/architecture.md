@@ -697,7 +697,8 @@ This rule is different for each part. Read the docstring of the kernel before yo
 ### 5.6 Add a launch flag
 
 - **Files:** `cli_args.py` (the flag), `serve_options.py` (checks before weights load), `cli.py` (passes it on), the
-  family's `cuda_engine`, the engine's constructor.
+  family's `cuda_engine`, the engine's constructor. A default that depends on the launch: the family's
+  `cuda_serve_defaults`.
 - **Watch:** if the flag changes work on the GPU, add it to the settings that `DS41Engine._initialize` compares.
 - **Tests:** `test_cuda_cli.py`, `test_ds41_d3_cli.py`, `test_deepseek_v41_startup.py`.
 - **Docs:** `README.md`; recipe, "Launch"; the Compose files in `deploy/` if they should use the flag.

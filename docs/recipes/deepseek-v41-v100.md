@@ -181,7 +181,8 @@ What was run with nine full windows and no drafting: [diary](../records/deepseek
 
 The drafter is a llama.cpp DSpark GGUF file, as AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf`. The server finds it by itself if it
 is the only `*DSpark*.gguf` in the model's folder or beside the GGUF shards. `--drafter PATH` names another place or a folder with an FT
-bundle (`official` and `ft`). Drafting needs the shared pool. `--mtp-drafts` may be 5 or left out. `--no-drafts` turns drafting off.
+bundle (`official` and `ft`). Drafting needs the shared pool. `--mtp-drafts` may be 5 or left out. `--no-drafts` or
+`--mtp-drafts 0` turns drafting off.
 
 Every stream drafts five tokens in each round, greedy or sampled, with or without a grammar, images included. Requests with penalties
 or probability output do not draft. The target then verifies the drafts of all streams in one frame:
@@ -753,8 +754,8 @@ Environment variables, read at startup:
 | `TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER=X` | what the staged copy's next token gains in the drafter's scores while the drafts follow the copy, for drafts tested by rejection sampling. Default 4; `0`: none | from 0 to 16 |
 | `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
 | `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
-| `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, so a start with `--kv-full-windows` is refused |
-| `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`; refused with `--kv-full-windows` |
+| `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, which the shared pool needs: add `--no-graphs`, or the start is refused |
+| `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`, and `--kv-dtype bf16` or `--no-graphs`: the shared pool refuses it |
 | `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` | moves one pair of experts of layer 0 about once a minute under load, up to epoch N | saves test placements: give it its own `--expert-balance-state` |
 
 The settings that change drafting are under [test settings](#test-settings), those of the 128K experiment
