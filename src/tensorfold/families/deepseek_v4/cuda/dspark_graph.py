@@ -169,7 +169,8 @@ def stepwise_size(confidence: torch.Tensor, steady: torch.Tensor, tested: torch.
     lane is then decided by the drafts before it alone, as is the order of ``shared_rows``. A lane that is not tested
     is read in full: its tokens are the same whatever is verified, and tell nothing of another lane's.
 
-    A later count is never worth it where the next one is not, since the likeliest drafts come first."""
+    The likeliest drafts come first, so where a count is not worth it no later one is, except that a copied draft's higher price
+    can hide cheaper rows of another lane behind it: those are left out."""
     lanes, depth = confidence.shape
     own, column = steady.shape[1], torch.arange(depth, device=confidence.device)
     prices = row_prices(confidence, price).t().reshape(-1)

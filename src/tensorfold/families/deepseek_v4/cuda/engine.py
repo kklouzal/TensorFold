@@ -67,8 +67,9 @@ OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE = 40, 41
 OP_DRAFT_MASK = 43
 DRAFT_VECTOR_OPS = (OP_DRAFT_VERIFY_BATCH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_COMMIT_DEVICE,
                     OP_DRAFT_MASK)
-# ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them;
-# later verify frames draft from them (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
+# ids: the tokens that may follow slot a's text from position b on (``copy_ahead.CopySource``), none to forget them; the
+# text's last c tokens stand before them in the place they are from. Later verify frames draft from them
+# (``FixedVerifyOwner.stage_copy``). Leaves a pending vector as it is.
 OP_DRAFT_COPY = 42
 # One operation of the embedding model or the reranker beside this one (``companions.worker.Companions.run``: its op,
 # part, handle, x, then ids). Touches nothing of this model, so a pending vector stays as it is.
@@ -93,10 +94,13 @@ GRAPH_BYTES = 128 << 20
 # DSpark verify captures (sizing bound, per expert tensor parallel size): bytes in all, per verify row of the widest frame, and
 # per captured forward (one row count of a width at one index class). A forward keeps its own static inputs, output buffers and
 # graph nodes; all share one capture pool, whose size the widest frame at the widest class sets (captured first; the others'
-# temporaries reuse it). Measured at ETP4 on 8x V100 at classes of 64K and 1M positions (kv.memory.draft_graph_measured_bytes),
-# 2026-12-31: 44, 52, 56 and 62 forwards to 40 rows 382, 425, 445 and 473 MiB; 2026-12-22, wider tables: 24 forwards to 48 rows
-# 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows 838-868. ETP2 and ETP1 keep the older bounds: their worst case has not run since.
+# temporaries reuse it). Most measured at ETP4 on 8x V100 at classes of 64K and 1M positions (kv.memory.draft_graph_measured_bytes),
+# 2026-12-31: 60, 68 and 72 forwards to 40 rows 544, 600 and 624 MiB, 80 to 32 rows 638; the first capture took 8 MiB in some
+# runs and 86 in others of the same table. 2026-12-22, wider tables: 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to
+# 64 rows 838-868. Narrower frames than DRAFT_GRAPH_ROWS were not measured and are sized as if they had these. ETP2 and ETP1 keep
+# the older bounds: their worst case has not run since.
 DRAFT_GRAPH_BYTES = {4: (0, 10 << 20, 6 << 20), 2: (632 << 20, 0, 16 << 20), 1: (632 << 20, 0, 16 << 20)}
+DRAFT_GRAPH_ROWS = 24
 
 
 def draft_graph_bytes(shapes, context, etp):
@@ -110,7 +114,7 @@ def draft_graph_bytes(shapes, context, etp):
     forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
                    for width, depth, rows, menu in shapes)
     fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
-    widest = max((rows for _, _, rows, _ in shapes), default=0)
+    widest = max(DRAFT_GRAPH_ROWS, *(rows for _, _, rows, _ in shapes))
     return fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
 
 
@@ -146,22 +150,27 @@ def prompt_room_bytes() -> int:
 # notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
 # run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
 # confidence head thinks likeliest to be kept share the rows. Where a menu won, the device picks its count each round.
-# The table (2026-12-22, docs/records/deepseek-v41-v100-diary.md "Rows by confidence") is the per-width winner of steady-state
-# concurrent-decode sweeps at ETP4 (8x V100, 200 W): paired prompts at 1-7 streams, the best mean of greedy and sampled
-# decode at 8-12 (within 1.2% the smaller count, whose rounds are shorter). At 14 and 16 streams drafted rounds decode
-# 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with ordinary rounds. A frame costs about
-# 13.8 + .57 rows + 1.2 streams + 1.6 (8-row tiles - 1) ms, hence the multiples of 8. One and two streams have counts
-# for copied drafts alone (16 and 32; 24); at 3 and 4 they compete for the same rows, which costs no capture. One stream
-# chooses among 3, 5 and 6 rows for the drafter's own since 2026-12-31 (10.05, 11.0 and 11.3 ms a round; every further
-# count adds .03 ms to all): by 12,710 recorded rounds +6.0% in prose, +3.6% in answers, +.6% in agent turns. Eight streams choose among
-# 16, 24 and 32 rows since 2026-12-24: 950 tok/s (standard error 4.4) against 928 (3.7) with 32 alone, the two taking
-# turns every eight rounds in one server; 24 and 32 made 943. Menus of 8 or 12 and 16 rows gained nothing at four.
-# Six choose between 16 and 24 since 2026-12-29, measured the same way: +1.5% sampled, +0.8% greedy (0.3 each).
+# Each width has the counts that decoded fastest at ETP4 (8x V100, 200 W; docs/records/deepseek-v41-v100-diary.md, "Rows
+# by confidence" and "Longer copies and smaller rounds"). A round's time follows its rows (2026-12-31): one stream takes
+# 10.1, 11.0, 11.3, 16.7 and 24.7 ms at 3, 5, 6, 16 and 32 (2 rows take longer than 3); more streams .42 to .48 ms a
+# row, 1.5 to 1.7 more where a tile of 8 rows begins (9, 17), .13 a stream and .04 a count of the menu. Hence the
+# multiples of 8. Tokens a second against the counts before, greedy / sampled (standard error about 1%):
+#   1     3, 5, 6 over 6 alone: essays +4.6%, questions +3.3%, agent turns +.4 / +.4%. 16 and 32 are for copied drafts, up to 31
+#         instead of 15 of them: agent turns +3.7 / +.6%, file rewrites +29%
+#   2     6, 8, 12 over 8, 12: +.3 / +1.9%; 24 is for copied drafts, which from 3 streams on compete for the same counts
+#   3     8, 14, 16; 8/16/24 made -1.0 / +2.8%
+#   4, 5  8, 16, 24 over 16: +2.6 / +1.3%; over 16, 24: +1.3 / +2.1%
+#   6     16, 24 over 24 (2026-12-29): +.8 / +1.5%
+#   7, 8  16, 24, 32 over 24, 32: +3.2 / +1.3%; over 32 (2026-12-24): +2.4%
+#   9-12  32 at 9 to 11, where 24/32 made +.6 / -.7% at ten; 24, 32 over 40 at 12: +2.8 / -.4%
+# At 14 and 16 streams drafted rounds decode 6-17% faster in steady state, yet 16 closed-loop sessions took 2% longer than with
+# ordinary rounds (2026-12-22): the bypass width.
 # While a prompt fills long, drafting stops at 6 admitted requests (2026-12-22, "Drafting beside a long prompt"): a
 # drafted round takes more of each decode gap from the prompt than an ordinary one. Up to four streams beside a fill
 # decode up to twice as fast for a prompt 5-12% slower, and closed-loop sessions take no longer; at eight and twelve
 # sessions the later prompts wait so long that the sessions take longer in all.
-DRAFT_ROWS = "3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50"
+DRAFT_ROWS = ("3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,"
+              "16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50")
 DRAFT_BYPASS_WIDTH = 13
 DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass

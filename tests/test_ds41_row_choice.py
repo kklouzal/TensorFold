@@ -18,6 +18,7 @@ import torch
 from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
     COPY_BREAK, COPY_PRICE, COPY_TOKENS, REJECT_ROW, StagedCopies, chosen_size, extended_drafts, shared_rows, stepwise_size,
 )
+from tensorfold.families.deepseek_v4.cuda.engine import COPY_DEPTH, DRAFT_ROWS, verify_shapes
 
 V, OWN, DEPTH = 3, 3, 5             # tokens; the head's drafts of a lane; with copied ones
 N = OWN + 1                         # the reply's first tokens that are compared: later ones are the target's own draws
@@ -260,9 +261,12 @@ def test_both_replies_follow_the_target_together_for_the_stepwise_choice_only(ke
     assert full > 1e-2 and early > 1e-3
 
 
+BUILT_IN = [(lanes, 5, depth, (*menu[0], rows), menu[1]) for lanes, depth, rows, menu in verify_shapes(DRAFT_ROWS, COPY_DEPTH) if menu]
+
+
 @pytest.mark.parametrize("lanes,own,depth,sizes,price", [
-    (1, 5, 15, (4, 6, 16), 0.15), (1, 5, 15, (6, 16), 0.13), (1, 5, 31, (6, 16, 32), 0.3), (2, 5, 22, (8, 12, 24), 0.4), (2, 5, 15, (8, 12), 0.26), (2, 5, 15, (8, 12, 16), 0.34),
-    (3, 5, 15, (8, 12, 16, 24), 0.34), (4, 5, 15, (12, 16, 24), 0.36), (5, 5, 5, (16, 24), 0.32), (8, 5, 5, (16, 24, 32), 0.42)])
+    *BUILT_IN, (1, 5, 15, (6, 16), 0.13), (1, 5, 31, (6, 16, 32), 0.3), (2, 5, 15, (8, 12), 0.26),
+    (3, 5, 15, (8, 12, 16, 24), 0.34), (4, 5, 15, (12, 16, 24), 0.36)])
 def test_the_layout_launch_chooses_as_the_torch_statement(kernel, lanes, own, depth, sizes, price):
     """Scratch lanes, NaN confidences, copies, every mixture of flags; frames without a flag by ``chosen_size``."""
     g, seen = torch.Generator().manual_seed(lanes * 100 + len(sizes)), {}

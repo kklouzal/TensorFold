@@ -1115,10 +1115,11 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_ROWS, draft_graph_bytes
 
-    table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
-    def forwards(count, etp=4, widest=20):
+    table = tuple((width, 5, 6 * width, None) for width in range(1, 6))
+
+    def forwards(count, etp=4, widest=30):
         fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
         return fixed + widest * each_row + count * each_forward
 
@@ -1129,6 +1130,8 @@ def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
     assert draft_graph_bytes(((1, 15, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(((1, 15, 16, ((6,), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)
     assert draft_graph_bytes(table, 8192, 2) == draft_graph_bytes(table, 8192, 1) == forwards(5, 2) > forwards(5)
+    # frames narrower than any that was measured (--dspark-fixed-depth, one stream) keep the reserve of the narrowest one
+    assert draft_graph_bytes(((1, 1, 2, None),), 8192, 4) == forwards(1, widest=DRAFT_GRAPH_ROWS)
 
 
 def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
@@ -1139,9 +1142,10 @@ def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
 
     assert GRAPH_BYTES + GRAPH_EACH_BYTES[4] * len(shape_keys(16, 1 << 20)) >= 490 << 20
     fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[4]
-    for forwards, widest, took in ((24, 48, 422), (32, 64, 664), (46, 64, 868), (42, 40, 334), (62, 40, 473)):
+    for forwards, widest, took in ((24, 48, 422), (32, 64, 664), (46, 64, 868), (60, 40, 544), (68, 40, 600), (72, 40, 624),
+                                   (80, 32, 638)):
         assert fixed + widest * each_row + forwards * each_forward >= took << 20
-    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 473 << 20
+    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 638 << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
