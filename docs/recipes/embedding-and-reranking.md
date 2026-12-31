@@ -77,13 +77,13 @@ grew to 2,048 tokens. Since then a rerank request or a batch of texts takes less
 250 ms (one build earlier); 17 short texts at once 12 ms, 64 of them 26 ms (2026-12-31); seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
 with short texts: 692 requests a second.
 
-**While documents are indexed** (2026-12-31, lists of 100 texts of 50 to 500 tokens without a pause; medians, means of two servers):
+**While documents are indexed** (2026-12-31, lists of 100 texts of 50 to 500 tokens without a pause; medians):
 
 | Replies beside it | Lists a second | A search, seven a second | Seven documents to rerank |
 | --- | --- | --- | --- |
-| none | 6.3 | 34 ms | 46 ms |
-| 2 | 2.1 | 52 ms | 64 ms |
-| 4 | 2.0 | 56 ms | 69 ms |
+| none | 6.3 | 36 ms | 46 ms |
+| 2 | 2.0 | 59 ms | 59 ms |
+| 4 | 2.0 | 61 ms | 57 ms |
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 
