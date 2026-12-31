@@ -1613,11 +1613,11 @@ def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_
 
     shapes, _ = draft_variables.draft_schedule(None)
     assert [width for width, *_ in shapes] == list(range(1, draft_variables.DRAFT_BYPASS_WIDTH))
-    assert [depth for _, depth, *_ in shapes] == [31, 22, 13, 12] + [5] * 8
-    assert [rows for _, _, rows, _ in shapes] == [32, 24, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
+    assert [depth for _, depth, *_ in shapes] == [31, 22, 13, 20] + [5] * 8
+    assert [rows for _, _, rows, _ in shapes] == [32, 24, 16, 24, 24, 24, 32, 32, 32, 32, 32, 40]
     assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1, 2]
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 760 << 20
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1592 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 808 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1720 << 20
 
 
 @pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])
