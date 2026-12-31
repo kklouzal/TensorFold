@@ -14,7 +14,7 @@ from tensorfold.cuda.streams import Stream  # noqa: E402
 
 
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_SCORE, F_W576_FP32
+    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_DRAFT_ROWS, F_LAST, F_SCORE, F_W576_FP32
     from tensorfold.families.deepseek_v4.cuda.graphs import Shape
 
     engine = object.__new__(DS41Engine)
@@ -25,9 +25,10 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     engine.geometry = SimpleNamespace(bos=7)
     engine.slots, engine.rank, engine.slot_pages = 2, 1, SimpleNamespace(width=2)
     shape = Shape(engine, 1, 131072)
-    entries, ids = [(0, 3, 1)], [42]
+    entries, ids, stored = [(0, 3, 1)], [42], []
 
-    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None):
+    def replay(entries, ids, compact, *, full, ahead, expert_sample, retain_routed, sample=None, draft_rows=False):
+        stored.append(draft_rows)
         shape.stage(entries, ids, 2, retain_routed=retain_routed)
         return (compact, ahead, shape.step.round_w576_routed.item(), shape.step.expert_sample.item(),
                 shape.step.ids.item())
@@ -40,6 +41,10 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
     assert engine._step(entries, ids, [0], F_COMPACT) == (True, False, 1, 2, 42)
     with pytest.raises(ValueError, match="continuation frames"):
         engine._step(entries, ids, [0], F_SCORE | F_W576_FP32)
+    with pytest.raises(ValueError, match="continuation frames"):
+        engine._step(entries, ids, [0], F_LAST | F_W576_FP32)
+    assert not any(stored)          # F_DRAFT_ROWS shares F_LAST's bit: a compact round takes it, with this arithmetic too
+    assert engine._step(entries, ids, [0], F_COMPACT | F_DRAFT_ROWS | F_W576_FP32) == (True, False, 0, 2, 42) and stored[-1]
 
     engine._experimental_w576_fp32 = False
     stock = Shape(engine, 1, 131072)

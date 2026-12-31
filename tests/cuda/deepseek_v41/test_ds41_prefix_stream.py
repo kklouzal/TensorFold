@@ -179,7 +179,7 @@ def test_slot_resets_leave_queued_work_running(load):
 
     history = SimpleNamespace(history=torch.full((3, 4), 7, dtype=torch.int64, device="cuda"))
     head = SimpleNamespace(device=torch.device("cuda"), window_start=torch.zeros(3, dtype=torch.int64, device="cuda"),
-                           coverage={})
+                           coverage={}, started={})
     assert _running(load, lambda i: MuEngramHashState.reset_slot(history, i),
                     lambda i: DSparkHead.restart_window(head, [2, i], [70 + i, 9 + i]))
     assert history.history.tolist() == [[-1, -1, -1, 0]] * 2 + [[7] * 4]

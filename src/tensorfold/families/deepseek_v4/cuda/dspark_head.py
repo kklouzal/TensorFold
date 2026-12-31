@@ -60,14 +60,15 @@ class DSparkHead:
                                "between all eight GPUs")
         self.w, self.device = w, torch.device(device)
         self.ring = torch.zeros(slots, dw.STAGES, RING, dw.HEAD_DIM, dtype=torch.float16, device=self.device)
-        # First position whose ring row a slot's proposals may read. Ordinary decode writes no ring rows, so a
-        # stream that resumes drafting after it masks the rows it did not refresh (proposal quality only: the
-        # verification decides every emitted token). Graph inputs read it in place.
+        # First position whose ring row a slot's proposals may read. An ordinary round may write no ring rows
+        # (``DecodeGraphs.tapped``), so a stream that resumes drafting after it masks the rows it did not refresh (proposal
+        # quality only: the verification decides every emitted token). Graph inputs read it in place.
         self.window_start = torch.zeros(slots, dtype=torch.int64, device=self.device)
         # Host bookkeeping per slot of the ring rows its current chain holds: (lo, hi, top) = rows for positions
-        # [lo, hi) are valid and readable (lo >= window_start), and top is the highest position written since the
+        # [lo, hi) are valid (proposals read them from window_start on), and top is the highest position written since the
         # last reset (rows wrap modulo RING, so a later write can overwrite an older valid row).
         self.coverage = {}
+        self.started = {}               # slot -> its ``window_start``, where one was set since its last reset
         self._proposal_embed = None
         if target_embed is not None:
             from .dspark_embedding import ProposalEmbedding
@@ -90,6 +91,7 @@ class DSparkHead:
         self.ring[slot].zero_()
         self.window_start[slot] = 0
         self.coverage.pop(slot, None)
+        self.started.pop(slot, None)
 
     def truncate(self, slot, position):
         """The slot's chain resumed at ``position`` (its own snapshot): rows past it may belong to the abandoned
@@ -117,11 +119,10 @@ class DSparkHead:
         return c is not None and c[0] <= lo and c[1] >= hi and c[2] <= lo + RING and hi <= end
 
     def masks(self, slot, lo):
-        """May the slot's window start lie past position ``lo`` (an earlier restart at a later anchor, e.g. of a
-        continuation the slot's chain rewound past)? It never exceeds the coverage's lo: restarts set both, and
-        resets clear both (``FixedDraftDecoder._admitted`` restarts the window before a prompt writes below it)."""
-        c = self.coverage.get(slot)
-        return c is not None and c[0] > lo
+        """Does the slot's window start lie past position ``lo`` (an earlier restart at a later anchor, e.g. of a
+        continuation the slot's chain rewound past)? The coverage cannot tell: rows of a prompt or of ordinary rounds
+        extend it below a start that no vector has moved since."""
+        return self.started.get(slot, 0) > lo
 
     def restart_window(self, slots, starts):
         """Proposals for each slot read only ring rows at or after its start position (a resumed stream's anchor, or
@@ -129,6 +130,7 @@ class DSparkHead:
         rows, first = torch.tensor([slots, starts], dtype=torch.int64).to(self.device, non_blocking=True)
         self.window_start[rows] = first
         for slot, start in zip(slots, starts):
+            self.started[slot] = start
             old = self.coverage.get(slot)
             if old is not None and old[0] <= start <= old[1]:
                 self.coverage[slot] = (start, old[1], old[2])

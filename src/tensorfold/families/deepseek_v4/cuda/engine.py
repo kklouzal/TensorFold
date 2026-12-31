@@ -46,6 +46,7 @@ ROTOR_ERROR_POLL_S = 1.0
 F_SCORE, F_LAST = 1 << 20, 1 << 21  # OP_STEP d flags (low bits: the stop layer): score every row; and the last row
 # graph decode flags: return the compact greedy packet (``round_sampling``); and also gather the full rows
 F_COMPACT, F_FULL = 1 << 22, 1 << 23
+F_DRAFT_ROWS = F_LAST      # with F_COMPACT, whose rounds score no prompt: the rows' draft context is stored (``DecodeGraphs.run``)
 F_IMAGE = 1 << 24          # a prompt chunk with image rows: their features are every rank's staged tower rows
 F_AHEAD = 1 << 25          # run-ahead round: token ids from the previous replay's device greedy tokens (graphs.py)
 EXPERT_SAMPLE_SHIFT = 26   # OP_STEP: 0 off, 1 prefill, 2 decode, visible only to the rank-zero observer
@@ -883,6 +884,7 @@ class DS41Engine:
         if capture:
             free_before = torch.cuda.mem_get_info()[0]
             with clock.phase("graphs") as note:
+                self.draft_rows = draft_weights is not None
                 self.graphs = DecodeGraphs(self, slots)
                 note[0] = f"{len(self.graphs.keys)}, warm-up runs {self.graphs.warm_seconds:.1f}"
             # Measured, for sizing the allowances from evidence (/stats kv.memory): the device memory the capture
@@ -1210,7 +1212,8 @@ class DS41Engine:
         observer = self.expert_observer
         expert_sample = (flags >> EXPERT_SAMPLE_SHIFT) & 3 if observer is not None else 0
         retain_routed = bool(flags & F_W576_FP32)
-        if retain_routed and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_LAST | F_IMAGE)):
+        if retain_routed and (not self._experimental_w576_fp32 or flags & (F_SCORE | F_IMAGE)
+                              or flags & F_LAST and not flags & F_COMPACT):         # with F_COMPACT: F_DRAFT_ROWS
             raise ValueError("experimental W576 FP32 is only for continuation frames")
         # A scored chunk's logits_rows are tokens, not rows: a one-row chunk scored against token 0 is not a
         # decode row (the graph returns no prompt scores).
@@ -1220,7 +1223,7 @@ class DS41Engine:
             compact = bool(flags & F_COMPACT)
             return self.graphs.run(entries, ids, compact, full=not compact or bool(flags & F_FULL),
                                    ahead=bool(flags & F_AHEAD), expert_sample=expert_sample, retain_routed=retain_routed,
-                                   sample=sample if compact else None)
+                                   sample=sample if compact else None, draft_rows=compact and bool(flags & F_DRAFT_ROWS))
         # The experiment applies only to graph continuations. Eager and prompt forwards keep stock arithmetic.
         if retain_routed:
             raise RuntimeError("experimental W576 FP32 continuation must replay a startup graph")
@@ -2571,8 +2574,8 @@ class Decoder(PrefixOwner):
         started, done = self._events()
         started.record()
         t0 = time.perf_counter()
-        out = e.step(entries, ids, list(range(len(entries))), F_COMPACT | (F_FULL if need else 0) | self.decode_math,
-                     sample=self._sample_words(live) if graph else None)
+        out = e.step(entries, ids, list(range(len(entries))), F_COMPACT | (F_FULL if need else 0) | self.decode_math
+                     | self._draft_rows(live), sample=self._sample_words(live) if graph else None)
         compact, rows, tokens = out if isinstance(out, tuple) else (None, out, None)   # eager: full rows only
         if compact is None:
             need = list(range(len(live)))
@@ -2581,6 +2584,10 @@ class Decoder(PrefixOwner):
         done.record()
         self.inflight = (live, positions, compact, rows, sampled, t0, (started, done, self._bucket(len(entries))),
                          entries, tokens)
+
+    def _draft_rows(self, live) -> int:
+        """``F_DRAFT_ROWS`` when the round over ``live`` also stores its rows for the drafter (``FixedDraftDecoder``)."""
+        return 0
 
     @staticmethod
     def _sample_words(live):
@@ -2627,7 +2634,8 @@ class Decoder(PrefixOwner):
         started.record()
         t0 = time.perf_counter()
         compact, rows, tokens = e.step(entries, [0] * len(entries), list(range(len(entries))),
-                                       F_COMPACT | F_AHEAD | self.decode_math, sample=self._sample_words(live))
+                                       F_COMPACT | F_AHEAD | self.decode_math | self._draft_rows(live),
+                                       sample=self._sample_words(live))
         done.record()
         self.ahead = (live, [entry[1] + 1 for entry in entries], compact, rows, None, t0,
                       (started, done, self._bucket(len(entries))), entries, tokens)
@@ -2770,8 +2778,8 @@ class FixedDraftDecoder(Decoder):
         # neither KV pages nor prefix snapshots hold (refilling them would take a forward over those rows from an
         # exact earlier state). This prompt's own forward taps from ``fresh`` on: the uncached tail, nothing for an
         # exact repeat served from kept logits. A resume in place of the slot's own chain may still hold the rows
-        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after ordinary rounds restarts
-        # at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
+        # before it. Otherwise the window restarts at ``fresh``, as a stream resuming after rounds that stored no
+        # rows restarts at its anchor, and refills as the reply drafts. A full window restarts at its first row when the slot's
         # window was restarted past it (the anchor of a continuation this resume rewinds), which would mask it.
         from .dspark_head import WINDOW
 
@@ -2863,18 +2871,47 @@ class FixedDraftDecoder(Decoder):
         return ready, ordinary, cancelled
 
     def _launch(self, live, pending):
+        stored = self._draft_rows(live)
         for s in live:
             if s.draft_seed:
-                # Ordinary continuation writes no draft ring rows: the stream's next proposal restarts its window.
                 if TRACE_DRAFT and getattr(s, "dspark_fallback", None) in (None, "partial_window"):
                     s.dspark_fallback = "ordinary_decode"
-                s.draft_stale, s.draft_window_from = True, None
+                if not stored:
+                    # A round that writes no draft ring rows: the stream's next proposal restarts its window.
+                    s.draft_stale, s.draft_window_from = True, None
                 self._count("ordinary_lane_rounds")
         super()._launch(live, pending)
+        if stored:
+            self._stored(live)
+
+    def _launch_ahead(self):
+        live = self.inflight[0]
+        stored = self._draft_rows(live)
+        super()._launch_ahead()
+        if stored:
+            self._stored(live)
+        else:
+            for s in live:
+                if s.draft_seed:
+                    s.draft_stale, s.draft_window_from = True, None
+
+    def _draft_rows(self, live) -> int:
+        graphs = self.e.graphs
+        return F_DRAFT_ROWS if graphs is not None and graphs.tapped(len(live)) and any(s.draft_seed for s in live) else 0
+
+    def _stored(self, live) -> None:
+        """The ordinary round just launched put its rows into the draft ring, each at its stream's newest position. A window
+        that an earlier round left behind starts again at the first of them."""
+        head = self.e._draft_verify.head
+        for s in live:
+            head.note_rows(s.slot, s.fed - 1, s.fed)        # an undrafted stream's too: they may have wrapped onto older rows
+            if s.draft_seed and getattr(s, "draft_stale", False) and s.draft_window_from is None:
+                s.draft_window_from = s.fed - 1
 
     def _restart_windows(self, ready):
-        """Before a vector: streams resuming after ordinary rounds read only ring rows from their anchor on; a
-        newly admitted stream reads from the start ``_admitted`` chose (its uncached tail, or its full window)."""
+        """Before a vector: streams resuming after rounds that stored no draft rows read only ring rows from
+        their anchor (or the first row stored since) on; a newly admitted stream reads from the start ``_admitted`` chose (its
+        uncached tail, or its full window)."""
         stale = []
         for s, entry in ready:
             start = getattr(s, "draft_window_from", None)
@@ -3326,11 +3363,10 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
             return self.fence()
         # The width counts filling prompts (the paused/finishing one included), so a cold wave counts from
         # admission; background prompts beside a foreground stream count as none: their few short groups leave the
-        # rounds as they are, while an ordinary round between drafted ones restarts every window.
-        # The scheduler owns both collections, with no pending verify across turns.
+        # rounds as they are. The scheduler owns both collections, with no pending verify across turns.
         # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
         # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
-        # (a cached resume's short tail) leaves the decoding streams drafting: ordinary rounds restart every window.
+        # (a cached resume's short tail) leaves the decoding streams drafting.
         beside = self.turns.foreground(self.streams.values())
         filling = [s for s in self.filling if not (beside and s.background)]
         long_fill = any(s.sid in self.paused or len(s.prompt) - s.pos > self.e.prompt_rows for s in filling)
@@ -3339,7 +3375,7 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
             width = sum(not s.done and (s.cancel is None or not s.cancel.is_set())
                         for s in chain(self.streams.values(), filling))
             if width >= limit:
-                # _launch still marks draft windows stale. Run-ahead uses those same lanes.
+                # Their rows go into the draft ring (``_stored``): the windows go on. Run-ahead uses those same lanes.
                 done = self._settle()
                 done += Decoder.round(self)
                 self.draft_bypass_rounds += 1

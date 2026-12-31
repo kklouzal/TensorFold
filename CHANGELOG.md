@@ -9,6 +9,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
+  ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
+  a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and
+  first tokens come as before (eight GPUs at 150 W). Replies without a prompt beside them do not change. It takes 0.35 MiB a GPU. [Drafting](docs/recipes/deepseek-v41-v100.md#drafting-with-dspark)
 - **DeepSeek-V4.1 on V100: one reply at a time is 0.4 to 5% faster, and up to 29% where it rewrites a file.** Up to 31 drafts of a round come
   from copied text (before, 15), and a copy counts for more the longer the reply has followed it. For the drafter's own drafts one stream
   picks 3, 5 or 6 rows a round. Agent turns, greedy: x1.037 from the copies and x1.004 from the rows; essays x1.046; answers x1.033. At 2, 4,

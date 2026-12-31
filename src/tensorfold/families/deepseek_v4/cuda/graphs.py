@@ -44,6 +44,9 @@ from .target import Step
 BUCKETS = tuple(range(1, 17)) + (24, 32)
 INDEX_CLASSES = (8192, 32768)
 CLASS_MIN = 4
+# Buckets of up to this many streams also copy the rows the drafter reads (``Target.layers_with_draft_taps``) out of an ordinary
+# round, for ``DSparkHead.insert_context`` behind the replay. Wider rounds are ordinary for good (``engine.DRAFT_BYPASS_WIDTH``).
+TAP_STREAMS = 12
 # The class below the context that verify frames take: the most positions whose rows the indexer's one launch serves in its
 # whole form (``ds41_indexer``: up to 40 rows). Shorter classes gain nothing measurable (2026-12-04: a class at 8K beside one
 # at 32K cost about 1,900 KV pages), nor do longer ones: the launch takes the longer rows in its wide form, whose time follows
@@ -100,7 +103,7 @@ class SlotPages:
 
 
 class Shape:
-    def __init__(self, engine, count: int, index_context: int):
+    def __init__(self, engine, count: int, index_context: int, taps=None):
         t = engine.target
         dev = t.device
         self.e, self.count, self.index_context = engine, count, index_context
@@ -127,6 +130,7 @@ class Shape:
             self.step.expert_sample = self.staged[3, 0]
         if fused_moe:
             self.step.round_w576_routed = self.staged[-1, :1]
+        self.taps = taps                # FP16 [count, 3 * hidden], one buffer for every shape; None: no draft rows
         self.graph = None
         self.out = None
         self.local = None               # this rank's FP32 logits shard [count, vocab / 8] (graph-owned)
@@ -166,7 +170,10 @@ class Shape:
         state = t.begin(step)
         t.index_context = self.index_context
         try:
-            t.layers(state, t.units)
+            if self.taps is None:
+                t.layers(state, t.units)
+            else:
+                t.layers_with_draft_taps(state, t.units, self.rows, self.taps)
         finally:
             t.index_context = t.context
         local = t.end(state, self.rows)
@@ -211,7 +218,15 @@ class DecodeGraphs:
         self.keys = shape_keys(streams, context)
         self.classes = {b: sorted(c for k, c in self.keys if k == b) for b in self.sizes}
         self.last = None                        # (Shape, rows) of the last replay (run-ahead token source)
-        self.shapes = {key: Shape(engine, *key) for key in self.keys}
+        self.taps = None
+        if getattr(engine, "draft_rows", False):
+            from .target import DRAFT_TAP_LAYERS
+
+            most = max(b for b in self.sizes if b <= TAP_STREAMS)
+            self.taps = torch.zeros(most, len(DRAFT_TAP_LAYERS) * engine.geometry.hidden, dtype=torch.float16,
+                                    device=engine.target.device)
+        self.shapes = {key: Shape(engine, *key, taps=self.taps[:key[0]] if self.tapped(key[0]) else None)
+                       for key in self.keys}
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
         t0 = time.perf_counter()
@@ -234,12 +249,17 @@ class DecodeGraphs:
     def bucket(self, n: int) -> int | None:
         return next((b for b in self.sizes if b >= n), None)
 
+    def tapped(self, n: int) -> bool:
+        """Whether a round of ``n`` rows leaves their draft rows behind (``run``'s ``draft_rows``)."""
+        bucket = self.bucket(n)
+        return self.taps is not None and bucket is not None and bucket <= len(self.taps)
+
     def index_class(self, bucket: int, entries) -> int:
         """The smallest captured index context of ``bucket`` holding every row's position + 1."""
         return smallest_class(self.classes[bucket], max(entry[1] for entry in entries) + 1)
 
     def run(self, entries, ids, compact=False, full=True, ahead=False, *, expert_sample=0, retain_routed=False,
-            sample=None):
+            sample=None, draft_rows=False):
         """Replay the smallest bucket holding ``entries``. ``full``: the real rows' full-vocabulary FP32 logits are
         gathered after the replay (every rank). Rank 0 gets those rows (``compact`` False), or (the compact packet's
         pinned host buffer [world, bucket, 3], copied behind the replay, landed once the caller's later event
@@ -248,7 +268,8 @@ class DecodeGraphs:
         behind that replay. A packet buffer stays valid until the second later run. ``sample``: the rows'
         ``device_sampling`` words; their positive-temperature rows replace the device greedy tokens with keyed draws
         (every rank alike; a later run-ahead round reads them). With ``compact`` rank 0 gets (packet, rows,
-        device tokens), the tokens' pinned buffer landing with the packet."""
+        device tokens), the tokens' pinned buffer landing with the packet. ``draft_rows``: the rows go into the drafter's
+        ring too (``tapped`` rounds), so the streams' draft windows go on through an ordinary round."""
         n = len(entries)
         bucket = self.bucket(n)
         shape = self.shapes[(bucket, self.index_class(bucket, entries))]
@@ -262,6 +283,10 @@ class DecodeGraphs:
             shape.stage(entries, ids, expert_sample, retain_routed=retain_routed)
         packet = shape.run()
         self.last = (shape, n)
+        if draft_rows:
+            if shape.taps is None:
+                raise RuntimeError("this decode graph copies no draft rows")
+            self.e._draft_verify.head.insert_context(shape.staged[2, :n], shape.taps[:n], shape.staged[1, :n])
         if sample is not None:
             sampler = self.e.sampler
             policy = sampler.words(sample, n)
