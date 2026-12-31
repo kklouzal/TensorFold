@@ -57,6 +57,8 @@ branch names.
 | send a cross-GPU sum earlier, from the kernel before | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | run a transition's mixes on another stream | rejected | [Sums](#cross-gpu-sums-and-transitions) |
 | draft more than five tokens | rejected | [Drafter](#drafter-and-draft-depth) |
+| verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
+| copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
 | run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
@@ -382,6 +384,9 @@ number of streams, and the streams share them by the drafter's confidence.
 | rows shared by confidence; *menus* of row counts (`48ed4717`) | tokens/s x1.04 at 2 and 3 streams | [recipe][r-rows] |
 | at 8 streams the menu `16/24/32@.42` | tokens/s 949.7 (8.7) against 927.9 (7.3) | [recipe][r-table] |
 | copied drafts at 1 to 4 streams (`f2d46922`) | one stream, agent turns x1.037 | [recipe][r-rows] |
+| up to 31 copied drafts instead of 15, judged by the length of the copy | one stream: agent turns x1.037, rewriting a file x1.289; two streams x1.054 | [diary][r-long] |
+| one stream picks 3, 5 or 6 rows for the drafter's own drafts | essays x1.046, answers x1.033, agent turns x1.004 | [diary][r-long] |
+| new menus at 2, 4, 5, 7 and 12 streams | +0.3 to +3.2%, 12 streams -0.4 / +2.8% | [diary][r-long] |
 | draft beside a long prompt, up to 5 others (`945cb3b7`) | 1 stream 14.7 to 26.7 tokens/s | [recipe][r-beside] |
 | the drafter's shared expert on a second stream (#130) | -0.165% (0.085) | [recipe][r-l2] |
 | the embedding's sum in the first transition, up to 6 rows (#130) | one stream -0.30% (0.09) | [recipe][r-l2] |
@@ -409,15 +414,27 @@ number of streams, and the streams share them by the drafter's confidence.
   sample had wanted far fewer.
 * **More menus.** 4 streams: `16/24@.42` 707.6 (10.7) against 715.5 (10.3) tokens/s; `12/16@.28` won once (+1.1%),
   then not again; `8/12/16@.3` equal. 6 streams: `16/24/32@.32` x1.009 (0.008). 9 to 11 streams: 1,015.6 (9.7) against about 1,022.
-  **Not adopted.** Prices (`@.13`) at 1 and 2 streams were checked and are near the best.
+  **Not adopted** then; with the kernels of 2026-12-31 a small count pays at four, five and seven streams (table above).
 * **Six streams choose between 16 and 24 rows** (`16/24@.36`, 24 before). **In the product.** Tokens/s, one standard error in brackets: new
   text +0.8% (0.3) greedy and +1.5% (0.3) sampled, rewriting +0.1% (0.1); 24,000 frames, the two settings by turns of 8 frames in one
   server, 2026-12-29. Two runs with the row choice before `85ad87a5` gave +1.6% (0.6) and, on other prompts, +1.4% (0.4). Its two captures
   reserve 32 MiB a GPU: 164,467 pages in the KV pool, before 165,084. In the same runs `24/32@.44` at 9 streams (+0.6%, 0.3) and 32 or 24/32
   at 12 gained too little.
-* **Alternatives as a tree: verify the drafter's second choices too.** **Open lead.** Offline, a small tree kept
-  x1.047 (0.008) tokens a round with the same rows. The estimate for whole rounds is 1 to 3% at 1 to 3 streams. It
-  needs a visibility mask per row, page entries of its own, a commit that moves rows, and second maxima from the head.
+* **Alternatives as a tree: verify the drafter's second choices too.** **Ruled out** (2026-12-31). Offline, a small tree had kept
+  x1.047 (0.008) tokens a round with the same rows. But a row now has a price that the menus save when the drafts are weak. In
+  11,209 recorded sampled rounds of one stream the drafter's best alternative was the target's token in 28% of the refused first
+  drafts. Rows for it pay in no agent turn, and add at most 0.1% in answers and 0.6% in essays, before the cost of a visibility mask
+  per row, page entries of their own and a commit that moves rows.
+* **Copy from the earlier place with the longest match** (`442275a3`), not from the latest. **Rejected.** 99 greedy agent turns x0.9997,
+  four rewritten files x1.011, essays equal. With matches from five tokens on instead of eight: x1.002, x1.011, equal. A simulation on
+  public agent sessions had promised 6%: it let a staged copy improve the five drafts of the drafter, but where a copy is right the
+  drafter predicts that text by itself.
+* **24 or 32 rows at 9 to 11 streams** (`24/32@.50`). **Rejected.** 10 streams x0.993 (0.009) sampled, x1.006 (0.009) greedy.
+* **8, 16 or 24 rows at three streams** (`@.32`). **Rejected.** x0.990 greedy, x1.028 sampled (0.012 each); `8/14/16` stays.
+* **Rounds of two rows at one stream.** **Ruled out.** They take longer than three (11.8 against 10.1 ms), and would not pay at
+  9.6 ms either: x0.997.
+* **One switch node instead of a conditional node per row count.** **Not adopted.** A further count costs 7.5 us, a further branch of a
+  switch nothing: at most 0.3% of a round, for a capture path beside PyTorch's.
 * **Verify sampled drafts by rejection sampling, one by one** (2026-12-25). **Replaced**: verifying a round's drafts together (next
   entry) keeps more. Only streams at temperatures from 0.1 to below 0.2 still use it. Real agent traffic on one server at 150 W a GPU, 2,542 requests assigned by their random seed, about one million lane
   rounds: tokens a round 3.503 to 3.645 (all widths), 3.748 to 3.834 at one stream; the first draft kept 78.9 to 81.9%, the second
@@ -659,6 +676,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 [r-table]: ../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context
 [r-beside]: ../records/deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22
 [r-rows]: ../records/deepseek-v41-v100-diary.md#rows-by-confidence-2026-12-22
+[r-long]: ../records/deepseek-v41-v100-diary.md#longer-copies-and-smaller-rounds-2026-12-31
 [r-one]: ../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22
 [r-full]: ../records/deepseek-v41-v100-diary.md#fuller-launches-and-masks-beside-the-forward-2026-12-23
 [r-light]: ../records/deepseek-v41-v100-diary.md#lighter-ordering-and-wider-gathers-2026-12-23
