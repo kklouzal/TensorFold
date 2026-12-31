@@ -15,6 +15,7 @@ import threading
 import time
 from collections import deque
 from dataclasses import dataclass
+from itertools import islice
 
 import numpy as np
 import torch
@@ -37,6 +38,8 @@ BATCH_TOKENS = 8192             # rows of one batch; one longer input runs alone
 BIN_TOKENS = 512                # rows of a bin of an unrecorded batch, or its longest input's: attention looks at whole bins
 WAITING_TOKENS = 4 << 20        # accepted and not yet run: more is refused, to be retried
 QUEUE_SEEN = 512                # waiting inputs looked at for one batch
+SMALL_ROWS = 512                # rows of the small requests that overtake a long pass together
+AHEAD = -1                      # the handle of their pass
 # The (tokens of a bin, bins, parts) of the recorded passes: any inputs that fit. A part fits a time slice.
 RECORDED_SHAPES = {EMBED: ((32, 1, 1), (64, 1, 1), (128, 1, 1), (256, 1, 1), (512, 1, 1), (1024, 1, 1), (512, 4, 2), (1024, 2, 2),
                            (2048, 1, 2)),
@@ -300,6 +303,7 @@ class Request:
 
     def __init__(self, part: int, sequences):
         self.part, self.sequences = part, sequences
+        self.small = sum(len(s) - s.shared for s in sequences) + sequences[0].shared <= SMALL_ROWS and not any(s.media for s in sequences)
         self.results: list = [None] * len(sequences)
         self.left, self.error, self.cancelled = len(sequences), None, False
         self.done = threading.Event()
@@ -331,6 +335,7 @@ class Work:
         self.closed: BaseException | None = None
         self.current, self.last = None, None            # the running batch's generator, the kind that ran last
         self.batch: list[_Item] = []
+        self.divisible = self.overtaken = False         # the running batch stops between any two layers; others ran in its last slice
         self.left = self.spent = 0.0                    # GPU ms still allowed in, and launched by, this slice
         self.resume = 0.0                               # when the main model's part of the time is made up
         self.landing: deque = deque()                   # (event, host rows, items) of finished batches
@@ -378,6 +383,7 @@ class Work:
         if self.current is not None and (not busy or time.perf_counter() >= self.resume):
             began = time.perf_counter()
             self.left, self.spent = SLICE_MS if busy else IDLE_SLICE_MS, 0.0
+            self.overtaken = self.divisible and not self.overtaken and self._overtake()
             if next(self.current, self) is self:
                 self.current, self.batch = None, []
             # From the slice's start, which the GPUs may still be working on; the launch counts where it takes longer.
@@ -438,6 +444,11 @@ class Work:
                         (searches if len(item.request.sequences) == 1 and len(item.sequence) <= least else others).append(item)
                 near[1:] = searches + near[1:] + others
                 kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
+                if kind == part and self.companions.recorded.get(part):         # a long pass: small requests overtake it instead
+                    long = [item for item in near if item.request is first.request or not item.request.small]
+                    if len(long) < len(near):
+                        near = long
+                        kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
                 batch = [near[place] for place in places]
                 if kind != part:
                     taken = set(map(id, batch))
@@ -449,10 +460,41 @@ class Work:
             taken = set(map(id, batch))
             queue.extendleft(item for item in reversed(seen) if id(item) not in taken)
             self.waiting_tokens -= sum(len(item.sequence) for item in batch)
-        self.batch, self.current = batch, self._run(part, kind, packing, batch)
+        self.batch, self.current, self.divisible = batch, self._run(part, kind, packing, batch), kind == part
 
-    def _run(self, part: int, kind: int, packing: Packing, batch):
-        """One batch as a generator that yields where the slice is used up."""
+    def _overtake(self) -> bool:
+        """Small requests that wait behind the running batch, which stops between any two layers, run first in this slice: a search
+        does not wait for a list of documents. Whether any did; the next slice is then the running batch's alone."""
+        with self.lock:
+            for part, queue in self.queues.items():
+                small, rows, last = [], 0, None
+                for item in islice(queue, QUEUE_SEEN):
+                    if item.request.small and not item.request.cancelled:
+                        rows += len(item.sequence) - (item.sequence.shared if item.request is last else 0)
+                        if rows > SMALL_ROWS:
+                            break
+                        small.append(item)
+                        last = item.request
+                if not small:
+                    continue
+                kind, packing, places = self.companions.pack(part, [item.sequence for item in small], [item.request for item in small])
+                if kind == part:                            # nothing recorded holds them
+                    continue
+                batch = [small[place] for place in places]
+                taken = set(map(id, batch))
+                self.queues[part] = deque(item for item in queue if id(item) not in taken)
+                self.waiting_tokens -= sum(len(item.sequence) for item in batch)
+                break
+            else:
+                return False
+        running, self.batch = self.batch, self.batch + batch
+        for _ in self._run(part, kind, packing, batch, AHEAD):
+            pass
+        self.batch = running
+        return True
+
+    def _run(self, part: int, kind: int, packing: Packing, batch, own: int = 0):
+        """One batch as a generator that yields where the slice is used up. ``own``: its handle."""
         media = []
         for piece in batch[0].sequence.media:
             encoder, handle = (IMAGE if piece.kind == "image" else AUDIO), 1 + len(media)
@@ -463,9 +505,9 @@ class Work:
             yield from self._layers(part, encoder, handle, len(data))
             self.announce(FINISH, encoder, handle)
             media.append((0, piece.first, handle))
-        self.announce(BEGIN, kind, 0, 0, packing.words(media))
-        yield from self._layers(part, kind, 0, packing.rows)
-        out = self.announce(FINISH, kind, 0)
+        self.announce(BEGIN, kind, own, 0, packing.words(media))
+        yield from self._layers(part, kind, own, packing.rows)
+        out = self.announce(FINISH, kind, own)
         event = None
         if out.device.type == "cuda":
             host = torch.empty(out.shape, dtype=out.dtype, pin_memory=True)

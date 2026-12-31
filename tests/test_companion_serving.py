@@ -18,7 +18,7 @@ from tensorfold.companions import SHARE, CompanionConfig, prepare, worker
 from tensorfold.companions.frontend import Cancelled, Frontend, json_vectors
 from tensorfold.companions.packed import Batch, Packing
 from tensorfold.companions.prepare import Media, Sequence
-from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
+from tensorfold.companions.worker import AHEAD, AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
 from tensorfold.cuda.scheduler import Scheduler
 from tensorfold.server.errors import CapacityError, ContextLengthError, ModelNotFound, RequestError, error_body
 
@@ -195,6 +195,44 @@ def test_a_search_behind_a_list_of_documents_is_in_the_next_pass():
     finish(work)
     assert [row[0] for row in documents.results] == [7] * 6 and [row[0] for row in listed.results] == [1, 2]
     assert search.results[0][0] == 9 and longer.results[0][0] == 8
+
+
+def test_small_requests_overtake_a_long_pass_in_every_other_slice(monkeypatch):
+    clock = SimpleNamespace(now=100.0)
+    monkeypatch.setattr("tensorfold.companions.worker.time.perf_counter", lambda: clock.now)
+    own = companions()
+    own.costs[EMBED] = own.costs[RERANK] = Cost([(1, 1.0), (600, 3.0)])           # six layers
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    recorded(own, RERANK, {17: (16, 1, 1, 5.0)})
+    announce, log = logged(own)
+    work = Work(own, announce)
+    documents = work.submit(EMBED, [text(*[1] * 600)])
+    work.step(True)
+    assert log == [(BEGIN, EMBED, 0, 0), (RUN, EMBED, 0, 5)]            # 16 ms hold five layers
+    head = [5] * 6
+    search, pairs = work.submit(EMBED, [text(7)]), work.submit(RERANK, [Sequence(np.asarray(head + [n], np.int32), shared=6) for n in (1, 2)])
+    log.clear(), work.step(True)
+    assert not log                                                      # the replies' share comes first
+    clock.now += 1.0
+    work.step(True)
+    assert log[:3] == [(BEGIN, 16, AHEAD, 0), (RUN, 16, AHEAD, 1), (FINISH, 16, AHEAD, 0)]
+    assert log[3:] == [(RUN, EMBED, 0, 6), (FINISH, EMBED, 0, 0)]
+    clock.now += 1.0
+    finish(work)
+    assert documents.results[0][0] == 600 and search.results[0][0] == 7 and pairs.results == [31, 32]
+    assert not own.states and work.snapshot()["waiting_tokens"] == 0
+
+    documents = work.submit(EMBED, [text(*[1] * 3000), text(*[1] * 2000)])      # a layer takes most of a slice, and two inputs run one by one
+    order = []
+    for i in range(40):
+        clock.now += 1.0
+        log.clear()
+        if i < 12:
+            work.submit(EMBED, [text(i)])
+        work.step(True)
+        order.append([part for op, part, *_ in log if op == RUN])
+    assert documents.results[0][0] == 3000 and documents.results[1][0] == 2000
+    assert [16, EMBED] in order and all(len(kinds) <= 2 for kinds in order) and not any(a[:1] == b[:1] == [16] for a, b in zip(order, order[1:]) if len(a) == len(b) == 2)
 
 
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
