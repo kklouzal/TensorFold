@@ -616,6 +616,17 @@ def _parallel(value: Any) -> int:
         raise SystemExit(f"--parallel takes a number or auto, not {value!r}") from None
 
 
+def _family_defaults(args: argparse.Namespace, family: Any, config_dir: Path) -> None:
+    """Fill in the options this launch left out with the family's measured values (its ``cuda_serve_defaults``)."""
+
+    choose = getattr(family.package, "cuda_serve_defaults", None)
+    chosen = {} if choose is None else choose(args, config_dir)
+    vars(args).update(chosen)
+    if chosen and getattr(args, "rank", 0) == 0:
+        print("[tensorfold] options left out, set to their measured values: "
+              + " ".join(f"--{name.replace('_', '-')} {value}" for name, value in chosen.items()), flush=True)
+
+
 def cmd_serve(args: argparse.Namespace) -> int:
     qualification = _private_owned_qualification(args)
     _check_serve_numbers(args)
@@ -641,6 +652,7 @@ def cmd_serve(args: argparse.Namespace) -> int:
     _check_backend(args.backend, family)
     if qualification is not None and getattr(family.package, "__name__", "") != "tensorfold.families.qwen4_exp":
         raise ValueError("private owned qualification requires Flash Next CUDA")
+    _family_defaults(args, family, config_dir)
     _check_serve_options(args, family, config_dir)
     args.companions = _companion_config(args, family)
     settings = families.read_config(config_dir)

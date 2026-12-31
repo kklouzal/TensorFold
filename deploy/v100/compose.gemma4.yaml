@@ -1,6 +1,6 @@
 # Gemma 4 26B-A4B (AEON compressed-tensors NVFP4) on eight V100-SXM2-32GB, TP8/ETP4, for Harness.
 # The configuration of the V100 server on 2026-11-19 (the lane has been paused since 2026-12-20): z-lab DFlash with
-# private INT8 copies, 3 draft rows, --parallel 8, RotorQuant Q8 KV, the native 262,144-token context, thinking on,
+# private INT8 copies, up to 6 draft rows (3 until 2026-12-31), --parallel 8, RotorQuant Q8 KV, the native 262,144-token context, thinking on,
 # automatic prompt-prefix reuse. See
 # docs/recipes/gemma-4.md#eight-v100s-tp8etp4 and docs/records/gemma4-sm70-concurrency.md.
 # Set GEMMA4_MODEL_PATH, GEMMA4_DRAFTER_PATH and GEMMA4_TEMPLATE (a chat template file; Harness uses its own) and
@@ -36,7 +36,7 @@ services:
       - --drafter-bits
       - '8'
       - --draft-rows
-      - ${GEMMA4_DRAFT_ROWS:-3}
+      - ${GEMMA4_DRAFT_ROWS:-6}
       # RotorQuant Q8 KV (K and V, 8-bit codes + per-128 scales); bf16 keeps FP16 caches.
       - --kv-dtype
       - ${GEMMA4_KV_DTYPE:-rotorquant8-norm}

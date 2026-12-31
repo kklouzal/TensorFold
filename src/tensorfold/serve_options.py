@@ -220,7 +220,7 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         if (getattr(args, "tp", 1) != 8 or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
                 or getattr(args, "kv_full_windows", None) is None or getattr(args, "no_graphs", False)
                 or getattr(args, "yarn_factor", None) is not None):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, "
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, the model's whole context, "
                              "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:

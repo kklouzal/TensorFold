@@ -107,8 +107,9 @@ How it got there, and results of other models and hardware: [performance and sta
 
 ### Current DeepSeek-V4.1 deployment
 
-[`deploy/v100/ds41/serve.sh`](deploy/v100/ds41/serve.sh) starts a server with the settings in use. No tuning variables are needed: the code's
-defaults are the measured ones, and the startup log prints them.
+[`deploy/v100/ds41/serve.sh`](deploy/v100/ds41/serve.sh) starts a server with the settings in use. No tuning flags or
+variables are needed: a launch that names only the model gets the same speed settings
+([what is filled in](docs/recipes/deepseek-v41-v100.md#flags)), and the startup log prints them.
 
 - TP8 for attention and dense layers, ETP4 for the experts. ETP1 and ETP2 work but are not tuned further.
 - Up to 16 requests at once, each up to 1,048,576 tokens, as long as the KV pool has room.

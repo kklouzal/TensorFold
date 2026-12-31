@@ -63,16 +63,28 @@ DeepSeek's coding-agent results used 1.0 and 0.95
 
 ### Flags
 
+**What is left out gets the value in daily use.** With the DSpark file beside the GGUF shards, as in the published download,
+
+```sh
+python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-1214
+```
+
+runs with the speed settings of the command above: 16 streams, the shared pool, RotorQuant, ETP4, drafting, the session pins, the reply
+limit and one CPU thread a rank. Rank 0 prints the values that it filled in. Not switched on by themselves, because they are features or
+need a place: `--vision`, `--kv-persist-dir`, `--embedding-model` and `--rerank-model`. `--expert-balance-state` is needed if the model
+folder is read-only. A smaller `--context`, `--yarn-factor`, `--no-graphs` or another `--kv-dtype` turns the pool and drafting off; the
+server warns.
+
 | Flag | On this lane |
 | --- | --- |
-| `--parallel N` | 1 to 32 streams at once. More requests wait in the queue |
+| `--parallel N` | 1 to 32 streams at once (default: 16; 4 without the shared pool). More requests wait in the queue |
 | `--context N` | the most prompt and reply tokens of one request (default: the model's maximum) |
-| `--kv-full-windows N` or `auto` | the shared pool at the native context; needed for drafting. See [streams and the shared pool](#streams-and-the-shared-pool) |
-| `--kv-dtype rotorquant-iso64-norm4-h64` | RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; [the window's rows](#the-sliding-windows-rows)). The learned index rows keep their own format |
-| `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache: FP8 window values and packed FP4 compressed latents. `bf16`, the server's general default, selects the same path here |
+| `--kv-full-windows N` or `auto` | the shared pool at the native context; needed for drafting (default: 1). See [streams and the shared pool](#streams-and-the-shared-pool) |
+| `--kv-dtype rotorquant-iso64-norm4-h64` | default. RotorQuant for the attention's latents, one row for shared K and V: 4-bit codes for the compressed ones in the page pool (272 bytes a row), 8-bit codes for the sliding window's last 128 rows (528 bytes; [the window's rows](#the-sliding-windows-rows)). The learned index rows keep their own format |
+| `--kv-dtype fp8-window+fp4-compressed` | DeepSeek's native cache: FP8 window values and packed FP4 compressed latents. `bf16` selects the same path here |
 | `--expert-tensor-parallel-size` | 4 (default), 2 or 1: [expert split](#expert-split-etp) |
 | `--expert-balance-state`, `--expert-placement`, `--no-expert-balance` | [routed expert placement](#routed-expert-placement) |
-| `--draft-method dspark`, `--drafter`, `--mtp-drafts`, `--dspark-fixed-depth` | [drafting](#drafting-with-dspark) |
+| `--draft-method dspark`, `--drafter`, `--mtp-drafts`, `--dspark-fixed-depth` | on by default if the drafter is found: [drafting](#drafting-with-dspark) |
 | `--vision` | [image input](#image-input---vision). Needs `mmproj_file` and `vision_bias_file` in `config.json` |
 | `--yarn-factor F` | replaces the checkpoint's YaRN factor on compressed layers. Window-only layers keep plain RoPE. Refused with `--kv-full-windows` |
 | `--queue-timeout-s S` | the longest wait in the queue; a request that waits longer gets HTTP 503 |
@@ -82,8 +94,8 @@ Kept prompts (how they work: [kept prompts](#kept-prompts) and the [prefix cache
 
 | Flag | What it does |
 | --- | --- |
-| `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 64 GiB, at most a quarter of the available memory. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
-| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 30; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: half the keep slots). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
+| `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 128 GiB, at most three fifths of the memory that the Engram table leaves. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
+| `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 300; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: 16). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
 | `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | off by default. Host copies of whole conversations with T or more tokens (default 25000) that were used in the last S seconds are evicted after everything else that is not pinned. Not measured on this host. [Details](../components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain) |
 | `--prefix-host-shared` | off by default. One copy of the host tier for all eight ranks instead of one in each, so the same memory holds eight times the conversations. `--prefix-host-bytes` is then the size of that copy, and `--kv-persist-max-bytes` limits the whole image. Its speed is **not measured on this host**. [Details, and how to convert a saved image](../components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared) |
 | `--kv-persist-dir DIR` | off by default. Saves the kept prompts on a graceful stop and loads them at the next start: [below](#saved-chats---kv-persist-dir) |
@@ -134,7 +146,7 @@ next start. This is users' conversation data: protect the folder. It is not a ca
   mode 0700 and must belong to the server's user; files have 0600. On btrfs it is marked no-copy-on-write.
 - **Time to stop:** the launcher waits for the drain (45 s by default) + 15 s + 30 s + 1.25 x the image's bound for each rank at 100
   MiB/s. The bound is `--kv-persist-max-bytes`, at most `--prefix-host-bytes` / 8. For `--prefix-host-bytes 137438953472` that is 295
-  s, so stop with `docker stop -t 305`; for the default 64 GiB tier it is 192 s (`-t 203`). The rate is the slowest that was
+  s, so stop with `docker stop -t 305`; this is also the bound without the flag. The rate is the slowest that was
   [measured with the older image format](../records/deepseek-v41-v100-diary.md#startup-and-host-pinning); the present one was not
   measured.
 
@@ -167,9 +179,9 @@ What was run with nine full windows and no drafting: [diary](../records/deepseek
 
 <a id="experimental-dspark-at-native-context"></a>
 
-`--draft-method dspark --drafter PATH` needs `--kv-full-windows`. `PATH` is a llama.cpp DSpark GGUF file, as AtomicChat's
-`DeepSeek-V4.1-Flash-1214-DSpark.gguf`, or a folder with an FT bundle (`official` and `ft`). `--mtp-drafts` may be 5 or left out. To
-run without drafts, use `--no-drafts` in place of the three flags.
+The drafter is a llama.cpp DSpark GGUF file, as AtomicChat's `DeepSeek-V4.1-Flash-1214-DSpark.gguf`. The server finds it by itself if it
+is the only `*DSpark*.gguf` in the model's folder or beside the GGUF shards. `--drafter PATH` names another place or a folder with an FT
+bundle (`official` and `ft`). Drafting needs the shared pool. `--mtp-drafts` may be 5 or left out. `--no-drafts` turns drafting off.
 
 Every stream drafts five tokens in each round, greedy or sampled, with or without a grammar, images included. Requests with penalties
 or probability output do not draft. The target then verifies the drafts of all streams in one frame:

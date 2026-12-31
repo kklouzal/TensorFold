@@ -49,8 +49,8 @@ under [chat template](#chat-template).
 
 | Setting | Value | Why |
 | --- | --- | --- |
-| `--drafter-bits` | `8` | Runs the drafter on private FP8 copies. Only proposals change. The GB10 measured 20.96% faster cached decode and 14.97% longer startup ([screen](../records/optimization-validation.md#gemma-fp8-provider-preparation-2026-10-23)). `16` keeps the original BF16 weights. |
-| `--draft-rows` | `5` | One verified row plus four proposals. The best of 3, 5, 11 and 16 rows on short code and chat prompts. The default is 16. |
+| `--drafter-bits` | `8` | Runs the drafter on private FP8 copies. Only proposals change. The GB10 measured 20.96% faster cached decode and 14.97% longer startup ([screen](../records/optimization-validation.md#gemma-fp8-provider-preparation-2026-10-23)). `16` keeps the original BF16 weights. The default with DFlash. |
+| `--draft-rows` | `5` | One verified row plus four proposals. The best of 3, 5, 11 and 16 rows on short code and chat prompts. The default with DFlash. |
 | `--context` | up to `262144` | Prompt plus reply. |
 | `--kv-dtype` | `rotorquant8-norm` | Smaller KV, see below. The default is `bf16`. |
 | `--prefix-cache-bytes` | bytes, `0` = off | Budget of the prompt archive. Default: room for three copies of a full context. |
@@ -153,8 +153,8 @@ before each start ([host settings](../../README.md#required-host-settings-for-de
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `--parallel N` | 1 | Up to 32 requests. With `--parallel 8` one request decodes as fast as with 1. |
-| `--draft-rows N` | 6 | Deepest DFlash round, 2 to 16. One or two requests choose 3 to 6 rows each round; three to six requests use 3; more use 2. The Compose file sets 3, which turns the choice off. |
+| `--parallel N` | 8 | Up to 32 requests. With `--parallel 8` one request decodes as fast as with 1. |
+| `--draft-rows N` | 6 | Deepest DFlash round, 2 to 16. One or two requests choose 3 to 6 rows each round; three to six requests use 3; more use 2. `3` turns the choice off (the Compose file did until 2026-12-31). |
 | `--drafter-bits` | 8 | Private INT8 copies of the drafter; `16` keeps BF16. |
 | `--kv-dtype` | `bf16` | `rotorquant8-norm` in the Compose file. See [memory](#memory). |
 | `--prefill-rows N` | 1,024 | Rows of one prompt piece, a multiple of 256 up to 1,024. `--vision` needs at least 280. |

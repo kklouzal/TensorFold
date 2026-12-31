@@ -85,6 +85,9 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 
 ## The settings, and when to change them
 
+`serve.sh` names every setting. A launch without them gets the same speed settings by itself
+([flags](../../../docs/recipes/deepseek-v41-v100.md#flags)); the folders, `--vision` and saved chats are its own.
+
 | Setting | Value | Change it when |
 | --- | --- | --- |
 | `--parallel` | 16 | rarely. It limits the requests that run at once; more of them wait in line. Drafting works up to 12 streams |

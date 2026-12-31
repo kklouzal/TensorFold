@@ -481,7 +481,7 @@ class DS41Engine:
                                  "ETP degree, expert placement and experimental math")
             del local, agreed
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
-        from .prefix import HostSlab, default_keep_slots
+        from .prefix import HostSlab, default_host_bytes, default_keep_slots
         keep_slots = default_keep_slots(slots)
         self.keep_slots = keep_slots
         # Development smoke runs load only the first N decoder layers.
@@ -698,6 +698,8 @@ class DS41Engine:
         # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
         # after the KV pool and any persisted image's restore (the host-pin phase below). --prefix-host-shared: one
         # copy of the tier every rank maps (host_arena.HostArena(shared=...)); the requested bytes are that copy's.
+        if prefix_host_bytes is None:
+            prefix_host_bytes = default_host_bytes(0 if self.engram is None else self.engram.size)
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
                         required_per_rank=2 << 30 if experiment else None,
                         shared=(rank, self._gather_ints) if prefix_host_shared else None)

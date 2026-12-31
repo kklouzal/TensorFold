@@ -12,14 +12,18 @@ Arguments after ``--`` are passed to ``tensorfold serve`` on every rank.
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import signal
 import sys
+from pathlib import Path
 
 from tensorfold.cleanup import raise_failures
 from tensorfold.cuda.cohort import FAILURE_FD_ENV
 from tensorfold.cuda.expert_launch import supervise
+from tensorfold.families.deepseek_v4 import HOST_BYTES as DEEPSEEK_HOST_BYTES
+from tensorfold.families.deepseek_v4 import V41
 
 # Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
 RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
@@ -43,6 +47,17 @@ def _option(tail, name):
         if key == name:
             found = value if eq else (tail[index + 1] if index + 1 < len(tail) else "")
     return found
+
+
+def default_host_bytes(tail) -> int:
+    """The most the host prefix tier takes when --prefix-host-bytes is unset, by the model that ``tail`` serves."""
+    for word in tail:
+        try:
+            if json.loads((Path(word) / "config.json").read_text()).get("model_type") == V41:
+                return DEEPSEEK_HOST_BYTES
+        except (OSError, ValueError, AttributeError):
+            continue                                  # not a model directory
+    return DEFAULT_HOST_BYTES
 
 
 def persist_allowance(per_rank_bytes: int) -> float:
@@ -100,13 +115,13 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     persist, image = 0.0, ""
     if _option(tail, "--kv-persist-dir") is not None:
         # The image's bound per rank: --kv-persist-max-bytes, at most the tier's share (--prefix-host-bytes over the
-        # ranks; unset: at most DEFAULT_HOST_BYTES, lowered by the ranks to a quarter of MemAvailable).
+        # ranks; unset: at most ``default_host_bytes``, which the ranks lower to what the host has).
         # --prefix-host-shared: one copy of the tier, written by rank 0 alone (its size is not divided); the per-rank
         # rate is kept for it (measured with every rank writing at once; a lone writer's rate is unmeasured here).
         shared = "--prefix-host-shared" in tail
         try:
             total, bound = _option(tail, "--prefix-host-bytes"), _option(tail, "--kv-persist-max-bytes")
-            per_rank = (DEFAULT_HOST_BYTES if total is None else int(total)) // (1 if shared else len(devices))
+            per_rank = (default_host_bytes(tail) if total is None else int(total)) // (1 if shared else len(devices))
             per_rank = per_rank if bound is None else min(per_rank, int(bound))
         except ValueError:
             parser.error("--prefix-host-bytes and --kv-persist-max-bytes take byte counts")
@@ -129,6 +144,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
         commands, environments = [], []
         for rank in [*range(1, len(devices)), 0]:
             env = dict(os.environ, CUDA_VISIBLE_DEVICES=devices[rank], **{FAILURE_FD_ENV: str(write_fd)})
+            env.setdefault("OMP_NUM_THREADS", "1")       # the ranks share the host's cores; unset, each would take them all
             command = [*prefix, *tail, "--tp", str(len(devices)),
                        "--rank", str(rank), "--master", "127.0.0.1", "--master-port", str(args.master_port)]
             if args.numa_plan is not None:
