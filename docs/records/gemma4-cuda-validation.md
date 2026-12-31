@@ -306,8 +306,8 @@ The GB10 profile now renders prompts with Google's current Gemma 4 template rath
 
 [`deploy/gb10/gemma4-chat-template-harness-20261119.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261119.jinja) (SHA256 `c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33`) is the GB10 production template since 2026-11-19, derived from the Google template above. With thinking off, Google's template prompts the empty thought channel (`<|channel>thought\n<channel|>`) only after a user turn; after a tool result gemma then opened a thought channel itself and filled it with stray text, which ProviderOne correctly returned as `reasoning_content` (Harness production: 2 of 28 tool continuations in 10 days, and literal empty channels in replies before reasoning was split). The derived template (T1) prompts the same empty channel after a tool result, (T2) re-renders it in current-turn model messages so each tool step's prompt extends the previous prompt plus the model's output, and (T3) renders an OpenAI-form message's text before its tool calls and keeps a turn ending in tool results open (Google's rendered that text after the results and closed the turn, so the next generation started outside a turn). Thinking-on renders and earlier turns are Google's except T3; [the tests](../../tests/test_gemma4_chat_template_harness.py) check this against Hugging Face's renderer. Harness pins this fingerprint with the same thinking contract as Google's.
 
-[`-20261208.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208.jinja) (SHA256 `4577701d…`) and
-[`-20261208-t4.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208-t4.jinja) (SHA256 `6e40d062…`) add T5 to
+[`-20261208.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208.jinja) (SHA256 `1529267f…`; until 2026-12-31 `4577701d…`) and
+[`-20261208-t4.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208-t4.jinja) (SHA256 `f3749721…`; until 2026-12-31 `6e40d062…`) add T5 to
 the two files below and above (2026-12-08, not deployed yet): returned reasoning (a current-turn model message's
 `reasoning_content`, where the thought gate renders it) is rendered as the model generated it,
 `<|channel>thought\n` + reasoning + `<channel|>`. Google's template and the -20261119 files add a newline before the
@@ -336,7 +336,7 @@ Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes
 ## Chat template: providerone-20261218
 
 [`deploy/gb10/gemma4-chat-template-providerone-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-providerone-20261218.jinja)
-(SHA256 `53d20f4dc498f213651adef960c881291bb3627240dbc4310b108ee261f691fa`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
+(SHA256 `d0be0d74235ca0f6d79ca24c2ae9319ee354589b7bb6782d28c763b304985d11`; until 2026-12-31, when a comment in it named TensorFold, `53d20f4dc498f213651adef960c881291bb3627240dbc4310b108ee261f691fa`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
 
 - T6, tool declarations: one recursive JSON Schema renderer. Google's renderer wrote `type:""` for `$ref`, `allOf`,
   `anyOf`/`oneOf` and `const`, Python list text for JSON type lists, dropped enums of non-string types, `default`,

@@ -438,7 +438,7 @@ installed ProviderOne release remain requested work, not completed by this
 handoff. Historical source, image, namespace and benchmark names are not renamed.
 
 At the starting checkpoint the index was empty and local/remote commits matched.
-The old tracked root `ProviderOne_V100_Adaptive_Inference_Design.md` was already
+The old tracked root `TensorFold_V100_Adaptive_Inference_Design.md` was already
 deleted by the user; this checkpoint adopts that deletion without recreating
 or editing it. Otherwise a fresh checkout would retain a stale full contract.
 Its old HEAD blob `a289270fed60f61d5d471c9b39cd8c1c2ac57c5d` is preserved outside

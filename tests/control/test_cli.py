@@ -24,7 +24,7 @@ def test_real_snapshot_cli(tmp_path, suffix):
     path = tmp_path / f"snapshot.{suffix}"
     assert main(["tui", "--demo", "--snapshot", str(path)]) == 0
     data = path.read_text()
-    assert "PROVIDERONE" in data and "DEMO" in data
+    assert "ProviderOne" in data and "DEMO" in data
     assert "cdnjs.cloudflare" not in data
 
 

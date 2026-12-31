@@ -97,7 +97,8 @@ variable, 8 by default) limits the compiler jobs.
 
 If only ProviderOne's own code changed and the dependency locks did not, [`Dockerfile.application`](Dockerfile.application)
 replaces the ProviderOne package in an existing runtime image. It builds the whole wheel with its native extension, installs it
-through the guarded installer and audits the unchanged foundation. A change of any dependency needs the full build.
+through the guarded installer and audits the unchanged foundation. A change of any dependency needs the full build, and so does an image from before
+2026-12-31, whose folders have other names.
 
 Build from a clean checkout, because the whole directory is copied into the image:
 

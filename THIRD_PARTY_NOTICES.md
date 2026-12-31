@@ -76,7 +76,7 @@ license to those weights.
 The [former Apple Silicon runtime](https://github.com/kklouzal/ProviderOne/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd)
 used [MLX](https://github.com/ml-explore/mlx) and
 [mlx-lm](https://github.com/ml-explore/mlx-lm), MIT License, Copyright © 2023 Apple Inc.
-Its DeltaNet implementation in `src/providerone/kernels/qwen/dense/v1/lane_tree.py` adapted
+Its DeltaNet implementation in `src/tensorfold/kernels/qwen/dense/v1/lane_tree.py` adapted
 mlx-lm's `qwen3_5` and `gated_delta` model math and kernels under its MIT License.
 
 ## Qwen Flash Next
@@ -90,9 +90,9 @@ See [the license text](LICENSES/Apache-2.0.txt). The same helpers appear in mlx-
 
 ## Historical GLM-5.3-Flash engine for Apple Silicon
 
-The former MLX engine of `glm5_next` (`src/providerone/families/glm5_next/`: the forward pass in `model.py`,
+The former MLX engine of `glm5_next` (`src/tensorfold/families/glm5_next/`: the forward pass in `model.py`,
 `kda.py`, `mla.py` and `mlp.py`, the draft head in `mtp.py`, `runtime.py`) and its Metal kernels
-(`src/providerone/kernels/glm/flash/v1/`) were written for ProviderOne with the following sources.
+(`src/tensorfold/kernels/glm/flash/v1/`) were written for TensorFold with the following sources.
 
 - The forward pass follows, op for op on its prefill path, the GLM-5.3-Flash (`glm5_next`)
   implementation added to [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) by PR #2030 (by Lazarus-931; MIT License,
@@ -100,16 +100,16 @@ The former MLX engine of `glm5_next` (`src/providerone/families/glm5_next/`: the
   imported from either at runtime.
 - `kernels/glm/flash/v1/kda.py` is ported from mlx-vlm PR #2105 ("glm5_next: fuse the KDA decode chain into one
   Metal kernel", by avlp12; `mlx_vlm/models/glm5_next/fused_kda.py`; closed without merging, MIT License,
-  Copyright (c) 2025 Prince Canuma): the whole KDA decode step in one Metal kernel. ProviderOne runs a window of
+  Copyright (c) 2025 Prince Canuma): the whole KDA decode step in one Metal kernel. TensorFold runs a window of
   rows in order inside the launch, folds the 4-bit `f_b` / `g_b` projections in with MLX's one-row `qmv_quad`
   arithmetic, and keeps its own rounding points. Its precision rules (precise exp, uncontracted sums of squares)
   are also used in `fused.py`, `moe.py` and `hc.py`.
 - `kernels/glm/flash/v1/sparse_attention.py` is mlx-vlm's `indexed_sparse_attention` kernel
   (`mlx_vlm/models/sparse_attention.py`) as extended by mlx-vlm PR #2245 ("Fix GLM-5.3 cached decode batch
   invariance", by raullenchai; closed without merging, MIT License, Copyright (c) 2025 Prince Canuma), adapted to
-  ProviderOne's single latent cache.
+  TensorFold's single latent cache.
 - mlx-vlm PR #2107 (the sparse indexer's incremental decode and a stale-pool fix, by avlp12) needed no code:
-  ProviderOne's cache already pools once per completed block. Its stale-pool case is pinned by
+  TensorFold's cache already pools once per completed block. Its stale-pool case is pinned by
   `tests/test_glm5_ported_kernels.py`.
 - The hyper-connection kernel `_HC_SPLIT` in `kernels/glm/flash/v1/kernels.py`, and the sinkhorn and collapse in
   `hc.py`, repeat the `hc_sinkhorn_collapse` kernel of mlx-vlm's `mlx_vlm/models/deepseek_v4/hyper_connection.py`
@@ -183,7 +183,7 @@ the original FP32-metadata formats above.
 
 ## Vendored code and weights
 
-The former Apple Silicon runtime bundled `src/providerone/drafters/vendor/z_lab_dflash/model_mlx.py`,
+The former Apple Silicon runtime bundled `src/tensorfold/drafters/vendor/z_lab_dflash/model_mlx.py`,
 the unmodified `dflash/model_mlx.py` from [z-lab/dflash](https://github.com/z-lab/dflash), MIT License,
 Copyright © 2026 Z Lab.
 

@@ -22,7 +22,7 @@ Evidence with a date: what was measured, tried and tested, on which source and w
 ## Names
 
 Until 2026-12-31 the project was called TensorFold. Its name was replaced in these pages, in the names of images, paths and settings too; an
-image or a folder of that time still carries the old name. The [receipts](receipts) are kept as they were written.
+image, a folder or a commit of that time still carries the old name. The [receipts](receipts) are kept as they were written.
 
 ## All models and machines
 

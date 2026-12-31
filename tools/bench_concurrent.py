@@ -517,7 +517,7 @@ def _run_matrix(args, plan, report, *, read_control=None):
 
 
 def run_matrix(args, plan, *, read_control=None):
-    """Optional caller-owned TF ReadControl; None retains the ordinary CLI.
+    """Optional caller-owned ReadControl; None retains the ordinary CLI.
 
     Control is shared, never reset per cohort/request. Accepted callbacks are
     drained before return; cancellation is cooperative, not a socket/whole-wall

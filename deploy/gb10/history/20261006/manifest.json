@@ -31,7 +31,7 @@
       "source_path": "deploy/gb10/requirements-test.lock"
     },
     "resolver-amd64.json": {
-      "sha256": "e25ea496fdfb9d43ca9f31cf42ca82497a8c76b99e22bfe077c3a7b17ac345f2",
+      "sha256": "da3afe3034b3b1378a8119ffefc887c7451d5c1e925c1ed84bef505de86b4960",
       "size": 107093,
       "source_path": "deploy/gb10/resolver-amd64.json"
     }

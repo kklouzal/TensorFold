@@ -123,7 +123,8 @@ class Candidate:
 
     @property
     def rank(self):
-        return _sha(("providerone-text-corpus-v1:" + self.identity + ":" + self.record_sha256).encode())
+        # A selection seed: another text would choose other held-out and calibration records under the same version.
+        return _sha(("tensorfold-text-corpus-v1:" + self.identity + ":" + self.record_sha256).encode())
 
 
 def _partition_mbpp(records):

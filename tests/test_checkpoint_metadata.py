@@ -160,7 +160,7 @@ def test_hub_fetches_ancillary_files_before_preflight_at_cached_revision(tmp_pat
         return str(snapshot)
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
-    assert hub.metadata("ProviderOne/name--with-dashes") == snapshot
+    assert hub.metadata("TensorFold/name--with-dashes") == snapshot
     repo_id, options = calls.pop()
     assert repo_id == "Vontra/name--with-dashes"
     assert infos == [(repo_id, {"revision": snapshot.name})]
@@ -171,7 +171,7 @@ def test_hub_fetches_ancillary_files_before_preflight_at_cached_revision(tmp_pat
         set(options["allow_patterns"])
     assert not any("safetensors" in name for name in options["allow_patterns"])
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
-    assert hub.metadata("ProviderOne/name--with-dashes") == snapshot
+    assert hub.metadata("TensorFold/name--with-dashes") == snapshot
     assert calls == []
     assert len(infos) == 1
 

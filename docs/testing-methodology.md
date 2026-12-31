@@ -212,7 +212,9 @@ python tools/quality_eval/forced_decode.py compare "$OUT/old.npz" "$OUT/new.npz"
 ```
 
 The model code comes from the image. The mounted folder gives every image the same tool and texts: images up to `9fcee292` do not have
-the tool, and no image has the rebuilt texts. This `docker` command was tested up to the start of the eight ranks, not yet on GPUs.
+the tool, and no image has the rebuilt texts. An image built before 2026-12-31 holds the package under its
+former name, `tensorfold`. For it, mount the folder of commit `4771ff9a` instead (`git worktree add ../before 4771ff9a`, and copy the rebuilt `corpus-*` files
+into its `tools/quality_eval`); the two result files compare as usual. Use the served checks of that worktree against such a server too. This `docker` command was tested up to the start of the eight ranks, not yet on GPUs.
 
 | Comparison | Passes when | Otherwise |
 | --- | --- | --- |

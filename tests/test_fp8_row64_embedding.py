@@ -65,6 +65,8 @@ def test_manifest_roundtrip_strict_distinct_format_and_roles():
         spec = Row64Spec(role, 262144, 10752)
         assert Row64Spec.from_manifest(spec.to_manifest()) == spec
     good = Row64Spec("token_embedding", 3, 64).to_manifest()
+    former = {**good, "format": good["format"].replace("providerone", "tensorfold")}      # an export from before 2026-12-31
+    assert Row64Spec.from_manifest(former) == Row64Spec("token_embedding", 3, 64)
     for key, bad in [("format", "fp8block"), ("scale_block", [128, 128]),
                      ("scale_block", [True, 64]), ("rows", True), ("width", 65),
                      ("role", "lm_head"), ("lookup_dtype", "float32")]:

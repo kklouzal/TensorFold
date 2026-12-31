@@ -11,7 +11,7 @@ from typing import Any
 from providerone.gguf_file import is_gguf_source
 
 _REPO_ID = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$")
-MOVED_ORG = "Vontra"           # the Hugging Face org ProviderOne moved its models out of on 2 Oct 2026
+MOVED_ORG = "Vontra"           # the Hugging Face org our models (now TensorFold/...) moved out of on 2 Oct 2026
 METADATA_FILES = (
     "config.json", "hf_quant_config.json", "quantization_config.json", "quant_config.json",
     "generation_config.json", "tokenizer_config.json", "special_tokens_map.json", "added_tokens.json",
@@ -28,7 +28,7 @@ def is_repo_id(name: str) -> bool:
 def cache_names(repo_id: str) -> list[str]:
     """Where ``repo_id`` can be cached: under its own org, then under the org it moved out of."""
 
-    if not repo_id.startswith("ProviderOne/"):
+    if not repo_id.startswith("TensorFold/"):
         return [repo_id]
     return [repo_id, f"{MOVED_ORG}/{repo_id.split('/', 1)[1]}"]
 
@@ -36,7 +36,7 @@ def cache_names(repo_id: str) -> list[str]:
 def cached(repo_id: str, *, cache_dir: Any = None, revision: str | None = None) -> Path | None:
     """Use the cached snapshot, falling back to the newest config-bearing snapshot when refs/main is absent.
 
-    A ``ProviderOne/<name>`` id also reads an older ``models--Vontra--<name>`` cache: the org moved, the old
+    A ``TensorFold/<name>`` id also reads an older ``models--Vontra--<name>`` cache: the org moved, the old
     names redirect on Hugging Face, and caches downloaded before the move kept their old folder names.
     """
 

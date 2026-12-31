@@ -144,10 +144,10 @@ while the other streams decode. States kept at message starts let prompts that s
 there. Each stream's caches reserve addresses for its prompt and reply once, at admission; two ranks map them whole
 then, one GPU a step at a time while memory lasts, in place ([cache memory](cuda.md#cache-memory)).
 
-On one DGX Spark, with the workload from issue #38 (48 chat requests of 3,000 to 5,100 tokens sharing a
-2,900-token system prompt, up to 512 tokens each, greedy, all sent at once), ProviderOne serves 161.7 tok/s at
+On one DGX Spark, with the workload from TensorFold's issue #38 (48 chat requests of 3,000 to 5,100 tokens sharing a
+2,900-token system prompt, up to 512 tokens each, greedy, all sent at once), TensorFold serves 161.7 tok/s at
 16 in flight with a 25.4 GiB peak (nvidia-smi). vLLM with `nvidia/Qwen3.8-27B-NVFP4`, MTP=3, prefix caching
-and `--max-num-seqs 16` serves 132.1 tok/s at 51.7 GiB on the same Spark. At 8 and 4 in flight ProviderOne
+and `--max-num-seqs 16` serves 132.1 tok/s at 51.7 GiB on the same Spark. At 8 and 4 in flight TensorFold
 serves 147.5 and 112.0 tok/s. `tools/shared_prefix_prompts.py` builds the workload and
 `tools/shared_prefix_load.py` sends it (`--concurrency`, `--mem` for the memory peak).
 

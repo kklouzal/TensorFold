@@ -33,7 +33,7 @@ from ..dense_tensor_contract import text_tensor_contract
 from .dense_packed import PackedProjection, PackedProjectionSpec
 from .e2b_metadata import E2BConfig
 
-MANIFEST = "providerone_quantization_manifest.json"
+MANIFESTS = ("providerone_quantization_manifest.json", "tensorfold_quantization_manifest.json")   # now, before 2026-12-31
 BINDING_METADATA = ("config.json", "hf_quant_config.json", "quantization_config.json",
                     "quant_config.json", "model.safetensors.index.json")
 PIECE = 64 << 20
@@ -160,7 +160,7 @@ def _file_hash(path):
 
 
 def _manifest(root, inventory):
-    value = read_json(root, MANIFEST)
+    value = next((value for name in MANIFESTS if (value := read_json(root, name)) is not None), None)
     if value is None:
         return _publisher_manifest(root)
     if type(value.get("schema_version")) is not int or value["schema_version"] != 1:
@@ -493,8 +493,8 @@ def load_dense_quantized(model_dir, *, device, prompt_policy, status=None) -> De
     initial_metadata = {filename: _file_hash(checkpoint_path(root, filename))
                         for filename in BINDING_METADATA
                         if checkpoint_path(root, filename).exists()}
-    manifest_path = checkpoint_path(root, MANIFEST)
-    manifest_identity = _file_hash(manifest_path) if manifest_path.exists() else None
+    manifest_path = next((path for name in MANIFESTS if (path := checkpoint_path(root, name)).exists()), None)
+    manifest_identity = None if manifest_path is None else _file_hash(manifest_path)
     raw = read_config(root)
     cfg = E2BConfig.from_architecture(raw)
     if cfg.profile not in ("E4B", "31B"):

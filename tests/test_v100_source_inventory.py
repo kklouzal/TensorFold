@@ -199,10 +199,10 @@ def owned_patch(repository, tmp_path):
     patch.write_bytes(git("diff", "--cached", "--binary", base))
     message = "Fix fixture source\n\nTest Plan:\n```bash\nfixture-check\n```\n"
     date = "1793049855 +0000"
-    environment = {**os.environ, "GIT_AUTHOR_NAME": "ProviderOne Source Builder",
-                   "GIT_AUTHOR_EMAIL": "source-builder@providerone.invalid",
-                   "GIT_COMMITTER_NAME": "ProviderOne Source Builder",
-                   "GIT_COMMITTER_EMAIL": "source-builder@providerone.invalid",
+    environment = {**os.environ, "GIT_AUTHOR_NAME": "TensorFold Source Builder",
+                   "GIT_AUTHOR_EMAIL": "source-builder@tensorfold.invalid",
+                   "GIT_COMMITTER_NAME": "TensorFold Source Builder",
+                   "GIT_COMMITTER_EMAIL": "source-builder@tensorfold.invalid",
                    "GIT_AUTHOR_DATE": date, "GIT_COMMITTER_DATE": date}
     final = subprocess.check_output(["git", "-C", str(path), "commit-tree",
                                      git("write-tree").decode().strip(), "-p", base],

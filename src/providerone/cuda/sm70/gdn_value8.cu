@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // Arithmetic derives from ProviderOne's incumbent gdn.cu. Scheduling was
 // motivated by 1Cat-vLLM75e51a5b gdn_verify_sm70.cu (value8/64-thread cfg1).
-// No 1Cat implementation is copied: original TF coefficient/cast/update trees
+// No 1Cat implementation is copied: original ProviderOne coefficient/cast/update trees
 // are retained, including decay-before-dot and --fmad=false forward/replay.
 #include <ATen/ATen.h>
 #include <ATen/cuda/CUDAContext.h>

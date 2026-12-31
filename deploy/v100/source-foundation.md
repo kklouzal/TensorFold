@@ -221,7 +221,7 @@ docker build --network=none \
   -f deploy/v100/Dockerfile.application-wheel -t providerone-v100:app .
 ```
 
-Always set `APPLICATION_IMAGE`; the default in the file is an old image. The recipe checks the checksum and that the wheel's files
+Always set `APPLICATION_IMAGE`. The recipe checks the checksum and that the wheel's files
 equal the source, installs without dependencies or network, renews `/src` and `/verification`, and runs `pip check` and the audits.
 `ds41/build.sh` builds the wheel and calls this recipe.
 

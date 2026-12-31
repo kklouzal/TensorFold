@@ -1129,10 +1129,10 @@ Setup:
   verify step).
 - ProviderOne already has `families/qwen4_exp/cuda/dspark_*` and `dflash2_*`.
 
-**`research/providerone-integration*-review.json`:** they reviewed ProviderOne branches (base 437e61e5, then python-0.6 @94d84f51).
+**`research/tensorfold-integration*-review.json`:** they reviewed ProviderOne branches (base 437e61e5, then python-0.6 @94d84f51).
 - These files are metadata only: 31 files reviewed, no native V100 run, no performance result, preparation and arm build
   "UNRUN", CUDA 12.9.2 selected.
-- The findings are in `ProviderOne-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
+- The findings are in `TensorFold-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
   mirrored and is not on ours. Ask the friend for it.
 
 **Upstream 1Cat v1.5.1 notes** (`research/1cat-release.json`):
@@ -1440,7 +1440,7 @@ HCX. This matches the friend's patch-100 rejection and bears on our HC/HCX multi
 9. **Round-trip exactness of tool-call templates** (440); per-image prompt re-scans (430); `empty_cache` on image admission.
 10. **K4/V3 KV** as a capacity option: +1.2% PPL, +9% tokens (E.3.4). Test hygiene: decode-garbage and batch-invariance checks
     in the style of their rotor sanitizer.
-11. **Ask the friend** for `ProviderOne-iCat-V100-integration-handoff-final.md`. They reviewed ProviderOne; the verdict is not in
+11. **Ask the friend** for `TensorFold-iCat-V100-integration-handoff-final.md`. They reviewed ProviderOne; the verdict is not in
     our mirror.
 
 ## Coverage

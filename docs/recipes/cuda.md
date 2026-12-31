@@ -33,7 +33,7 @@ and the drafter `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`.
 
 Prompt matmuls take bf16 activations by default. `--prefill-fp8` switches the ones that have an FP8 kernel (the
 27B's and Qwen3.6's MLX 4-bit projections, and the FP8, NVFP4 and MXFP8 layers of NVFP4 checkpoints) to e4m3
-activations with one scale a row, the arithmetic of ProviderOne 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
+activations with one scale a row, the arithmetic of TensorFold 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
 name. A checkpoint with per-channel FP8 layers ([NVFP4 precision](#nvfp4-precision)) refuses `--prefill-fp8` at
 startup: its checkpoint math already gives those layers e4m3 prompt rows, one scale a token.
 

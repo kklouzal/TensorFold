@@ -49,6 +49,7 @@ else:
 SCHEMA = "providerone.matrix-benchmark"
 SCHEMA_VERSION = 1
 PLAN_SCHEMA = "providerone.matrix-plan"
+FORMER = "tensorfold."          # plans, results and servers from before 2026-12-31 stay readable
 CORPUS_SUFFIXES = (("README.md", ""), ("docs/", ".md"), ("src/", ".py"))
 MODES = ("greedy", "sampled")
 DEFAULT_CONCURRENCY = (1, 2, 4, 8, 16)
@@ -260,7 +261,7 @@ def http_json(url: str, timeout: float = 10.0):
 
 def server_stats(base: str):
     stats = http_json(base + "/stats")
-    if stats is not None and stats.get("object") != "providerone.stats":
+    if stats is not None and stats.get("object") not in ("providerone.stats", FORMER + "stats"):
         return None
     return stats
 
@@ -680,7 +681,7 @@ def run(args) -> int:
     base = args.url.rstrip("/")
     plan_bytes = args.plan.read_bytes()
     plan = json.loads(plan_bytes)
-    if plan.get("schema") != PLAN_SCHEMA:
+    if plan.get("schema") not in (PLAN_SCHEMA, FORMER + "matrix-plan"):
         raise ValueError("not a matrix plan")
     corpus = load_corpus(args.corpus, plan["corpus_sha256"])
     limits = protocol.from_arguments(args)
@@ -808,7 +809,7 @@ def load_arm(spec: str) -> dict:
     arm = {"files": [], "sessions": {}, "gated": {}, "plan": set(), "output_tokens": set(), "thinking": set()}
     for name in spec.split(","):
         data = json.loads(Path(name).read_text(encoding="utf-8"))
-        if data.get("schema") != SCHEMA:
+        if data.get("schema") not in (SCHEMA, FORMER + "matrix-benchmark"):
             raise ValueError(f"{name}: not a matrix benchmark result")
         session_id = session_of(data, name)
         arm["files"].append({"path": name, "label": data["label"], "session": session_id,

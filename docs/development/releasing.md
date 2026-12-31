@@ -93,7 +93,7 @@ Every release that changes code passes this list on its own image. Limits are in
 | --- | --- | --- |
 | 1 | CPU tests of the changed files, compared with the base commit | no new failure |
 | 2 | GPU tests of the changed kernels and of everything that calls them | all pass, no unexplained skip |
-| 3 | `forced_decode.py`, new against the running version, unless every reply is bit-equal | upper end of the 95 % interval below +0.002 |
+| 3 | `forced_decode.py`, new against the running version, unless every reply is bit-equal ([an image from before 2026-12-31](../testing-methodology.md#the-release-gate-deepseek-v41) needs the older tool) | upper end of the 95 % interval below +0.002 |
 | 4 | `forced_decode.py rows` and the prompt pass, when prompts change | below +0.002; first 64 tokens below +0.01 |
 | 5 | `smoke.py`, `prompt_features.py`, `prompt_rows.py`, `mixed_widths.py` | every line that the running version passes |
 | 6 | `draft_yield.py`, when prompts or drafting change | tokens per round within the noise of the running version in every class |

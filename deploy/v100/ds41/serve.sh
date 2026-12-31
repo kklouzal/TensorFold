@@ -7,6 +7,8 @@
 # PROVIDERONE_API_KEY, if set, goes to the server: requests then need one of its comma-separated keys.
 # The GPUs must be free: stop the other server first, or use release.sh.
 set -euo pipefail
+former=$(compgen -e TENSORFOLD_ || true)       # an API key under the old name would be dropped here, and the server open
+[[ -z $former ]] || { echo "serve.sh: these settings start with PROVIDERONE_ now: "$former >&2; exit 2; }
 name=${1:?usage: serve.sh NAME IMAGE [SERVE OPTION ...]}
 image=${2:?usage: serve.sh NAME IMAGE [SERVE OPTION ...]}
 shift 2

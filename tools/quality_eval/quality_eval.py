@@ -43,7 +43,7 @@ import urllib.request
 from functools import partial
 from pathlib import Path
 
-SCHEMA_TOKENS = "providerone.quality-corpus-tokens"
+SCHEMA_TOKENS = "tensorfold.quality-corpus-tokens"      # the name inside the frozen files, whose bytes are pinned
 SCHEMA_RUN = "providerone.quality-run"
 SCHEMA_RESULT = "providerone.quality-comparison"
 CONTINUATION_TOKENS = 192          # text documents: at most this many final tokens are scored by decode rows

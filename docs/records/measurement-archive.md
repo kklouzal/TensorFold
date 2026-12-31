@@ -2990,13 +2990,13 @@ with 384 generated; the long one is 28,400 tokens of Python's `typing.py` with 1
 
 | tok/s | Short prose | Short code | Short, thinking on | 28,400-token prompt | First token at 28,400 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Upstream ProviderOne, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
-| ProviderOne, `--no-drafts` | 118.5 | 119.2 | 119.3 | 92.7 | 15.9 s |
-| ProviderOne, `--drafter z-lab/Qwen3.6-35B-A3B-DFlash` | 156.1 | 288.2 | 183.1 | 87.5 | 15.7 s |
+| TensorFold, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
+| TensorFold, `--no-drafts` | 118.5 | 119.2 | 119.3 | 92.7 | 15.9 s |
+| TensorFold, `--drafter z-lab/Qwen3.6-35B-A3B-DFlash` | 156.1 | 288.2 | 183.1 | 87.5 | 15.7 s |
 | mlx-vlm 0.7.4, MTP | 111.9 | 141.8 | 120.7 | 85.6 | 14.8 s |
 | mlx-vlm 0.7.4 | 106.4 | 105.7 | 107.5 | 88.0 | 14.7 s |
 
-Upstream reports the same token SHA-256 in all three ProviderOne modes in this trial. MTP rounds verify 4 to 5 rows and keep about
+Upstream reports the same token SHA-256 in all three TensorFold modes in this trial. MTP rounds verify 4 to 5 rows and keep about
 three tokens. DFlash's 16-row blocks keep more on short code, and fall behind plain decoding at the long prompt.
 
 ### From `qwen3.8-27b.md`
@@ -3045,14 +3045,14 @@ speed) is pending.
 
 #### Historical Apple Silicon results
 
-A contributor measured these on a 64 GB M5 Pro with ProviderOne 0.3.5.1 for issue #70.
+A contributor measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for TensorFold's issue #70.
 The issue's first comment has the archived logs, request bodies and fixture builder.
 
 | | |
 | --- | --- |
 | Machine | MacBook Pro Mac17,9, Apple M5 Pro, 20-core GPU, 64 GB, macOS 26.5.2 (25F84), on AC power |
 | Budget | 44.8 GiB: 70% of 64 GB, under the 55 GiB Metal working set (`iogpu.wired_limit_mb=56320`) |
-| Runtime | ProviderOne 0.3.5.1 (`beddbb7`, from the tag), Python 3.12.13, mlx and mlx-metal 0.31.2, mlx-lm 0.31.3 |
+| Runtime | TensorFold 0.3.5.1 (`beddbb7`, from the tag), Python 3.12.13, mlx and mlx-metal 0.31.2, mlx-lm 0.31.3 |
 | Checkpoints | `TensorFold/Qwen3.8-27B-MLX-4bit@70ae7fac`, `z-lab/Qwen3.8-27B-DFlash2@50307d4c`, `TensorFold/Qwen3.8-27B-oQ2@8cf0a7da` |
 | Launch | `providerone serve <model> --name bench`, plus `--drafter none` or `--no-drafts` where named |
 | Peak memory | `ri_lifetime_max_phys_footprint` from `proc_pid_rusage` |

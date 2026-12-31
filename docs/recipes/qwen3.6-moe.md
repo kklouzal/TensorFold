@@ -105,7 +105,7 @@ on the label requests at `--parallel 8`, as a lone stream replays the graphs.
 
 ## Measurements
 
-These are the numbers of the original project for the MLX checkpoint; ProviderOne has not repeated them.
+These are the numbers of TensorFold, the original project, for the MLX checkpoint; ProviderOne has not repeated them.
 
 One DGX Spark (GB10) in NVIDIA's `pytorch:26.07-py3` container, checkpoint revision 81169a9, against vLLM serving
 `nvidia/Qwen3.6-35B-A3B-NVFP4` with MTP=3 on the same Spark (`vllm/vllm-openai`, prefix caching, chunked prefill,
@@ -115,7 +115,7 @@ Decode with the [public benchmark command](README.md#measurements); drafted repl
 
 | | Code sampled | Chat sampled | Code greedy | Chat greedy |
 | --- | ---: | ---: | ---: | ---: |
-| ProviderOne | 179.4 tok/s | 141.3 tok/s | 166.6 tok/s | 162.8 tok/s |
+| TensorFold | 179.4 tok/s | 141.3 tok/s | 166.6 tok/s | 162.8 tok/s |
 | vLLM, MTP=3 | 120.6 tok/s | 100.6 tok/s | 122.1 tok/s | 117.0 tok/s |
 
 Serial decoding (`--no-drafts`) runs at 86-88 tok/s. A round verifies up to four rows, and each row brings its
@@ -127,7 +127,7 @@ lengths, a unique first line each so nothing resumes; median time to first token
 
 | Prompt tokens | 2,048 | 8,192 | 16,384 | 32,768 | 65,536 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| ProviderOne | 7,161 tok/s | 7,353 tok/s | 6,541 tok/s | 5,257 tok/s | 3,688 tok/s |
+| TensorFold | 7,161 tok/s | 7,353 tok/s | 6,541 tok/s | 5,257 tok/s | 3,688 tok/s |
 | vLLM, MTP=3 | 5,907 tok/s | 5,881 tok/s | 5,090 tok/s | 3,951 tok/s | 2,693 tok/s |
 
 The server process peaks at 31.3 GiB (nvidia-smi) during the 65,536-token prompts; vLLM holds its memory

@@ -1,7 +1,8 @@
 # What's new in ProviderOne
 
 `providerone update` prints the sections below that are newer than the version you had. Each release's page on
-GitHub has the full notes and the measurements behind them.
+GitHub has the full notes and the measurements behind them. [TensorFold](https://github.com/ashhart/TensorFold), the project this one
+began from, published the releases up to 0.6.6: their issue and pull request numbers are numbers there.
 
 ## Unreleased
 
@@ -13,6 +14,7 @@ Newest first within each part.
   came from. The command, the Python package and the metrics are `providerone`, settings start with `PROVIDERONE_` or `P1_`, and replies carry
   their statistics in a `providerone` object. **An installation needs its settings and clients changed:**
   [the names, old and new](docs/reference.md#names-before-2026-12-31). A server does not start while a setting under the old name is still set.
+  With pip, remove the old package first: `python -m pip uninstall tensorfold`.
 
 ### DeepSeek-V4.1
 
@@ -757,8 +759,8 @@ Newest first within each part.
   format in Qwen3.6's MTP draft head on CUDA (#270); a lone Flash Next stream's cache growth on CUDA stays inside the
   explicit memory budget; two ranks refuse to start with different prompt rows. Thanks to @barelyworkingcode and
   @BHCC2025.
-- **Models moved to the ProviderOne Hugging Face org.** `Vontra/<name>` ids redirect, and the tree now names
-  `ProviderOne/<name>`.
+- **Models moved to the TensorFold Hugging Face org.** `Vontra/<name>` ids redirect, and the tree now names
+  `TensorFold/<name>`.
 - **Contributing.** `CONTRIBUTING.md` says what a pull request needs to land and how it lands, and new pull requests
   open with a receipt template.
 
@@ -825,7 +827,7 @@ Newest first within each part.
   units. GLM-5.3's DFlash2 reads only its sliding window: 8% faster at 52k, and 3.8 GiB lighter a rank on two Sparks.
 - **Operations.** Prometheus `/metrics` on both servers, `PROVIDERONE_MEMORY_RESERVE_GIB` for the CUDA startup
   reserve, `--checkpoint-slots` for the 27B's concurrent decoder on CUDA, and an idle GLM rank no longer spins.
-- **Apache-2.0.** ProviderOne is licensed under the Apache License 2.0 from this release, which adds an explicit patent
+- **Apache-2.0.** TensorFold is licensed under the Apache License 2.0 from this release, which adds an explicit patent
   grant from contributors. Releases up to 0.5.0 stay MIT, and code written before 0.6.0 keeps its MIT notice in
   `LICENSES/MIT.txt`.
 - **Community pull requests.**

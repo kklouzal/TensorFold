@@ -1753,8 +1753,9 @@ def apply_owned_patches(path, source, directory, *, lint_tool=None, stage_only=F
         raise ValueError("precommit lint changed the recorded source index")
     environment["GIT_AUTHOR_DATE"] = source["fork_date"]
     environment["GIT_COMMITTER_DATE"] = source["fork_date"]
-    subprocess.run([*base, "-c", "user.name=ProviderOne Source Builder", "-c",
-                    "user.email=source-builder@providerone.invalid", "-c", "commit.gpgsign=false", "-c",
+    # The identity is part of the pinned commit id (effective_commit): it keeps the project's name of that time.
+    subprocess.run([*base, "-c", "user.name=TensorFold Source Builder", "-c",
+                    "user.email=source-builder@tensorfold.invalid", "-c", "commit.gpgsign=false", "-c",
                     "core.hooksPath=/dev/null", "commit", "-m", source["fork_message"]],
                    env=environment, check=True)
     actual = subprocess.check_output([*base, "rev-parse", "HEAD"]).decode().strip()

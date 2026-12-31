@@ -21,6 +21,7 @@ import torch
 from .linear import Fp8BlockLinear
 
 _FORMAT = "providerone.fp8_e4m3_row64_f32.v1"
+_FORMER_FORMAT = "tensorfold.fp8_e4m3_row64_f32.v1"      # the same format in exports from before 2026-12-31
 _LAYOUT = "fp8g_fragment_64x64_v1"
 _ROLES = frozenset(("token_embedding", "per_layer_embedding", "assistant_embedding"))
 
@@ -49,6 +50,8 @@ class Row64Spec:
     def from_manifest(cls, value: Mapping) -> "Row64Spec":
         if not isinstance(value, Mapping):
             raise ValueError("row64 manifest must be a mapping")
+        if value.get("format") == _FORMER_FORMAT:
+            value = {**value, "format": _FORMAT}
         expected = cls("token_embedding", 1, 64).to_manifest()
         if set(value) != set(expected):
             raise ValueError("row64 manifest has missing or unknown fields")

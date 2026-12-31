@@ -27,12 +27,13 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gb10_io import digest, opened_file, owned_descriptor, raise_failures
 
-CAMPAIGN = Path.home() / 'p1-campaign'
+# The folder and the label belong to that host's own tools, which keep the project's former name.
+CAMPAIGN = Path.home() / 'tf-campaign'
 EVIDENCE = CAMPAIGN / 'experiments/performance-resume-20261021'
 TOOLS = CAMPAIGN / 'bin'
 LOCK = CAMPAIGN / 'gpu.lock'
 HOLD = CAMPAIGN / 'gpu-retirement-hold.json'
-LABEL = 'org.providerone.installed-native'
+LABEL = 'org.tensorfold.installed-native'
 SOURCE = '259b4238ae16d8019c106603f104b18cbffb385a'
 IMAGE = 'sha256:244312373625cacc8bd82af1372b058eec8af5d19ee217a6bc628b62b027896d'
 LIMIT = 1 << 20

@@ -3,10 +3,10 @@
 This is an explicit additional activation quantization method, NOT the frozen
 Half-MMA moe_down2 prototype or an equivalent current-ProviderOne down claim.
 Original leaves slots UNWRITTEN, including poison/foreign/capture paths; its
-version does not advance. TF mode alone publishes per-route slots. Both
+version does not advance. ProviderOne mode alone publishes per-route slots. Both
 methods retain the identical internal Half per-route rounding: upstream-style route%4 warp
 fold+FinalHalf, or routed-slot-order Float32 fold. Shared512 is independent and
-never read/computed; foreign slots are zero. Finite-weight TF fold agrees with
+never read/computed; foreign slots are zero. Finite-weight ProviderOne fold agrees with
 the current slot fold supplied zero shared output. Nonfinite activations poison
 before integer conversion, invalid IDs poison the whole row, never read banks.
 Raw scales/nonfinite Float32 route weights retain arithmetic propagation.

@@ -78,7 +78,7 @@
     "sys_platform": "linux"
   },
   "resolver_report_hash_format": "raw-file",
-  "resolver_report_sha256": "0ccd2ecf38199b3dee0495cd14a3bb7dea4abd194cb32aee77506af80275430e",
+  "resolver_report_sha256": "2a85766a8c9241f87364a1b5ea7c6b8898c12934ce4cba0a1fcafcdbc7f9c9ac",
   "roles": {
     "build": {
       "apache-tvm-ffi": {
@@ -1164,8 +1164,8 @@
           "hypothesis>=6.70.2 ; extra == 'testing'",
           "fsspec>=2024.6.0 ; extra == 'testing'",
           "s3fs>=2024.6.0 ; extra == 'testing'",
-          "safetensors[numpy] ; extra == 'p1-nightly'",
-          "p1-nightly ; extra == 'p1-nightly'",
+          "safetensors[numpy] ; extra == 'tf-nightly'",
+          "tf-nightly ; extra == 'tf-nightly'",
           "safetensors[numpy] ; extra == 'torch'",
           "torch>=2.4 ; extra == 'torch'"
         ],

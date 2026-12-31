@@ -50,7 +50,7 @@ def test_a_cache_without_refs_still_resolves(tmp_path):
 
 
 def test_a_moved_org_id_finds_the_old_cache_name(tmp_path):
-    # the org moved to ProviderOne on 2 Oct 2026; a cache pulled before the move kept its Vontra folder name
+    # the org moved to TensorFold on 2 Oct 2026; a cache pulled before the move kept its Vontra folder name
     snapshot = fake_repo(tmp_path, "Vontra/Qwen3.8-27B-MLX-4bit", {"config.json": "{}"})
     assert hub.cached("TensorFold/Qwen3.8-27B-MLX-4bit", cache_dir=tmp_path) == snapshot
     assert hub.resolve("TensorFold/Qwen3.8-27B-MLX-4bit", download=False, cache_dir=tmp_path) == snapshot

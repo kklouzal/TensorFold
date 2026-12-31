@@ -64,7 +64,8 @@ def source_text(repo: Path, model: Path) -> str:
 def corpus_bytes(text: str) -> bytes:
     documents = [{"id": f"long-{i:02d}", "kind": "prose", "text": text[start:start + length]}
                  for i, (start, length) in enumerate(SPANS)]
-    return json.dumps({"schema": "providerone.quality-corpus", "version": 1,
+    # The schema names are part of the pinned bytes (CORPUS_SHA256, TOKENS_SHA256, SHORT_SHA256).
+    return json.dumps({"schema": "tensorfold.quality-corpus", "version": 1,
                        "license": "frozen benchmark corpus excerpts (corpus-0913d721)",
                        "notes": "long-context teacher-forced quality corpus v2: every prompt >= ~2K tokens "
                                 "(sequence-parallel prefill path)", "documents": documents}).encode()
@@ -73,7 +74,7 @@ def corpus_bytes(text: str) -> bytes:
 def token_file(corpus: str, documents: list, model: Path) -> dict:
     sha = {name: hashlib.sha256((model / f"{name}.json").read_bytes()).hexdigest()
            for name in ("tokenizer", "tokenizer_config")}
-    return {"schema": "providerone.quality-corpus-tokens", "version": 1, "corpus": corpus, "corpus_sha256": CORPUS_SHA256,
+    return {"schema": "tensorfold.quality-corpus-tokens", "version": 1, "corpus": corpus, "corpus_sha256": CORPUS_SHA256,
             "corpus_version": 1, "tokenizer_sha256": sha["tokenizer"],
             "tokenizer_config_sha256": sha["tokenizer_config"], "documents": documents}
 

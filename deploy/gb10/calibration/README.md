@@ -9,7 +9,8 @@ comparison of its quality with the BF16 model on held-out data is recorded here.
 [evidence](EVIDENCE.md).
 
 **You cannot rebuild it from this repository alone.** The image extends one exact verification image, `sha256:2a772b06…` (CPython
-3.12, 2026-10-30), which is not published. [`role.py`](role.py) checks that ID. For a new base image, change the ID there and
+3.12, 2026-10-30), which is not published and has the folder and module names
+of before 2026-12-31. [`role.py`](role.py) checks that ID. For a new base image, change the ID there and
 repeat all steps.
 
 There is no public command for a conversion: `providerone quantize plan` only writes a plan

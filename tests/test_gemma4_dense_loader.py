@@ -160,8 +160,10 @@ def test_manifest_metadata_identity_must_match_before_any_binding(tmp_path):
     (tmp_path/'config.json').write_bytes(config)
     manifest={'schema_version':1,'tensor_sha256':{'weight':hashlib.sha256(body).hexdigest()},
               'metadata_sha256':{'config.json':hashlib.sha256(config).hexdigest()},'unused_shared_kv_policy':'omitted'}
-    path=tmp_path/'providerone_quantization_manifest.json'
+    path=tmp_path/'tensorfold_quantization_manifest.json'      # an export from before 2026-12-31
     path.write_text(json.dumps(manifest))
+    assert _manifest(tmp_path,inventory)==manifest
+    path.rename(tmp_path/'providerone_quantization_manifest.json')
     assert _manifest(tmp_path,inventory)==manifest
     (tmp_path/'config.json').write_text('{"model_type":"changed"}')
     with pytest.raises(ValueError,match='metadata hash mismatch'):
@@ -427,14 +429,14 @@ def test_owned_manifest_appearing_after_initial_absence_cannot_bypass_publisher_
              'file_sha256':{model_file.name:hashlib.sha256(model_file.read_bytes()).hexdigest()},
              'file_sizes':{model_file.name:model_file.stat().st_size}}
     def observe_headers(_):
-        # This occurs after the loader snapshots absent MANIFEST authority.
-        (tmp_path/loader.MANIFEST).write_text(json.dumps(owned))
+        # This occurs after the loader snapshots absent MANIFESTS authority.
+        (tmp_path/loader.MANIFESTS[0]).write_text(json.dumps(owned))
         return inventory
     monkeypatch.setattr(loader,'read_config',lambda _:raw)
     monkeypatch.setattr(loader,'headers',observe_headers)
     status = loader.DenseLoadStatus()
-    assert not (tmp_path/loader.MANIFEST).exists()
+    assert not (tmp_path/loader.MANIFESTS[0]).exists()
     with pytest.raises(ValueError,match='authorized publisher metadata pin'):
         loader.load_dense_quantized(tmp_path,device='cuda:0',prompt_policy=None,status=status)
-    assert (tmp_path/loader.MANIFEST).exists()
+    assert (tmp_path/loader.MANIFESTS[0]).exists()
     assert status.safe_to_release and status.model is status.source is None

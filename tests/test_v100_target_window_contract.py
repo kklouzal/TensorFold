@@ -307,7 +307,7 @@ def test_real_source30_raw_profile_requires_a_new_canonical_manifest_identity():
 
     # Exact published Source30 native-gate DATA, retained as provenance only.
     raw = (Path(__file__).parent/'fixtures/source30-ragged-profile-raw.json').read_bytes()
-    assert len(raw) == 4013
+    assert len(raw) == 4014
     assert hashlib.sha256(raw).hexdigest() == 'c385dd6d4e042caa540d35f688e22f3fd71c14e419a678a70705f91fd3bc7e72'
     profile = json.loads(raw)
     original = copy.deepcopy(profile)

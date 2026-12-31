@@ -1,6 +1,6 @@
 """Real pinned GLM FRONTEND protocol, with no weights/MLX/GPU/model execution.
 
-Supply P1_GLM5_MODEL (ProviderOne/d2b17) and P1_GLM5_TR3_MODEL
+Supply P1_GLM5_MODEL (TensorFold/d2b17) and P1_GLM5_TR3_MODEL
 (brandonmusic/a5fee; no Mia byte-identity claim). Set
 P1_GLM_REAL_FRONTENDS_REQUIRED=1 for mandatory qualification: missing assets or
 libraries then fail rather than skip. An explicitly supplied wrong asset always

@@ -95,8 +95,8 @@ This page has no speed from an NVIDIA GPU. To measure, use the [public benchmark
 After a change, compare drafted with serial output and resumed with fresh output for each number of GPUs. The rules of the sampler:
 [sampling contracts](../components/cuda-nemotron-sampling.md).
 
-With the removed MLX backend, on a 64 GB M5 Pro with ProviderOne 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
-(#70; [setup](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
+With the removed MLX backend, on a 64 GB M5 Pro with TensorFold 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
+(TensorFold's issue #70; [setup](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
 262,144 tokens and the lifetime peak footprint 42.21 GiB, reached during load and warm-up. A 261,780-token prompt
 prefilled in 311.5 s and resumed in 0.63 s with 261,774 tokens cached. Decode medians were 146.0, 123.3, 131.3 and
 135.3 tok/s with MTP (code sampled, chat sampled, code greedy, chat greedy) and 107.8, 109.0, 109.5 and 109.0 with

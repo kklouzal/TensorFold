@@ -27,9 +27,9 @@ class OpaqueFailure(BaseException):
 class FormerSettings(unittest.TestCase):
     def test_a_setting_under_the_former_name_stops_the_start(self):
         ran, errors = [], io.StringIO()
-        with (patch.object(cli, "cmd_models", lambda args: ran.append(args)), patch("sys.stderr", errors),
+        with (patch.object(cli, "_private_owned_qualification", ran.append), patch("sys.stderr", errors),
               patch.dict("os.environ", {"TENSORFOLD_API_KEY": "secret-value", "TENSORFOLD_CONTEXT": ""})):
-            self.assertEqual(cli.main(["models"]), 1)
+            self.assertEqual(cli.main(["serve", "TensorFold/none"]), 1)
         self.assertEqual(ran, [])
         self.assertIn("TENSORFOLD_API_KEY is PROVIDERONE_API_KEY", errors.getvalue())
         self.assertNotIn("CONTEXT", errors.getvalue())           # an empty one sets nothing

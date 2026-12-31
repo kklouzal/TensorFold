@@ -17,9 +17,9 @@ EXL3_VARIANT = {"bits": 4, "codebook": "mcg", "scope": "glm53_routed_experts_onl
 
 
 def check_activation_dtype(config: dict[str, Any]) -> None:
-    dtype = config.get("providerone_activation_dtype")
+    dtype = config.get("tensorfold_activation_dtype")       # the key in existing checkpoints
     if dtype not in (None, "bfloat16"):
-        raise ValueError(f"providerone_activation_dtype {dtype!r} is unsupported; GLM CUDA requires bfloat16")
+        raise ValueError(f"tensorfold_activation_dtype {dtype!r} is unsupported; GLM CUDA requires bfloat16")
 
 
 def check(model_dir: str | Path) -> None:

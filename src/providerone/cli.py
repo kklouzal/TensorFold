@@ -102,7 +102,6 @@ def main(argv: list[str] | None = None) -> int:
             argv = ["serve", *argv]
     args = build_parser().parse_args(argv)
     try:
-        _refuse_former_settings()
         return int(args.func(args) or 0)
     except (FileNotFoundError, ValueError) as exc:
         print(f"providerone: {exc}", file=sys.stderr)
@@ -639,6 +638,7 @@ def _family_defaults(args: argparse.Namespace, family: Any, config_dir: Path) ->
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
+    _refuse_former_settings()
     qualification = _private_owned_qualification(args)
     _check_serve_numbers(args)
     _prepare_service_options(args)

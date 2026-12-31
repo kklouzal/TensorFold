@@ -216,7 +216,7 @@ tested combinations.
 | GLM-5.3-Flash ([recipe](recipes/glm-5.3-flash.md)) | `TensorFold/GLM-5.3-Flash-MLX-4bit-MTP`; experimental: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw` | Two GPUs with `--tp 2`; `--tp 4` is accepted | MTP; optional `incoai/GLM-5.3-Flash-DFlash2` (non-commercial license) |
 | Nemotron 3.5 Lightning ([recipe](recipes/nemotron-3.5.md)) | `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit` | One GPU, or two with `--tp 2` | Included MTP |
 
-The `ProviderOne/` repositories were named `Vontra/` before October 2026. Old names redirect on Hugging Face, and downloads made
+The `TensorFold/` repositories were named `Vontra/` before October 2026. Old names redirect on Hugging Face, and downloads made
 under them are still found.
 
 What the weight readers accept (more in [quantized checkpoints](quantization.md)):
@@ -694,25 +694,32 @@ Until then the project was called TensorFold. An installation of that time needs
 | What | Before | Now |
 | --- | --- | --- |
 | Command, Python package | `tensorfold` | `providerone` |
-| Settings | `TENSORFOLD_*` | `PROVIDERONE_*`. The server refuses to start while one of the old ones is set, because an ignored API key or memory reserve would do harm |
+| Settings | `TENSORFOLD_*` | `PROVIDERONE_*`. The server refuses to start while one of the old ones is set, because an ignored API key or memory reserve would do harm. A container sees only what its start command or Compose file passes on: change `.env` files by hand |
 | Settings, short form | `TF_*` | `P1_*`. Old ones are not read and not reported |
 | A reply's statistics | the `tensorfold` object | the `providerone` object |
-| `backend` in `/health` | `tensorfold` | `providerone` |
+| `backend` in `/health`, `owned_by` in `/v1/models` | `tensorfold` | `providerone` |
+| `object` in `/stats` and the runtime route, the scoring route | `tensorfold.stats`, `tensorfold.runtime`, `/v1/tensorfold/score` | `providerone.stats`, `providerone.runtime`, `/v1/providerone/score` |
 | Metrics | `tensorfold:*` | `providerone:*` |
-| Images, folders in them | `tensorfold-v100`, `/opt/tensorfold-*` | `providerone-v100`, `/opt/providerone-*` |
+| Images, folders in them | `tensorfold-v100`, `/opt/tensorfold-*` | `providerone-v100`, `/opt/providerone-*`. An older image cannot be the base of a new build: build the base again |
+| Compose projects and cache volumes | `tensorfold-*` | `providerone-*`. Stop and remove the old container first, by name. A new cache volume starts empty, so kernels compile again; `P1_CACHE_VOLUME` can name the old one |
+| Files prepared for Flash Next on V100 (NUMA plan, serving, execution, media and position profiles, API record limits, kernel library manifests) | `schema` `tensorfold.*` | `providerone.*`. The old ones are refused: make them again |
 
-Saved chats and the expert placement of DeepSeek-V4.1 stay valid. Chats with images are read again once.
+Stay valid: saved chats and the expert placement of DeepSeek-V4.1, saved chats of Gemma 4, own Gemma 4 exports, downloaded models, and results of `tools/matrix_benchmark.py`.
+Chats with images, and Flash Next's saved chats, are read again once.
+
+`tensorfold update` does not change an installation to the new name, because pip sees another package. Remove the old one with
+`python -m pip uninstall tensorfold`, then install ProviderOne; in a clone, `git pull` first and then `python -m pip install -e .` with your extras.
 
 ## License
 
-ProviderOne is under Apache-2.0 since 0.6.0: [LICENSE](../LICENSE), [NOTICE](../NOTICE), [third-party
-notices](../THIRD_PARTY_NOTICES.md). Earlier code keeps its [MIT notice](../LICENSES/MIT.txt). Model weights, drafters and adopted
+ProviderOne is under Apache-2.0: [LICENSE](../LICENSE), [NOTICE](../NOTICE), [third-party
+notices](../THIRD_PARTY_NOTICES.md). Code that TensorFold published before 0.6.0 keeps its [MIT notice](../LICENSES/MIT.txt). Model weights, drafters and adopted
 components keep their own terms. The 1Cat expert components for SM70 carry their Apache-2.0 license and notice in the package
 data; keep both when you redistribute them.
 
 ## Contributors
 
-Thank you to everyone who has sent ProviderOne a pull request, a measurement or a bug report:
+Thank you to everyone who has sent ProviderOne, or TensorFold, which it began from, a pull request, a measurement or a bug report:
 
 [@0mao0](https://github.com/0mao0),
 [@321sssrt-bit](https://github.com/321sssrt-bit),

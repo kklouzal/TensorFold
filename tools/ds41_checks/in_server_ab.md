@@ -2,7 +2,8 @@
 
 **This is experiment code. It is never merged.** `in_server_ab.patch` adds it to the DeepSeek-V4.1 engine at commit
 `9fcee292`. The original ran on the eight GPUs on 2026-12-23 and 2026-12-24 and decided several kernel changes. This copy is
-rebased on `9fcee292` and cut down to its general part. It applies, compiles and passes the CPU tests of the verify graph,
+rebased on `9fcee292` and cut down to its general part. That commit is from before the project's change of name, so the patch
+and its variables use the old name. It applies, compiles and passes the CPU tests of the verify graph,
 but it **has not been run on GPUs**. Check it with a control variant (below) before you trust a result.
 
 ## Why
@@ -13,7 +14,7 @@ take turns every eight frames. They share everything except the change, so effec
 
 ## What the patch does
 
-| File in `src/providerone/families/deepseek_v4/cuda/` | Change |
+| File in `src/tensorfold/families/deepseek_v4/cuda/` | Change |
 | --- | --- |
 | `ab.py` (new) | reads the variables below; `on(name)` for your code; `turn(sequence)`; rank 0's log |
 | `dspark_serving.py` | builds each variant's own verify shapes |
@@ -38,18 +39,18 @@ kernel = new_kernel if ab.on("fast") else old_kernel     # read while the frame 
 ```
 
 A captured graph keeps what was chosen at capture time. So `ab.on` must be asked in code that runs **during** the capture (or
-while the variant's shapes are built), not once at import. Native code can read the variable `PROVIDERONE_DS41_AB_ON` with
+while the variant's shapes are built), not once at import. Native code can read the variable `TENSORFOLD_DS41_AB_ON` with
 `getenv` while it records: it holds the names of the current variant, joined by `+`.
 
 ## Variables
 
 | Variable | Meaning | Default |
 | --- | --- | --- |
-| `PROVIDERONE_DS41_AB` | the variants, separated by `~`; names joined by `+` are factors that are on together; `rows:TABLE` runs another table of row counts instead | `base` (no experiment) |
-| `PROVIDERONE_DS41_AB_BLOCK` | frames of one turn | 8 |
-| `PROVIDERONE_DS41_AB_WIDTHS` | the numbers of streams that have variants; all other frames are the server's own | `1,2,4,8` |
-| `PROVIDERONE_DS41_AB_END` | the variants get the index class that serves rows up to this position. Longer chats run the server's own frames, which the log counts as variant 0 | 1 (the narrowest class: chats up to 32,768 tokens) |
-| `PROVIDERONE_DS41_AB_OUT` | rank 0's log file; without it nothing is logged | none |
+| `TENSORFOLD_DS41_AB` | the variants, separated by `~`; names joined by `+` are factors that are on together; `rows:TABLE` runs another table of row counts instead | `base` (no experiment) |
+| `TENSORFOLD_DS41_AB_BLOCK` | frames of one turn | 8 |
+| `TENSORFOLD_DS41_AB_WIDTHS` | the numbers of streams that have variants; all other frames are the server's own | `1,2,4,8` |
+| `TENSORFOLD_DS41_AB_END` | the variants get the index class that serves rows up to this position. Longer chats run the server's own frames, which the log counts as variant 0 | 1 (the narrowest class: chats up to 32,768 tokens) |
+| `TENSORFOLD_DS41_AB_OUT` | rank 0's log file; without it nothing is logged | none |
 
 The first variant is always the server as it is; call it `base`. Several factors in one run cost no extra time:
 `base~a~b~a+b`. **Add a control:** a variant whose name no code asks for, such as `base~a~none`. Its effect must be within

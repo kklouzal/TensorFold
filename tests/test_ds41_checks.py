@@ -480,13 +480,14 @@ def test_the_patch_applies_to_its_commit_and_compiles(tmp_path):
         pytest.skip("git is not installed")
     paths = [line[6:] for line in PATCH.read_text(encoding="utf-8").splitlines() if line.startswith("+++ b/")]
     assert len(paths) == 4
+    if subprocess.run([git, "-C", str(ROOT), "cat-file", "-e", PATCH_BASE], check=False, capture_output=True).returncode:
+        pytest.skip(f"commit {PATCH_BASE} is not in this checkout")
     (tmp_path / "tree").mkdir()
     for path in paths:
         shown = subprocess.run([git, "-C", str(ROOT), "show", f"{PATCH_BASE}:{path}"], check=False, capture_output=True)
         if shown.returncode and path.endswith("/ab.py"):
             continue                                        # the patch adds this one
-        if shown.returncode:
-            pytest.skip(f"commit {PATCH_BASE} is not in this checkout")
+        assert shown.returncode == 0, shown.stderr
         (tmp_path / "tree" / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / "tree" / path).write_bytes(shown.stdout)
     # Outside a repository ``git apply`` works on plain files.
