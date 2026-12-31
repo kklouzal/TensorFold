@@ -9,9 +9,9 @@ from gemma_cuda_target_metadata_test import inventory, tiny_config
 from test_gemma_cuda_dflash_metadata import config as draft_config
 from test_gemma_cuda_dflash_metadata import write_checkpoint
 
-from tensorfold.cuda import capacity as common
-from tensorfold.families.gemma4.cuda import capacity
-from tensorfold.families.gemma4.cuda.vision import vision_shapes
+from providerone.cuda import capacity as common
+from providerone.families.gemma4.cuda import capacity
+from providerone.families.gemma4.cuda.vision import vision_shapes
 
 
 @pytest.mark.parametrize("component", ["image_processor", "video_processor"])
@@ -33,11 +33,11 @@ def test_admission_accounts_for_largest_declared_processor_pool(component, tmp_p
         "embed_vision.embedding_projection.biases": {"dtype": "BF16", "shape": (64, 1)},
     })
     options = {"image_processor": {"max_soft_tokens": 70}, "video_processor": {"max_soft_tokens": 70}}
-    metadata = ModuleType("tensorfold.checkpoint_metadata")
+    metadata = ModuleType("providerone.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
     metadata.read_json = lambda directory, filename: options
     runtime = ModuleType("torch")
-    monkeypatch.setitem(sys.modules, "tensorfold.checkpoint_metadata", metadata)
+    monkeypatch.setitem(sys.modules, "providerone.checkpoint_metadata", metadata)
     monkeypatch.setitem(sys.modules, "torch", runtime)
     monkeypatch.setattr(common, "headers", lambda directory: headers)
 
@@ -85,9 +85,9 @@ def test_drafter_admission_counts_bf16_or_private_fp8_copies(tmp_path, monkeypat
     draft, _ = write_checkpoint(draft_dir, {**draft_config(), "num_target_layers": text["num_hidden_layers"],
                                             "vocab_size": text["vocab_size"],
                                             "dflash_config": {"target_layer_ids": [0, 1], "mask_token_id": 4}})
-    metadata = ModuleType("tensorfold.checkpoint_metadata")
+    metadata = ModuleType("providerone.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
-    monkeypatch.setitem(sys.modules, "tensorfold.checkpoint_metadata", metadata)
+    monkeypatch.setitem(sys.modules, "providerone.checkpoint_metadata", metadata)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     read = common.headers                   # the companion's real header-only read; the target's inventory above
     monkeypatch.setattr(common, "headers", lambda directory: read(directory) if directory == draft_dir
@@ -140,7 +140,7 @@ def test_native_a8_eager_admission_owns_quantizer_and_softcap_without_graph_or_w
     import json
     import struct
     from types import SimpleNamespace
-    from tensorfold.families.gemma4.dflash_metadata import DraftConfig
+    from providerone.families.gemma4.dflash_metadata import DraftConfig
 
     raw = tiny_config();text = raw['text_config']
     text.update(hidden_size=2816, vocab_size=262144)
@@ -157,9 +157,9 @@ def test_native_a8_eager_admission_owns_quantizer_and_softcap_without_graph_or_w
     encoded=json.dumps(header).encode();(directory/'config.json').write_text(json.dumps(draft_raw))
     with (directory/'model.safetensors').open('wb') as stream:
         stream.write(struct.pack('<Q',len(encoded))+encoded);stream.truncate(8+len(encoded)+offset)
-    metadata=ModuleType('tensorfold.checkpoint_metadata');metadata.read_config=lambda path:raw
+    metadata=ModuleType('providerone.checkpoint_metadata');metadata.read_config=lambda path:raw
     runtime=ModuleType('torch');runtime.cuda=SimpleNamespace(get_device_capability=lambda:(12,1))
-    monkeypatch.setitem(sys.modules,'tensorfold.checkpoint_metadata',metadata);monkeypatch.setitem(sys.modules,'torch',runtime)
+    monkeypatch.setitem(sys.modules,'providerone.checkpoint_metadata',metadata);monkeypatch.setitem(sys.modules,'torch',runtime)
     original=common.headers;monkeypatch.setattr(common,'headers',lambda path:original(path) if path==directory else target_headers)
     monkeypatch.setattr(common,'admit',lambda *args,**kwargs:{'geometry':args[4],
         'weights':kwargs['weight_estimator'](args[0])[0],'context_window':128})

@@ -1,6 +1,6 @@
 """The grouped 4-bit lane matmul's block by rows and chip (host): wide blocks on SM 12.0 from 96 SMs only."""
 
-from tensorfold.cuda.kernels.qmm_tiles import WIDE_SMS, group_tile
+from providerone.cuda.kernels.qmm_tiles import WIDE_SMS, group_tile
 
 
 def test_other_gpus_keep_the_kernels_own_pick():

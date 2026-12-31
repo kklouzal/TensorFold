@@ -9,13 +9,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.engine.model_identity import capture_model_identity  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.media_profile import (  # noqa: E402
+from providerone.engine.model_identity import capture_model_identity  # noqa: E402
+from providerone.families.qwen4_exp.cuda.media_profile import (  # noqa: E402
     MediaExecution, SCHEMA, read_media_profile,
 )
-from tensorfold.families.qwen4_exp.cuda.mmproj_weights import VisionLayout  # noqa: E402
-from tensorfold.vision.media_worker import PROCESSOR_ID  # noqa: E402
-from tensorfold.vision.replay import MediaEnvelope  # noqa: E402
+from providerone.families.qwen4_exp.cuda.mmproj_weights import VisionLayout  # noqa: E402
+from providerone.vision.media_worker import PROCESSOR_ID  # noqa: E402
+from providerone.vision.replay import MediaEnvelope  # noqa: E402
 
 
 LAYOUT = dict(depth=27, hidden=1152, heads=16, intermediate=4304, output=2560,
@@ -240,7 +240,7 @@ def test_strict_json_rejects_duplicate_nonfinite_and_invalid_unicode(profile_rec
 
 
 def test_manifest_fingerprint_uses_one_captured_read(profile_record, monkeypatch):
-    import tensorfold.families.qwen4_exp.cuda.media_profile as module
+    import providerone.families.qwen4_exp.cuda.media_profile as module
     from contextlib import contextmanager
     original = module._regular_stream
     calls = []
@@ -299,7 +299,7 @@ def test_source_omission_is_rejected_without_hashing_model_payload(profile_recor
 
 
 def test_empty_oversized_or_nested_json_is_bounded(profile_record, monkeypatch):
-    import tensorfold.families.qwen4_exp.cuda.media_profile as module
+    import providerone.families.qwen4_exp.cuda.media_profile as module
     _, path, root = profile_record
     for raw in (b"", b"[]", b'{"a":' * 2000 + b"0" + b"}" * 2000):
         path.write_bytes(raw)

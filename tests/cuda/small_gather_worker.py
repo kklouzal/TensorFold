@@ -13,7 +13,7 @@ import sys
 
 import torch
 
-from tensorfold.cuda.comm import NCCL
+from providerone.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
 HIER128 = (96, 5120)       # mailbox of 128-byte lines, FP32 partials of that shape

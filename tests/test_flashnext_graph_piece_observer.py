@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import multi_graphs
+from providerone.families.qwen4_exp.cuda import multi_graphs
 
 
 @pytest.fixture
@@ -139,7 +139,7 @@ def test_failed_capture_end_is_not_observed_or_retried(capture, monkeypatch):
 @pytest.mark.parametrize('special', [False, True])
 def test_pending_borrowers_retire_before_bound_owner_release(monkeypatch, special):
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
     events = []
     owner = object.__new__(multi_graphs.RoundGraphs)
     owner.dec = NS(w=NS(device='cuda:0', dspark=object() if special else None))
@@ -155,7 +155,7 @@ def test_pending_borrowers_retire_before_bound_owner_release(monkeypatch, specia
 
 def test_pending_reset_failure_retains_native_owner_and_borrower(monkeypatch):
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
     failure = RuntimeError('pending reset failed')
     def reset():
         raise failure

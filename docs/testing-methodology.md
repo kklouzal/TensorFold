@@ -79,7 +79,7 @@ They run in the serving image without a GPU, against your working tree (the host
 # once per working tree: the package's small C module, as built for this image. Tests that open a real model file need it, on
 # the CPU and on the GPUs. Git ignores it.
 docker run --rm --entrypoint sh "$IMAGE" -c \
-  'cd /opt/venv/lib/python*/site-packages && tar -cf - tensorfold/_fd_owner.abi3-*.so' | tar -xf - -C src
+  'cd /opt/venv/lib/python*/site-packages && tar -cf - providerone/_fd_owner.abi3-*.so' | tar -xf - -C src
 
 docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
   -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src/src -e CUDA_VISIBLE_DEVICES= \
@@ -104,7 +104,7 @@ docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
 
 ```bash
 docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PWD":/src:ro -w /src \
-  -v "$MODELS:$MODELS:ro" -e TENSORFOLD_DS41_MODEL="$MODEL_DIR" -v "$KERNELS:$KERNELS" -e TORCH_EXTENSIONS_DIR="$KERNELS/ext" -e TRITON_CACHE_DIR="$KERNELS/triton" \
+  -v "$MODELS:$MODELS:ro" -e PROVIDERONE_DS41_MODEL="$MODEL_DIR" -v "$KERNELS:$KERNELS" -e TORCH_EXTENSIONS_DIR="$KERNELS/ext" -e TRITON_CACHE_DIR="$KERNELS/triton" \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e PYTHONPATH=/src/src:/src:/src/tests:/src/tests/cuda/deepseek_v41:/src/tests/cuda \
   --entrypoint /opt/venv/bin/python "$IMAGE" -m pytest -q -p no:cacheprovider --tb=short tests/cuda/deepseek_v41/test_FILE.py
@@ -119,11 +119,11 @@ docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PW
 
 | Variable | Points to |
 | --- | --- |
-| `TENSORFOLD_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
-| `TENSORFOLD_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
-| `TENSORFOLD_DS41_DSPARK_GGUF`, `TENSORFOLD_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
+| `PROVIDERONE_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
+| `PROVIDERONE_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
+| `PROVIDERONE_DS41_DSPARK_GGUF`, `PROVIDERONE_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
 | `TF_DS41_GGUF`, `TF_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
-| `TENSORFOLD_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
+| `PROVIDERONE_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
 
 A kernel test compares with a reference that does not share the kernel's code:
 
@@ -243,7 +243,7 @@ prompt lengths are covered. When a prompt kernel, the chunking or the rows of a 
 - `forced_decode.py rows`: each document's prompt is processed twice or three times in one engine, in different slots, once with every row
   in every layer and once as the server does it. Both are then forced through the same text. With `--split` both sides use the
   same chunks, so that only the rows differ.
-- `quality_eval.py score` against a running server with `TENSORFOLD_PRIVATE_SCORE=1`: scores 221,430 prompt tokens of
+- `quality_eval.py score` against a running server with `PROVIDERONE_PRIVATE_SCORE=1`: scores 221,430 prompt tokens of
   corpus v2. Limit: upper end below +0.002, as above. Scored prompts run every row in every layer, so this tool **cannot see**
   errors of the prompt-row shortcut.
 - Short prompts are their own path. The most sensitive test in the last releases was 2,880 prompts of 41 to 64 tokens:
@@ -255,7 +255,7 @@ prompt lengths are covered. When a prompt kernel, the chunking or the rows of a 
 vLLM use it. Its verdicts use the margin **M = 0.005 nats per token**.
 
 ```bash
-# once per corpus version and tokenizer (needs transformers + tensorfold: serving image)
+# once per corpus version and tokenizer (needs transformers + providerone: serving image)
 python tools/quality_eval/quality_eval.py tokenize --corpus tools/quality_eval/corpus-v1.json \
   --tokenizer MODEL_DIR [--chat-template SERVED_TEMPLATE | --deepseek-v41] --out corpus-v1.MODEL.tokens.json
 python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out A.json --label REF --repeat 2
@@ -263,7 +263,7 @@ python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out B.js
 python3 tools/quality_eval/quality_eval.py compare A.json B.json --out quality.json
 ```
 
-The server must run with `TENSORFOLD_PRIVATE_SCORE=1` (`POST /v1/tensorfold/score`); `--backend vllm` scores a vLLM reference
+The server must run with `PROVIDERONE_PRIVATE_SCORE=1` (`POST /v1/providerone/score`); `--backend vllm` scores a vLLM reference
 through `prompt_logprobs`. Prompt tokens are scored by prompt rows, the continuation by decode rows. On DeepSeek-V4.1 `score`
 decodes one row per round, so it does not cover rounds of 6 to 40 rows: use `forced_decode.py`. `--serial-decode` turns
 speculative verification off; both runs need the same mode.

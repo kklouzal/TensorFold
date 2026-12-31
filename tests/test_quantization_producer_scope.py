@@ -5,13 +5,13 @@ from fnmatch import fnmatchcase
 
 import pytest
 
-from tensorfold.offline_quantization import NVFP4_RECIPE
-from tensorfold.offline_quantization.producer_scope import scoped_local_hessian_config, selected_projections
+from providerone.offline_quantization import NVFP4_RECIPE
+from providerone.offline_quantization.producer_scope import scoped_local_hessian_config, selected_projections
 
 
 def plan():
     return {
-        "schema": "tensorfold.offline-quantization-plan",
+        "schema": "providerone.offline-quantization-plan",
         "schema_version": 1,
         "recipe": {
             "name": NVFP4_RECIPE,

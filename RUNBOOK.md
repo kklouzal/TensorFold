@@ -1,6 +1,6 @@
 # Installation runbook
 
-From an NVIDIA machine to a server that answers, and what to do when it does not. TensorFold needs Linux, CPython 3.15.2 and a
+From an NVIDIA machine to a server that answers, and what to do when it does not. ProviderOne needs Linux, CPython 3.15.2 and a
 supported NVIDIA GPU.
 
 1. Choose the [deployment guide](README.md#build-and-run-the-nvidia-container) for your GPU and host. It builds the container.
@@ -24,7 +24,7 @@ curl -fsS http://127.0.0.1:8080/v1/chat/completions \
 
 Use the ID that `/v1/models` returns if the server was started without `--name local-model`. Clients use the address
 `http://127.0.0.1:8080/v1`. Reasoning can arrive separately from the answer. Streaming, tool calls and images are in the
-[API reference](docs/api.md). A server with API keys needs `-H "Authorization: Bearer $TENSORFOLD_API_KEY"`.
+[API reference](docs/api.md). A server with API keys needs `-H "Authorization: Bearer $PROVIDERONE_API_KEY"`.
 
 <a id="dgx-spark"></a>
 
@@ -42,16 +42,16 @@ Use the ID that `/v1/models` returns if the server was started without `--name l
 - Most models draft tokens to decode faster. If a checkpoint has no draft head or you did not download its drafter, the start says
   so; `--no-drafts` runs without one.
 - An installation without the container needs matching versions of CUDA, Torch, Triton and a compiler. There is no
-  `tensorfold[cuda]` extra that would bring them ([source installation](docs/fork-reference.md#source-installation)).
+  `providerone[cuda]` extra that would bring them ([source installation](docs/fork-reference.md#source-installation)).
 
 ### Two hosts
 
 Qwen3.8-27B, Flash Next (affine checkpoints) and Nemotron can share a model between two hosts, and GLM needs at least two GPUs.
-Both hosts need the same TensorFold, checkpoint, drafter and options. Start rank 1 first, then rank 0:
+Both hosts need the same ProviderOne, checkpoint, drafter and options. Start rank 1 first, then rank 0:
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name local-model --host 0.0.0.0
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name local-model --host 0.0.0.0
 ```
 
 A container needs the network devices and permission to lock memory. Add these to `docker run`, and the options above after `serve
@@ -78,7 +78,7 @@ ranks](docs/records/desktop-report-remediation.md#same-host-expert-ranks).
 ### Managed RTX CUDA installation
 
 The container keeps Torch, Triton and the CUDA libraries in a protected part, with pinned versions
-([foundation](deploy/gb10/foundation.md)). Do not install another Torch or CUDA wheel into it. `tensorfold update` refuses to
+([foundation](deploy/gb10/foundation.md)). Do not install another Torch or CUDA wheel into it. `providerone update` refuses to
 change it: build a new image instead.
 
 In an environment of your own you choose the versions, and nobody has tested your combination. On a GPU that other jobs use, limit
@@ -97,12 +97,12 @@ or [keep experts in system memory](docs/recipes/ram-experts.md).
 
 | Variable | Changes |
 | --- | --- |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | What stays free, at least 2 |
-| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | The same for a discrete card only, down to 0 |
-| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | The most that the server uses, in GiB |
+| `PROVIDERONE_MEMORY_RESERVE_GIB` | What stays free, at least 2 |
+| `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB` | The same for a discrete card only, down to 0 |
+| `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` | The most that the server uses, in GiB |
 
 ```bash
-TENSORFOLD_CUDA_MEMORY_LIMIT_GB=31 tensorfold serve nvidia/Qwen3.8-27B-NVFP4
+PROVIDERONE_CUDA_MEMORY_LIMIT_GB=31 providerone serve nvidia/Qwen3.8-27B-NVFP4
 ```
 
 With too little left free, requests can end with CUDA errors in the middle of a reply, and on a unified GPU the whole host can
@@ -116,7 +116,7 @@ are in the [archive](docs/records/measurement-archive.md).
 Build an image from the newer commit, replace the container, and keep the old image until the new one has answered a real request
 ([update](docs/fork-reference.md#update)). A `git pull` or a package installation changes nothing in a container that runs.
 
-`tensorfold update --check` looks for published releases of this fork only. Upstream's changes are merged as
+`providerone update --check` looks for published releases of this fork only. Upstream's changes are merged as
 [CONTRIBUTING.md](CONTRIBUTING.md#pulling-upstream-changes) describes.
 
 ## Troubleshooting

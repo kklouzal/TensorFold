@@ -9,7 +9,7 @@ import pytest
 torch = pytest.importorskip('torch')
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA required')
 
-from tensorfold.cuda.kernels import gdn, qmm  # noqa: E402
+from providerone.cuda.kernels import gdn, qmm  # noqa: E402
 
 
 def _rows(w=7, hk=2, hv=6, dv=128):

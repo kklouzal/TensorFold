@@ -4,7 +4,7 @@ import threading
 
 import pytest
 
-from tensorfold import json_nesting
+from providerone import json_nesting
 
 
 @pytest.fixture
@@ -84,7 +84,7 @@ def test_stack_check_reads_the_default_thread_stack(monkeypatch):
 
 
 def test_walker_raises_the_encoders_own_int_digit_error_first():
-    from tensorfold.server import host_payload
+    from providerone.server import host_payload
 
     assert host_payload.json_wire_bound([10 ** 4299, -(10 ** 4299)], maximum=1 << 20) > 8600
     for value in ([10 ** 4300], {"k": -(10 ** 4300)}):

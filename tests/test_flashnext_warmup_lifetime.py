@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, WARM_TAIL
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, WARM_TAIL
 
 
 class WarmModel:

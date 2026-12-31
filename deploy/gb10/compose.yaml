@@ -1,10 +1,10 @@
-name: tensorfold-gb10-yarn2
+name: providerone-gb10-yarn2
 
 services:
-  tensorfold:
-    image: ${TENSORFOLD_IMAGE:-tensorfold-gb10-fork:local}
+  providerone:
+    image: ${PROVIDERONE_IMAGE:-providerone-gb10-fork:local}
     container_name: qwen38-flash-next-tf
-    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/tensorfold_harness.py]
+    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/providerone_harness.py]
     command:
       - serve
       - /root/.cache/huggingface/hub/models--TensorFold--Qwen3.8-Flash-Next-MLX-4bit-MTP/snapshots/2b170fa6309d5d1ee380b35636075fac7945f286
@@ -48,17 +48,17 @@ services:
     environment:
       HF_HOME: /root/.cache/huggingface
       HF_HUB_OFFLINE: '1'
-      TENSORFOLD_NO_UPDATE_CHECK: '1'
-      TENSORFOLD_SSD_NATIVE_THREADS: '32'
-      TENSORFOLD_MTP_COPY: '1'
-      TENSORFOLD_PREFILL_ROWS: '2048'
+      PROVIDERONE_NO_UPDATE_CHECK: '1'
+      PROVIDERONE_SSD_NATIVE_THREADS: '32'
+      PROVIDERONE_MTP_COPY: '1'
+      PROVIDERONE_PREFILL_ROWS: '2048'
       MAX_JOBS: '20'
-      TENSORFOLD_MEMORY_RESERVE_GIB: '8'
-      TENSORFOLD_VISION_WORKSPACE_MIB: '0'
-      TENSORFOLD_IMAGE_TOKENS: '16384'
-      TENSORFOLD_VIDEO_TOKENS: '16384'
+      PROVIDERONE_MEMORY_RESERVE_GIB: '8'
+      PROVIDERONE_VISION_WORKSPACE_MIB: '0'
+      PROVIDERONE_IMAGE_TOKENS: '16384'
+      PROVIDERONE_VIDEO_TOKENS: '16384'
       # failure-only captures (a reply that ended inside its think block): at most 32 files and 256 MiB
-      TENSORFOLD_FAILURE_CAPTURE_DIR: /cache/failure-captures
+      PROVIDERONE_FAILURE_CAPTURE_DIR: /cache/failure-captures
     volumes:
       - type: bind
         source: ${HF_CACHE:-/models/hf}

@@ -10,11 +10,11 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, scalar_reference, tiny_model, write
-from tensorfold.cuda.direct_read import Reader
-from tensorfold.cuda.sampling import _tp_candidates, _tp_choose
-from tensorfold.engine.exact_sampling import Sampling, choose
-from tensorfold.families.qwen4_exp.cuda import gguf_admission, gguf_mtp_weights, gguf_weights
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.cuda.direct_read import Reader
+from providerone.cuda.sampling import _tp_candidates, _tp_choose
+from providerone.engine.exact_sampling import Sampling, choose
+from providerone.families.qwen4_exp.cuda import gguf_admission, gguf_mtp_weights, gguf_weights
+from providerone.gguf_file import GGUFCheckpoint
 
 pytestmark = pytest.mark.torch
 
@@ -108,8 +108,8 @@ def test_actual_companion_header_is_validated_before_loader_payload_io(tmp_path,
 def test_real_engine_preload_accepts_sparse_shared_support_and_preserves_legacy_minimum(
     tmp_path, monkeypatch, shared, count,
 ):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda import engine, speculation
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda import engine, speculation
 
     target, companion = pair(tmp_path)
     if not shared:

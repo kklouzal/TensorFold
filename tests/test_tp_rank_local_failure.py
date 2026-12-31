@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 from test_flashnext_tp_scheduler import BatchStore, Decoder
 
-from tensorfold.families.qwen4_exp.cuda import tp_scheduler
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.families.qwen4_exp.cuda import tp_scheduler
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
 
 class TimedStore(BatchStore):
@@ -109,7 +109,7 @@ def test_poisoning_names_the_failure_and_its_cause_once_per_rank(monkeypatch, ca
     stuck.start()
     thread.join(10)
     peer._poison_control(RuntimeError("a later failure"))       # already poisoned: no second line
-    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("[tensorfold] rank 1:")]
+    lines = [line for line in capsys.readouterr().err.splitlines() if line.startswith("[providerone] rank 1:")]
     assert len(lines) == 1 and "cohort poisoned by RuntimeError" in lines[0]
     assert "did not confirm" in lines[0] and "cause ValueError: compact append staging was reused" in lines[0]
     stuck.join(10)

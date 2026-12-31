@@ -4,7 +4,7 @@ How Flash Next can read NVFP4 weights on a V100, which has no FP4 or FP8 units.
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/cuda/sm70_nvfp4.py`, `sm70_nvfp4_weights.py`, `sm70_weight_manifest.py`, `src/tensorfold/cuda/sm70/nvfp4_*`, `tools/prepare_sm70_nvfp4.py` |
+| Code | `src/providerone/families/qwen4_exp/cuda/sm70_nvfp4.py`, `sm70_nvfp4_weights.py`, `sm70_weight_manifest.py`, `src/providerone/cuda/sm70/nvfp4_*`, `tools/prepare_sm70_nvfp4.py` |
 | Used | optional: only with `--family-manifest`. Compiled and tested on the CPU, no run on a V100 is recorded; the production checkpoint was GGUF |
 | A change must keep | the order of scales and sums, and the refusal of every unknown format |
 
@@ -50,7 +50,7 @@ profile.
 Start the server:
 
 ```bash
-tensorfold serve "$MODEL_ROOT" --backend cuda --family-manifest "$FAMILY_MANIFEST" \
+providerone serve "$MODEL_ROOT" --backend cuda --family-manifest "$FAMILY_MANIFEST" \
   --precision full --kv-dtype fp16 --no-drafts \
   --max-pending-requests "$MAX_PENDING_REQUESTS" \
   --max-http-connections "$MAX_HTTP_CONNECTIONS"

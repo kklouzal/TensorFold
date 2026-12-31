@@ -3,8 +3,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import glue
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import glue
 from test_flashnext_moe_partial import fused_partial, ordered_partial, partial_case
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

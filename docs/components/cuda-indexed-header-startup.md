@@ -4,7 +4,7 @@ How the server reads the headers of a checkpoint with many tensors before it loa
 
 | | |
 | --- | --- |
-| Code | `headers` in `src/tensorfold/cuda/capacity.py` |
+| Code | `headers` in `src/providerone/cuda/capacity.py` |
 | Used | always, for every CUDA family; the faster path applies to large index files |
 | A change must keep | every check on the shard paths |
 

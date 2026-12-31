@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.sm70 import attention_native as native
+from providerone.cuda.sm70 import attention_native as native
 
 
 def operands(kbits, vbits, kcodec=0, vcodec=0):

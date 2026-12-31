@@ -14,9 +14,9 @@ torch = pytest.importorskip("torch")
 
 from gemma_cuda_target_nvfp4_metadata_test import fixture
 
-from tensorfold.cuda import capacity as common
-from tensorfold.families.gemma4.cuda import capacity
-from tensorfold.families.gemma4.cuda.state import (
+from providerone.cuda import capacity as common
+from providerone.families.gemma4.cuda import capacity
+from providerone.families.gemma4.cuda.state import (
     FULL_KV_FORMATS,
     ROTOR_GROUPS,
     State,
@@ -25,7 +25,7 @@ from tensorfold.families.gemma4.cuda.state import (
     full_row_bytes,
     widest_forward,
 )
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.weights import Config
 
 Q8, Q4 = "rotorquant8-norm", "rotorquant-iso64-norm4"
 
@@ -123,12 +123,12 @@ def test_state_storage_snapshot_restore_and_archive_rows_are_format_generic(name
 def _admit(monkeypatch, raw, headers, **options):
     # admit's lazy imports load with the real torch first: a module first imported under the stand-in below would
     # keep it after the test (later tests' sampling would see an empty torch).
-    for name in ("tensorfold.cuda.sampling", "tensorfold.cuda.speculative"):
+    for name in ("providerone.cuda.sampling", "providerone.cuda.speculative"):
         importlib.import_module(name)
     full_format(Q8)
-    metadata = ModuleType("tensorfold.checkpoint_metadata")
+    metadata = ModuleType("providerone.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
-    monkeypatch.setitem(sys.modules, "tensorfold.checkpoint_metadata", metadata)
+    monkeypatch.setitem(sys.modules, "providerone.checkpoint_metadata", metadata)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     monkeypatch.setattr(common, "headers", lambda directory: headers)
 
@@ -182,7 +182,7 @@ def test_admission_refuses_rotorquant_outside_ct_numerics_and_with_derived_table
 def _target(**options):
     from types import SimpleNamespace
 
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     c = config()
     weights = SimpleNamespace(numerics="ct_nvfp4", config=c, norm=torch.ones(c.hidden),
                               embed=SimpleNamespace(weight=torch.zeros(4, c.hidden)))

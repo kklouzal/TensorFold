@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_engine import E2BEngine  # noqa: E402 - optional runtime admitted above
 
 
 @pytest.mark.parametrize("kind", ["dflash2", "assistant", "eagle3"])
@@ -32,8 +32,8 @@ def test_head_append_selects_only_its_actual_features_and_committed_input_ids(ki
 @pytest.mark.parametrize("profile,layers", [("E2B", (1,20,38)), ("E4B", (2,12,22,32)),
                                           ("E4B", [1,20,38]), ("E4B", (1,20,39))])
 def test_target_tap_override_is_exact_and_cpu_validated_before_runtime(tmp_path, monkeypatch, profile, layers):
-    import tensorfold.checkpoint_metadata as metadata
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget
+    import providerone.checkpoint_metadata as metadata
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget
     from test_gemma4_e2b_metadata import e2b_config
     from test_gemma4_e4b import e4b_config
     monkeypatch.setattr(metadata, "read_config", lambda _: e2b_config() if profile == "E2B" else e4b_config())

@@ -3,9 +3,9 @@
 import pytest
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from tensorfold.families.glm5_next.prompts import EFFORT_LINE, OPENED, thinking_off_prompt
-from tensorfold.server.prompt_literals import RenderedPrompt, bounded_render
-from tensorfold.server.prompt_origin import (
+from providerone.families.glm5_next.prompts import EFFORT_LINE, OPENED, thinking_off_prompt
+from providerone.server.prompt_literals import RenderedPrompt, bounded_render
+from providerone.server.prompt_origin import (
     OriginText, PromptEncodingError, origin_concat, origin_environment, trusted,
 )
 
@@ -137,7 +137,7 @@ def test_unvalidated_value_cannot_gain_authority_from_variable_name_or_spelling(
 
 
 def test_existing_unicode_origin_limit_and_transform_credit_refusals_remain(monkeypatch):
-    import tensorfold.server.prompt_origin as origin_module
+    import providerone.server.prompt_origin as origin_module
 
     text = trusted("ßx")
     with monkeypatch.context() as limit:

@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests.test_sm70_global_normalization import aligned_workspace, sample, statuses, scalar_oracle, assert_bits
-from tensorfold.cuda.sm70.reference_owner_tiles import merge_global_statistics
+from providerone.cuda.sm70.reference_owner_tiles import merge_global_statistics
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='requires actual pinned SM70 normalization')

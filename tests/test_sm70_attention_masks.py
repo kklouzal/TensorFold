@@ -10,7 +10,7 @@ pytestmark = pytest.mark.torch
 @pytest.mark.parametrize("device", ["cpu", "cuda"])
 @pytest.mark.parametrize("sparse", [False, True])
 def test_retained_prefix_ignores_nonfinite_values_outside_attention_mask(device, sparse):
-    from tensorfold.cuda.sm70.family_ops import attention
+    from providerone.cuda.sm70.family_ops import attention
 
     if device == "cuda" and (not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)):
         pytest.skip("SM70 CUDA attention adapter")

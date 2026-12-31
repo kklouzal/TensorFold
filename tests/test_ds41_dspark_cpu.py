@@ -10,13 +10,13 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
-from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
+from providerone.families.deepseek_v4.cuda import dspark_reference as ref
+from providerone.families.deepseek_v4.cuda import dspark_weights as dw
 
 
 def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snapshot():
-    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
-    from tensorfold.families.deepseek_v4.cuda.target import Step, Target
+    from providerone.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
+    from providerone.families.deepseek_v4.cuda.target import Step, Target
 
     events = []
 
@@ -81,7 +81,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
 
 def test_decode_layers_read_their_keys_places_until_the_next_selection():
     """``Target.attention`` hands every layer of a frame one table; the first layer and those that select anew leave it."""
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     rows, calls = 6, []
 
@@ -268,8 +268,8 @@ def test_dense_owned_blocks_validate_full_scale_metadata(tmp_path):
 @pytest.mark.parametrize("rows", [5, 64, 65, 80])
 def test_the_head_writes_fp32_logits_itself_in_the_dense_band(monkeypatch, rows):
     """The verify rows' and the drafter's logits: up to 64 rows one launch into FP32, no FP16 tensor widened after it."""
-    from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_dense
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     calls, halves = [], torch.randn(rows, 7, dtype=torch.float16)
 
@@ -292,8 +292,8 @@ def test_the_head_writes_fp32_logits_itself_in_the_dense_band(monkeypatch, rows)
 
 
 def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(monkeypatch):
-    from tensorfold.cuda.sm70 import ds41_hc
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+    from providerone.cuda.sm70 import ds41_hc
+    from providerone.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab, calls = 3, 13, []
     kept, logits, mixed, chances = (object() for _ in range(4))

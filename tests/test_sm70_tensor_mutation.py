@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.tensor_mutation import MAX_MUTATION_VERSION, require_mutation_budget
+from providerone.cuda.sm70.tensor_mutation import MAX_MUTATION_VERSION, require_mutation_budget
 
 
 @pytest.mark.parametrize("writes", [False, True, 0, -1, 1.5, MAX_MUTATION_VERSION + 1])
@@ -20,7 +20,7 @@ def test_inference_storage_cannot_silently_disable_mutation_checks():
 
 
 def test_raw_publication_refuses_actual_exhausted_counter_before_submission(monkeypatch):
-    from tensorfold.cuda.sm70 import compact_indexer as native
+    from providerone.cuda.sm70 import compact_indexer as native
 
     destination = torch.zeros(4, 3, dtype=torch.int64)
     torch._C._autograd._unsafe_set_version_counter([destination], [MAX_MUTATION_VERSION])
@@ -32,7 +32,7 @@ def test_raw_publication_refuses_actual_exhausted_counter_before_submission(monk
 
 
 def test_compact_persistent_destinations_and_oracle_clone_remain_tracked_under_inference_mode():
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_native_owner_adapter import _weights
 
     with torch.inference_mode():

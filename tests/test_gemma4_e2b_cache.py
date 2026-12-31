@@ -4,7 +4,7 @@ import pytest
 torch = pytest.importorskip("torch")
 transformers = pytest.importorskip("transformers")
 
-from tensorfold.families.gemma4.cuda.e2b_target import E2BState, E2BTarget, TAP_LAYERS  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_target import E2BState, E2BTarget, TAP_LAYERS  # noqa: E402 - optional runtime admitted above
 
 
 def state():

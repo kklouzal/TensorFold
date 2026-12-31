@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.forward import KVWords
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State
+from providerone.families.qwen4_exp.cuda.forward import KVWords
+from providerone.families.qwen4_exp.cuda.state import KVNumericError, State
 
 pytestmark = pytest.mark.torch
 

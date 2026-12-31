@@ -97,7 +97,7 @@ def metadata(value, body):
     processor_binding. Image identity[3] stays None; video PTS bytes become hex.
     """
     shared.require(type(value) is dict and set(value)=={'schema','body_sha256','token_ids','blocks','frame_identities','media_token_ids','processor_binding'},'current prepared-media witness required')
-    shared.require(value['schema']=='tensorfold.prepared-gemma-media-witness-v1'
+    shared.require(value['schema']=='providerone.prepared-gemma-media-witness-v1'
                    and value['body_sha256']==hashlib.sha256(semantic_bytes(body)).hexdigest(),'prepared witness belongs to another exact body')
     ids,blocks,identities = value['token_ids'],value['blocks'],value['frame_identities']
     shared.require(type(ids) is list and 0<len(ids)<262144 and all(type(i) is int and 0<=i<262144 for i in ids),'bounded actual prepared token IDs required')
@@ -117,7 +117,7 @@ def metadata(value, body):
             shared.require(len(bytes.fromhex(identity[3]))==8,'actual video PTS byte extent differs')
         previous = block[1]
     shared.require(type(value['media_token_ids']) is list and len(value['media_token_ids'])==2,'actual image/video token identities required')
-    from tensorfold.families.gemma4.cuda.vision import media_blocks
+    from providerone.families.gemma4.cuda.vision import media_blocks
     observed = media_blocks(ids,*value['media_token_ids'],[(v[1],v[5]) for v in identities])
     shared.require([list(row) for row in observed]==blocks,'actual media token runs/processor counts differ')
     return value
@@ -130,7 +130,7 @@ def legal_cut(cut, prepared):
 
 
 def accepted_ids(reply,responses,maximum=None):
-    ids = reply.get('tensorfold',{}).get('token_ids')
+    ids = reply.get('providerone',{}).get('token_ids')
     usage = reply.get('usage')
     shared.require(type(usage) is dict and type(ids) is list
                    and len(ids)==usage.get('output_tokens' if responses else 'completion_tokens')
@@ -170,7 +170,7 @@ def projection(reply,responses,historical=False):
     for key in ('prompt_tokens_details','input_tokens_details'):
         if key in usage:
             usage[key].pop('cached_tokens',None)
-    runtime = value.get('tensorfold',{})
+    runtime = value.get('providerone',{})
     for key in DYNAMIC | (HISTORICAL_PROFILE_COUNTERS if historical else frozenset()):
         runtime.pop(key,None)
     return value
@@ -211,7 +211,7 @@ def fixed_body(body, *, responses, expected_maximum=None):
 
 def chat_body(body,responses,output=()):
     if responses:
-        from tensorfold.server.responses_translate import messages
+        from providerone.server.responses_translate import messages
         history = messages(body['input']+list(output),allow_video=True)
     else:
         history = body['messages']+list(output)
@@ -233,7 +233,7 @@ def prepared_on_service(client,name,body,prepared,responses):
 
 
 def publication_work(client,name,body,result,prepared,responses,arm):
-    publication = result['tensorfold'].get('cache_publication')
+    publication = result['providerone'].get('cache_publication')
     if arm!='candidate':
         return {'status':'BASELINE_NEW_PUBLICATION_NOT_REQUIRED'}
     shared.require(type(publication) is dict and publication.get('complete') is True
@@ -243,7 +243,7 @@ def publication_work(client,name,body,result,prepared,responses,arm):
     else:
         history = [shared.assistant(result)]
     canonical = client.tokens(name+'-closed-history',chat_body(body,responses,history))
-    from tensorfold.families.gemma4.cuda.vision import media_blocks
+    from providerone.families.gemma4.cuda.vision import media_blocks
     blocks = media_blocks(canonical,*prepared['media_token_ids'],[(v[1],v[5]) for v in prepared['frame_identities']])
     bound = {**prepared,'token_ids':canonical,'blocks':[list(v) for v in blocks]}
     cut = publication.get('matched_tokens')
@@ -325,7 +325,7 @@ def load_spec(path,digest):
     raw = shared.read_bound(path,CAP)
     shared.require(hashlib.sha256(raw).hexdigest()==digest,'media input manifest changed')
     spec = json.loads(raw)
-    shared.require(set(spec)=={'schema','binding','historical','historical_profile','scenarios','sources'} and spec['schema']=='tensorfold.gemma-prefix-media-qualification-v1','closed media manifest required')
+    shared.require(set(spec)=={'schema','binding','historical','historical_profile','scenarios','sources'} and spec['schema']=='providerone.gemma-prefix-media-qualification-v1','closed media manifest required')
     binding = spec['binding']
     shared.require(set(binding)=={'global_cache_mode','context','source_uid','image_id','source_revision','origin'},
                    'closed current source/profile binding required')
@@ -385,7 +385,7 @@ def main(argv=None):
     proof = source_contract(spec['sources']) if args.arm=='candidate' else {'status':'baseline_source_not_new_feature_qualified'}
     out = shared.Evidence(args.out)
     client = shared.Client(args.base_url,out,args.arm)
-    report = {'schema':'tensorfold.gemma-prefix-media-result-v1','passed':False,'arm':args.arm,'results':[],
+    report = {'schema':'providerone.gemma-prefix-media-result-v1','passed':False,'arm':args.arm,'results':[],
               'source_work_contract':proof,'P3_acceptance':False,'encoder_counts_directly_observed':False,
               'external_executor_image_source_binding':spec['binding'],
               'work_assumptions':['startup preparation complete before private endpoint ready',

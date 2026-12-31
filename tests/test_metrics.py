@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import health
-from tensorfold.server import metrics
-from tensorfold.cuda.http import make_handler
+from providerone.cuda import health
+from providerone.server import metrics
+from providerone.cuda.http import make_handler
 
 NAMES = ("requests_running", "requests_waiting", "prompt_tokens_total", "generation_tokens_total",
          "kv_cache_usage_ratio", "mtp_drafted_total", "mtp_accepted_total",
@@ -185,7 +185,7 @@ def test_a_live_request_is_running_and_the_next_one_is_waiting(tmp_path):
 
 
 def test_the_vllm_mirror_names_carry_the_same_readings():
-    # A vLLM dashboard filled by swapping the "tensorfold:" prefix must read identical values.
+    # A vLLM dashboard filled by swapping the "providerone:" prefix must read identical values.
     idle = SimpleNamespace()
     body = metrics.render(idle)
     for native, mirror in (("requests_running", "num_requests_running"),

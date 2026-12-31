@@ -36,7 +36,7 @@ quantization settings, end tokens and the chat template. So the model directory 
 read-only and passed with `--chat-template`.
 
 On a machine that does nothing else, you can remove the container's memory, CPU and process limits and set
-`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` in the container's environment. TensorFold then keeps
+`PROVIDERONE_MEMORY_RESERVE_GIB=8` and `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0` in the container's environment. ProviderOne then keeps
 8 GiB of host memory free at startup and uses all GPU memory that is left. It cannot stop other programs from taking host memory
 later, so watch `MemAvailable`.
 
@@ -52,7 +52,7 @@ you rely on it.
 1. On an AMD64 machine, run the [input preparation](../gb10/foundation.md#prepare-the-tracked-selected-inputs) with
    `TF_BUILD_ARCH=amd64`.
 2. In the same shell, run the [build command](../gb10/foundation.md#build-and-audit) with `--target runtime --tag
-   tensorfold-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
+   providerone-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
    describes.
 
 To run an image that exists already, you need neither step. The entrypoint of the image checks the driver and starts the
@@ -74,7 +74,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.yaml config
 ```
 
-Set `TENSORFOLD_IMAGE` to the actual image ID/digest or a recorded local build
+Set `PROVIDERONE_IMAGE` to the actual image ID/digest or a recorded local build
 tag. Set all four directory variables to absolute paths. Acquire the entire
 checkpoint at a recorded revision before starting: the model mount is read-only
 and Hugging Face access is offline. Model files must remain immutable while the
@@ -152,7 +152,7 @@ use an explicit device list. For device requests, the replacement is:
 
 ```yaml
 services:
-  tensorfold:
+  providerone:
     gpus: !override
       - driver: nvidia
         device_ids: [GPU-first-uuid, GPU-second-uuid]
@@ -173,7 +173,7 @@ Set `TF_RAM_BYTES` to a positive decimal byte count that fits the checkpoint's
 actual resident authority, loading/staging peak, pinned buffers and mapped-file
 working set as well as serving state. The default is the measured EXL3 profile,
 not a budget for every affine or NVFP4 checkpoint. Raising a cgroup ceiling
-does not create host RAM or bypass TensorFold admission. Leave measured host
+does not create host RAM or bypass ProviderOne admission. Leave measured host
 headroom for the OS, other services, compiler/transient allocations and page
 cache. Confirm startup estimates, host `MemAvailable` and cgroup
 `memory.current`/`memory.events`; a mapped table's file size alone does not
@@ -198,7 +198,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
 docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.yaml ps
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml logs --tail 100 -f tensorfold
+  -f deploy/discrete-gpu/compose.yaml logs --tail 100 -f providerone
 ```
 
 Logs rotate at 20 MB, three files. Docker's `unless-stopped` policy restarts
@@ -231,8 +231,8 @@ Leaving it unset retains reservation for all slots. Full-context capacity and
 service workspace must still fit on rank zero.
 
 The [packed affine expert cache](../../docs/components/packed-expert-cache.md) is also
-opt-in. Add `TENSORFOLD_PACKED_EXPERT_CACHE` and
-`TENSORFOLD_PACKED_EXPERT_CACHE_BYTES` explicitly to the container environment
+opt-in. Add `PROVIDERONE_PACKED_EXPERT_CACHE` and
+`PROVIDERONE_PACKED_EXPERT_CACHE_BYTES` explicitly to the container environment
 or a local Compose override; `.env` interpolation variables are not forwarded
 to the container automatically. Put it in service-owned private writable cache
 storage and select a disk quota from the actual checkpoint. NVFP4 and EXL3
@@ -275,12 +275,12 @@ can always retire within 60 seconds.
 
 ```bash
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml stop tensorfold
+  -f deploy/discrete-gpu/compose.yaml stop providerone
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml start tensorfold
+  -f deploy/discrete-gpu/compose.yaml start providerone
 ```
 
-To update, retain the old image/configuration, change `TENSORFOLD_IMAGE` in the
+To update, retain the old image/configuration, change `PROVIDERONE_IMAGE` in the
 environment file to the new recorded build, and run `up -d` again. Recheck
 health, admitted context, complete generations and restart. Restore the old
 image/configuration if the replacement fails. Do not update installed packages

@@ -12,9 +12,9 @@ import torch
 from test_ds41_index_occupancy import Recorder, frame, generator
 from test_ds41_indexer_glue import gather_operands, written_shards
 
-from tensorfold.cuda.sm70.ds41_index_select import Selection
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.cuda.sm70.ds41_index_select import Selection
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
 
 DEVICE = "cuda"
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA")

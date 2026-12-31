@@ -12,8 +12,8 @@ import time
 
 import pytest
 
-NAME = "tensorfold_qwen4_exp_gdn_io_v2"
-START = "from tensorfold.families.qwen4_exp.cuda import gdn_io; gdn_io._ext()"
+NAME = "providerone_qwen4_exp_gdn_io_v2"
+START = "from providerone.families.qwen4_exp.cuda import gdn_io; gdn_io._ext()"
 # Pause the actual JIT after it writes its ninja plan, while its own lock is held.
 INTERRUPTED = f"""
 from pathlib import Path
@@ -186,7 +186,7 @@ def test_the_first_start_says_it_builds_and_the_next_is_quiet(tmp_path):
     env = dict(os.environ, TORCH_EXTENSIONS_DIR=str(tmp_path))
     first = _start(env)
     assert first.returncode == 0, first.stderr
-    assert f"[tensorfold] building CUDA extension {NAME}" in first.stdout
+    assert f"[providerone] building CUDA extension {NAME}" in first.stdout
     again = _start(env)
     assert again.returncode == 0, again.stderr
     assert NAME not in again.stdout
@@ -207,7 +207,7 @@ def test_a_killed_build_releases_or_reports_its_actual_lock(tmp_path):
     owner_stderr = tmp_path / "owner.stderr"
     with owner_stderr.open("w") as errors:
         with _child(INTERRUPTED, env, stderr=errors) as owner:
-            assert _line(owner, owner_stderr).startswith(f"[tensorfold] building CUDA extension {NAME}")
+            assert _line(owner, owner_stderr).startswith(f"[providerone] building CUDA extension {NAME}")
             assert _line(owner, owner_stderr) == str(lock)
             assert (lock.parent / "build.ninja").is_file()
             assert not (lock.parent / (built_name + cpp_extension.LIB_EXT)).exists()
@@ -238,7 +238,7 @@ cpp_extension.FileLock = ObservedLock
     waiter_stderr = tmp_path / "waiter.stderr"
     with waiter_stderr.open("w") as errors:
         with _child(observed, env, stderr=errors) as waiter:
-            assert _line(waiter, waiter_stderr).startswith(f"[tensorfold] building CUDA extension {NAME}")
+            assert _line(waiter, waiter_stderr).startswith(f"[providerone] building CUDA extension {NAME}")
             assert _line(waiter, waiter_stderr) == "acquiring " + str(lock)
             with pytest.raises(subprocess.TimeoutExpired):
                 _wait_exit(waiter, timeout=0.2)
@@ -267,4 +267,4 @@ def _baton_recovery(owner, env, lock, tmp_path):
     lock.unlink()
     again = _start(env)
     assert again.returncode == 0, again.stderr
-    assert f"[tensorfold] building CUDA extension {NAME}" in again.stdout
+    assert f"[providerone] building CUDA extension {NAME}" in again.stdout

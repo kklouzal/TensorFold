@@ -19,10 +19,10 @@ repository); B = python3 tools/bench_decode_round.py:
 
 Defaults are production's decode settings (GB10 compose: --parallel 4, --mtp-drafts 4, --kv-dtype rotorquant8-norm,
 --yarn-factor 4 with a 1,048,576-token window, --decode-share 0.5, --ple-on-ssd with 32 native read threads,
-TENSORFOLD_PREFILL_ROWS 2048, captured rounds within TENSORFOLD_MULTI_GRAPH_MIB 512, PDL by chip policy) except:
+PROVIDERONE_PREFILL_ROWS 2048, captured rounds within PROVIDERONE_MULTI_GRAPH_MIB 512, PDL by chip policy) except:
 greedy sampling, copy drafts off, confidence 0 (every chain runs to --depth, so rows/round = streams x (depth+1)) and
 a fixed accepted path (``--accept``, below); no vision tower (production's ``--vision`` serves image requests
-only). ``--help`` lists every knob; the JSON records all of them, the environment's TENSORFOLD_/CUDA_/PYTORCH_/
+only). ``--help`` lists every knob; the JSON records all of them, the environment's PROVIDERONE_/CUDA_/PYTORCH_/
 TORCH_/TRITON_/NVIDIA_/BENCH_ variables and the runtime versions.
 
 What is real: every kernel, launch geometry, packing and code path of a decode round. The weights are random MLX
@@ -72,7 +72,7 @@ What is synthetic or not represented:
   the real rule. Either way the emitted tokens are a deterministic function of the arithmetic (``tokens_sha256`` in
   the JSON: equal across bit-identical builds).
 - Sampling: greedy (production samples at temperature 1, top-k 20, top-p 0.95: same verify/draft kernels, the
-  sampler's host packets differ slightly). Copy drafts off (production TENSORFOLD_MTP_COPY=1 proposes repeated text
+  sampler's host packets differ slightly). Copy drafts off (production PROVIDERONE_MTP_COPY=1 proposes repeated text
   instead of MTP rows on repetitive contexts; random prompts would never match).
 - Memory admission: the decoder's memory gate is replaced by an unbounded one (production's gate keeps 2 GiB + the
   startup reserve free, which a 16 GiB card shared with the embedding server cannot); the tool enforces its own
@@ -114,7 +114,7 @@ from pathlib import Path
 TOOL = "bench_decode_round"
 VERSION = 1
 # the environment a report records: the decoder's, the runtimes' and the wrapper's settings (no secrets live there)
-ENV_PREFIXES = ("TENSORFOLD_", "CUDA_", "PYTORCH_", "TORCH_", "TRITON_", "NVIDIA_", "BENCH_")
+ENV_PREFIXES = ("PROVIDERONE_", "CUDA_", "PYTORCH_", "TORCH_", "TRITON_", "NVIDIA_", "BENCH_")
 
 
 def _args(argv=None) -> argparse.Namespace:
@@ -132,14 +132,14 @@ def _args(argv=None) -> argparse.Namespace:
                    help="rows each window keeps: N (fixed accepted path) or 'model' (the real accept rule)")
     p.add_argument("--kv-dtype", default="rotorquant8-norm")
     p.add_argument("--graph-mib", type=int, default=512,
-                   help="captured-round budget (TENSORFOLD_MULTI_GRAPH_MIB); 0 = eager rounds")
+                   help="captured-round budget (PROVIDERONE_MULTI_GRAPH_MIB); 0 = eager rounds")
     p.add_argument("--pdl", choices=("chip", "on", "off"), default="chip",
                    help="programmatic dependent launch: chip policy (on for GB10 only), forced on, forced off")
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--rounds", type=int, default=200)
     p.add_argument("--profile-rounds", type=int, default=0,
                    help="rounds run between cudaProfilerStart/Stop after the timed rounds")
-    p.add_argument("--prefill-rows", type=int, default=2048, help="prompt pass rows (TENSORFOLD_PREFILL_ROWS)")
+    p.add_argument("--prefill-rows", type=int, default=2048, help="prompt pass rows (PROVIDERONE_PREFILL_ROWS)")
     p.add_argument("--capacity", type=int, default=1048576, help="each slot's window (production 1,048,576)")
     p.add_argument("--yarn-factor", type=float, default=4.0, help="static YaRN factor (0: native RoPE)")
     p.add_argument("--decode-share", type=float, default=0.5)
@@ -147,7 +147,7 @@ def _args(argv=None) -> argparse.Namespace:
     p.add_argument("--no-ple", action="store_true", help="no n-gram layer")
     p.add_argument("--ple-in-memory", action="store_true",
                    help="map the n-gram table in host memory (production reads it from SSD: --ple-on-ssd)")
-    p.add_argument("--ssd-threads", default="32", help="TENSORFOLD_SSD_NATIVE_THREADS ('' = the Python reader)")
+    p.add_argument("--ssd-threads", default="32", help="PROVIDERONE_SSD_NATIVE_THREADS ('' = the Python reader)")
     p.add_argument("--ngram-base", type=int, default=500_000,
                    help="n-gram vocabulary base (table rows ~16x this; production 20,000,000)")
     p.add_argument("--draft-vocab", default="default", help="'default' (packaged ids), 'none', or a count")
@@ -198,13 +198,13 @@ def _summary(values) -> dict:
 
 
 def _source_sha() -> dict:
-    """The tensorfold package this process imports (sha256 over its .py/.cu/.cpp/.cuh/.c/.h/.txt files; each binary
+    """The providerone package this process imports (sha256 over its .py/.cu/.cpp/.cuh/.c/.h/.txt files; each binary
     in it, e.g. the wrapper's _fd_owner overlay, apart), this tool's own two files, and the git sha the wrapper
     recorded on the host (BENCH_GIT_SHA; the container holds a copy without .git)."""
 
-    import tensorfold
+    import providerone
 
-    root = Path(tensorfold.__file__).parent
+    root = Path(providerone.__file__).parent
     h = hashlib.sha256()
     n = 0
     binaries = {}
@@ -332,7 +332,7 @@ class Probe:
         dec._mtp = mtp
         dec._draft_all = span("mtp_chain", dec._draft_all)
         if nvtx_layers:
-            from tensorfold.families.qwen4_exp.cuda import forward as fwd, mtp as mtp_mod
+            from providerone.families.qwen4_exp.cuda import forward as fwd, mtp as mtp_mod
 
             real_layer = fwd.layer_forward
 
@@ -388,7 +388,7 @@ def _routing(dec, cfg, torch, streams, count: int, log) -> dict:
     experts per layer of each verify forward and per MTP step (step 0 of a round is the absorb), against the
     uniform-routing expectation E (1 - (1 - k/E)^R)."""
 
-    from tensorfold.families.qwen4_exp.cuda import forward as fwd
+    from providerone.families.qwen4_exp.cuda import forward as fwd
 
     real = fwd.moe_block
     seen: list = []
@@ -461,15 +461,15 @@ def main(argv=None) -> int:
     rows_max = (args.depth if not args.no_mtp else 0) + 1                # a window's rows
     if accept is not None and not 1 <= accept <= rows_max:
         raise SystemExit(f"--accept: 1 to {rows_max} rows (depth + 1; 1 with --no-mtp), or 'model'")
-    # production's environment, read by the decoder and the n-gram reader at construction (TENSORFOLD_PREFILL_ROWS is
+    # production's environment, read by the decoder and the n-gram reader at construction (PROVIDERONE_PREFILL_ROWS is
     # the engine's: this decoder takes --prefill-rows directly, so here it only records production's value)
-    os.environ["TENSORFOLD_MULTI_GRAPH_MIB"] = str(args.graph_mib)
-    os.environ["TENSORFOLD_MTP_COPY"] = "0"
-    os.environ["TENSORFOLD_PREFILL_ROWS"] = str(args.prefill_rows)
+    os.environ["PROVIDERONE_MULTI_GRAPH_MIB"] = str(args.graph_mib)
+    os.environ["PROVIDERONE_MTP_COPY"] = "0"
+    os.environ["PROVIDERONE_PREFILL_ROWS"] = str(args.prefill_rows)
     if args.ssd_threads:
-        os.environ["TENSORFOLD_SSD_NATIVE_THREADS"] = args.ssd_threads
+        os.environ["PROVIDERONE_SSD_NATIVE_THREADS"] = args.ssd_threads
     else:
-        os.environ.pop("TENSORFOLD_SSD_NATIVE_THREADS", None)
+        os.environ.pop("PROVIDERONE_SSD_NATIVE_THREADS", None)
 
     import numpy as np
     import torch
@@ -477,12 +477,12 @@ def main(argv=None) -> int:
     sys.path.insert(0, str(Path(__file__).resolve().parent))
     import flashnext_synthetic as synth
 
-    from tensorfold.cuda import pdl
-    from tensorfold.cuda.memory_gate import MemoryGate
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import multi as multi_mod
-    from tensorfold.families.qwen4_exp.cuda.engine import KEEP
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cuda import pdl
+    from providerone.cuda.memory_gate import MemoryGate
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import multi as multi_mod
+    from providerone.families.qwen4_exp.cuda.engine import KEEP
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     t_start = time.perf_counter()
     log = lambda *a: print(*a, flush=True)
@@ -511,7 +511,7 @@ def main(argv=None) -> int:
     mtp = not args.no_mtp
     draft = None if args.draft_vocab == "none" else (int(args.draft_vocab) if args.draft_vocab.isdecimal()
                                                      else args.draft_vocab)
-    from tensorfold.families.qwen4_exp.cuda.weights import draft_token_ids
+    from providerone.families.qwen4_exp.cuda.weights import draft_token_ids
 
     draft_rows = head_rows = 0          # the draft logits' rows; the rows of a draft head of their own
     if mtp:

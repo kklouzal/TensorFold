@@ -13,7 +13,7 @@ import pytest
 torch = pytest.importorskip("torch")
 from torch.distributed import DistStoreError, TCPStore  # noqa: E402
 
-from tensorfold.families.glm5_next.cuda.engine import GlmEngine  # noqa: E402
+from providerone.families.glm5_next.cuda.engine import GlmEngine  # noqa: E402
 
 
 def _free_port() -> int:

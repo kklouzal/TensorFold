@@ -10,7 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import token_metadata
+from providerone import token_metadata
 
 tokenizers = pytest.importorskip("tokenizers")
 
@@ -86,8 +86,8 @@ def test_token_meaning_changes_are_refused(checkpoint, tmp_path, change):
 def test_serve_admits_the_override_before_the_engine_loads(checkpoint, tmp_path, capsys):
     """The engine (resume markers), the server and its grammars all read the tokenizer after startup admission."""
 
-    from tensorfold import cli
-    from tensorfold.cuda import precision, prompt_precision
+    from providerone import cli
+    from providerone.cuda import precision, prompt_precision
 
     seen = []
 
@@ -123,7 +123,7 @@ def test_grammars_use_the_admitted_text_not_the_file_again(checkpoint, tmp_path)
 
     pytest.importorskip("xgrammar")
     pytest.importorskip("transformers")
-    from tensorfold.engine.grammar import Grammars
+    from providerone.engine.grammar import Grammars
 
     (checkpoint / "tokenizer.json").write_text(json.dumps(_byte_level(None)))
     assert Grammars.for_model(checkpoint, 8, [5]).info.decoded_vocab[3] == "Ġa".encode()

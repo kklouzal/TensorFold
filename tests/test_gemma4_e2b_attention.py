@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.gemma4.cuda import e2b_attention  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_attention  # noqa: E402 - optional runtime admitted above
 
 
 def test_owned_attention_preserves_native_glue_and_loaded_parameter_identity(monkeypatch):

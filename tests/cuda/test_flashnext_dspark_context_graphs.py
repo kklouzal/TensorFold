@@ -5,7 +5,7 @@ import pytest
 import torch
 
 from test_flashnext_dspark_proposal_graphs import provider
-from tensorfold.families.qwen4_exp.cuda.dspark_context_graphs import ContextWorkspace
+from providerone.families.qwen4_exp.cuda.dspark_context_graphs import ContextWorkspace
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native DSpark context projection")
 
@@ -120,9 +120,9 @@ def test_bound_context_owner_matches_original_state_and_context_then_retires_gra
     from test_flashnext_dspark_target_graphs import (
         test_six_lane_target_bound_replay_matches_eager_context_and_partial_commit_with_auxiliary as qualify,
     )
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import dspark_context_graphs as module
-    from tensorfold.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import dspark_context_graphs as module
+    from providerone.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     # Keep this short-context ownership fixture on the original Torch operator.

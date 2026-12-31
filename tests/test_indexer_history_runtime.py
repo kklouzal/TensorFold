@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import history_runtime as runtime
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
+from providerone.families.qwen4_exp.cuda import history_runtime as runtime
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
 from tests.test_indexer_history import Allocator
 
 

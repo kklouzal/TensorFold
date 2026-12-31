@@ -7,9 +7,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.owner_execution import KERNEL_FAMILY, RN_KERNEL_FAMILY  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import State  # noqa: E402
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers  # noqa: E402
+from providerone.families.qwen4_exp.cuda.owner_execution import KERNEL_FAMILY, RN_KERNEL_FAMILY  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import State  # noqa: E402
 from tests.test_native_owner_adapter import _weights  # noqa: E402
 
 def _q8(bits=8, codec=0):
@@ -38,7 +38,7 @@ def test_native_record_reports_the_selected_local_family_and_its_borrow():
         assert (owner.native_pair.key.bits, owner.native_pair.key.codec) == (8, 0)
         owner.native_kernel_family, owner.native_heads_per_block = RN_KERNEL_FAMILY, 12
         record = owner.native_record()
-        from tensorfold.cuda.sm70.prompt_attention import FAMILY
+        from providerone.cuda.sm70.prompt_attention import FAMILY
 
         assert record["kernel_family"] == FAMILY and record["merge_family"] == RN_KERNEL_FAMILY
         assert not any(name.startswith("rn_") for name in record)

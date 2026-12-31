@@ -15,7 +15,7 @@ ROWS, DIMS, STREAMS = 2048, 2560, 4  # ROWS * STREAMS * DIMS = 20,971,520 > 6553
 
 @pytest.fixture(scope='module')
 def native():
-    from tensorfold.cuda.sm70.family_native import extension
+    from providerone.cuda.sm70.family_native import extension
 
     return extension()
 

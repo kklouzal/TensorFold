@@ -5,9 +5,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families import qwen3_5_moe as family
-from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
-from tensorfold.families.qwen3_5_moe.cuda.nvfp4_engine import QwenNvfp4MoeEngine
+from providerone.families import qwen3_5_moe as family
+from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
+from providerone.families.qwen3_5_moe.cuda.nvfp4_engine import QwenNvfp4MoeEngine
 
 
 @pytest.mark.parametrize("bits", [False, True, 0.0, 4.0, "4", None, -1, 2, 32])
@@ -137,7 +137,7 @@ def _config(path, *, method="compressed-tensors", format="nvfp4-pack-quantized")
 
 def test_ct_factory_binds_separate_draft_flags_and_model_overrides(tmp_path, monkeypatch):
     calls = []
-    monkeypatch.setattr("tensorfold.families.qwen3_5_moe.cuda.nvfp4_engine.QwenNvfp4MoeEngine",
+    monkeypatch.setattr("providerone.families.qwen3_5_moe.cuda.nvfp4_engine.QwenNvfp4MoeEngine",
                         lambda *args, **kw: calls.append((args, kw)) or "nv4")
     target = _config(tmp_path)
     assert family.cuda_drafter(target) == family.DRAFTER

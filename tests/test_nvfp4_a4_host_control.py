@@ -9,10 +9,10 @@ torch = pytest.importorskip("torch")
 
 from nvfp4_a4_inputs import PREFIX, Context, swiglu
 
-from tensorfold.cuda.nvfp4.cache_a4 import native_views
-from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4
-from tensorfold.cuda.nvfp4.host_layout import entry_layout_a4
+from providerone.cuda.nvfp4.cache_a4 import native_views
+from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4
+from providerone.cuda.nvfp4.host_layout import entry_layout_a4
 
 
 class Cache:
@@ -124,7 +124,7 @@ def test_invalid_scalar_stops_before_projection_codes_and_never_publishes_bank(f
 
 @pytest.mark.parametrize("capacity", [1, 2, 4])
 def test_grouped_candidate_windows_preserve_every_pair_and_both_resource_limits(capacity):
-    from tensorfold.cuda.nvfp4.grouped_a4 import _windows
+    from providerone.cuda.nvfp4.grouped_a4 import _windows
 
     groups = {3: [(r, 0) for r in range(140)], 0: [(r, 1) for r in range(19)],
               2: [(r, 2) for r in range(91)], 1: [(r, 3) for r in range(7)]}
@@ -140,7 +140,7 @@ def test_grouped_candidate_windows_preserve_every_pair_and_both_resource_limits(
 
 @pytest.mark.parametrize("dtype", [torch.uint8, torch.float8_e4m3fn])
 def test_native_scale_admission_exhausts_byte_domain_without_mutation(dtype):
-    from tensorfold.cuda.nvfp4.format import validate_native_a4_scales
+    from providerone.cuda.nvfp4.format import validate_native_a4_scales
 
     for byte in range(256):
         original = torch.tensor([[0, byte, 0x7e]], dtype=torch.uint8)
@@ -155,7 +155,7 @@ def test_native_scale_admission_exhausts_byte_domain_without_mutation(dtype):
 
 @pytest.mark.parametrize("byte", [0x7f, 0x80, 0xff])
 def test_invalid_routed_scale_payload_stops_before_pack_or_publication(monkeypatch, byte):
-    from tensorfold.cuda.nvfp4 import experts_a4
+    from providerone.cuda.nvfp4 import experts_a4
 
     ctx, cache = Context(), Cache()
     name = PREFIX + ".experts.0.gate_proj.weight_scale"
@@ -168,7 +168,7 @@ def test_invalid_routed_scale_payload_stops_before_pack_or_publication(monkeypat
 
 
 def test_valid_zero_max_scales_are_preserved_and_unowned_invalid_payload_is_never_read(monkeypatch):
-    from tensorfold.cuda.nvfp4 import format as fmt
+    from providerone.cuda.nvfp4 import format as fmt
 
     ctx, cache = Context(), Cache()
     untouched = PREFIX + ".experts.1.gate_proj.weight_scale"
@@ -209,8 +209,8 @@ def test_raw_ct_multiplier_boundary_has_independent_encoded_scale_expectation():
 
 
 def test_ct_native_calibration_admits_finite_original_multiplier_without_roundtrip_overflow():
-    from tensorfold.cuda.nvfp4 import checkpoint
-    from tensorfold.cuda.nvfp4.format import native_calibration
+    from providerone.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4.format import native_calibration
 
     raw = float(torch.finfo(torch.float32).max)
     act = float(torch.tensor(1., dtype=torch.float32) / torch.tensor(raw, dtype=torch.float32))
@@ -222,7 +222,7 @@ def test_ct_native_calibration_admits_finite_original_multiplier_without_roundtr
 
 
 def test_cached_bank_has_no_cpu_calibration_retention_or_preparation(monkeypatch):
-    from tensorfold.cuda.nvfp4 import checkpoint, grouped_a4
+    from providerone.cuda.nvfp4 import checkpoint, grouped_a4
 
     context, cache = Context(), Cache()
     monkeypatch.setattr(checkpoint, "_inv", lambda value: pytest.fail("prepared an unused CPU reciprocal"))
@@ -234,7 +234,7 @@ def test_cached_bank_has_no_cpu_calibration_retention_or_preparation(monkeypatch
 
 
 def test_cached_storage_inspection_snapshots_once_before_concurrent_close():
-    from tensorfold.cuda.nvfp4.experts_a4 import CachedExpertsA4
+    from providerone.cuda.nvfp4.experts_a4 import CachedExpertsA4
 
     pool = torch.empty(1, dtype=torch.uint8)
 
@@ -257,8 +257,8 @@ def test_cached_storage_inspection_snapshots_once_before_concurrent_close():
 
 
 def test_closed_cached_run_refuses_before_mutating_output_or_loading_native_extension(monkeypatch):
-    from tensorfold.cuda.nvfp4 import grouped_a4
-    from tensorfold.cuda.nvfp4.experts_a4 import CachedExpertsA4
+    from providerone.cuda.nvfp4 import grouped_a4
+    from providerone.cuda.nvfp4.experts_a4 import CachedExpertsA4
 
     cache = SimpleNamespace(device=torch.device("cpu"), _pool=None)
     bank = CachedExpertsA4(1, 64, 128, cache=cache, layer_id=0, swiglu=swiglu)

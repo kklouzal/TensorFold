@@ -33,9 +33,9 @@ def source_imports():
 
 
 with source_imports():
-    from tensorfold.families.deepseek_v4 import prompts as current
-    from tensorfold.families.deepseek_v4 import rendering
-    from tensorfold.families.deepseek_v4.vendor import encoding_dsv4 as vendor
+    from providerone.families.deepseek_v4 import prompts as current
+    from providerone.families.deepseek_v4 import rendering
+    from providerone.families.deepseek_v4.vendor import encoding_dsv4 as vendor
     spec = importlib.util.spec_from_file_location('owned_original_prompt_oracle', ROOT / 'tests/fixtures/deepseek_v4/original_prompts.py')
     original = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(original)
@@ -66,7 +66,7 @@ class Selected(unittest.TestCase):
     def test_exact_original_source_golden_and_current_two_function_math(self):
         self.assertEqual(hashlib.sha256((ROOT / 'tests/fixtures/deepseek_v4/original_prompts.py').read_bytes()).hexdigest(),
                          '430acf50757a0bae1e8e5137326729cc3eae123d72835c2a4567a84af4b513de')
-        self.assertEqual(hashlib.sha256((ROOT / 'src/tensorfold/families/deepseek_v4/vendor/encoding_dsv4.py').read_bytes()).hexdigest(),
+        self.assertEqual(hashlib.sha256((ROOT / 'src/providerone/families/deepseek_v4/vendor/encoding_dsv4.py').read_bytes()).hexdigest(),
                          'bdbd57c132a1b3725042323d02b98b9d1df28e5f388f134399555d041f5055e0')
         for at in (1, 2):
             folder = ROOT / 'tests/fixtures/deepseek_v4'
@@ -75,7 +75,7 @@ class Selected(unittest.TestCase):
             options = {'tools': data['tools'], 'thinking': True} if at == 1 else {'thinking': True}
             self.assertEqual(current.render(messages, **options), (folder / f'test_output_{at}.txt').read_text())
         base = ast.parse((ROOT / 'tests/fixtures/deepseek_v4/original_prompts.py').read_bytes())
-        now = ast.parse((ROOT / 'src/tensorfold/families/deepseek_v4/prompts.py').read_bytes())
+        now = ast.parse((ROOT / 'src/providerone/families/deepseek_v4/prompts.py').read_bytes())
         now.body = [node for node in now.body if not (isinstance(node, ast.ImportFrom) and node.module == 'rendering')]
         # The new origin boundary is independently tested; the pre-existing
         # native rendering/apply_chat_template implementation must stay exact.

@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from tensorfold.offline_quantization import NVFP4_RECIPE, plan_nvfp4
-from tensorfold.offline_quantization import plan as planning
+from providerone.offline_quantization import NVFP4_RECIPE, plan_nvfp4
+from providerone.offline_quantization import plan as planning
 
 FIXTURES = Path(__file__).parent/'fixtures'
 
@@ -21,7 +21,7 @@ def data(role):
 
 @pytest.fixture(params=['target', 'assistant'])
 def source(request, tmp_path, monkeypatch):
-    import tensorfold.cuda.capacity as capacity
+    import providerone.cuda.capacity as capacity
     role = request.param
     config, inventory = data(role)
     text = json.dumps(config, sort_keys=True, indent=2)+'\n'
@@ -47,7 +47,7 @@ def test_plan_is_deterministic_header_only_and_explicitly_not_conversion(source)
     assert plan['recipe']['producer']['commit'] == 'a851b028ecbd5f843eb1fc05b93cc2d0abed0de3'
     assert plan['recipe']['producer']['upstream_commit'] == 'e352caca3c36236fc15adea2627a9d42788380c4'
     assert plan['recipe']['producer']['source_type'] == 'incremental-git-bundle'
-    assert plan['recipe']['producer']['repository'] == 'https://github.com/kklouzal/TensorFold'
+    assert plan['recipe']['producer']['repository'] == 'https://github.com/kklouzal/ProviderOne'
     assert plan['recipe']['producer']['upstream_repository'] == 'https://github.com/NVIDIA/Model-Optimizer'
     assert plan['recipe']['name'] == NVFP4_RECIPE
     assert plan['recipe']['weight_scale_algorithm'] == 'local_hessian'
@@ -170,7 +170,7 @@ class Reject:
         if fullname.split('.')[0] in ('torch', 'transformers', 'modelopt', 'huggingface_hub'):
             raise RuntimeError('planner imported runtime/provider: '+fullname)
 sys.meta_path.insert(0, Reject())
-from tensorfold.offline_quantization import plan_nvfp4, NVFP4_RECIPE
+from providerone.offline_quantization import plan_nvfp4, NVFP4_RECIPE
 assert callable(plan_nvfp4) and NVFP4_RECIPE.endswith('-v1')
 '''
     completed = subprocess.run([sys.executable, '-c', script], capture_output=True, text=True, timeout=15)

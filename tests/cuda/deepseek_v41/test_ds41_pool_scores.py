@@ -8,10 +8,10 @@ if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
     pytest.skip("SM70 required", allow_module_level=True)
 
 from ds41_index_scan_torch import full_scores
-from tensorfold.cuda.sm70 import ds41_pool_scores
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk
+from providerone.cuda.sm70 import ds41_pool_scores
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import index_topk
 
 BLOCKS, BLOCK, HEADS = 2048, 8, 32
 

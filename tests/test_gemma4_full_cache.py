@@ -6,7 +6,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 from transformers import DynamicCache, Gemma4TextConfig  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda import e2b_full_cache  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_full_cache  # noqa: E402 - optional runtime admitted above
 
 
 def config(window=8):

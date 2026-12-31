@@ -4,7 +4,7 @@ import json
 from types import SimpleNamespace
 import pytest
 
-from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig, is_dense_gemma, is_e2b, is_e4b
+from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig, is_dense_gemma, is_e2b, is_e4b
 from test_gemma4_e2b_metadata import e2b_config
 
 
@@ -47,12 +47,12 @@ def test_e4b_cannot_be_misread_as_e2b(key, value):
 
 
 def test_family_routes_e4b_dense_with_no_auto_or_explicit_incompatible_drafter(tmp_path, monkeypatch):
-    from tensorfold import families
-    from tensorfold.families import gemma4
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone import families
+    from providerone.families import gemma4
+    from providerone.families.gemma4.cuda import e2b_engine
     raw = e4b_config()
     (tmp_path/"config.json").write_text(json.dumps(raw))
-    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
+    family = families.Family("gemma4", "Gemma 4", "providerone.families.gemma4")
     families.require_readable(family, raw)
     gemma4.check(tmp_path)
     assert gemma4.cuda_drafter(tmp_path) == ""
@@ -65,7 +65,7 @@ def test_family_routes_e4b_dense_with_no_auto_or_explicit_incompatible_drafter(t
 @pytest.mark.parametrize("disabled", [False, True])
 def test_explicit_e4b_drafter_is_rejected_before_any_gpu_or_weight_allocation(tmp_path, monkeypatch, disabled):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone.families.gemma4.cuda import e2b_engine
     (tmp_path/"config.json").write_text(json.dumps(e4b_config()))
     incompatible = tmp_path/"incompatible-E2B"
     incompatible.mkdir()
@@ -85,7 +85,7 @@ def test_native_hf_e4b_full_kv_heads_retain_configured_two_heads():
 
 
 def test_cli_vision_preflight_routes_dense_e4b_clipped_towers_to_native_adapter():
-    from tensorfold.vision.config import validate_vision_config
+    from providerone.vision.config import validate_vision_config
     raw = e4b_config()
     raw["vision_config"]["use_clipped_linears"] = True
     assert validate_vision_config(raw, "gemma4") is raw["vision_config"]
@@ -95,7 +95,7 @@ def test_cli_vision_preflight_routes_dense_e4b_clipped_towers_to_native_adapter(
 
 
 def test_e4b_target_does_not_publish_invented_speculative_taps():
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget
     owner = object.__new__(E2BTarget)
     owner._closed = False
     owner._row_policy = SimpleNamespace(reference_depth=0)
@@ -109,9 +109,9 @@ def test_e4b_42_layer_kv2_owned_glue_matches_native_hf_and_rolls_back_shared_cac
     pytest.importorskip("triton")
     from transformers import Gemma4ForCausalLM, Gemma4TextConfig
     from transformers.models.gemma4.modeling_gemma4 import eager_attention_forward
-    from tensorfold.families.gemma4.cuda import e2b_attention
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BState
+    from providerone.families.gemma4.cuda import e2b_attention
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_target import E2BState
     cfg = Gemma4TextConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=42,
                           num_attention_heads=8, num_key_value_heads=2, head_dim=4,
                           global_head_dim=8, num_kv_shared_layers=18, sliding_window=8,

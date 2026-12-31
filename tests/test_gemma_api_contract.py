@@ -7,14 +7,14 @@ from types import SimpleNamespace
 import pytest
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from tensorfold.server import strict_gemma_tools as gemma
-from tensorfold.server import strict_tools as xml
-from tensorfold.server.errors import RequestError
-from tensorfold.server.gemma_values import (
+from providerone.server import strict_gemma_tools as gemma
+from providerone.server import strict_tools as xml
+from providerone.server.errors import RequestError
+from providerone.server.gemma_values import (
     GEMMA_CLOSE, GEMMA_OPEN, GEMMA_STRING, gemma_value, hide_gemma_calls, split_gemma_thinking,
 )
-from tensorfold.server.request_options import fixed_thinking
-from tensorfold.server.tools import parse_tool_calls_from_content
+from providerone.server.request_options import fixed_thinking
+from providerone.server.tools import parse_tool_calls_from_content
 from tests.test_strict_tools import (
     STOP, V, MarkupTokenizer, ScriptEngine, _app, _body, _reply, conforms, tool,
 )
@@ -125,7 +125,7 @@ def test_fixed_thinking_uses_unconditional_jinja_assignment_only(tmp_path):
     assert fixed_thinking("{# enable_thinking=true #}") is None
     assert fixed_thinking("{% if enable_thinking is not defined %}{% set enable_thinking = true %}{% endif %}") is None
     assert fixed_thinking("{% set enable_thinking = true %}{% if tools %}{% set enable_thinking = false %}{% endif %}") is None
-    from tensorfold.server.thinking_notes import startup
+    from providerone.server.thinking_notes import startup
     (tmp_path / "chat_template.jinja").write_text("{% malformed default %}")
     assert startup(tmp_path, False) is None
     selected = "{% set enable_thinking = true %}"
@@ -159,7 +159,7 @@ def test_finished_initial_partial_thought_opener_is_held_without_hiding_invalid_
 
 
 def test_incompatible_explicit_thinking_template_is_refused_before_generation():
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
     result = App.__new__(App)
     result.tok = GemmaTokenizer()
     source = SimpleNamespace(source="{{ '<think>' if enable_thinking else '</think>' }}")
@@ -202,12 +202,12 @@ class GemmaEngine(ScriptEngine):
 def grammars():
     xgr = pytest.importorskip("xgrammar")
     pytest.importorskip("torch")
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
     return grammar.Grammars(xgr.TokenizerInfo(GemmaTokenizer.words, xgr.VocabType.RAW, vocab_size=V, stop_token_ids=[STOP]))
 
 
 def app(tmp_path, text, grammars=None, template=GEMMA_CALLS):
-    pytest.importorskip("tensorfold._fd_owner", reason="CUDA checkpoint boundary requires the installed native owner")
+    pytest.importorskip("providerone._fd_owner", reason="CUDA checkpoint boundary requires the installed native owner")
     result = _app(tmp_path, GemmaEngine(text), grammars, template)
     result.tok = GemmaTokenizer()
     return result

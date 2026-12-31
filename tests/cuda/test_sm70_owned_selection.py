@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda import moe
-from tensorfold.cuda.sm70 import routing_native
+from providerone.cuda import moe
+from providerone.cuda.sm70 import routing_native
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='requires actual SM70')
@@ -93,7 +93,7 @@ def test_prepared_selection_current_stream_and_dynamic_graph_replay(prepared):
 
 
 def test_inference_output_refusal_outside_mode_matches_original_error_and_state(prepared, monkeypatch):
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
     with torch.inference_mode():
         candidate, reference = buffers(3), buffers(3)
         candidate.logits.zero_()

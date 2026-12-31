@@ -6,7 +6,7 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9):
     pytest.skip("routing kernels need CUDA SM 8.9+", allow_module_level=True)
 
-from tensorfold.cuda.moe import route_logits, route_select
+from providerone.cuda.moe import route_logits, route_select
 
 
 U = 2.0 ** -24            # FP32 unit roundoff, round to nearest

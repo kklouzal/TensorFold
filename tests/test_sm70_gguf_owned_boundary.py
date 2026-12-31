@@ -3,7 +3,7 @@ import pytest
 
 pytestmark = pytest.mark.torch
 
-from tensorfold.cuda.sm70.gguf_ops import owned_workspace_bytes
+from providerone.cuda.sm70.gguf_ops import owned_workspace_bytes
 
 
 def test_owned_scratch_counts_routes_and_fp16_activations_without_output_double_count():
@@ -22,7 +22,7 @@ def test_invalid_or_non_etp4_workspace_refuses(rows, slots, width):
 def test_owned_wrapper_preserves_global_inventory_and_passes_caller_scratch(monkeypatch, output_dtype):
     from types import SimpleNamespace
     import torch
-    from tensorfold.cuda.sm70 import gguf_ops
+    from providerone.cuda.sm70 import gguf_ops
 
     calls = []
     monkeypatch.setattr(gguf_ops, "extension", lambda: SimpleNamespace(experts_owned=lambda *args: calls.append(args)))

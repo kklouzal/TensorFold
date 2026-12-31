@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda import moe
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.cuda.sm70.routing_native import indices
+from providerone.cuda import moe
+from providerone.cuda.sm70 import family_ops
+from providerone.cuda.sm70.routing_native import indices
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
     or torch.cuda.get_device_capability() != (7, 0), reason="requires native SM70")

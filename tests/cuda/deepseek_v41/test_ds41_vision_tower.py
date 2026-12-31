@@ -1,11 +1,11 @@
 """DeepSeek-V4.1 vision tower on one V100 against upstream's FP32 math and the friend's FP16 tower.
 
 References (read-only, outside the repository; the test skips without them):
-  TENSORFOLD_DS41_MMPROJ        mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf
-  TENSORFOLD_DS41_VISION_REF    dir with deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/vision.py and
+  PROVIDERONE_DS41_MMPROJ        mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf
+  PROVIDERONE_DS41_VISION_REF    dir with deepseek-ai/DeepSeek-V4.1-Flash-1017 inference/vision.py and
                                 image_processor.py (rev 1bae0e10, MIT) and the example images *.jpeg
-  TENSORFOLD_DS41_FRIEND_TOWER  dir with the friend's patch-150 local_ds41_vision_tower.py (optional: parity gate)
-  TENSORFOLD_DS41_BIAS_VL       exp_probs_b_vl.f32 (optional: digest check)
+  PROVIDERONE_DS41_FRIEND_TOWER  dir with the friend's patch-150 local_ds41_vision_tower.py (optional: parity gate)
+  PROVIDERONE_DS41_BIAS_VL       exp_probs_b_vl.f32 (optional: digest check)
 Gates per image: our FP32 tower == upstream FP32 (rel L2 < 1e-3, the friend's gate); our FP16 production tower
 (one device, world 1) no worse than the friend's FP16 tower (rel L2 and min token cosine vs upstream FP32);
 delimiters exact; plan and
@@ -29,11 +29,11 @@ pytest.importorskip("PIL")
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="requires a CUDA device")
 
-MMPROJ = os.environ.get("TENSORFOLD_DS41_MMPROJ")
-REF = os.environ.get("TENSORFOLD_DS41_VISION_REF")
-FRIEND = os.environ.get("TENSORFOLD_DS41_FRIEND_TOWER")
-BIAS = os.environ.get("TENSORFOLD_DS41_BIAS_VL")
-RESULTS = os.environ.get("TENSORFOLD_DS41_VISION_RESULTS")
+MMPROJ = os.environ.get("PROVIDERONE_DS41_MMPROJ")
+REF = os.environ.get("PROVIDERONE_DS41_VISION_REF")
+FRIEND = os.environ.get("PROVIDERONE_DS41_FRIEND_TOWER")
+BIAS = os.environ.get("PROVIDERONE_DS41_BIAS_VL")
+RESULTS = os.environ.get("PROVIDERONE_DS41_VISION_RESULTS")
 
 
 def _module(name, path):
@@ -82,8 +82,8 @@ def _compare(a, ref):
 @pytest.fixture(scope="module")
 def setup():
     if not (MMPROJ and REF):
-        pytest.skip("set TENSORFOLD_DS41_MMPROJ and TENSORFOLD_DS41_VISION_REF")
-    from tensorfold.families.deepseek_v4.cuda import vision as V
+        pytest.skip("set PROVIDERONE_DS41_MMPROJ and PROVIDERONE_DS41_VISION_REF")
+    from providerone.families.deepseek_v4.cuda import vision as V
 
     tensors = V.read_mmproj(MMPROJ)
     ref_vision = _module("ds41_ref_vision", Path(REF) / "vision.py")
@@ -130,7 +130,7 @@ CASES = ["carrots.jpeg", "corn.jpeg", "number448", "text1024", "tall", "wide", "
 def test_tower_against_upstream_and_friend(setup, name):
     from PIL import Image
 
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     V, ref_ip, args, model, ours32, ours16, friend = setup
     img = Image.open(Path(REF) / name) if name.endswith(".jpeg") else _synthetic(name)
@@ -203,8 +203,8 @@ def test_tower_against_upstream_and_friend(setup, name):
 
 
 def test_route_with_vision_selects_rows():
-    from tensorfold.families.deepseek_v4.cuda import vision as V
-    from tensorfold.families.deepseek_v4.cuda.kernels.router import route_topk
+    from providerone.families.deepseek_v4.cuda import vision as V
+    from providerone.families.deepseek_v4.cuda.kernels.router import route_topk
 
     g = torch.Generator(device="cuda").manual_seed(1)
     logits = torch.randn(37, 384, device="cuda", generator=g) * 3
@@ -224,8 +224,8 @@ def test_route_with_vision_selects_rows():
 
 def test_bias_file_is_upstream():
     if not BIAS:
-        pytest.skip("set TENSORFOLD_DS41_BIAS_VL")
-    from tensorfold.families.deepseek_v4.cuda import vision as V
+        pytest.skip("set PROVIDERONE_DS41_BIAS_VL")
+    from providerone.families.deepseek_v4.cuda import vision as V
 
     table, digest = V.read_bias_vl(BIAS)
     assert digest == V.BIAS_VL_SHA256 and table.shape == (40, 384)

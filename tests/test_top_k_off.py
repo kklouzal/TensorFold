@@ -39,7 +39,7 @@ def test_http_top_k_minus_one_samples(app):
 def test_numpy_sampler_top_k_minus_one_is_not_greedy():
     import numpy as np
 
-    from tensorfold.engine.exact_sampling import Sampling, choose_rows
+    from providerone.engine.exact_sampling import Sampling, choose_rows
 
     values = np.array([[2.0, 1.9, 1.8, 1.7]] * 64, dtype=np.float32)
     ids = np.tile(np.arange(4, dtype=np.int64), (64, 1))
@@ -72,7 +72,7 @@ def test_null_sampling_uses_model_defaults(app, field):
 
 @pytest.mark.parametrize("top_k", [-100, -1, 0])
 def test_nonpositive_top_k_resolves_to_no_filter(top_k):
-    from tensorfold.server.request_options import parse_numbers
+    from providerone.server.request_options import parse_numbers
 
     assert parse_numbers({"top_k": top_k})["top_k"] == 0
 
@@ -85,8 +85,8 @@ def test_fractional_sampling_controls_are_refused_over_http(app, field):
 
 @pytest.mark.parametrize("field", ["max_tokens", "max_completion_tokens"])
 def test_generic_numeric_parser_refuses_fractional_reply_limits(field):
-    from tensorfold.server.errors import RequestError
-    from tensorfold.server.request_options import parse_numbers
+    from providerone.server.errors import RequestError
+    from providerone.server.request_options import parse_numbers
 
     with pytest.raises(RequestError, match=field):
         parse_numbers({field: 1.5})

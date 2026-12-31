@@ -3,7 +3,7 @@ from __future__ import annotations
 import math
 import struct
 from fractions import Fraction
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
 def inverse_rounding_envelope(values, variant):
     """Bound fixed rotation with absolute input terms and FP32 RN operation depth.

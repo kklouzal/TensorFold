@@ -15,10 +15,10 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
+from providerone.families.deepseek_v4.cuda.dspark_graph import (
     COPY_BREAK, COPY_PRICE, COPY_TOKENS, REJECT_ROW, StagedCopies, chosen_size, extended_drafts, shared_rows, stepwise_size,
 )
-from tensorfold.families.deepseek_v4.cuda.engine import COPY_DEPTH, DRAFT_ROWS, verify_shapes
+from providerone.families.deepseek_v4.cuda.engine import COPY_DEPTH, DRAFT_ROWS, verify_shapes
 
 V, OWN, DEPTH = 3, 3, 5             # tokens; the head's drafts of a lane; with copied ones
 N = OWN + 1                         # the reply's first tokens that are compared: later ones are the target's own draws
@@ -107,7 +107,7 @@ def kernel(tmp_path_factory):
     compiler = shutil.which("c++")
     if compiler is None:
         pytest.skip("requires a host C++ compiler")
-    root = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/sm70"
+    root = Path(__file__).resolve().parents[1] / "src/providerone/cuda/sm70"
     text, header = (root / "ds41_round.cu").read_text(), (root / "ds41_round_launch.h").read_text()
     code = text[text.index("__global__ void layout_kernel"):text.index("}  // namespace", text.index("__global__ void layout_kernel"))]
     folder = tmp_path_factory.mktemp("layout")

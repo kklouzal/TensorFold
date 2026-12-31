@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.ngram import NGram
+from providerone.families.qwen4_exp.cuda.ngram import NGram
 
 EOS = 13
 

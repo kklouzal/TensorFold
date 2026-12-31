@@ -9,8 +9,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cleanup import rollback, raise_failures
-from tensorfold.cuda import comm
+from providerone.cleanup import rollback, raise_failures
+from providerone.cuda import comm
 
 
 class Tensor:

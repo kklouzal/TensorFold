@@ -8,9 +8,9 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (12, 1):
     pytest.skip("Gemma head candidate is scoped to GB10SM12.1", allow_module_level=True)
 
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-from tensorfold.families.gemma4.cuda.head import prepare_head
-from tensorfold.families.qwen3_5.cuda.weights import Plain
+from providerone.families.gemma4.cuda.forward import Gemma4Target
+from providerone.families.gemma4.cuda.head import prepare_head
+from providerone.families.qwen3_5.cuda.weights import Plain
 
 
 @pytest.fixture(scope="module")
@@ -67,7 +67,7 @@ def test_explicit_unrelated_head_is_refused():
 
 
 def test_selected_ct_head_keeps_original_authority_and_raw_bits(actual_head, monkeypatch):
-    from tensorfold.families.gemma4.cuda.head import select_head
+    from providerone.families.gemma4.cuda.head import select_head
 
     incumbent, hidden, singleton = actual_head
     selected = select_head(incumbent)
@@ -82,7 +82,7 @@ def test_selected_ct_head_keeps_original_authority_and_raw_bits(actual_head, mon
 
 @pytest.mark.parametrize("capability", [(12, 0), (12, 2), (9, 0)])
 def test_unqualified_device_selection_retains_original_head(actual_head, monkeypatch, capability):
-    from tensorfold.families.gemma4.cuda.head import select_head
+    from providerone.families.gemma4.cuda.head import select_head
 
     incumbent, _, _ = actual_head
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: capability)
@@ -90,7 +90,7 @@ def test_unqualified_device_selection_retains_original_head(actual_head, monkeyp
 
 
 def test_unqualified_shape_selection_keeps_original_without_capability_probe(monkeypatch):
-    from tensorfold.families.gemma4.cuda.head import select_head
+    from providerone.families.gemma4.cuda.head import select_head
 
     incumbent = Plain(torch.zeros((128, 64), dtype=torch.bfloat16, device="cuda"))
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *_: pytest.fail("unnecessary capability probe"))

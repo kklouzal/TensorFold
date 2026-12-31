@@ -16,7 +16,7 @@ from pathlib import Path
 
 def _preparatory_interpreter() -> bool:
     script = Path(sys.argv[0]).name if sys.argv else ""
-    if script in {"cuda_entrypoint.py", "cuda_driver_probe.py", "tensorfold-cc", "tensorfold-cxx"}:
+    if script in {"cuda_entrypoint.py", "cuda_driver_probe.py", "providerone-cc", "providerone-cxx"}:
         return True
     if script != "foundation_guard.py":
         return False
@@ -33,7 +33,7 @@ def _preparatory_interpreter() -> bool:
 
 
 def activate() -> tuple:
-    path = Path(__file__).with_name("tensorfold-foundation-environment.json")
+    path = Path(__file__).with_name("providerone-foundation-environment.json")
     with path.open("rb") as stream:
         raw = stream.read(65537)
     if len(raw) > 65536:
@@ -78,7 +78,7 @@ def activate() -> tuple:
     # Both driver and core handles remain strongly owned until process exit.
     import ctypes
 
-    from tensorfold_foundation_runtime import activate_runtime
+    from providerone_foundation_runtime import activate_runtime
     driver_owner = ctypes.CDLL(str(driver), mode=ctypes.RTLD_GLOBAL | os.RTLD_NOW)
     owners = (driver_owner, *activate_runtime(contract))
     return owners, hashlib.sha256(raw_profile).hexdigest(), driver_role
@@ -88,6 +88,6 @@ try:
     RUNTIME_OWNERS, ACTIVE_PROFILE_SHA256, DRIVER_ROLE = activate()
 except BaseException as error:
     try:
-        print(f"TensorFold protected foundation activation failed: {error}; rebuild the image", file=sys.stderr)
+        print(f"ProviderOne protected foundation activation failed: {error}; rebuild the image", file=sys.stderr)
     finally:
         os._exit(78)

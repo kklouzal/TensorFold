@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.offline_quantization import target_calibration as target  # noqa: E402
-from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
+from providerone.offline_quantization import target_calibration as target  # noqa: E402
+from providerone.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
 from test_gemma4_dense_loader import Tiny, geometry  # noqa: E402
 
 
@@ -374,7 +374,7 @@ def test_clean_physical_child_and_active_combined_runtime_namespaces(tmp_path, m
     import json
     import sys
     import types
-    from tensorfold.families.gemma4.cuda import e2b_runtime
+    from providerone.families.gemma4.cuda import e2b_runtime
 
     root = tmp_path / "role"
     tools = root / "tools"

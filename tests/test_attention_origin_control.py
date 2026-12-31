@@ -12,7 +12,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
-ATTENTION = ROOT / "src/tensorfold/cuda/kernels/attention.py"
+ATTENTION = ROOT / "src/providerone/cuda/kernels/attention.py"
 
 
 class Tensor:
@@ -86,7 +86,7 @@ class OriginControls(unittest.TestCase):
                 api.address_origin(frequency)
 
     def test_model_property_is_bounded_owned_and_all_loaders_resolve_at_startup(self):
-        source = ROOT / "src/tensorfold/families/qwen3_5/cuda/weights.py"
+        source = ROOT / "src/providerone/families/qwen3_5/cuda/weights.py"
         tree = ast.parse(source.read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Weights")
         prop = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "attention_origin")
@@ -114,7 +114,7 @@ class OriginControls(unittest.TestCase):
             @property
             def attention_origin(self):
                 raise AssertionError('all-linear model accessed an unused address origin')
-        family = ROOT / "src/tensorfold/families/qwen3_5/cuda"
+        family = ROOT / "src/providerone/families/qwen3_5/cuda"
         for name in ("weights.py", "exl3_load.py", "nvfp4_load.py"):
             tree = ast.parse((family / name).read_text())
             guard = next(n for n in ast.walk(tree) if isinstance(n, ast.If)
@@ -129,7 +129,7 @@ class OriginControls(unittest.TestCase):
         self.assertEqual(namespace["_cache_offsets"]([], [], None), {})
 
     def test_staged_forward_retains_origin_and_cache_storage(self):
-        path = ROOT / "src/tensorfold/families/qwen3_5/cuda/forward.py"
+        path = ROOT / "src/providerone/families/qwen3_5/cuda/forward.py"
         tree = ast.parse(path.read_text())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Staged")
         namespace = {"dataclass": dataclass, "cached_property": cached_property}
@@ -144,13 +144,13 @@ class OriginControls(unittest.TestCase):
         del staged
         gc.collect()
         self.assertTrue(all(reference() is None for reference in references))
-        mtp = (ROOT / "src/tensorfold/families/qwen3_5_moe/cuda/mtp.py").read_text()
+        mtp = (ROOT / "src/providerone/families/qwen3_5_moe/cuda/mtp.py").read_text()
         self.assertIn("self.origin, self.caches = cache.origin, (cache.k, cache.v)", mtp)
         self.assertIn("other.origin = self.origin", mtp)
 
     def test_all_project_attention_calls_supply_the_live_origin(self):
-        paths = ("src/tensorfold/families/qwen3_5/cuda/forward.py",
-                 "src/tensorfold/families/qwen3_5_moe/cuda/mtp.py", "tests/cuda/test_attention.py")
+        paths = ("src/providerone/families/qwen3_5/cuda/forward.py",
+                 "src/providerone/families/qwen3_5_moe/cuda/mtp.py", "tests/cuda/test_attention.py")
         count = 0
         for name in paths:
             tree = ast.parse((ROOT / name).read_text())

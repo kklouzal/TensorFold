@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.mtp import mtp_tokens
+from providerone.families.qwen4_exp.cuda.mtp import mtp_tokens
 
 
 class Event:

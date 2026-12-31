@@ -7,9 +7,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+from providerone.cleanup import raise_failures
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
 from tests.test_v100_target_window_teacher import plan
 from tools import v100_owned_qualification as owned
 from tools import v100_target_window_teacher as window

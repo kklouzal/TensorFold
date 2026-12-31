@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda.nvfp4.checkpoint import WS, bulk_tile  # noqa: E402
+from providerone.cuda.nvfp4.checkpoint import WS, bulk_tile  # noqa: E402
 
 
 def test_bulk_copy_tiles_from_sm_90_only():

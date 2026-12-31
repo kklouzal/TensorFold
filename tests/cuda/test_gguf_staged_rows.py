@@ -6,9 +6,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import direct_read  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import gguf_weights  # noqa: E402
-from tensorfold.gguf_file import PackedTensor  # noqa: E402
+from providerone.cuda import direct_read  # noqa: E402
+from providerone.families.qwen4_exp.cuda import gguf_weights  # noqa: E402
+from providerone.gguf_file import PackedTensor  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="staged reads upload to a CUDA device")
 

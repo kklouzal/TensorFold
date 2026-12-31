@@ -12,7 +12,7 @@ DEVICE = "cuda"
 
 def _step(requests, slots_total, *, masked=()):
     """requests [(slot, start, count)] → one request-ordered native step."""
-    from tensorfold.families.deepseek_v4.cuda.target import Step
+    from providerone.families.deepseek_v4.cuda.target import Step
 
     positions, token_req, qsl, ids = [], [], [0], []
     for request, (slot, start, count) in enumerate(requests):
@@ -36,10 +36,10 @@ def _step(requests, slots_total, *, masked=()):
 
 
 def _target(slots, layers, rotorquant):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
-    from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
-    from tensorfold.families.deepseek_v4.cuda.target import Pool
+    from providerone.families.deepseek_v4.cuda.kernels import mu_state
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.rotor_cache import RotorCache
+    from providerone.families.deepseek_v4.cuda.target import Pool
 
     generator = torch.Generator().manual_seed(5)
     token_map = torch.randint(0, 400, (512,), generator=generator).to(DEVICE)
@@ -58,8 +58,8 @@ def _target(slots, layers, rotorquant):
 def _forward(target, step, values, scores, spec=None, window_norm=None):
     """Use the production Engram, C2, H64 encoder and window insertion kernels (``window_norm``: the window rows'
     RMS weight, as short attention frames normalize them)."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
 
     hs = target.hash_state
     hs(step.ids, step.positions, step.valid, step.token_req, step.qsl, step.req_slot)
@@ -104,7 +104,7 @@ def _assert_exact(first, second):
 @pytest.mark.parametrize("rows", [6, 16], ids=["dspark", "copy"])
 @pytest.mark.parametrize("rotorquant", [False, True], ids=["fp16", "h64"])
 def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant, rows):
-    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
+    from providerone.families.deepseek_v4.cuda.speculation import MAX_ROWS, Speculation
 
     slots, layers = 3, 2
     speculative = _target(slots, layers, rotorquant)
@@ -157,8 +157,8 @@ def test_verify_commit_equals_short_forward_with_wrapping_and_cancel(rotorquant,
 
 
 def test_commit_rejects_missing_and_out_of_range_counts_without_mutation():
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import ERR_CONTINUE
-    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
+    from providerone.families.deepseek_v4.cuda.kernels.mu_state import ERR_CONTINUE
+    from providerone.families.deepseek_v4.cuda.speculation import Speculation
 
     target = _target(2, 2, True)
     spec = Speculation(target)
@@ -182,9 +182,9 @@ def test_commit_rejects_missing_and_out_of_range_counts_without_mutation():
 
 
 def test_captured_target_verify_uses_snapshots_before_h64_writes():
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.speculation import Speculation
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.speculation import Speculation
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     slots, layers = 2, 2
     target = Target.__new__(Target)

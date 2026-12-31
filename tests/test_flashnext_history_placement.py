@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement, owner_workspace_bytes
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement, owner_workspace_bytes
 
 
 def _seed_zero_indexer_prefix(state, length):
@@ -23,7 +23,7 @@ def _seed_zero_indexer_prefix(state, length):
         for position in range(end - end % 4, end):
             coords[position % 4].fill_(position)
         tails.append({"origin": 0, "length": end, "pooled_valid": end // 4, "raw": raw, "coordinates": coords})
-    snapshot["compact_indexer"] = {"schema": "tensorfold.compact-indexer-v1", "lengths": lengths, "tails": tuple(tails)}
+    snapshot["compact_indexer"] = {"schema": "providerone.compact-indexer-v1", "lengths": lengths, "tails": tuple(tails)}
     state.restore(snapshot)
 
 
@@ -53,7 +53,7 @@ def test_every_logical_head_row_has_one_owner_and_target_quartets_balance(degree
 def test_cross_peer_merge_order_follows_logical_pages_not_session_slot(degree):
     """Regression: the FP32 cross-peer sums were taken in rank order, so a slot's
     rank rotation reordered >=3 page-residue partials (rows past 256 at degree 4)."""
-    from tensorfold.families.qwen4_exp.cuda.history_owner import merge_order
+    from providerone.families.qwen4_exp.cuda.history_owner import merge_order
 
     placement = HistoryPlacement(8, 2, 12, degree=degree)
 
@@ -98,8 +98,8 @@ def test_placement_rejects_unsupported_shapes_before_allocation():
 @pytest.mark.parametrize("format_name", ["fp16", "int8", "rotorquant-planar4-sm70-v1"])
 def test_packed_pages_allocate_the_exact_rank_plan_and_keep_logical_rows(degree, format_name):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnedKVCache
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnedKVCache
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     placement = HistoryPlacement(8, 2, 12, degree=degree)
     pair = get_pair(format_name)
@@ -134,10 +134,10 @@ def test_packed_pages_allocate_the_exact_rank_plan_and_keep_logical_rows(degree,
 @pytest.mark.parametrize("degree", [1, 2, 4])
 def test_disjoint_softmax_merge_matches_analytic_uniform_attention_and_masks_future_nan(degree):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import (
+    from providerone.families.qwen4_exp.cuda.history_owner import (
         OwnedKVCache, partial_statistics, merge_statistics, normalized_partial,
     )
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     placement = HistoryPlacement(8, 2, 12, degree=degree)
     rows, dims = 512, 32
@@ -166,7 +166,7 @@ def test_disjoint_softmax_merge_matches_analytic_uniform_attention_and_masks_fut
 @pytest.mark.torch
 def test_state_owns_only_canonical_histories_and_reports_no_gpu_observability_work():
     from tests.test_sm70_rotorquant_state import model
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     rows, slot = 517, 2
     for rank in range(8):
@@ -205,10 +205,10 @@ def test_workspace_persistent_plan_matches_constructed_wire_slabs():
 @pytest.mark.parametrize("degree", [1, 2, 4])
 def test_distributed_attention_retains_global_probability_half_rounding(degree):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import (
+    from providerone.families.qwen4_exp.cuda.history_owner import (
         OwnedKVCache, partial_statistics, merge_statistics, normalized_partial,
     )
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     placement = HistoryPlacement(8, 2, 12, degree=degree)
     # Small gaps, large gaps, FP16-normal/subnormal probability boundaries,
@@ -239,7 +239,7 @@ def test_distributed_attention_retains_global_probability_half_rounding(degree):
 @pytest.mark.torch
 def test_empty_global_attention_is_a_reported_invariant_failure():
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import merge_statistics
+    from providerone.families.qwen4_exp.cuda.history_owner import merge_statistics
 
     with pytest.raises(ValueError, match="softmax mass"):
         merge_statistics(torch.full((4, 2), -torch.inf), torch.zeros((4, 2)))
@@ -256,11 +256,11 @@ def test_real_owner_layer_routes_both_tp_head_groups_with_batched_collectives(de
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers, attention_layer
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers, attention_layer
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cuda.sm70 import family_ops
     from tests.test_sm70_rotorquant_state import model
 
     class World:
@@ -306,7 +306,7 @@ def test_real_owner_layer_routes_both_tp_head_groups_with_batched_collectives(de
                      attn_o=torch.empty((3, 1, 256), dtype=torch.float16), attn=scratch, prefill=False,
                      input_preparation_context=None)
         buffers.owner_kernel_family, buffers.owner_graph_family, buffers.owner_graphs = "torch-reference", "uncaptured", None
-        from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
+        from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
 
         buffers.compact_indexer_stage = Staging(3, state.layers, "cpu", mtp=False)
         buffers.target_indexer_coordinates = buffers.target_indexer_frame = None
@@ -357,10 +357,10 @@ def test_real_owner_layer_routes_both_tp_head_groups_with_batched_collectives(de
 @pytest.mark.torch
 def test_compact_unowned_operands_are_zeroed_before_metadata_validation():
     import torch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import (
+    from providerone.families.qwen4_exp.cuda.history_owner import (
         allocate_target_caches, partial_statistics, normalized_partial,
     )
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     caches = allocate_target_caches(128, 256, "cpu", pair=get_pair("rotorquant-planar4-sm70-v1"),
                                     placement=HistoryPlacement(8, 2, 12), slot=1, rank=0)
@@ -377,7 +377,7 @@ def test_compact_unowned_operands_are_zeroed_before_metadata_validation():
 
 @pytest.mark.torch
 def test_independent_clone_preserves_actual_pages_without_sharing_page_tables():
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_sm70_rotorquant_state import model
 
     w = model(8)
@@ -397,7 +397,7 @@ def test_independent_clone_preserves_actual_pages_without_sharing_page_tables():
 @pytest.mark.parametrize("rows,slot", [(1, 0), (129, 3)])
 def test_prepared_fixed_metadata_reaches_actual_state_on_all_ranks(target_layers, rows, slot):
     from tests.test_sm70_rotorquant_state import model
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     placement = HistoryPlacement(8, 2, target_layers, degree=4)
     for rank in range(8):

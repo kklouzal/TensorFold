@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Supervise the ordinary TensorFold CUDA CLI ranks on one multi-GPU host.
+"""Supervise the ordinary ProviderOne CUDA CLI ranks on one multi-GPU host.
 
 V100 NUMA recipe: --gpus GPU-uuid0,...,GPU-uuid7 --numa-plan /sealed/plan.json
 --numa-plan-sha256 SHA -- MODEL --context 4096 --no-drafts. Other declared
 legacy regions may omit the plan; the new V100 campaign/recipe requires it.
 Without a plan every rank starts bound to its GPU's NUMA-node CPUs
-(``python -m tensorfold.cuda.numa_memory``, RANK_NUMA_EXEC).
-Arguments after ``--`` are passed to ``tensorfold serve`` on every rank.
+(``python -m providerone.cuda.numa_memory``, RANK_NUMA_EXEC).
+Arguments after ``--`` are passed to ``providerone serve`` on every rank.
 """
 
 from __future__ import annotations
@@ -19,14 +19,14 @@ import signal
 import sys
 from pathlib import Path
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.cohort import FAILURE_FD_ENV
-from tensorfold.cuda.expert_launch import supervise
-from tensorfold.families.deepseek_v4 import HOST_BYTES as DEEPSEEK_HOST_BYTES
-from tensorfold.families.deepseek_v4 import V41
+from providerone.cleanup import raise_failures
+from providerone.cuda.cohort import FAILURE_FD_ENV
+from providerone.cuda.expert_launch import supervise
+from providerone.families.deepseek_v4 import HOST_BYTES as DEEPSEEK_HOST_BYTES
+from providerone.families.deepseek_v4 import V41
 
 # Every rank without a sealed NUMA plan starts through this prefix: bind to its GPU's NUMA node, then exec the rank.
-RANK_NUMA_EXEC = (sys.executable, "-m", "tensorfold.cuda.numa_memory", "--")
+RANK_NUMA_EXEC = (sys.executable, "-m", "providerone.cuda.numa_memory", "--")
 
 # --kv-persist-dir: rank 0 spills its VRAM chains and every rank writes its host prefix tier image after the drain,
 # inside close. Measured on 8x V100 (all ranks writing at once, spill included): 11.1 GiB/rank in 87-111 s, about
@@ -85,7 +85,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     if args.numa_plan is not None:
         if os.environ.get('NCCL_IGNORE_CPU_AFFINITY','0')!='0':
             parser.error('NUMA rank placement requires NCCL_IGNORE_CPU_AFFINITY=0')
-        from tensorfold.cuda.rank_placement import load_plan, validate_plan
+        from providerone.cuda.rank_placement import load_plan, validate_plan
         validate_plan(load_plan(args.numa_plan,args.numa_plan_sha256),devices)
     tail = args.serve_args
     if tail[:1] == ["--"]:
@@ -95,7 +95,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
     if any(option.split("=", 1)[0] in ("--tp", "--rank", "--master", "--master-port") for option in tail):
         parser.error("the launcher supplies --tp, --rank, --master and --master-port")
     if _command_prefix is None:
-        prefix = [sys.executable, "-m", "tensorfold", "serve"]
+        prefix = [sys.executable, "-m", "providerone", "serve"]
     else:
         if (type(_command_prefix) not in (list, tuple) or not _command_prefix
                 or any(type(value) is not str or not value or "\0" in value for value in _command_prefix)):
@@ -129,7 +129,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
         image = (f" + KV persist {persist:.0f} s ({per_rank / 2**30:.1f} GiB{' on rank 0' if shared else '/rank'} "
                  f"at {PERSIST_RATE >> 20} MiB/s x {PERSIST_FACTOR} + {PERSIST_FIXED:.0f} s)")
     grace = max(_retirement_grace, drain + CLOSE_MARGIN + persist)
-    print(f"[tensorfold] launcher: shutdown grace {grace:.0f} s (drain {drain:.0f} s + close {CLOSE_MARGIN:.0f} s"
+    print(f"[providerone] launcher: shutdown grace {grace:.0f} s (drain {drain:.0f} s + close {CLOSE_MARGIN:.0f} s"
           f"{image}); a container stop timeout must exceed it (docker stop -t {math.ceil(grace) + 10})", flush=True)
     # Keep the failure channel process-owned until every rank/session retires.
     # A fatal worker can wake the supervisor even when another rank is stuck
@@ -149,7 +149,7 @@ def main(argv=None, *, _command_prefix=None, _shutdown_probe=None, _failure_prob
                        "--rank", str(rank), "--master", "127.0.0.1", "--master-port", str(args.master_port)]
             if args.numa_plan is not None:
                 env['NCCL_IGNORE_CPU_AFFINITY']='0'
-                command=[sys.executable,'-m','tensorfold.cuda.rank_placement','exec',
+                command=[sys.executable,'-m','providerone.cuda.rank_placement','exec',
                          '--plan',args.numa_plan,'--sha256',args.numa_plan_sha256,
                          '--rank',str(rank),'--',*command]
             else:      # bind to the GPU's NUMA node before the rank's interpreter starts (numa_memory)

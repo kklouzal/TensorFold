@@ -7,7 +7,7 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.markup_lex import _valid_quoted_literal
+from providerone.markup_lex import _valid_quoted_literal
 from tests.test_cuda_server_disconnect import MESSAGES, PacedEngine, app_for, post, serving
 
 WAIT = 10

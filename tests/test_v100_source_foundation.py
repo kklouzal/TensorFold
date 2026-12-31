@@ -358,7 +358,7 @@ def runtime_report():
                 "archive_info": {"hashes": {"sha256": "a" * 64}}}})
     data["install"] = [row for row in data["install"]
                        if row["metadata"]["name"] not in ("cython", "setuptools-scm", "apache-tvm-ffi", "pybind11", "wheel")]
-    for name, version in (("torch", "2.16.0.dev20261111+tfcu129sm70"), ("tensorfold", "0.6.6")):
+    for name, version in (("torch", "2.16.0.dev20261111+tfcu129sm70"), ("providerone", "0.6.6")):
         data["install"].append({"metadata": {"name": name, "version": version,
                                              "requires_dist": ["typing-extensions>=1"]},
                                 "download_info": {"url": "file:///owned/" + name, "dir_info": {}},
@@ -376,7 +376,7 @@ def runtime_report():
 def test_runtime_source_metadata_is_preserved_and_source_packages_are_installed_separately():
     data, pins = runtime_report()
     lock, receipt = SOURCE.render_build_report(data, "c" * 64, runtime=True, pins=pins)
-    assert "torch @" not in lock and "tensorfold @" not in lock
+    assert "torch @" not in lock and "providerone @" not in lock
     assert "triton @" in lock and receipt["packages"]["triton"]["version"] == "3.9.0"
     assert receipt["version"] == 2
     assert receipt["source_distributions"]["torch"] == {
@@ -418,7 +418,7 @@ def test_runtime_report_requires_actual_declared_owned_source_metadata(change):
     rows = {row["metadata"]["name"]: row for row in data["install"]}
     source = rows["torch"]
     if change == "missing-source":
-        data["install"].remove(rows["tensorfold"])
+        data["install"].remove(rows["providerone"])
     elif change == "wrong-source-version":
         source["metadata"]["version"] = "2.16.0+cu134"
     elif change == "remote-source":
@@ -504,7 +504,7 @@ def test_isolated_lint_script_dependencies_keep_their_actual_python_lifetime():
         "archive_info": {"hashes": {"sha256": "c" * 64}}}})
     lock, receipt = SOURCE.render_build_report(data, "b" * 64, lint_script=True)
     assert "cmakelint @" in lock and receipt["packages"]["cmakelint"]["version"] == "1.4.1"
-    assert receipt["schema"] == "tensorfold.v100-source-lint-script-tools"
+    assert receipt["schema"] == "providerone.v100-source-lint-script-tools"
     assert receipt["environment"]["python_version"] == "3.15"
     data["environment"]["python_version"] = "3.12"
     with pytest.raises(ValueError, match="native Linux AMD64 CPython3.15"):

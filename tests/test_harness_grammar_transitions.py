@@ -5,7 +5,7 @@ import pytest
 
 xgr = pytest.importorskip('xgrammar')
 torch = pytest.importorskip('torch')
-from tensorfold.engine import grammar  # noqa: E402
+from providerone.engine import grammar  # noqa: E402
 
 TOKENS = ['', '</think>', '<tool_call>', 'why', '```', '{', '}', '"x"', ':', '1',
           '</tool_call>', ' ', '\n', '"', '`', 'text']
@@ -89,8 +89,8 @@ def test_activation_wire_preserves_real_decoder_and_legacy_wire(grammars):
 
 def test_actual_illegal_q_is_rejected_by_masked_p_and_replays_without_q_substitution(grammars):
     import numpy as np
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.rejection import ChainPacket, ProbabilityRow, proposal_row, verify
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.rejection import ChainPacket, ProbabilityRow, proposal_row, verify
 
     spec = grammar.Spec('regex', re.escape('{"x":1}'))
     c = grammars.constraint(grammars.compile(spec), spec=spec)
@@ -114,13 +114,13 @@ def test_actual_illegal_q_is_rejected_by_masked_p_and_replays_without_q_substitu
     [-1, 0, 1, 1, 2, 0xFF, 0xFF],
 ])
 def test_rank_activation_header_refuses_malformed_fields_before_compile(header):
-    from tensorfold.cuda.rank_protocol import grammar as validate
+    from providerone.cuda.rank_protocol import grammar as validate
     with pytest.raises((ValueError, UnicodeError)):
         validate(header, len(TOKENS))
 
 
 def test_rank_activation_header_accepts_exact_pack_without_raising_transport_budget(grammars):
-    from tensorfold.cuda.rank_protocol import grammar as validate, MAX_MESSAGE_BYTES
+    from providerone.cuda.rank_protocol import grammar as validate, MAX_MESSAGE_BYTES
     assert MAX_MESSAGE_BYTES == 96 << 20
     encoded = grammar.pack(tool_constraint(grammars))
     assert validate(encoded, len(TOKENS)) is encoded

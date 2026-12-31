@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
+from providerone import cli, families
+from providerone.families import gemma4
 
 Q8, Q4, H64 = "rotorquant8-norm", "rotorquant-iso64-norm4", "rotorquant-iso64-norm4-h64"
 
@@ -38,8 +38,8 @@ def test_serve_options_admit_both_formats_for_gemma(tmp_path, name):
 
 @pytest.mark.parametrize("name", [None, Q8, Q4])
 def test_family_forwards_only_a_rotorquant_selection(monkeypatch, tmp_path, name):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine
     monkeypatch.setattr(families, "read_config", lambda *_: raw())
     monkeypatch.setattr(precision, "mode", lambda: precision.CHECKPOINT)
     seen = []
@@ -62,7 +62,7 @@ def test_tp8_refuses_the_single_gpu_q4_format(monkeypatch, tmp_path):
 
 
 def test_dense_e2b_refuses_rotorquant(monkeypatch, tmp_path):
-    from tensorfold.families.gemma4.cuda import e2b_metadata
+    from providerone.families.gemma4.cuda import e2b_metadata
     monkeypatch.setattr(families, "read_config", lambda *_: raw())
     monkeypatch.setattr(e2b_metadata, "is_dense_gemma", lambda _: True)
     with pytest.raises(ValueError, match="dense E2B keeps BF16 KV"):
@@ -71,6 +71,6 @@ def test_dense_e2b_refuses_rotorquant(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("options", [{"global_trig": True}, {"global_cache": "k"}])
 def test_engine_refuses_derived_bf16_tables_before_admission(tmp_path, options):
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
     with pytest.raises(ValueError, match="BF16 raw rows"):
         Gemma4Engine(tmp_path, kv_dtype=Q8, **options)

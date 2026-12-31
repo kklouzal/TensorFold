@@ -6,9 +6,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("triton")
-from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_engine import E2BEngine  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e4b import e4b_config  # noqa: E402 - optional runtime admitted above
 
@@ -41,9 +41,9 @@ def test_pack4_e2b_refused_by_engine_and_target_before_runtime(tmp_path,monkeypa
 
 
 def test_e4b_pack4_constructor_policy_is_forwarded_before_late_failure(tmp_path,monkeypatch):
-    import tensorfold.cuda.chat_template as template
-    import tensorfold.token_metadata as tokens
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    import providerone.cuda.chat_template as template
+    import providerone.token_metadata as tokens
+    from providerone.families.gemma4.cuda import e2b_engine
     (tmp_path/"config.json").write_text(json.dumps(e4b_config()))
     observed=[]
     failure=RuntimeError("stop before target allocation")
@@ -64,7 +64,7 @@ def test_e4b_pack4_constructor_policy_is_forwarded_before_late_failure(tmp_path,
 
 
 def test_primitive_rejects_pack4_kv1_before_any_workspace_allocation(monkeypatch):
-    from tensorfold.families.gemma4.cuda.e2b_attention import chronological_attention
+    from providerone.families.gemma4.cuda.e2b_attention import chronological_attention
     q=torch.zeros(1,8,2,256,dtype=torch.bfloat16)
     k=torch.zeros(1,1,4,256,dtype=torch.bfloat16)
     monkeypatch.setattr(torch,"empty",lambda *_,**__:pytest.fail("invalid PACK4 allocated workspace"))
@@ -76,7 +76,7 @@ def test_primitive_rejects_pack4_kv1_before_any_workspace_allocation(monkeypatch
 def test_pack_choice_reaches_only_canonical_decode_not_prompt_or_reference(monkeypatch,packing):
     from transformers import DynamicCache,Gemma4TextConfig
     from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention,eager_attention_forward
-    from tensorfold.families.gemma4.cuda import e2b_attention,e2b_prompt_sdpa
+    from providerone.families.gemma4.cuda import e2b_attention,e2b_prompt_sdpa
     cfg=Gemma4TextConfig(hidden_size=16,num_hidden_layers=2,num_attention_heads=8,num_key_value_heads=2,
                         head_dim=4,global_head_dim=8,num_kv_shared_layers=0,sliding_window=8,
                         layer_types=["sliding_attention","full_attention"])

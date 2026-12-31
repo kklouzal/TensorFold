@@ -42,7 +42,7 @@ def log(*a):
 
 
 def shared_groups(planes_dir, scratch):
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     meta = json.loads((Path(planes_dir) / "meta.json").read_text())["tensors"]
 
     def planes(name):
@@ -70,8 +70,8 @@ def iq2_xxs(shape, generator, device="cuda"):
 
 
 def routed_bank(generator, cpu_generator):
-    from tensorfold.cuda.sm70 import ds41_decode_moe as em
-    from tensorfold.cuda.sm70.ds41_expert_planes import store
+    from providerone.cuda.sm70 import ds41_decode_moe as em
+    from providerone.cuda.sm70.ds41_expert_planes import store
     ext = em.extension()
     gate = iq2_xxs((LOCAL, INTER, HIDDEN // 256), generator)
     up = iq2_xxs((LOCAL, INTER, HIDDEN // 256), generator)
@@ -111,12 +111,12 @@ def capture(fn):
 
 
 def main(planes_dir, out_path):
-    from tensorfold.cuda.sm70 import ds41_decode_moe as em
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.cuda.sm70 import onecat_ds41 as native
-    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves, route_local
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+    from providerone.cuda.sm70 import ds41_decode_moe as em
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import onecat_ds41 as native
+    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves, route_local
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
 
     dense.prepare()
     native.prepare()
@@ -206,14 +206,14 @@ def layer_mode(planes_dir, base_path, out_path):
     import importlib.util
     from types import SimpleNamespace
 
-    from tensorfold.cuda.sm70 import ds41_decode_moe as em
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.cuda.sm70 import onecat_ds41 as native
-    from tensorfold.families.deepseek_v4.cuda import target as new
-    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+    from providerone.cuda.sm70 import ds41_decode_moe as em
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import onecat_ds41 as native
+    from providerone.families.deepseek_v4.cuda import target as new
+    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
 
-    spec = importlib.util.spec_from_file_location("tensorfold.families.deepseek_v4.cuda._target_base", base_path)
+    spec = importlib.util.spec_from_file_location("providerone.families.deepseek_v4.cuda._target_base", base_path)
     base = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(base)
     dense.prepare()

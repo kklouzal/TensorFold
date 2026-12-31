@@ -3,7 +3,7 @@ which MultiDecoder._round uses both to decide whether the pass runs alone first 
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.prompt_plan import merged_room
+from providerone.families.qwen4_exp.cuda.prompt_plan import merged_room
 
 DEPTH = 4                                              # MTP4: (depth + 1) verify rows a live reply
 

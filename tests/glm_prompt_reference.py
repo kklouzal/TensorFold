@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from tensorfold.families.glm5_next.prompts import EFFORT_LINE, OPENED, clear_thinking, thinking_off_prompt
+from providerone.families.glm5_next.prompts import EFFORT_LINE, OPENED, clear_thinking, thinking_off_prompt
 
 
 def thinking_off(text: str) -> str:
@@ -27,7 +27,7 @@ class GlmTokenizer:
 
     def render_prompt_literals(self, messages, **kwargs):
         """Preserve the native wrapper's post-render transformation and origins."""
-        from tensorfold.server.prompt_literals import render_hf_prompt
+        from providerone.server.prompt_literals import render_hf_prompt
 
         kwargs.setdefault("clear_thinking", self._clear)
         rendered = render_hf_prompt(self._inner, messages, **kwargs)

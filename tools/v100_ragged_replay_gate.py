@@ -24,7 +24,7 @@ else:
     import v100_onecat_campaign as campaign
     import v100_short_container as lifetime
 
-SCHEMA = 'tensorfold.native-ragged-gate-operation-v2'
+SCHEMA = 'providerone.native-ragged-gate-operation-v2'
 SHA = re.compile('[0-9a-f]{64}')
 HEALTH = {
     'gpu': ['nvidia-smi', '--query-gpu=index,uuid,ecc.errors.uncorrected.volatile.total,ecc.errors.uncorrected.aggregate.total,retired_pages.single_bit_ecc.count,retired_pages.double_bit.count,retired_pages.pending', '--format=csv,noheader'],
@@ -136,16 +136,16 @@ def validate_operation(value):
         require(Path(row['path']).resolve() == Path(__file__).with_name(name).resolve() == loaded[name].resolve(),
                 'actual imported host controller helper origin differs')
     oracle = object_json(asset(value['oracle'], 4096))
-    expected_oracle = {'schema': 'tensorfold.native-ragged-replay-input-v2', 'key': [28, 8],
+    expected_oracle = {'schema': 'providerone.native-ragged-replay-input-v2', 'key': [28, 8],
         'layouts': [[5, 5, 5, 5, 5, 1, 1, 1], [1, 5, 2, 4, 5, 3, 4, 4]],
         'slots': 10, 'maximum_context_rows': 10, 'comparison': 'bit-exact',
         'mtp_single_row_groups': [3, 5, 6, 7]}
     require(json.dumps(oracle, sort_keys=True) == json.dumps(expected_oracle, sort_keys=True), 'closed native oracle DATA differs')
     demand = object_json(asset(value['demand'], 1 << 20))
-    require(demand.get('schema') == 'tensorfold.source27.actual-graph-demand-result-v1'
+    require(demand.get('schema') == 'providerone.source27.actual-graph-demand-result-v1'
             and demand.get('all8_event_and_histogram_census_identical') is True, 'actual Source27 demand evidence required')
     profile = object_json(asset(value['profile'], 16 << 20))
-    require(profile.get('schema') == 'tensorfold.execution-profile-manifest' and profile.get('version') == 1
+    require(profile.get('schema') == 'providerone.execution-profile-manifest' and profile.get('version') == 1
             and type(profile.get('artifacts')) is dict and profile['artifacts'], 'original execution profile required')
     policy = profile['preparation']['exact_graph_policy']
     fields(policy, ('policy', 'keys', 'evidence_sha256'))
@@ -169,7 +169,7 @@ def validate_operation(value):
 
 def authorization(value, *, operation_sha, spec, boot_id):
     fields(value, ('schema', 'approved', 'operation_sha256', 'controller_sha256', 'source_uid', 'image', 'boot_id'))
-    require(value['schema'] == 'tensorfold.native-ragged-gate-root-go-v1' and value['approved'] is True
+    require(value['schema'] == 'providerone.native-ragged-gate-root-go-v1' and value['approved'] is True
             and value['operation_sha256'] == operation_sha and value['source_uid'] == spec['source']['source_uid']
             and value['image'] == spec['image'] and value['boot_id'] == boot_id
             and value['controller_sha256'] == spec['controller_closure']['v100_ragged_replay_gate.py']['sha256'],
@@ -200,11 +200,11 @@ def container_argv(spec, source, bundle, operator, output):
         '--ulimit', 'memlock=-1:-1', '--ulimit', 'nofile=1048576:1048576', '--ulimit', 'core=0:0',
         '--tmpfs', '/tmp:rw,exec,nosuid,nodev,size=8g,mode=1777']
     env = {'NVIDIA_VISIBLE_DEVICES': gpus, 'CUDA_VISIBLE_DEVICES': gpus, 'NVIDIA_DRIVER_CAPABILITIES': 'compute,utility',
-        'TENSORFOLD_NUMA_RECEIPT_DIR': '/evidence/numa', 'NCCL_IGNORE_CPU_AFFINITY': '0',
-        'TENSORFOLD_NO_UPDATE_CHECK': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1',
+        'PROVIDERONE_NUMA_RECEIPT_DIR': '/evidence/numa', 'NCCL_IGNORE_CPU_AFFINITY': '0',
+        'PROVIDERONE_NO_UPDATE_CHECK': '1', 'PYTHONDONTWRITEBYTECODE': '1', 'PYTHONUNBUFFERED': '1',
         'OMP_NUM_THREADS': '1', 'OPENBLAS_NUM_THREADS': '1', 'MKL_NUM_THREADS': '1',
-        'TF_GGUF_ASSETS_DIR': '/cache/gguf_assets', 'TENSORFOLD_SM70_PROFILE': 'reference',
-        'TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN': 'grouped-v1', 'TENSORFOLD_PREFILL_ROWS': '256'}
+        'TF_GGUF_ASSETS_DIR': '/cache/gguf_assets', 'PROVIDERONE_SM70_PROFILE': 'reference',
+        'PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN': 'grouped-v1', 'PROVIDERONE_PREFILL_ROWS': '256'}
     for name, value in env.items():
         args += ['-e', name + '=' + value]
     for host, target, mode in ((spec['model']['models_root'], '/models', 'ro'), (str(source / 'source/tools'), '/tools', 'ro'),
@@ -236,16 +236,16 @@ def collect(output, spec, frozen):
     """Consume bounded actual all-rank receipts; no output/model oracle substitute."""
     rows = []
     expected_sources = {name: frozen['files'][path]['sha256'] for name, path in (
-        ('engine', 'src/tensorfold/families/qwen4_exp/cuda/engine.py'),
-        ('graph_controller', 'src/tensorfold/families/qwen4_exp/cuda/multi_graphs.py'),
-        ('graph_policy', 'src/tensorfold/families/qwen4_exp/cuda/exact_graphs.py'),
+        ('engine', 'src/providerone/families/qwen4_exp/cuda/engine.py'),
+        ('graph_controller', 'src/providerone/families/qwen4_exp/cuda/multi_graphs.py'),
+        ('graph_policy', 'src/providerone/families/qwen4_exp/cuda/exact_graphs.py'),
         ('observer_tool', 'tools/v100_owned_qualification.py'))}
     expected_keys = object_json(asset(spec['profile'], 16 << 20))['preparation']['exact_graph_policy']['keys']
     expected_layouts = object_json(asset(spec['oracle'], 4096))['layouts']
     for rank in range(8):
         path = output / 'qualification' / f'ragged-replay-rank-{rank}.json'
         row = object_json(read(path.absolute(), 8 << 20))
-        require(row['schema'] == 'tensorfold.native-ragged-replay-oracle-v2' and row['rank'] == rank
+        require(row['schema'] == 'providerone.native-ragged-replay-oracle-v2' and row['rank'] == rank
                 and row['input_sha256'] == spec['oracle']['sha256'] and len(row['cases']) == 2
                 and all(case['exact'] is True for case in row['cases'])
                 and [case['lengths'] for case in row['cases']] == expected_layouts
@@ -261,7 +261,7 @@ def collect(output, spec, frozen):
                 'all four actual single-row hot MTP group receipts required')
         for phase in ('before_probe', 'after_probe'):
             accounting = row['accounting'][phase]
-            require(accounting['rank'] == rank and accounting['schema'] == 'tensorfold.native-ragged-accounting-v2'
+            require(accounting['rank'] == rank and accounting['schema'] == 'providerone.native-ragged-accounting-v2'
                     and accounting['catalogue']['evidence_sha256'] == spec['demand']['sha256']
                     and sorted(accounting['catalogue']['captured_keys']) == sorted(expected_keys)
                     and all(sorted(accounting['catalogue'][name]) == sorted(expected_keys) for name in ('requested_keys', 'selected_keys', 'available_keys'))
@@ -279,7 +279,7 @@ def collect(output, spec, frozen):
         startup = object_json(read(startup_path.absolute(), 8 << 20))
         require(startup['rank'] == rank and startup['world'] == 8 and startup['state_count'] == 24
                 and startup['capability'] == [7, 0] and startup['tool_sha256'] == expected_sources['observer_tool']
-                and startup['runtime_cli_sha256'] == frozen['files']['src/tensorfold/cli.py']['sha256']
+                and startup['runtime_cli_sha256'] == frozen['files']['src/providerone/cli.py']['sha256']
                 and startup['history_host_obligation'] == {'global_bytes': row['resources']['global_host_obligation_bytes'],
                     'input_sha256': spec['oracle']['sha256']}, 'startup/source/admission rank binding differs')
         rows.append({'rank': rank, 'oracle': {'file': str(path.relative_to(output)), **campaign.identity(path)},
@@ -391,7 +391,7 @@ def run(spec, output, *, root_go, operation_sha, owner_factory=lifetime.OwnedCon
             errors.append(error)
     failed = owner.exit_code(primary) or bool(errors)
     try:
-        campaign.publish(output / 'result.json', {'schema': 'tensorfold.native-ragged-gate-result-v2', 'cid': owner.cid,
+        campaign.publish(output / 'result.json', {'schema': 'providerone.native-ragged-gate-result-v2', 'cid': owner.cid,
             'state': owner.state, 'server_log': 'logs/console.log', 'exit_code': int(failed), 'primary': None if primary is None else repr(primary),
             'cleanup': [repr(error) for error in errors], 'oracle_receipts': receipts,
             'elapsed_s': time.monotonic() - started, 'removed': removed, 'P3_valid': False, 'quality_qualified': False})

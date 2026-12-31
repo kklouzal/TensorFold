@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from tensorfold.cuda import rank_placement as placement
+from providerone.cuda import rank_placement as placement
 
 
 @pytest.fixture
@@ -154,7 +154,7 @@ def test_common_launcher_keeps_original_exec_command_and_failure_fd(hardware,tmp
         '--numa-plan-sha256',sha,'--','MODEL'],_command_prefix=['python','worker.py'])==0
     commands,environments,options=calls[0]
     for command,env in zip(commands,environments):
-        assert command[:3]==[launch_cuda_tp.sys.executable,'-m','tensorfold.cuda.rank_placement']
+        assert command[:3]==[launch_cuda_tp.sys.executable,'-m','providerone.cuda.rank_placement']
         assert 'worker.py' in command and env['NCCL_IGNORE_CPU_AFFINITY']=='0'
         assert env['CUDA_VISIBLE_DEVICES']in value['ordered_gpu_uuids']
     assert options['pass_fds']

@@ -1,6 +1,6 @@
-# Contributing to TensorFold
+# Contributing to ProviderOne
 
-The maintained fork is `https://github.com/kklouzal/TensorFold`, on
+The maintained fork is `https://github.com/kklouzal/ProviderOne`, on
 `python-0.6`; upstream is `https://github.com/ashhart/TensorFold`.
 
 | You want to | Read |
@@ -33,7 +33,7 @@ There is no automatic test run on GitHub. What you do not test, nobody tests.
 
 ```bash
 git fetch origin
-git worktree add ../tensorfold-my-change -b my-change origin/python-0.6
+git worktree add ../providerone-my-change -b my-change origin/python-0.6
 ```
 
 - Never edit the source that a running test uses. Test arms run from a commit or an image, not from a folder in use.
@@ -130,8 +130,8 @@ Upstream's `python-0.6` is merged through a branch that can be reviewed. Upstrea
 ```bash
 git remote add upstream https://github.com/ashhart/TensorFold.git     # once
 git fetch origin upstream
-git worktree add ../tensorfold-upstream -b integrate-upstream-YYYYMMDD origin/python-0.6
-cd ../tensorfold-upstream
+git worktree add ../providerone-upstream -b integrate-upstream-YYYYMMDD origin/python-0.6
+cd ../providerone-upstream
 git merge upstream/python-0.6
 ```
 

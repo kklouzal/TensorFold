@@ -36,17 +36,17 @@ class TensorMetadata:
         return True
 
 
-def fixture(rank=0, method="tensorfold-fp32-epilogue", depth=0, down_method="tensorfold", iq2_source="active-frame",
-            prefill_method="tensorfold"):
-    from tensorfold.families.qwen4_exp.cuda import onecat_experts as api
-    from tensorfold.families.qwen4_exp.cuda import onecat_frame_experts as frame_api
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Arena, Plan
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-    from tensorfold.cuda.sm70.onecat_gpu_packing import layout
+def fixture(rank=0, method="providerone-fp32-epilogue", depth=0, down_method="providerone", iq2_source="active-frame",
+            prefill_method="providerone"):
+    from providerone.families.qwen4_exp.cuda import onecat_experts as api
+    from providerone.families.qwen4_exp.cuda import onecat_frame_experts as frame_api
+    from providerone.families.qwen4_exp.cuda.owned_experts import Arena, Plan
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.cuda.sm70.onecat_gpu_packing import layout
 
     spec = tool.create_capability(method, device_budget_bytes=117976064, global_host_bytes=1 << 20,
                                   down_method=down_method, iq2_source=iq2_source, prefill_method=prefill_method)
-    onecat_gu = method != "tensorfold"
+    onecat_gu = method != "providerone"
     owner = object.__new__(frame_api.OneCatFrameOwner)
     owner.spec, owner.lease = spec, api._Lease()
     owner.lease.enabled = True
@@ -115,10 +115,10 @@ def fixture(rank=0, method="tensorfold-fp32-epilogue", depth=0, down_method="ten
     owner.phase_before = {"free": 8 << 30, "allocated": 20 << 30, "reserved": 21 << 30}
     owner.phase_after = {"free": 7 << 30, "allocated": 21 << 30, "reserved": 22 << 30}
     owner.forecast_record = {"policy": frame_api.POLICY, "pin": api.PIN, "method": spec.method,
-        "down_method": down_method, "down_format_policy": {"20": down_method, "42": "tensorfold"},
+        "down_method": down_method, "down_format_policy": {"20": down_method, "42": "providerone"},
         "iq2_source": iq2_source,
         "prefill_method": prefill_method,
-        "mtp_provider": "tensorfold-fp32-mtp",
+        "mtp_provider": "providerone-fp32-mtp",
         "banks": 48, "decode_rows_limit": 32, "output_kind": "unweighted-slots",
         "additional_device_bytes": max(layout(k)["pair_plane_bytes"] for k in kinds) + 11264 if onecat_gu else 0,
         "additional_device_scope": "persistent mutable execution frame; additive resident credit, not immutable weights",
@@ -135,7 +135,7 @@ def fixture(rank=0, method="tensorfold-fp32-epilogue", depth=0, down_method="ten
     q8 = status = None
     scratch_bytes = 0
     if down_method == "onecat-q8-slots":
-        from tensorfold.cuda.sm70.onecat_moe_down import scratch_layout
+        from providerone.cuda.sm70.onecat_moe_down import scratch_layout
 
         facts = scratch_layout(24)
         q8, status = TensorMetadata(facts["q8_shape"], pointer + 123), TensorMetadata(facts["status_shape"], pointer + 456)
@@ -152,14 +152,14 @@ def fixture(rank=0, method="tensorfold-fp32-epilogue", depth=0, down_method="ten
         scratch_bytes += facts["additional_device_bytes"]
         resources.update(onecat_down_scratch_bytes=scratch_bytes, materialized_onecat_down_scratch_bytes=scratch_bytes)
     if depth:
-        from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
-        from tensorfold.families.qwen4_exp.cuda.owned_experts import POLICY as owned_policy
+        from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+        from providerone.families.qwen4_exp.cuda.owned_experts import POLICY as owned_policy
 
         bank = object.__new__(GGUFExperts)
         bank.partition, bank.implementation = partition, owned_policy
-        bank._owned_expert_plan, bank._owned_expert_role = plan, "tensorfold-fp32-mtp"
+        bank._owned_expert_plan, bank._owned_expert_role = plan, "providerone-fp32-mtp"
         mtp = NS(layer=NS(moe=NS(experts=bank)))
-        resources["mtp_expert_implementation"] = "tensorfold-fp32"
+        resources["mtp_expert_implementation"] = "providerone-fp32"
         buffers["mbuf"] = NS(rows=24, owned_experts=Arena(plan, None, None, None))
     w = NS(meta={"onecat_experts": owner, "owned_expert_plan": plan}, layers=layers, mtp=mtp)
     engine = NS(w=w, _owned_expert_plan=plan, _onecat_owner=owner,
@@ -173,7 +173,7 @@ class FrameBinding(unittest.TestCase):
     def test_baseline_import_isolation_and_budget_refusal(self):
         original = builtins.__import__
         def reject(name, *args, **kwargs):
-            if name.startswith("tensorfold"):
+            if name.startswith("providerone"):
                 raise AssertionError("baseline imported runtime")
             return original(name, *args, **kwargs)
         with patch("builtins.__import__", side_effect=reject):
@@ -184,7 +184,7 @@ class FrameBinding(unittest.TestCase):
                     tool.create_capability(None, **kwargs)
 
     def test_explicit_methods_and_budgets(self):
-        from tensorfold.families.qwen4_exp.cuda.onecat_experts import METHODS, OneCatGU
+        from providerone.families.qwen4_exp.cuda.onecat_experts import METHODS, OneCatGU
         for method in METHODS:
             e, selected = fixture(method=method)
             self.assertIs(type(selected), OneCatGU)
@@ -209,11 +209,11 @@ class FrameBinding(unittest.TestCase):
         self.assertEqual(len({r["record"]["frame"]["storage_pointer_local_only"] for r in records}), 8)
         self.assertTrue(all(r["record"]["profile"] == records[0]["record"]["profile"] for r in records))
 
-    def test_mtp4_is_bound_to_original_tensorfold_provider(self):
+    def test_mtp4_is_bound_to_original_providerone_provider(self):
         e, selected = fixture(depth=4)
         receipt = tool.bound_receipt(e, selected)
-        self.assertEqual(receipt["mtp"], {"banks": 1, "depth": 4, "implementation": "tensorfold-fp32",
-                                         "role": "tensorfold-fp32-mtp", "target_selector_applies": False})
+        self.assertEqual(receipt["mtp"], {"banks": 1, "depth": 4, "implementation": "providerone-fp32",
+                                         "role": "providerone-fp32-mtp", "target_selector_applies": False})
         self.assertIsNone(tool.bound_receipt(*fixture())["mtp"])
 
     def test_mtp_provider_and_target_selection_must_not_be_confused(self):
@@ -231,20 +231,20 @@ class FrameBinding(unittest.TestCase):
                 tool.bound_receipt(e, selected)
 
     def test_independent_gu_down_selections_bind_modules_and_scratch(self):
-        from tensorfold.families.qwen4_exp.cuda.onecat_experts import METHODS, DOWN_METHODS
+        from providerone.families.qwen4_exp.cuda.onecat_experts import METHODS, DOWN_METHODS
         for method in METHODS:
             for down_method in DOWN_METHODS:
-                for prefill in ("tensorfold", "candidate"):
+                for prefill in ("providerone", "candidate"):
                     with self.subTest(method=method, down_method=down_method, prefill=prefill):
                         e, selected = fixture(method=method, down_method=down_method, depth=4, prefill_method=prefill)
                         receipt = tool.bound_receipt(e, selected)
                         self.assertEqual(receipt["record"]["profile"]["down_method"], down_method)
                         self.assertEqual(receipt["record"]["profile"]["prefill_method"], prefill)
                         self.assertEqual(receipt["record"]["profile"]["additional_device_bytes"],
-                                         0 if method == "tensorfold" else 117976064)
-                        self.assertEqual(receipt["origins"]["q8_down"] is None, down_method == "tensorfold")
+                                         0 if method == "providerone" else 117976064)
+                        self.assertEqual(receipt["origins"]["q8_down"] is None, down_method == "providerone")
                         scratch = 47616 + (63488 if prefill == "candidate" else 0)
-                        self.assertEqual(receipt["down_scratch"]["bytes"], scratch if down_method != "tensorfold" else 0)
+                        self.assertEqual(receipt["down_scratch"]["bytes"], scratch if down_method != "providerone" else 0)
 
     def test_candidate_prefill_scratch_has_independent_storage_and_charge(self):
         e, selected = fixture(down_method="onecat-q8-slots", prefill_method="candidate", depth=4)
@@ -256,7 +256,7 @@ class FrameBinding(unittest.TestCase):
 
     def test_down_module_credit_and_role_scratch_mismatches_fail_closed(self):
         mutations = [lambda e: setattr(e._onecat_owner, "q8_down", None),
-            lambda e: e._onecat_owner.forecast_record.update(down_method="tensorfold"),
+            lambda e: e._onecat_owner.forecast_record.update(down_method="providerone"),
             lambda e: e.multi.owned_expert_resources.update(materialized_onecat_down_scratch_bytes=0),
             lambda e: setattr(e.multi.buf.owned_experts.q8, "shape", (1,)),
             lambda e: setattr(e.multi.buf.owned_experts.status, "pointer", e.multi.buf.owned_experts.q8.pointer),
@@ -277,7 +277,7 @@ class FrameBinding(unittest.TestCase):
             tool.bound_receipt(e, selected)
 
     def test_graph_receipt_binds_admitted_target_and_mtp_pieces(self):
-        from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+        from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
 
         e, selected = fixture(depth=4)
         e.graphs_requested = True
@@ -348,7 +348,7 @@ class FrameBinding(unittest.TestCase):
                 tool.bound_receipt(e, s)
 
     def test_old_owner_and_retained_plane_schema_rejected(self):
-        from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatOwner
+        from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatOwner
         e, s = fixture()
         e._onecat_owner = object.__new__(OneCatOwner)
         with self.assertRaises(ValueError):

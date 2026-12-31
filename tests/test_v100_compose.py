@@ -18,10 +18,10 @@ DEPLOY = Path(__file__).resolve().parents[1] / "deploy" / "v100"
 
 def render(compose, tmp_path, *, waiting=None, method="mtp", etp=None, drafts=None, prefill=None, variables=None):
     env = {name: value for name, value in os.environ.items()
-           if not name.startswith(("TF_", "TENSORFOLD_")) and name not in
+           if not name.startswith(("TF_", "PROVIDERONE_")) and name not in
            ("MODEL_ROOT", "GGUF_FILE", "MTP_DIRECTORY", "DRAFTER_DIRECTORY")}
     env.update(MODEL_ROOT=str(tmp_path / "model files"), GGUF_FILE="/models/first shard; literal $(not-a-command).gguf",
-               TENSORFOLD_V100_IMAGE="tensorfold-v100:controlled-compose-fixture",
+               PROVIDERONE_V100_IMAGE="providerone-v100:controlled-compose-fixture",
                TF_MAX_PENDING_REQUESTS="3", TF_MAX_HTTP_CONNECTIONS="4", TF_DRAFT_METHOD=method,
                TF_KV_DTYPE="fp16", TF_V100_LAUNCH="reference",  # the legacy reference argv; production tests below
                # Sealed NUMA placement inputs the recipe requires (values are only rendered here).
@@ -50,7 +50,7 @@ def render(compose, tmp_path, *, waiting=None, method="mtp", etp=None, drafts=No
     # Compose config re-escapes every dollar for round-trip serialization
     # (Docker Compose cmd/compose/config.go, runConfig). Decode that display
     # layer once before executing the actual runtime command/entrypoint.
-    return json.loads(result.stdout.replace("$$", "$"))["services"]["tensorfold"]
+    return json.loads(result.stdout.replace("$$", "$"))["services"]["providerone"]
 
 
 def actual_argv(service, *, succeeds=True, stubs=None):
@@ -61,7 +61,7 @@ def actual_argv(service, *, succeeds=True, stubs=None):
     assert entry[:2] == ["/bin/bash", "-c"] and len(entry) == 4
     # Capture only the exec boundary. The actual rendered Bash array/quoting
     # code runs unchanged, without starting a model or an alternate interpreter.
-    script = ("source() { [[ $1 == /run/tensorfold-v100/personal_profile.sh ]] || return 2; "
+    script = ("source() { [[ $1 == /run/providerone-v100/personal_profile.sh ]] || return 2; "
               "builtin source \"$TF_TEST_PROFILE_HELPER\"; "
               "[[ -z $TF_TEST_STUBS ]] || builtin source \"$TF_TEST_STUBS\"; }\n"
               "exec() { printf '%s\\0' \"$@\"; }\n" + entry[2])
@@ -83,7 +83,7 @@ def actual_argv(service, *, succeeds=True, stubs=None):
     ("int8", 24, 226493088), ("rotorquant-iso4-sm70-v1", 32, 301990784),
     ("rotorquant-iso64-norm4-h64", 32, 301990784)])
 def test_personal_codecs_reach_actual_cli_with_finite_admin_ceilings(compose, tmp_path, codec, cap, waiting):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
     service = render(compose, tmp_path, variables={
         "TF_KV_DTYPE": codec, "TF_MAX_PENDING_REQUESTS": None, "TF_MAX_HTTP_CONNECTIONS": None})
     argv = actual_argv(service)
@@ -92,7 +92,7 @@ def test_personal_codecs_reach_actual_cli_with_finite_admin_ceilings(compose, tm
     assert parsed.context == 262144 and parsed.mtp_drafts == 4
     assert parsed.max_pending_requests == 2 * cap and parsed.max_http_connections == 2 * cap + 1
     assert parsed.max_waiting_input_bytes == 2 * waiting
-    mounted = [v for v in service["volumes"] if v["target"] == "/run/tensorfold-v100/personal_profile.sh"]
+    mounted = [v for v in service["volumes"] if v["target"] == "/run/providerone-v100/personal_profile.sh"]
     assert len(mounted) == 1 and mounted[0]["read_only"] is True
 
 
@@ -148,7 +148,7 @@ def test_fifo_uses_only_the_explicit_waiting_budget(compose, tmp_path):
     owners = [mount for mount in service["volumes"] if all(Path(cache).is_relative_to(mount["target"]) for cache in caches)]
     assert len(owners) == 1
     assert owners[0]["target"] == "/cache" and owners[0]["type"] == "volume"
-    assert owners[0]["source"] == "tensorfold-v100-cache" and not owners[0].get("read_only", False)
+    assert owners[0]["source"] == "providerone-v100-cache" and not owners[0].get("read_only", False)
     assert caches[0] != caches[1] and all(Path(cache).is_absolute() for cache in caches)
 
 
@@ -180,7 +180,7 @@ def test_explicit_expert_degree_reaches_only_the_server_argv(compose, tmp_path, 
 
 
 def test_expert_degree_metacharacters_are_literal_and_rejected_by_cli(compose, tmp_path, capsys):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
 
     witness = tmp_path / "must not be created"
     value = f"4; touch '{witness}' $(touch '{witness}')"
@@ -196,7 +196,7 @@ def test_expert_degree_metacharacters_are_literal_and_rejected_by_cli(compose, t
 
 @pytest.mark.parametrize("drafts,expected", [(None, 4), ("", 4), ("0", 0), ("2", 2), ("6", 6)])
 def test_mtp_default_four_and_explicit_overrides_reach_actual_argv(compose, tmp_path, drafts, expected):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
 
     argv = actual_argv(render(compose, tmp_path, drafts=drafts))
     parsed = build_parser().parse_args(["serve", *argv[argv.index("--") + 1:]])
@@ -206,26 +206,26 @@ def test_mtp_default_four_and_explicit_overrides_reach_actual_argv(compose, tmp_
 
 @pytest.mark.parametrize("prefill,expected", [(None, None), ("", None), ("256", 256), ("2048", 2048)])
 def test_prefill_rows_environment_reaches_the_existing_backend_parser(compose, tmp_path, monkeypatch, prefill, expected):
-    from tensorfold.cuda.geometry import indexed_prefill_rows
+    from providerone.cuda.geometry import indexed_prefill_rows
 
     service = render(compose, tmp_path, prefill=prefill)
-    forwarded = service["environment"]["TENSORFOLD_PREFILL_ROWS"]
+    forwarded = service["environment"]["PROVIDERONE_PREFILL_ROWS"]
     assert forwarded == ("" if prefill is None else prefill)
     assert actual_argv(service) == ["/opt/venv/bin/python", *service["command"]]
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", forwarded)
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", forwarded)
     assert indexed_prefill_rows() == expected
 
 
 def test_prefill_rows_metacharacters_stay_literal_and_backend_refuses(compose, tmp_path, monkeypatch):
-    from tensorfold.cuda.geometry import indexed_prefill_rows
+    from providerone.cuda.geometry import indexed_prefill_rows
 
     witness = tmp_path / "must not be created"
     value = f"256; touch '{witness}' $(touch '{witness}')"
     service = render(compose, tmp_path, prefill=value)
-    assert service["environment"]["TENSORFOLD_PREFILL_ROWS"] == value
+    assert service["environment"]["PROVIDERONE_PREFILL_ROWS"] == value
     assert actual_argv(service) == ["/opt/venv/bin/python", *service["command"]]
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", service["environment"]["TENSORFOLD_PREFILL_ROWS"])
-    with pytest.raises(ValueError, match="TENSORFOLD_PREFILL_ROWS"):
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", service["environment"]["PROVIDERONE_PREFILL_ROWS"])
+    with pytest.raises(ValueError, match="PROVIDERONE_PREFILL_ROWS"):
         indexed_prefill_rows()
     assert not witness.exists()
 
@@ -234,7 +234,7 @@ def production_stubs(tmp_path):
     """Replace only the two side effects (tmpfs directory, header-only manifest tool) with recorders."""
     stubs = tmp_path / "stubs.sh"
     stubs.write_text(f"""
-mktemp() {{ [[ $1 == -d && $2 == /run/tensorfold-v100/runtime/launch.XXXXXXXX ]] || return 3; echo {tmp_path}/launch; }}
+mktemp() {{ [[ $1 == -d && $2 == /run/providerone-v100/runtime/launch.XXXXXXXX ]] || return 3; echo {tmp_path}/launch; }}
 _tf_v100_manifest() {{ printf '%s\\n' "$@" > {tmp_path}/manifest-call; }}
 """)
     return stubs
@@ -246,12 +246,12 @@ def production(compose, tmp_path, variables=None):
 
 
 def test_default_compose_is_the_production_q4_32_full_window_launch(compose, tmp_path):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
 
     service = production(compose, tmp_path)
     assert service["environment"]["TF_V100_LAUNCH"] == "production"
-    assert any(mount.get("target") == "/run/tensorfold-v100/runtime" and mount.get("type") == "tmpfs"
-               for mount in service["volumes"]) or "/run/tensorfold-v100/runtime:size=16m,mode=0700" in service.get("tmpfs", [])
+    assert any(mount.get("target") == "/run/providerone-v100/runtime" and mount.get("type") == "tmpfs"
+               for mount in service["volumes"]) or "/run/providerone-v100/runtime:size=16m,mode=0700" in service.get("tmpfs", [])
     argv = actual_argv(service, stubs=production_stubs(tmp_path))
     split = argv.index("--")
     assert argv[:2] == ["/opt/venv/bin/python", "/src/tools/v100_owned_qualification.py"]
@@ -300,7 +300,7 @@ def test_production_refuses_unsupported_configurations_before_exec(compose, tmp_
 
 
 def test_production_thinking_opt_out_keeps_the_queue_timeout(compose, tmp_path):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
 
     argv = actual_argv(production(compose, tmp_path, {"TF_THINKING": "off", "TF_QUEUE_TIMEOUT_S": "60"}),
                        stubs=production_stubs(tmp_path))
@@ -310,7 +310,7 @@ def test_production_thinking_opt_out_keeps_the_queue_timeout(compose, tmp_path):
 
 @pytest.mark.parametrize("value,expected", [(None, None), ("0", 0), ("17179869184", 17179869184)])
 def test_production_prefix_host_bytes_passes_through_only_when_set(compose, tmp_path, value, expected):
-    from tensorfold.cli import build_parser
+    from providerone.cli import build_parser
 
     variables = {} if value is None else {"TF_PREFIX_HOST_BYTES": value}
     argv = actual_argv(production(compose, tmp_path, variables), stubs=production_stubs(tmp_path))

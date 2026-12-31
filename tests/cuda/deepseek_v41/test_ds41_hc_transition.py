@@ -9,8 +9,8 @@ import pytest
 import torch
 import v41_hc_transition_oracle as oracle
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
-from tensorfold.families.deepseek_v4.cuda.kernels.band import HC_ROWS
+from providerone.families.deepseek_v4.cuda.kernels import mhc_fused
+from providerone.families.deepseek_v4.cuda.kernels.band import HC_ROWS
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

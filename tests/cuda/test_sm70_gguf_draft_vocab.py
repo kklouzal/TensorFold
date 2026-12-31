@@ -5,15 +5,15 @@ import pytest
 import torch
 
 from gguf_fixture import scalar_reference, tiny_model
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import load_gguf, weight_byte_plan
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.families.qwen4_exp.cuda.gguf_weights import load_gguf, weight_byte_plan
+from providerone.gguf_file import GGUFCheckpoint
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 GGUF draft head")
 
 
 @pytest.mark.parametrize("rank", [0, 3, 7])
 def test_pruned_head_loads_global_rows_after_mtp_attach_and_keeps_target_storage(tmp_path, monkeypatch, rank):
-    from tensorfold.families.qwen4_exp.cuda import sm70_mtp_weights
+    from providerone.families.qwen4_exp.cuda import sm70_mtp_weights
 
     path = tiny_model(tmp_path / "tiny.gguf")
     ids = np.array([0, 2, 4, 6, 9, 17, 18, 22, 29, 31], dtype=np.int64)

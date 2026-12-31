@@ -4,7 +4,7 @@
 
 It cycles over enough copies of a layer's weights to exceed L2 (24 MB on GB10), so the numbers are DRAM figures,
 and times CUDA graphs of back-to-back calls so launch overhead does not flatter either side. ExLlamaV3 is
-imported for the comparison only (TensorFold never depends on it).
+imported for the comparison only (ProviderOne never depends on it).
 """
 
 from __future__ import annotations
@@ -17,8 +17,8 @@ from pathlib import Path
 
 import torch
 
-from tensorfold.cuda.exl3 import format as fmt
-from tensorfold.cuda.exl3.linear import Exl3Linear
+from providerone.cuda.exl3 import format as fmt
+from providerone.cuda.exl3.linear import Exl3Linear
 
 DEFAULT_TENSORS = (
     "model.layers.0.self_attn.q_proj",
@@ -112,10 +112,10 @@ def main() -> None:
 
         exllamav3 = LinearEXL3
     except ImportError:
-        print("exllamav3 is not importable: TensorFold numbers only", flush=True)
+        print("exllamav3 is not importable: ProviderOne numbers only", flush=True)
 
     print(f"# {model_dir}  GPU: {torch.cuda.get_device_name(0)}", flush=True)
-    print("| tensor | bits | bytes | rows | TensorFold us | GB/s | exllamav3 us | GB/s |", flush=True)
+    print("| tensor | bits | bytes | rows | ProviderOne us | GB/s | exllamav3 us | GB/s |", flush=True)
     for prefix in args.tensors.split(","):
         trellis, suh, svh = read_group(model_dir, prefix, index)
         group = fmt.scan(model_dir).groups[prefix]

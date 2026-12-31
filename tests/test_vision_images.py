@@ -13,8 +13,8 @@ from urllib.parse import quote_from_bytes
 
 import pytest
 
-from tensorfold.vision import images, images_http
-from tensorfold.vision.images import (ImageCache, ImageInput, ImageInputError, ImageLimits, ImageSource, KnownImage,
+from providerone.vision import images, images_http
+from providerone.vision.images import (ImageCache, ImageInput, ImageInputError, ImageLimits, ImageSource, KnownImage,
                                       iter_known_images, load_images, split_images)
 
 Image = pytest.importorskip("PIL.Image")
@@ -232,7 +232,7 @@ def test_pillow_missing_error_is_actionable(monkeypatch):
         return real_import(name, *args, **kwargs)
 
     monkeypatch.setattr(builtins, "__import__", missing)
-    with pytest.raises(ImageInputError, match=r"install tensorfold\[vision\]"):
+    with pytest.raises(ImageInputError, match=r"install providerone\[vision\]"):
         load_images([ImageSource(data_url())])
 
 
@@ -362,7 +362,7 @@ def test_connection_uses_checked_ip_without_second_dns_lookup(monkeypatch):
     assert sock.connected == ("1.1.1.1", 443) and sock.closed
     assert requests[0][0] == ("GET", "/image")
     headers = requests[0][1]["headers"]
-    assert headers["User-Agent"].startswith("TensorFold/") and headers["Accept"] == "image/jpeg, image/png, image/webp"
+    assert headers["User-Agent"].startswith("ProviderOne/") and headers["Accept"] == "image/jpeg, image/png, image/webp"
 
 
 @pytest.mark.parametrize("url", ["http://example.com/image", "https://example.com:8443/image",

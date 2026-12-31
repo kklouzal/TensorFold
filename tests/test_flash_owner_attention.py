@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 import threading
 import pytest
 import torch
-from tensorfold.cuda.sm70 import attention_backends as backend, flash_v100_forward as primitive, paged_attention as native
+from providerone.cuda.sm70 import attention_backends as backend, flash_v100_forward as primitive, paged_attention as native
 
 
 def test_complete_role_forecast_counts_single_private_workspace():

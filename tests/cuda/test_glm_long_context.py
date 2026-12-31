@@ -12,7 +12,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
 
 from test_glm_engine import _checkpoint, _forget, _generate, _TwoCopies  # noqa: E402  (pytest puts tests/cuda on sys.path)
 from test_glm_engine import _sampling_contract as _sampling_contract  # noqa: E402 - register scoped mock transport
@@ -23,7 +23,7 @@ CONTEXT = 2600
 
 @pytest.fixture(scope="module")
 def engine_long(tmp_path_factory):
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_long")
     _checkpoint(path)
@@ -102,7 +102,7 @@ def test_switching_conversations_resumes_each_like_a_fresh_prefill(engine_long, 
 def test_kept_entries_stay_within_the_memory_budget(engine_long):
     """Everything the kept conversations hold (KDA states and saved attention rows) stays within the budget,
     oldest entries dropped first, and the newest conversation still resumes."""
-    from tensorfold.families.glm5_next.cuda.decode import snapshot_bytes
+    from providerone.families.glm5_next.cuda.decode import snapshot_bytes
 
     sampling = Sampling(51, 1.0, 20, 0.95)
     _forget(engine_long)

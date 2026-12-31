@@ -122,7 +122,7 @@ before independent confirmation. Performance evidence remains the stopped 07d/f9
 exploratory screen; no confirmed shipping-image gain, global fastest result or
 exhaustion follows. Earlier source/image results below retain their own scope.
 
-One owned `tensorfold.bf16.delta4.v1` descriptor stores 64-word groups in 100 base
+One owned `providerone.bf16.delta4.v1` descriptor stores 64-word groups in 100 base
 bytes plus 128 raw bytes when the exponent span exceeds 15. Encoding preserves
 every BF16 bit, including signed zeros and exceptional payloads. The maintained
 path imports no protected untracked prototype module. Those original files
@@ -277,7 +277,7 @@ Raw traces, complete reports, source freezes and failures remain in the task evi
 
 ## Original deployment, 2026-10-18
 
-The installed TensorFold runtime serves the original `AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4` revision `90c8601b1a439497bc15d8fba9e52990b45ea0cb`, with BF16 `z-lab/gemma-4-26B-A4B-it-DFlash` revision `77d4202772dfe50b2396ec7bac9cfffc7b9e7057`. All fourteen target files passed their publisher hash checks. Checkpoint Python was not executed. Original FP4 codes, block scales and global calibrations remain authoritative; BF16 embedding/head, router and vision weights are retained. CUDA loading packs projections on the GPU.
+The installed ProviderOne runtime serves the original `AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4` revision `90c8601b1a439497bc15d8fba9e52990b45ea0cb`, with BF16 `z-lab/gemma-4-26B-A4B-it-DFlash` revision `77d4202772dfe50b2396ec7bac9cfffc7b9e7057`. All fourteen target files passed their publisher hash checks. Checkpoint Python was not executed. Original FP4 codes, block scales and global calibrations remain authoritative; BF16 embedding/head, router and vision weights are retained. CUDA loading packs projections on the GPU.
 
 Runtime image `sha256:2b6a6d7cc496d518553d824eec7fb5cd955e20f8b87a8f2861952de79dc072b6` and verification image `sha256:ff43aee142f4d885395a69f4213ffa0945c2fddea61ef83ee5ea6abfe3069e6b` share application source capture `0752d5a6+aeon.22d1450991182980` and wheel SHA256 `863d7a5e48e7e91d31566012c377f72a3ff7246f5f5de5acaf4867dd28372f28`. All 27 affected installed package files matched that capture. Later README/recipe and receipt publication updates leave execution unchanged. An excess EOF blank line in Gemma value parsing was also removed; module bytecode matched the image capture at all three Python optimization levels. The [machine-readable receipt](../../deploy/gb10/history/receipts/deployment-gemma4-nvfp4-20261018.json) retains the source hashes, pinned foundation, raw evidence identities and limitations.
 
@@ -304,14 +304,14 @@ The GB10 profile now renders prompts with Google's current Gemma 4 template rath
 
 [`deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja`](../../deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja) holds the unmodified `chat_template.jinja` of `google/gemma-4-26B-A4B-it` at revision `4d7ae4984b7db7de8f8457170b3f1a419ee76d52` (Apache-2.0). Its git blob is `4741bf6e4132ba23a5537f9d6e74e9a6d613d7cd` and its size 18,683 bytes. It was last changed by commit `35b4173cf6211bf5ee1f4c3c8d97cf2a0d89c122` on 2026-07-15 ("null handling, reasoning preservation, turn-tag balance, input validation"). The shipped bytes, SHA256 `ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4`, were fetched from that pinned revision on 2026-10-18 and matched both its `main` revision and Hugging Face's recorded blob ID. [`compose.gemma4.yaml`](../../deploy/gb10/compose.gemma4.yaml) mounts the file read-only and passes it with `--chat-template`. That flag replaces checkpoint templates for rendering, strict-call discovery and Harness counting together; there is no fallback to the checkpoint template. Copy the template beside the compose file when deploying from another directory, because Compose resolves the relative mount from the compose file's directory. Startup prints the selected template's source and SHA256, and the Harness bridge reports the same fingerprint.
 
-[`deploy/gb10/gemma4-chat-template-harness-20261119.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261119.jinja) (SHA256 `c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33`) is the GB10 production template since 2026-11-19, derived from the Google template above. With thinking off, Google's template prompts the empty thought channel (`<|channel>thought\n<channel|>`) only after a user turn; after a tool result gemma then opened a thought channel itself and filled it with stray text, which TensorFold correctly returned as `reasoning_content` (Harness production: 2 of 28 tool continuations in 10 days, and literal empty channels in replies before reasoning was split). The derived template (T1) prompts the same empty channel after a tool result, (T2) re-renders it in current-turn model messages so each tool step's prompt extends the previous prompt plus the model's output, and (T3) renders an OpenAI-form message's text before its tool calls and keeps a turn ending in tool results open (Google's rendered that text after the results and closed the turn, so the next generation started outside a turn). Thinking-on renders and earlier turns are Google's except T3; [the tests](../../tests/test_gemma4_chat_template_harness.py) check this against Hugging Face's renderer. Harness pins this fingerprint with the same thinking contract as Google's.
+[`deploy/gb10/gemma4-chat-template-harness-20261119.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261119.jinja) (SHA256 `c59098e2887e6739a3a64aa74fd2dd5e2e98ab3fbf27937a34e0421f2f4fed33`) is the GB10 production template since 2026-11-19, derived from the Google template above. With thinking off, Google's template prompts the empty thought channel (`<|channel>thought\n<channel|>`) only after a user turn; after a tool result gemma then opened a thought channel itself and filled it with stray text, which ProviderOne correctly returned as `reasoning_content` (Harness production: 2 of 28 tool continuations in 10 days, and literal empty channels in replies before reasoning was split). The derived template (T1) prompts the same empty channel after a tool result, (T2) re-renders it in current-turn model messages so each tool step's prompt extends the previous prompt plus the model's output, and (T3) renders an OpenAI-form message's text before its tool calls and keeps a turn ending in tool results open (Google's rendered that text after the results and closed the turn, so the next generation started outside a turn). Thinking-on renders and earlier turns are Google's except T3; [the tests](../../tests/test_gemma4_chat_template_harness.py) check this against Hugging Face's renderer. Harness pins this fingerprint with the same thinking contract as Google's.
 
 [`-20261208.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208.jinja) (SHA256 `4577701d…`) and
 [`-20261208-t4.jinja`](../../deploy/gb10/gemma4-chat-template-harness-20261208-t4.jinja) (SHA256 `6e40d062…`) add T5 to
 the two files below and above (2026-12-08, not deployed yet): returned reasoning (a current-turn model message's
 `reasoning_content`, where the thought gate renders it) is rendered as the model generated it,
 `<|channel>thought\n` + reasoning + `<channel|>`. Google's template and the -20261119 files add a newline before the
-close; TensorFold returns the text between the channel's opener and its close verbatim, and the model ended every
+close; ProviderOne returns the text between the channel's opener and its close verbatim, and the model ended every
 closed thought of the 2026-12-08 V100 smoke (AEON 26B-A4B, greedy, 4 of 4, two of them tool steps) without one, so a
 tool step returned with its
 reasoning never re-rendered as generated and the next step could not resume past it. Renders without returned
@@ -333,9 +333,9 @@ Two server changes keep replies correct with this template. When the rendered pr
 
 Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes and the profile's selection. It compares the server's renders with Hugging Face's `render_jinja_template` for ten conversation/thinking cases, asserts the trained tool formats, and checks the CUDA server's parsing of prompt-opened channels and strict `null` calls with a scripted engine. Live GB10 HTTP check (2026-10-18, production flags plus `--chat-template`, source 63415861 lineage, greedy): a thinking-off tool call returned `get_weather{city: Paris, unit: celsius}` and, after the `role: "tool"` result, the answer from it; with thinking on the call carried 83 reasoning tokens, the follow-up rendered the preserved thought before the call and a `<|tool_response>` block (no `<|turn>tool`), reused the 92-token prompt prefix and answered with separated reasoning; a strict call rendered `unit: null`; a plain thinking-on reply kept reasoning and content apart. This is a functional check, not a quality benchmark.
 
-## Chat template: tensorfold-20261218
+## Chat template: providerone-20261218
 
-[`deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
+[`deploy/gb10/gemma4-chat-template-providerone-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-providerone-20261218.jinja)
 (SHA256 `53d20f4dc498f213651adef960c881291bb3627240dbc4310b108ee261f691fa`) is the -20261208-t4 file (T1-T5) with four more changes (its header lists them):
 
 - T6, tool declarations: one recursive JSON Schema renderer. Google's renderer wrote `type:""` for `$ref`, `allOf`,
@@ -353,7 +353,7 @@ Verification status: `tests/test_gemma4_chat_template.py` pins the shipped bytes
   enum, writes every key of Gemini's schema subset in alphabetical order (as Google's does), and omits an absent tool
   description. Over 500 generated schemas inside the subset Google's renderer wrote correctly (types, descriptions,
   string enums, `nullable`, `items`, nested objects, `required`) the declarations are byte-identical
-  (`tests/test_gemma4_chat_template_tensorfold.py`); empty descriptions (Google's wrote `description:""` for a tool
+  (`tests/test_gemma4_chat_template_providerone.py`); empty descriptions (Google's wrote `description:""` for a tool
   and inside `items`) and keys outside Gemini's subset (Google's wrote any key inside `items`, such as `title`) are
   omitted.
 - T7, model text verbatim: Google's template trims a model message's text, so a reply that wrote `text\n` before its
@@ -377,7 +377,7 @@ once per environment (the literals of its compiled templates: a bounded key set,
 not kept: one macro call per schema list instead of per schema (no change), and gating the rarely used keys behind
 one membership filter (slower).
 
-Verification status: `tests/test_gemma4_chat_template_tensorfold.py` (CPU) pins the bytes, compares declarations with
+Verification status: `tests/test_gemma4_chat_template_providerone.py` (CPU) pins the bytes, compares declarations with
 Google's renderer over generated schemas and spells out the cases above, checks the prefix contract over generated
 agent sessions (every step's render extends the previous render + the reply as the model wrote it, spelled by the
 server's Gemma value writer; with thinking off also across user turns), compares the thinking-off render with the T5
@@ -391,7 +391,7 @@ messages 4 -> 0; every other task check, a 40-turn chat and a 12-step tool histo
 final file: identical checks).
 
 Deployed 2026-12-18 22:09Z on the V100 production server (python-0.6 `aa78474d`, image
-`tensorfold-v100:deepseek-w4-exp-prod-aa78474d`, flags as before apart from `--chat-template`; 56 persisted prefix
+`providerone-v100:deepseek-w4-exp-prod-aa78474d`, flags as before apart from `--chat-template`; 56 persisted prefix
 entries restored). Served checks through the chat API (greedy), against the previous deployment (`c202173f`, -t4):
 `/v1/tokenize` advertises this file's SHA256 and `reasoning_effort_aliases: {}`; a non-streamed reply's text before
 its call now equals the streamed text (`...available.\n\n`; before: stripped); an agent step's cached prompt tokens
@@ -400,17 +400,17 @@ now reused, not only the previous prompt); with thinking off a new user turn reu
 22; before 18 of 22). Not yet run: the GB10 lane.
 
 Redeployed 2026-12-19 04:42Z on the V100 production server (python-0.6 `af4d1e10`, image
-`tensorfold-v100:deepseek-w4-exp-prod-af4d1e10`, the `aa78474d` flags plus `--thinking-loop-guard`; 32 persisted prefix
+`providerone-v100:deepseek-w4-exp-prod-af4d1e10`, the `aa78474d` flags plus `--thinking-loop-guard`; 32 persisted prefix
 entries restored). The deployment smoke test (greedy short/thinking/tool/long-conversation/streamed replies, a seeded
 sampled reply, concurrent requests) gave the same replies as on `aa78474d`, apart from the random tool-call ids;
 `/stats` gained `thinking_loop_guard` (enabled, no closes). The guard's close has not yet been observed on GPU.
 
-Redeployed 2026-12-19 07:08Z (python-0.6 `fab3d03f`, image `tensorfold-v100:deepseek-w4-exp-prod-fab3d03f-vision`:
-the application wheel on `tensorfold-v100:deepseek-w4-b6c3cbac-media`; the `af4d1e10` flags plus `--vision`; 32
+Redeployed 2026-12-19 07:08Z (python-0.6 `fab3d03f`, image `providerone-v100:deepseek-w4-exp-prod-fab3d03f-vision`:
+the application wheel on `providerone-v100:deepseek-w4-b6c3cbac-media`; the `af4d1e10` flags plus `--vision`; 32
 persisted prefix entries restored). KV budget 20.42 GiB/rank (14 streams of 262,144 tokens, as before); vision tower
 146 MiB/rank, 2,520-patch frame 71.4 ms, transient peak 104 MiB. The text smoke test gave the same replies as on
 `af4d1e10` apart from the random tool-call ids. Image smoke (synthetic, thinking on, sampled): bar chart "Thursday has
-the tallest bar, and its value is 9.", both shape images listed correctly, the text image read as "TENSORFOLD
+the tallest bar, and its value is 9.", both shape images listed correctly, the text image read as "PROVIDERONE
 202 / seven blue apples", which the FP32 CPU reference also answers (the last digit is dropped by the model, not
 the port). The first deploy of `5581964d` refused `--vision` at startup (`vision_urls`/`vision_offload` option
 keys, fixed in #98) and rolled back automatically.
@@ -964,9 +964,9 @@ and measurements retain their separate scope.
 
 The current integration candidate captures text decode/verification graphs over persistent KV. Startup prepares the smallest attention grid for each width; larger grids capture on first use. Prefill and visual-block forwards remain eager. On GB10, runtime source `d19d807a` passed 460 installed CPU checks, 23 native DFlash checks and eight 512-token identity cases. Remaining numerical, full-context, media and comparative performance runs were waived for the accepted deployment; no new performance winner is claimed. Retain the source/image scope of the historical results below.
 
-`AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4` stores individually calibrated compressed-tensors NVFP4 projections. TensorFold preserves the original FP4 code/block-scale bytes and input/weight global calibrations. It executes the declared FP4 activation math on SM12.x, with bounded GPU packing during load. The original BF16 tied embedding/head, custom BF16 router weights, vision tower and projector remain unquantized. `--precision full` is refused for this path rather than silently changing the declared activation math.
+`AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4` stores individually calibrated compressed-tensors NVFP4 projections. ProviderOne preserves the original FP4 code/block-scale bytes and input/weight global calibrations. It executes the declared FP4 activation math on SM12.x, with bounded GPU packing during load. The original BF16 tied embedding/head, custom BF16 router weights, vision tower and projector remain unquantized. `--precision full` is refused for this path rather than silently changing the declared activation math.
 
-The checkpoint ships Google's launch template, which renders OpenAI tool results as a `<|turn>tool` turn and drops the thought of tool-call turns. `--chat-template` selects Google's current template (`google/gemma-4-26B-A4B-it@4d7ae498`, SHA256 `ae53464b…`). It renders tool results in the trained `<|tool_response>` format and keeps current-turn `reasoning_content` in tool-call turns. [Provenance and prompt differences](gemma4-cuda-validation.md#chat-template-googles-current-template) list what changes. [`gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja) is the recommended template for both lanes ([what it changes](gemma4-cuda-validation.md#chat-template-tensorfold-20261218); live-checked on the V100 lane, not yet run on GB10, whose command above still selects Google's). The server renders Google's template and its four Harness derivatives in time linear in the message count: for these exact files the two forward scans stop at their first match (identical text, `tests/test_gemma4_chat_template_linear.py`); a 661-message tool session renders in 0.12 s instead of 0.93 s (CPU). For Harness, retain the standard compatibility container entrypoint described above. This template accepts the thinking switch. This profile enables thinking by default with no server-side thinking-token limit (`--thinking-budget 0`). Harness controls thinking and budgets per request; `chat_template_kwargs.enable_thinking=false` disables it for an individual request. EOS and sampling defaults come from its generation metadata. Gemma has no Flash Next n-gram tables to offload. The initial native path uses fixed row-independent FP4 K reductions, the publisher's BF16 router input order with FP32 logits/softmax, single-cast learned RMS norms, BF16 GeGLU activation/product boundaries, and ascending-expert BF16 weighted accumulation. Serial/DFlash equality is scoped to this TensorFold arithmetic; cross-engine bit identity is not claimed.
+The checkpoint ships Google's launch template, which renders OpenAI tool results as a `<|turn>tool` turn and drops the thought of tool-call turns. `--chat-template` selects Google's current template (`google/gemma-4-26B-A4B-it@4d7ae498`, SHA256 `ae53464b…`). It renders tool results in the trained `<|tool_response>` format and keeps current-turn `reasoning_content` in tool-call turns. [Provenance and prompt differences](gemma4-cuda-validation.md#chat-template-googles-current-template) list what changes. [`gemma4-chat-template-providerone-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-providerone-20261218.jinja) is the recommended template for both lanes ([what it changes](gemma4-cuda-validation.md#chat-template-providerone-20261218); live-checked on the V100 lane, not yet run on GB10, whose command above still selects Google's). The server renders Google's template and its four Harness derivatives in time linear in the message count: for these exact files the two forward scans stop at their first match (identical text, `tests/test_gemma4_chat_template_linear.py`); a 661-message tool session renders in 0.12 s instead of 0.93 s (CPU). For Harness, retain the standard compatibility container entrypoint described above. This template accepts the thinking switch. This profile enables thinking by default with no server-side thinking-token limit (`--thinking-budget 0`). Harness controls thinking and budgets per request; `chat_template_kwargs.enable_thinking=false` disables it for an individual request. EOS and sampling defaults come from its generation metadata. Gemma has no Flash Next n-gram tables to offload. The initial native path uses fixed row-independent FP4 K reductions, the publisher's BF16 router input order with FP32 logits/softmax, single-cast learned RMS norms, BF16 GeGLU activation/product boundaries, and ascending-expert BF16 weighted accumulation. Serial/DFlash equality is scoped to this ProviderOne arithmetic; cross-engine bit identity is not claimed.
 
 `--kv-dtype` selects this target's full-attention KV format (its five K=V layers): `bf16` (the default) stores each
 position's raw key row and FP32 reciprocal RMS (1,028 B per KV head); `rotorquant8-norm` (RotorQuant Q8, 660 B) and
@@ -981,7 +981,7 @@ built so every forward split, rollback, prefix-archive restore and graph replay 
 the GPU tests asserting this (`tests/cuda/test_gemma_rotorquant_attention.py`, 131 with the BF16 regression set) pass
 on GB10 (Triton 3.9.0; the prepared path reads its scratch as bytes so both paths get one MMA operand layout). Quantized formats
 change output: the stored keys and values carry the codec's error, and queries fold the learned key-norm weight
-before one BF16 rounding ([kernel contract](../../src/tensorfold/families/gemma4/cuda/rotor_attention.py)).
+before one BF16 rounding ([kernel contract](../../src/providerone/families/gemma4/cuda/rotor_attention.py)).
 Only this compressed-tensors NVFP4 checkpoint accepts RotorQuant here; it is refused with Sparkulator
 (`--spark-*`), ModelOpt or MLX-affine checkpoints, the dense E2B route and `rotorquant-iso64-norm4-h64` (the
 `--tp 8` V100 format). GB10 production runs Q8 since 2026-12-10 (image of f6a55496, production flags, a one-session
@@ -990,7 +990,7 @@ three-copy archive (cap 40 -> 30 GiB); single-request greedy decode BF16 -> Q8 (
 tok/s, 5K tokens 67.8 -> 64.8, 42K 55.7 -> 57.3-58.7, 169K 32.2 -> 37.3; cold 169K prefill 168.5 -> 123.6 s. Model
 quality against BF16 (teacher-forced corpus-v2) and long-context recall are pending; Q4 is unmeasured on GPU.
 
-The GB10 [Compose profile](../../deploy/gb10/compose.gemma4.yaml) preserves the Harness entrypoint, LAN port 8888, model ID `gemma4-26b`, resident vision and BF16 KV without Docker RAM/CPU quotas. Its current defaults are a 16 GiB host reserve, ten compilation/OMP/MKL workers, cpuset `5-9,15-19`, prepared FP8 DFlash, five verification rows, one request lane and the native 262,144-token context. The bits8 selection is scoped to this native CT export's BF16 tied target head. These resource and context settings have explicit `TENSORFOLD_*` parameters in [gemma4.env.example](../../deploy/gb10/gemma4.env.example); set them for the actual host and retain the selected region's limits. The profile mounts the shipped Google template from its own directory read-only and passes it with `--chat-template`; keep the template beside a copied compose file. Copy the environment example to a host-owned file and set the qualified immutable image, complete pinned model/drafter directories, cache and GPU UUID:
+The GB10 [Compose profile](../../deploy/gb10/compose.gemma4.yaml) preserves the Harness entrypoint, LAN port 8888, model ID `gemma4-26b`, resident vision and BF16 KV without Docker RAM/CPU quotas. Its current defaults are a 16 GiB host reserve, ten compilation/OMP/MKL workers, cpuset `5-9,15-19`, prepared FP8 DFlash, five verification rows, one request lane and the native 262,144-token context. The bits8 selection is scoped to this native CT export's BF16 tied target head. These resource and context settings have explicit `PROVIDERONE_*` parameters in [gemma4.env.example](../../deploy/gb10/gemma4.env.example); set them for the actual host and retain the selected region's limits. The profile mounts the shipped Google template from its own directory read-only and passes it with `--chat-template`; keep the template beside a copied compose file. Copy the environment example to a host-owned file and set the qualified immutable image, complete pinned model/drafter directories, cache and GPU UUID:
 
 The persistent service uses Docker's `unless-stopped` restart policy and its existing health check. A finite qualification worker closes its container at completion; do not use that worker or a short detached launch command as the lifetime owner of production serving. Preserve the host's VBoost and clock policy, acquire the maintained GPU admission for the deployment transition, and keep any faulty-image production hold until the fixed image's required gates close. A rendered configuration or successful startup does not establish full-context, output-quality or performance qualification.
 
@@ -1014,10 +1014,10 @@ softcap once. Decode/verify rows use FP32-activation GEMVs; prompt rows use exac
 weights on cuBLAS tensor cores. Bit identity with GB10 is not claimed.
 
 Gemma 4 26B-A4B sometimes loops inside its thought for 100K tokens or more ("Actually, '...' Final. Actually,
-'...'"). Add `--thinking-loop-guard` to either lane's command (GB10's `tensorfold serve` above or this launcher's
+'...'"). Add `--thinking-loop-guard` to either lane's command (GB10's `providerone serve` above or this launcher's
 arguments after `--`; it reaches every rank's `serve`, and rank 0's server applies it) to close a looping thought as
 a thinking budget would; it is off by default, a request's `thinking_loop_guard` overrides it, and a reply it cut
-reports `tensorfold.thinking_loop` ([API](../api.md#thinking-loop-guard)). Its thresholds were calibrated offline
+reports `providerone.thinking_loop` ([API](../api.md#thinking-loop-guard)). Its thresholds were calibrated offline
 on recorded roleplay thoughts of this model (no ordinary thought cut, every recorded loop caught); coding and
 mathematics thoughts are not calibrated. The V100 production server runs it since 2026-12-19 (now `fab3d03f`, live trial;
 no close verified yet); GB10 has not run it.
@@ -1045,7 +1045,7 @@ tools) draft too: the grammar keeps the proposals some path can take and each ke
 mask, the serial masked sampler's choice. Requests with penalties decode serially.
 Sampled decode rows draw on the GPUs: a positive-temperature request without grammar, penalties, log probabilities or
 a forced reply takes each verify row's keyed draw on the device, each rank on its vocabulary shard
-(`tensorfold.cuda.device_sampling`, shared with DeepSeek V4.1). Top-k off uses DeepSeek V4.1's keyed nucleus draw.
+(`providerone.cuda.device_sampling`, shared with DeepSeek V4.1). Top-k off uses DeepSeek V4.1's keyed nucleus draw.
 `top_k` 1-128 (the checkpoint default is temperature 1.0, top-p 0.95, top-k 64) all-gathers each rank's top-k score
 keys, takes the exact global top k (equal scores in token order) and replays the host sampler's top-p and min-p
 arithmetic term by term before the same keyed Gumbel draw. Verify rounds and wider serial rounds no longer gather
@@ -1076,7 +1076,7 @@ resumes at that point (restoring the end copies the whole conversation's rows fr
 With thinking on, Google's template and the -20261119 Harness files render returned reasoning as
 `reasoning + '\n<channel|>'`, never as the model wrote it, so an agent step resumes at the previous step's
 reply-start boundary (or its exact end) and recomputes the previous reply and the tool results. The -20261208 Harness
-files (T5, and `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, this lane's template) render it as generated: a
+files (T5, and `deploy/gb10/gemma4-chat-template-providerone-20261218.jinja`, this lane's template) render it as generated: a
 client that returns `reasoning_content` then resumes past the previous reply, and the server keeps reply ends with
 reasoning only with such a template.
 A thinking-budget or required-call continuation of one request (its prompt holds the reply so far) resumes the request's kept prefix but keeps no state of its own. The prompt is hashed, and its message starts found, on the HTTP thread before it queues; kept states hold their token ids as compact arrays, not lists. A chat that follows its own `/v1/tokenize` reuses the counted token ids (`/stats` `prompt_reuse`). A streamed reply's reasoning/answer split and call hiding read only each round's new text unless it holds a `<`.
@@ -1092,7 +1092,7 @@ the startup pin from 147 s to 28 s. Gemma's own pin time with and without it is 
 
 `--kv-persist-dir DIR` (off by default; `--kv-persist-max-bytes BYTES` bounds the image per GPU, default the host
 tier's share) keeps the retained conversations across a graceful restart, as on DeepSeek V4.1 (same image format and
-code, `tensorfold.cuda.kv_persist`): at shutdown every kept chain is spilled into the host tier and each rank writes its
+code, `providerone.cuda.kv_persist`): at shutdown every kept chain is spilled into the host tier and each rank writes its
 tier blocks (full-attention rows, FP16 ring snapshots, DFlash drafter rows and snapshots, rank 0's exact-end logits,
 reply ends included) to DIR; the next startup restores them into the host tier before the first request, so a returning
 conversation resumes from host RAM instead of prefilling again. A restored point is a byte copy of the host-tier point,
@@ -1142,9 +1142,9 @@ decode median +2.6% and prefill +0.8% on the 10-cell `--parallel 32` matrix, no 
 ([concurrent serving](gemma4-sm70-concurrency.md#scheduling)): run-ahead decode rounds (the next
 round is staged on the GPUs from the current one's outputs and launched before rank 0 waits, where no host decision
 is needed), drafting streams decoding serially while a prompt fills long with two or more requests admitted
-(`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), and DFlash-versus-serial costs from each
+(`PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width), and DFlash-versus-serial costs from each
 round's own GPU time. DFlash rounds of eight or more requests verify at most 2 rows per request (narrower rounds keep
-`--draft-rows`; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width): decode +3.4%, C32 16K
+`--draft-rows`; `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width): decode +3.4%, C32 16K
 +6.5%, C1 and prefill unchanged, no cell slower, replies identical (G9D, 10-cell `--parallel 32` matrix).
 `--kv-dtype` selects the full-attention KV format (K and V alike): `bf16` keeps FP16 caches (the CLI default,
 10,752 B/token/rank), `rotorquant8-norm` stores RotorQuant Q8 (5,792 B/token: 16 instead of 8 full 262,144-token
@@ -1259,7 +1259,7 @@ Student-t intervals with only two process pairs (one degree of freedom).
 The three cycles within a process are correlated; these conditional intervals
 are not simultaneous confidence or a general performance guarantee.
 
-The separate **unconnected** Sym8 prototype (`tensorfold.bf16.sym8.v1`)
+The separate **unconnected** Sym8 prototype (`providerone.bf16.sym8.v1`)
 passed 20 installed CPU checks, its owned native build, and four actual GPU
 checks. These covered full original-head CPU bit reconstruction, direct BF16
 GEMV at rows 1–8 against the independent raw B16 operator, raw/packed row lookup,
@@ -1394,7 +1394,7 @@ actual publisher EOS IDs are retained without the card's extra channel-stop
 workaround. Loader retirement improvements preserve pending native owners on
 unknown CUDA failure and report primary failures without a cleanup retry.
 
-Native `tensorfold serve ... --delta4-head` now enables the existing CT-only
+Native `providerone serve ... --delta4-head` now enables the existing CT-only
 lossless Delta4 tied table at fixed reuse16 (default off). Keep the same model,
 `--drafter-bits 8 --draft-rows 5 --context 131072 --vision` and owned Google
 template arguments; append only `--delta4-head` to activate the table. The flag
@@ -1555,7 +1555,7 @@ or live-service qualification. The subsequent installed checks and retained
 limitations are recorded in the deployment section above. Preserve the
 protected CUDA entrypoint/provider checks and the E2B rollback artifacts.
 
-`tensorfold quantize plan ./original-e4b-bf16` prints the versioned, local
+`providerone quantize plan ./original-e4b-bf16` prints the versioned, local
 header-only NVFP4 plan. Its initial quality recipe retains the embedding tables,
 multimodal components, norms, output head and KV at their existing precision.
 The assistant plan initially selects only 22 ordinary projections; its custom
@@ -1566,7 +1566,7 @@ calibration, packed-consumer and quality gates.
 The same dense CUDA engine accepts a complete local E4B export with
 `quant_method=modelopt`, `quant_algo=NVFP4`, native static W4A4 calibration,
 all 258 active text attention/MLP projections packed, and the schema1
-`tensorfold_quantization_manifest.json`. All exported tensor and consumed
+`providerone_quantization_manifest.json`. All exported tensor and consumed
 metadata hashes are checked by the existing dense loader before publication.
 The 54 unused shared-tail tensors must follow the manifest's explicit omitted
 or retained-original-BF16 policy. Embeddings, PLE, tied head, media encoders and
@@ -1626,8 +1626,8 @@ remains healthy at its existing 131,072-token context.
 
 Use a new whole-wheel image containing this source. Bind `/models/hf` read-only
 and a separate writable kernel cache. The initial test uses a 40 GiB Torch
-allocator ceiling, matching `TENSORFOLD_CUDA_MEMORY_LIMIT_GB=40`, with normal
-capacity admission and `TENSORFOLD_MEMORY_RESERVE_GIB=16`. The estimate for its
+allocator ceiling, matching `PROVIDERONE_CUDA_MEMORY_LIMIT_GB=40`, with normal
+capacity admission and `PROVIDERONE_MEMORY_RESERVE_GIB=16`. The estimate for its
 8,192-token serving owners is about 30.09 GiB; actual runtime use remains to be
 measured. The serving process uses the existing sealed SDK.
 
@@ -1699,7 +1699,7 @@ provides the shared-block and contextual identity reference;
 identifies distinct full/sliding-window residency requirements;
 [SGLang radix cache](https://github.com/sgl-project/sglang/blob/main/python/sglang/srt/mem_cache/radix_cache.py)
 is a structural comparison candidate. These are architectural references, not
-proof that the current TensorFold kernels support their layouts unchanged.
+proof that the current ProviderOne kernels support their layouts unchanged.
 
 The six affected utility/test files passed 118 source CPU controls in the owned
 AMD64 source-unit image `11c89e2c` with zero skips, after final fixture cleanup.
@@ -1962,7 +1962,7 @@ cold-prefix primary points; this is not formal confidence or equivalence
 proof. No N32 performance win or deployment was selected.
 
 At the N32 closeout, source was restored to the accepted N64/four-warp runtime
-and `tensorfold_nvfp4_experts_a4_v5` ABI; no N32 runtime path remains. The separate archived eight-warp NT2 investigation below used a newv7 ABI;
+and `providerone_nvfp4_experts_a4_v5` ABI; no N32 runtime path remains. The separate archived eight-warp NT2 investigation below used a newv7 ABI;
 its closeout restores the accepted v5 source without changing the serving image. The 16/64-pair planner item policy, original packed banks,
 SK1/BF16 Gemma math, calibration, graph owners and admission remain unchanged.
 Retained baseline tests independently check grouped-order intermediate down

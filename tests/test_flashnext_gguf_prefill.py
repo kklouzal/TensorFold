@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import gguf_prefill
+from providerone.families.qwen4_exp.cuda import gguf_prefill
 
 
 def make_plan(pairs=128, width=80, rows=2048):
@@ -66,7 +66,7 @@ def test_invalid_plan_is_rejected_before_any_allocation(field, value):
 
 @pytest.mark.torch
 def test_admitted_plan_changes_only_prompt_batch_and_is_bound_once(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     bank = GGUFExperts(None, None, None, (), count=512, width=80, dims=2560)
     calls = []
@@ -92,7 +92,7 @@ def test_admitted_plan_changes_only_prompt_batch_and_is_bound_once(monkeypatch):
 
 @pytest.mark.torch
 def test_exact_workspace_delta_is_admitted_without_changing_resident_or_host_bytes(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_admission, gguf_weights
+    from providerone.families.qwen4_exp.cuda import gguf_admission, gguf_weights
 
     prototype = SimpleNamespace(cfg=SimpleNamespace(streams=4, hidden=2560, rotary_dim=64,
                                                     moe_width=80, top_k=10),
@@ -116,8 +116,8 @@ def test_exact_workspace_delta_is_admitted_without_changing_resident_or_host_byt
 
 @pytest.mark.torch
 def test_loader_checks_the_plan_before_constructing_an_io_reader(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.cuda import gguf_weights
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     prototype = SimpleNamespace(cfg=SimpleNamespace(moe_width=80, hidden=256, top_k=1,
                                 rope=RopeParameters("default", 10000., 8, 256, 256, mrope_section=(1, 1, 2))))
@@ -151,7 +151,7 @@ def test_live_slot_count_uses_only_needed_batches_under_the_frozen_maximum(width
 
 @pytest.mark.torch
 def test_each_prepared_call_validates_actual_geometry_and_bounds_exactly_once(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     bank = GGUFExperts(None, None, None, (), count=512, width=80, dims=2560)
     bank.prepare_prefill(make_plan())

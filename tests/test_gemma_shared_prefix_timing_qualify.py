@@ -15,7 +15,7 @@ def wire(tokens=128, done=True):
     raw += event({'choices': [{'index': 0, 'delta': {}, 'finish_reason': 'length'}]})
     raw += event({'choices': [], 'usage': {'prompt_tokens': 10, 'completion_tokens': tokens,
         'total_tokens': 10 + tokens, 'prompt_tokens_details': {'cached_tokens': 4}},
-        'tensorfold': {'token_ids': [7] * tokens, 'drafts': True, 'prefill_s': 1., 'decode_s': 2., 'queue_s': 0.}})
+        'providerone': {'token_ids': [7] * tokens, 'drafts': True, 'prefill_s': 1., 'decode_s': 2., 'queue_s': 0.}})
     return raw + (b'data: [DONE]\n\n' if done else b'')
 
 

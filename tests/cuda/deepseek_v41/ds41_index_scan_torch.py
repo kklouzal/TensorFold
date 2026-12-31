@@ -9,9 +9,9 @@ interpreter has no SM70 kernels: ``install`` puts ``plain_scores`` (torch arithm
 
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import candidate_topk, index_topk
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl, triton
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import candidate_topk, index_topk
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl, triton
 
 TILE_BYTES = 64 << 20        # FP16 [rows, 32 heads, keys] tile of the former scan
 POOL_RANK_MIN = 49_152       # visible keys from which the publishing layer ranked inside its pool
@@ -163,7 +163,7 @@ def _pool_scores(q, weights, keys, candidates, block, positions, ratio):
 def install():
     """Put the torch stand-ins in the SM70 extensions' place (the CPU interpreter); what the kernels leave
     uninitialized is NaN."""
-    from tensorfold.cuda.sm70 import ds41_index_scan, ds41_pool_scores
+    from providerone.cuda.sm70 import ds41_index_scan, ds41_pool_scores
 
     ds41_index_scan.scores, ds41_index_scan.block_maxima = _scan_scores, _scan_blocks
     ds41_pool_scores.scores = _pool_scores

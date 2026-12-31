@@ -187,7 +187,7 @@ class CommitTrace:
         if self._graph_attempts:
             return self._graph_report()
         width = len(COLUMNS)
-        return {'schema': 'tensorfold.commit-batch-diagnostic-v1', 'closed': self._closed,
+        return {'schema': 'providerone.commit-batch-diagnostic-v1', 'closed': self._closed,
                 'complete': self._closed and self._failure is None, 'failure': self._failure,
                 'diagnostic_only': True, 'P3_valid': False,
                 'resources': dict(self.resources), 'clock_anchors': dict(self._anchors),
@@ -319,7 +319,7 @@ class CommitTrace:
         width = len(GRAPH_COLUMNS)
         events = [list(self._rows[i:i + width]) for i in range(0, self._count * width, width)]
         histogram = graph_histogram(events)
-        return {'schema': 'tensorfold.graph-attempt-diagnostic-v1', 'closed': self._closed,
+        return {'schema': 'providerone.graph-attempt-diagnostic-v1', 'closed': self._closed,
                 'complete': self._closed and self._failure is None, 'failure': self._failure,
                 'diagnostic_only': True, 'P3_valid': False, 'resources': dict(self.resources),
                 'columns': list(GRAPH_COLUMNS), 'events': events, 'histogram': histogram,

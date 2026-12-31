@@ -22,8 +22,8 @@ def _config(tmp: Path, **extra) -> Path:
 
 @pytest.mark.parametrize("where", ["top", "text", "text_quantization", "sidecar"])
 def test_the_27b_reads_exl3_metadata_wherever_the_gate_accepts_it(tmp_path, where):
-    from tensorfold.families import quant_method, read_config
-    from tensorfold.families.qwen3_5.cuda.exl3_load import quant_config
+    from providerone.families import quant_method, read_config
+    from providerone.families.qwen3_5.cuda.exl3_load import quant_config
 
     if where == "top":
         _config(tmp_path, quantization_config=EXL3)
@@ -40,7 +40,7 @@ def test_the_27b_reads_exl3_metadata_wherever_the_gate_accepts_it(tmp_path, wher
 
 
 def test_an_mlx_checkpoint_is_not_taken_for_exl3(tmp_path):
-    from tensorfold.families.qwen3_5.cuda.exl3_load import quant_config
+    from providerone.families.qwen3_5.cuda.exl3_load import quant_config
 
     _config(tmp_path, quantization={"bits": 4, "group_size": 64})
     assert quant_config(tmp_path) is None
@@ -55,8 +55,8 @@ def _group(k: int, n: int, bits: int, seed: int) -> dict[str, np.ndarray]:
 
 
 def test_a_group_split_across_shards_loads_from_each_part_s_own_file(tmp_path):
-    from tensorfold.cuda.exl3 import format as fmt
-    from tensorfold.families.qwen3_5.cuda.exl3_load import _files, _read_groups, _where
+    from providerone.cuda.exl3 import format as fmt
+    from providerone.families.qwen3_5.cuda.exl3_load import _files, _read_groups, _where
 
     prefix = "model.language_model.layers.0.mlp.down_proj"
     g = _group(256, 128, 3, 1)
@@ -71,7 +71,7 @@ def test_a_group_split_across_shards_loads_from_each_part_s_own_file(tmp_path):
 
 
 def test_admission_counts_an_exl3_pack_as_loaded():
-    from tensorfold.cuda.geometry import exl3_weights, indexed_weights
+    from providerone.cuda.geometry import exl3_weights, indexed_weights
 
     head = {"dtype": "I16", "shape": [320, 15520, 96]}
     assert exl3_weights("lm_head.trellis", head)[0] == 320 * 15520 * 96 * 2 * 7 // 5
@@ -86,8 +86,8 @@ def test_admission_counts_an_exl3_pack_as_loaded():
 
 @pytest.mark.parametrize("suffix", ["shard_0.trellis", "trellis"])
 def test_extra_files_add_their_mapped_pages(tmp_path, suffix):
-    from tensorfold.cuda.capacity import estimate_weights
-    from tensorfold.cuda.geometry import indexed_weights
+    from providerone.cuda.capacity import estimate_weights
+    from providerone.cuda.geometry import indexed_weights
 
     shard = "model.language_model.layers.0.ple.ple_embedding.ngram_embedding." + suffix
     save_file({shard: np.zeros((100, 51), dtype=np.int16),
@@ -98,8 +98,8 @@ def test_extra_files_add_their_mapped_pages(tmp_path, suffix):
 
 
 def test_two_ranks_refuse_an_exl3_pack_before_any_setup(tmp_path):
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     _config(tmp_path, quantization_config=EXL3)
     with pytest.raises(ValueError, match="one GPU"):

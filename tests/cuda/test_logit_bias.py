@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from tensorfold.engine.penalties import History, Penalties
+from providerone.engine.penalties import History, Penalties
 
 torch = pytest.importorskip("torch")
 

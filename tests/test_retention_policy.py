@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy, parse_retention_policy
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy, parse_retention_policy
 
 
 def ram():

@@ -8,7 +8,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace, byte_plan  # noqa: E402
+from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace, byte_plan  # noqa: E402
 
 
 def config(hidden=256, before=(2, 13, 24, 35, 46)):

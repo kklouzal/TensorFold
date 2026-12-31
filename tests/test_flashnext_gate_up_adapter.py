@@ -4,15 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families import qwen4_exp as family
-from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
-from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatGU
+from providerone.families import qwen4_exp as family
+from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
+from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatGU
 
 
 @pytest.fixture
 def adapter(monkeypatch):
-    from tensorfold import gguf_file
-    from tensorfold.families.qwen4_exp.cuda import engine, serving_profiles, speculation
+    from providerone import gguf_file
+    from providerone.families.qwen4_exp.cuda import engine, serving_profiles, speculation
 
     calls = []
     monkeypatch.setattr(gguf_file, 'resolve_gguf', lambda path: Path('owned.gguf'))

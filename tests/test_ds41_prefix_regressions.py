@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+from providerone.families.deepseek_v4.cuda.prefix import chunk_end
 from tests.test_deepseek_v41_prefix import OP_RESTORE, U, A, T, _Head, _msg
 
 torch = pytest.importorskip("torch")
@@ -41,7 +41,7 @@ def test_a_host_restored_point_is_never_evicted_by_its_own_keep(monkeypatch):
     the least valuable point, which can be the restored point itself (a fresh node: weight 1, while warm points
     carry reuse counts), and ``_sweep`` then dropped the snapshot the admission restores."""
     from tests.test_deepseek_v41_prefix import _host_owner, _serve
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _checked(_host_owner())
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
@@ -76,7 +76,7 @@ def test_arena_layout_keeps_room_for_a_long_chain(monkeypatch):
     at least half the capacity, so any run up to half of it can be placed."""
     from tests.test_deepseek_v41_prefix import _target
     from tests.test_ds41_host_persist import _Rig
-    from tensorfold.families.deepseek_v4.cuda.prefix import extent_bytes
+    from providerone.families.deepseek_v4.cuda.prefix import extent_bytes
     rig = _Rig(monkeypatch, cap=64 * MIB, chunk=4 * MIB, target=_target(pages=1200, rotorquant=True))
     rig.owner.e.context = 1 << 20
     layout = rig.target.pool.layout
@@ -105,7 +105,7 @@ def test_admission_lookup_hashes_only_the_new_prompt(monkeypatch):
     remembered: an admission over 100 kept points and 72 host entries of a 680K-token conversation hashes the new
     prompt once and compares its tokens with one candidate once."""
     import time
-    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    from providerone.families.qwen4_exp.cuda import prefix_index
     index = prefix_index.PrefixIndex()
     base = [100 + (i * 7919) % 120000 for i in range(680_000)]
     index.longest(base, [])                              # the previous turn's admission hashed its prompt
@@ -165,8 +165,8 @@ def test_random_traffic_keeps_every_point_true_to_its_slot_and_every_restore_liv
     rows it copies (the production ``KeyError: ('snap', N)``)."""
     import random
     from tests.test_deepseek_v41_prefix import _age, _host_owner, _serve
-    from tensorfold.families.deepseek_v4.cuda.prefix import OP_COPY
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.deepseek_v4.cuda.prefix import OP_COPY
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     rng = random.Random(seed)
     o = _checked(_host_owner(mib=24))
@@ -221,8 +221,8 @@ def test_startup_top_up_after_an_image_with_a_large_chunk_stays_powers_of_two_wi
     """An image persisted by a build that grew a larger chunk for a long run leaves a pinned total that is not a
     power of two; the startup top-up continues with powers of two (each at least what is pinned, else the largest
     the room holds) up to exactly the capacity, so no chunk is ever past it."""
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
     monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
     arena = host_arena.HostArena(64 * MIB, allocate=lambda n: torch.empty(n, dtype=torch.uint8))
     arena.grow(4 * MIB)
@@ -303,8 +303,8 @@ def _restore_rig(monkeypatch):
     """A host-held 301-token point, a warm VRAM chain, and a destination only ``evict`` can supply (no free slot);
     that eviction first makes the host tier evict everything it may (its spill's room-making, ``_place``)."""
     from tests.test_deepseek_v41_prefix import _host_owner, _serve
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.qwen4_exp.cuda import prefixes
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _checked(_host_owner())
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
@@ -357,7 +357,7 @@ def test_a_failed_restore_clears_restoring(monkeypatch):
         assert tier.restoring is not None
         raise RuntimeError("injected")
     monkeypatch.setattr(o, "_grow", grow)
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda import prefixes
     with pytest.raises(RuntimeError, match="injected"):
         prefixes._restore_host(o, q, prefixes._UNSCOPED, None)
     assert tier.restoring is None
@@ -372,8 +372,8 @@ def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeyp
     import numpy as np
 
     from tests.test_deepseek_v41_prefix import _age, _host_owner, _serve
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.qwen4_exp.cuda.prefix_index import PromptHash
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _host_owner()
 
@@ -424,7 +424,7 @@ def test_streams_retained_together_never_evict_each_others_unretired_slots():
     (``_room`` -> ``prefixes.evict``) took the only idle-looking chain: the second stream's, whose slot was not retired
     yet. It was released and freed, then given that stream's reply end: a kept point over detached pages, resumed
     later from stale rows. The streams being retained count as busy (``retaining``) until each is retired."""
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
     from tests.test_deepseek_v41_prefix import _owner
 
     o = _owner()

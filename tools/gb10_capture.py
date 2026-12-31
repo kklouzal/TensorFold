@@ -208,7 +208,7 @@ def capture(repo, revision, output, *, architecture, foundation_pins, foundation
             elif path.is_file():
                 files[name] = sha256(path)
                 modes[name] = stat.S_IMODE(path.stat().st_mode)
-        required = ("deploy/gb10/Dockerfile", "pyproject.toml", "setup.py", "src/tensorfold/_fd_owner.c")
+        required = ("deploy/gb10/Dockerfile", "pyproject.toml", "setup.py", "src/providerone/_fd_owner.c")
         if any(name not in files for name in required):
             raise ValueError("frozen commit is missing a required regular build input")
         dockerfile = read_text(payload / "deploy/gb10/Dockerfile")

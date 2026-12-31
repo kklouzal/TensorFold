@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from tensorfold.cuda.sm70 import family_native
+from providerone.cuda.sm70 import family_native
 
 ROOT = Path(__file__).parent.parent
 SPEC = importlib.util.spec_from_file_location('candidate_qsa_test_oracle', ROOT / 'tests/cuda/test_sm70_qsa_select512.py')
@@ -44,8 +44,8 @@ def test_oracle_contains_nonfinite_only_in_causal_prefix_and_invalid_lengths():
 
 
 def test_candidate_header_joins_existing_verified_family_source_identity_without_compile(monkeypatch):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import provider, source_cache, rotorquant_q4_tables
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import provider, source_cache, rotorquant_q4_tables
     before = torch.cuda.is_initialized()
     captured = {}
     monkeypatch.setattr(provider, '_native', lambda: SimpleNamespace(__name__='verified_sm70_provider'))

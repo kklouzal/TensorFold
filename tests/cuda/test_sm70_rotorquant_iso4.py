@@ -7,8 +7,8 @@ import struct
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import rotorquant_compact as compact
-from tensorfold.cuda.sm70 import rotorquant_q4_native as native
+from providerone.cuda.sm70 import rotorquant_compact as compact
+from providerone.cuda.sm70 import rotorquant_q4_native as native
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7,0),
@@ -99,7 +99,7 @@ def test_iso4_native_fused_preparation_preserves_raw_boundaries_and_exact_standa
 
 
 def test_iso4_native_attention_and_cpp_boundary_refuse_unsupported_mixed_profile():
-    from tensorfold.cuda.sm70.attention_native import attention,extension
+    from providerone.cuda.sm70.attention_native import attention,extension
     torch.manual_seed(21)
     keys,rows,heads,dims = 67,3,3,256
     value = torch.randn(keys,1,dims).half()

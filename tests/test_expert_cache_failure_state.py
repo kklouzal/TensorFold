@@ -103,10 +103,10 @@ def cache_fixture():
     namespace = {"contextmanager": contextmanager, "torch": torch,
                  "_integer": lambda value, name, minimum: value}
     cleanup = {}
-    exec(compile((ROOT / "src/tensorfold/cleanup.py").read_text(), "actual_cleanup", "exec"), cleanup)
+    exec(compile((ROOT / "src/providerone/cleanup.py").read_text(), "actual_cleanup", "exec"), cleanup)
     for name in ("raise_failures", "chain_state", "restore_chain"):
         namespace[name] = cleanup[name]
-    cls = maintained_class("src/tensorfold/cuda/expert_cache.py", "HostExpertCache",
+    cls = maintained_class("src/providerone/cuda/expert_cache.py", "HostExpertCache",
                            {"_usable", "lease", "close"}, namespace)
     cache = cls()
     cache.device = "controlled-cuda"
@@ -237,7 +237,7 @@ def test_consumer_primary_survives_failed_last_use_with_cleanup_cause():
 
 def test_partial_pointer_publication_poison_preserves_opaque_primary():
     cache, _, namespace = cache_fixture()
-    cls = maintained_class("src/tensorfold/cuda/exl3/host_experts.py", "CachedExl3Experts", {"lease"}, namespace)
+    cls = maintained_class("src/providerone/cuda/exl3/host_experts.py", "CachedExl3Experts", {"lease"}, namespace)
     adapter = cls()
     adapter._immutable, adapter._versions = (), ()
     adapter.cache, adapter.layer_id, adapter._tables = cache, 0, object()

@@ -60,7 +60,7 @@ set -euo pipefail
 
 TF_BUILD_ARCH=amd64       # Use arm64 with the corresponding native builder.
 TF_BUILD_JOBS="$(nproc)"  # Available CPUs for this local native builder.
-TF_BUILD_INPUTS="$(mktemp -d -t tensorfold-foundation.XXXXXXXX)"
+TF_BUILD_INPUTS="$(mktemp -d -t providerone-foundation.XXXXXXXX)"
 printf 'Foundation build inputs: %s\n' "$TF_BUILD_INPUTS"
 TF_FOUNDATION_PINS="$TF_BUILD_INPUTS/pins"
 TF_FOUNDATION_ARTIFACTS="$TF_BUILD_INPUTS/artifacts"
@@ -134,13 +134,13 @@ docker buildx build --platform "linux/$TF_BUILD_ARCH" --load --target verificati
   --build-arg "PYTHON_SHA256=$TF_PYTHON_SHA256" \
   --build-arg "SOURCE_REVISION=$TF_SOURCE_REVISION" \
   --build-arg "MAX_JOBS=$TF_BUILD_JOBS" \
-  --tag tensorfold-fork:verification --file deploy/gb10/Dockerfile .
+  --tag providerone-fork:verification --file deploy/gb10/Dockerfile .
 ```
 
 | Target | Use | Tag in the guides |
 | --- | --- | --- |
-| `runtime` | serving | [discrete GPU](../discrete-gpu/README.md): `tensorfold-fork:local`; [GB10](README.md#full-build): a tag of your own until the image is tested |
-| `verification` | the same image with Git, pytest, the tests and the tools | `tensorfold-fork:verification` |
+| `runtime` | serving | [discrete GPU](../discrete-gpu/README.md): `providerone-fork:local`; [GB10](README.md#full-build): a tag of your own until the image is tested |
+| `verification` | the same image with Git, pytest, the tests and the tools | `providerone-fork:verification` |
 
 Compose can run the same `runtime` build with the overlay [`compose.build.yaml`](compose.build.yaml). It reads the variables that
 the preparation block exports, plus the service profile's own (for
@@ -156,11 +156,11 @@ foundation; `-o pythonpath=tests` makes pytest test the installed wheel instead 
 
 ```bash
 docker run --rm --network none -e NVIDIA_VISIBLE_DEVICES=void \
-  --entrypoint python3 tensorfold-fork:verification \
-  /opt/tensorfold-pins/foundation_guard.py audit
+  --entrypoint python3 providerone-fork:verification \
+  /opt/providerone-pins/foundation_guard.py audit
 docker run --rm --network none -e NVIDIA_VISIBLE_DEVICES=void \
-  --entrypoint python3 tensorfold-fork:verification \
-  /opt/tensorfold-pins/foundation_guard.py run -- \
+  --entrypoint python3 providerone-fork:verification \
+  /opt/providerone-pins/foundation_guard.py run -- \
   python3 -m pytest -o pythonpath=tests
 ```
 
@@ -168,7 +168,7 @@ GPU tests go through the normal entrypoint `cuda_entrypoint.py` with the same `-
 guide](README.md#test-an-image) has the command. A new foundation changes compiler and kernels, so results from an older image do
 not carry over: run CPU, GPU and model checks again and record the image with them.
 
-`tensorfold update` refuses in-place mutation in a managed image. Rebuild with
+`providerone update` refuses in-place mutation in a managed image. Rebuild with
 the selected audited foundation inputs to update the application; unmanaged
 editable/developer installations retain their existing update behavior.
 
@@ -177,8 +177,8 @@ editable/developer installations retain their existing update behavior.
 | Part | Where | Who may change it |
 | --- | --- | --- |
 | CUDA headers, compiler, tools, cuDNN, NCCL | the base image | nobody: package versions are held, files are hashed |
-| Torch, TorchVision, Triton, pip and everything they need | `/opt/tensorfold-foundation` | nobody after the build seals it |
-| TensorFold, its dependencies and the test packages | `/opt/tensorfold-venv` | the guarded installer of the build |
+| Torch, TorchVision, Triton, pip and everything they need | `/opt/providerone-foundation` | nobody after the build seals it |
+| ProviderOne, its dependencies and the test packages | `/opt/providerone-venv` | the guarded installer of the build |
 
 The protection covers normal installation and startup. It does not stop a root user who changes files on purpose. Keep the
 upstream dependency metadata of the wheels: do not remove a CUDA requirement to make a wheel fit a newer SDK, but choose a base
@@ -223,7 +223,7 @@ At every start:
 
 Files are hashed completely only during the build, a managed installation and an explicit audit. The checks at startup compare
 sizes and times and assume that nobody changes the files; they are no proof against somebody who restores timestamps. All caches
-include the sealed runtime, package, native-provider, compiler and tool/header identities plus the actual installed TensorFold
+include the sealed runtime, package, native-provider, compiler and tool/header identities plus the actual installed ProviderOne
 wheel SHA256. A changed foundation requires a fresh namespace and requalification.
 
 Before sealing, the build normalizes owned/copied regular-file timestamps to
@@ -255,8 +255,8 @@ runs `owned_builds.py`, which fetches each sdist by hash and builds it with
 downloaded. The guard then installs the locked runtime wheels and exactly one
 built wheel per owned record, with full audits, and records the wheel SHA256s in
 the foundation state. pyyaml builds without libyaml headers in the base, so its
-optional C loader is absent (TensorFold does not use it). On CPython 3.15 the
-Torch metadata no longer requires `cupti-python` or `cuda-bindings`; TensorFold
+optional C loader is absent (ProviderOne does not use it). On CPython 3.15 the
+Torch metadata no longer requires `cupti-python` or `cuda-bindings`; ProviderOne
 imports neither and uses the base SDK's CUPTI.
 
 Put any explicitly declared native add-on `.deb` artifacts and acquisition
@@ -289,7 +289,7 @@ preparation](#prepare-the-tracked-selected-inputs), which downloads the interpre
 # ARM64. For AMD64: foundation-manifest-amd64.json and nightly-pins-amd64.json.
 TF_MANIFEST=deploy/gb10/foundation-manifest.json
 TF_PINS=deploy/gb10/nightly-pins.json
-TF_REFRESH="$(mktemp -d -t tensorfold-refresh.XXXXXXXX)"
+TF_REFRESH="$(mktemp -d -t providerone-refresh.XXXXXXXX)"
 
 # Keep every version except Torch, TorchVision, Triton and their CUDA wheels.
 jq '.roles |= map_values(with_entries(select(.key as $k | ($k|IN("torch","torchvision","triton","cuda-toolkit") or startswith("nvidia-")) | not)))' \
@@ -327,7 +327,7 @@ byte hash.
 Take the pinned interpreter for the tools, too. After the input preparation:
 
 ```bash
-TF_TOOLS="$(mktemp -d -t tensorfold-tools.XXXXXXXX)"
+TF_TOOLS="$(mktemp -d -t providerone-tools.XXXXXXXX)"
 tar -xzf "$TF_FOUNDATION_ARTIFACTS"/cpython-*-install_only_stripped.tar.gz -C "$TF_TOOLS"
 "$TF_TOOLS/python/bin/python3.15" -m venv "$TF_TOOLS/venv"
 grep '^packaging @' deploy/gb10/requirements-runtime.lock > "$TF_TOOLS/packaging.lock"

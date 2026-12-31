@@ -5,7 +5,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 from transformers.integrations.sdpa_attention import sdpa_attention_forward  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_prompt_sdpa import prompt_sdpa_gqa  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_prompt_sdpa import prompt_sdpa_gqa  # noqa: E402 - optional runtime admitted above
 
 
 @pytest.mark.parametrize("rows,keys,masked", [(1, 7, False), (2, 7, True), (7, 7, False), (2, 7, False)])
@@ -65,8 +65,8 @@ def test_candidate_keeps_kv_heads_mask_scale_dropout_and_explicit_causality(monk
 
 @pytest.mark.parametrize("value", [None, 1, "true"])
 def test_prompt_gqa_selection_requires_boolean_before_engine_gpu_use(monkeypatch, tmp_path, value):
-    from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_engine import E2BEngine
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
     with pytest.raises(ValueError, match="boolean"):
         E2BRowPolicy(prompt_sdpa_gqa=value)
     monkeypatch.setattr(torch.cuda, "set_device", lambda _: pytest.fail("invalid flag reached GPU"))
@@ -75,15 +75,15 @@ def test_prompt_gqa_selection_requires_boolean_before_engine_gpu_use(monkeypatch
 
 
 def test_prompt_gqa_default_is_disabled():
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
     assert E2BRowPolicy().prompt_sdpa_gqa is False
 
 
 def tiny_models(kv_heads):
     import copy
     from transformers import Gemma4ForCausalLM, Gemma4TextConfig
-    from tensorfold.families.gemma4.cuda.e2b_attention import install_attention
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_attention import install_attention
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
     cfg = Gemma4TextConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=42,
                           num_attention_heads=8, num_key_value_heads=kv_heads, head_dim=4,
                           global_head_dim=8, num_kv_shared_layers=18, sliding_window=8,
@@ -134,10 +134,10 @@ def test_candidate_supports_uncached_public_hf_forward():
 
 
 def test_default_and_nested_native_reference_never_enter_gqa_candidate(monkeypatch):
-    from tensorfold.families.gemma4.cuda import e2b_prompt_sdpa
-    from tensorfold.families.gemma4.cuda import forward
-    from tensorfold.families.gemma4.cuda.e2b_norm import install_row_norms
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget
+    from providerone.families.gemma4.cuda import e2b_prompt_sdpa
+    from providerone.families.gemma4.cuda import forward
+    from providerone.families.gemma4.cuda.e2b_norm import install_row_norms
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget
     native, candidate, policy = tiny_models(2)
     install_row_norms(candidate.model, policy)
     owner = object.__new__(E2BTarget)
@@ -168,7 +168,7 @@ def test_default_and_nested_native_reference_never_enter_gqa_candidate(monkeypat
 def test_decode_does_not_read_prompt_gqa_or_reference_fields(monkeypatch):
     from transformers import DynamicCache, Gemma4TextConfig
     from transformers.models.gemma4.modeling_gemma4 import Gemma4TextAttention
-    from tensorfold.families.gemma4.cuda import e2b_attention, e2b_prompt_sdpa
+    from providerone.families.gemma4.cuda import e2b_attention, e2b_prompt_sdpa
     accesses = []
 
     class DecodePolicy:

@@ -7,12 +7,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.sm70 import ds41_reject
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.deepseek_v4.cuda import draft_detail
-from tensorfold.families.deepseek_v4.cuda.draft_detail import DraftDetail, age_label
-from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
-from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, _Vector
+from providerone.cuda.sm70 import ds41_reject
+from providerone.cuda.streams import Stream
+from providerone.families.deepseek_v4.cuda import draft_detail
+from providerone.families.deepseek_v4.cuda.draft_detail import DraftDetail, age_label
+from providerone.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder, _Vector
 
 SAMPLED = SimpleNamespace(temperature=1.0, top_p=0.95, top_k=0, min_p=0.0)
 
@@ -170,7 +170,7 @@ def test_a_continuation_adds_its_counts():
 
 
 def test_the_done_line_and_stats_carry_it(capsys):
-    from tensorfold.cuda.server import print_done
+    from providerone.cuda.server import print_done
 
     print_done("r", 5, 0, False, [1, 2], "stop", {"rounds": 2, "draft_detail": {"cold_rounds": 1, "policy": "greedy"}},
                SimpleNamespace(first=None, started=None))
@@ -284,7 +284,7 @@ def test_each_reply_has_a_group():
 @pytest.mark.parametrize("on", [True, False])
 def test_a_vector_remembers_the_copy_its_frame_reads(on):
     """The stream's next copy is staged before the vector is collected."""
-    from tensorfold.cuda.copy_ahead import CopySource
+    from providerone.cuda.copy_ahead import CopySource
 
     prompt = [*range(20, 50), 3, *range(28, 40)]            # its last 12 tokens stand further up, behind another one
     s = Stream(prompt, 200, SAMPLED, out=[40])

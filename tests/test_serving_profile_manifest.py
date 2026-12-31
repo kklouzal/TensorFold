@@ -6,10 +6,10 @@ import json
 import pytest
 
 from cuda_http_fixtures import model_directory
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare, read_manifest, relative_file
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.serving_profiles import prepare, read_manifest, relative_file
 from gguf_fixture import write
-from tensorfold.families.qwen4_exp.gguf import metadata_config
+from providerone.families.qwen4_exp.gguf import metadata_config
 
 
 def profile_files(tmp_path, *, context=1024, theta=10000000.0, kv_heads=2):
@@ -38,7 +38,7 @@ def profile_files(tmp_path, *, context=1024, theta=10000000.0, kv_heads=2):
     (model / "config.json").write_text(json.dumps(config))
     entries = [{"path": str(path.relative_to(tmp_path)), "size": path.stat().st_size,
                 "sha256": hashlib.sha256(path.read_bytes()).hexdigest()} for path in sorted(model.iterdir())]
-    raw = {"schema": "tensorfold.serving-profile", "version": 1, "id": "A", "model_dir": "target",
+    raw = {"schema": "providerone.serving-profile", "version": 1, "id": "A", "model_dir": "target",
            "options": {"max_len": context, "kv_dtype": "int8", "depth": 0},
            "api": {"served": "model-A", "aliases": ["alias-A"]}, "artifacts": entries}
     path = tmp_path / "A.json"
@@ -52,7 +52,7 @@ def profile(tmp_path):
 
 
 def load(root, name="A.json", *, rank=0, waiting_input_bytes=4096, **kwargs):
-    from tensorfold.gguf_file import GGUFCheckpoint
+    from providerone.gguf_file import GGUFCheckpoint
 
     actual = GGUFCheckpoint.open(root / "target/model.gguf").metadata
     fixed = {"tp": 8, "rank": rank, "adaptive_sessions": True, "indexer_history": "gpu"}

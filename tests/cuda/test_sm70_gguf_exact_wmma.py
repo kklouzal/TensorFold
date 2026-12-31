@@ -8,7 +8,7 @@ import torch
 from test_sm70_gguf_exact import exact_fixture as fixture, bits
 from test_sm70_gguf_exact_actual import MODEL, make
 from gguf_fixture import scalar_reference
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFPacked
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFPacked
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

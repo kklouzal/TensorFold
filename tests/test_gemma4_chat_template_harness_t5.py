@@ -74,8 +74,8 @@ def _outcome(render, *args, **kwargs):
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_pinned_bytes_selection_and_linear_scans(model_dir, name):
-    from tensorfold.chat_metadata import TemplateSource
-    from tensorfold.cuda.chat_template import LINEAR_SCAN_SOURCES, prepare_chat_template
+    from providerone.chat_metadata import TemplateSource
+    from providerone.cuda.chat_template import LINEAR_SCAN_SOURCES, prepare_chat_template
 
     sha = PAIRS[name][0]
     assert hashlib.sha256(_path(name).read_bytes()).hexdigest() == sha
@@ -121,7 +121,7 @@ def test_plain_render_equals_the_source_file_but_for_the_newline_before_a_return
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_server_render_without_reasoning_is_unchanged(model_dir, name):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
 
     ours = prepare_chat_template(model_dir, template_file=_path(name))
     source = prepare_chat_template(model_dir, template_file=_path(PAIRS[name][1]))
@@ -141,7 +141,7 @@ def test_server_render_without_reasoning_is_unchanged(model_dir, name):
 @pytest.mark.parametrize("case", sorted(CASES))
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_server_render_equals_hugging_face_render(model_dir, name, case, thinking):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
 
     utils = pytest.importorskip("transformers.utils.chat_template_utils")
     ours = prepare_chat_template(model_dir, template_file=_path(name))
@@ -152,8 +152,8 @@ def test_server_render_equals_hugging_face_render(model_dir, name, case, thinkin
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_a_returned_tool_step_reasoning_renders_as_generated(model_dir, name):
-    from tensorfold.cuda.chat_template import prepare_chat_template
-    from tensorfold.families.gemma4.sm70.prefix import renders_reasoning_verbatim
+    from providerone.cuda.chat_template import prepare_chat_template
+    from providerone.families.gemma4.sm70.prefix import renders_reasoning_verbatim
 
     ours = prepare_chat_template(model_dir, template_file=_path(name))
     source = prepare_chat_template(model_dir, template_file=_path(PAIRS[name][1]))

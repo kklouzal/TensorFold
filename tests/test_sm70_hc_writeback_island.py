@@ -6,8 +6,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import forward
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import forward
 
 
 def buffers(rows=3):
@@ -186,7 +186,7 @@ def test_target_eager_buffer_flag_is_strict_and_retained_before_allocations(valu
     (8,object(),4,'float16','Half HC4/D2560/TP8'),
     (8,object(),8,'bfloat16','Half HC4/D2560/TP8')])
 def test_explicit_target_eager_actual_envelope_refuses_before_allocations(monkeypatch,rows,cap,world,dtype,match):
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda.state import Buffers
     def allocation(*a,**kw):pytest.fail('unavailable target-eager trial reached allocation')
     monkeypatch.setattr(torch,'empty',allocation);monkeypatch.setattr(torch,'zeros',allocation)
     monkeypatch.setattr(torch.cuda,'Event',allocation)
@@ -277,7 +277,7 @@ def test_buffer_capture_flag_is_retained_and_strict_before_allocations(value, va
     (5, None, 'resident prepared capability')])
 def test_explicit_decode_capture_rejects_unsupported_envelope_before_any_allocation(
         monkeypatch, rows, prepared_capability, match):
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     def allocation(*args, **kwargs):
         pytest.fail('unsupported explicit HC capture reached allocation')
@@ -318,7 +318,7 @@ def test_optional_capture_must_bind_its_actual_decode_capability(world, dtype, p
 
 
 def test_preparation_resolves_function_and_residency_once_before_use(monkeypatch):
-    from tensorfold.cuda.sm70 import family_native
+    from providerone.cuda.sm70 import family_native
     events = []
     module = NS(prepare_writeback=lambda: events.append('resident'), writeback=lambda *a: events.append('launch'))
     monkeypatch.setattr(torch.cuda, 'get_device_capability', lambda device: (7, 0))
@@ -332,7 +332,7 @@ def test_preparation_resolves_function_and_residency_once_before_use(monkeypatch
 
 
 def test_both_actual_writeback_calls_use_buffer_capability_and_preparation_precedes_admission():
-    root = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/qwen4_exp/cuda'
+    root = Path(__file__).resolve().parents[1] / 'src/providerone/families/qwen4_exp/cuda'
     tree = ast.parse((root / 'forward.py').read_text())
     functions = {n.name: n for n in tree.body if isinstance(n, ast.FunctionDef)}
     for name in ('hc_block', '_writeback'):

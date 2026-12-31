@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tensorfold.cuda.sm70 import bitblas_library as library
+from providerone.cuda.sm70 import bitblas_library as library
 from tools import v100_bitblas_prepare as producer
 
 

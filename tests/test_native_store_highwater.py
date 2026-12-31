@@ -8,7 +8,7 @@ from unittest.mock import patch
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda import comm
+from providerone.cuda import comm
 from test_nccl_buffer_boundary import source
 
 

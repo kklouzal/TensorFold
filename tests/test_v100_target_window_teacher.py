@@ -63,7 +63,7 @@ def test_each_actual_case_may_share_prompt_but_not_identity():
 
 
 def test_funded_device_obligation_is_explicit_and_input_bound():
-    from tensorfold.cli import _OwnedExpertQualification
+    from providerone.cli import _OwnedExpertQualification
     def callback(engine):
         return None
     host = (1 << 20, 'a'*64)
@@ -80,8 +80,8 @@ def test_round_failure_restores_every_original_alias_without_running_an_engine(m
     import threading
     from types import SimpleNamespace
 
-    from tensorfold.cleanup import raise_failures
-    from tensorfold.families.qwen4_exp.cuda import decode, mtp, multi
+    from providerone.cleanup import raise_failures
+    from providerone.families.qwen4_exp.cuda import decode, mtp, multi
     observer = object.__new__(window.WindowTeacher)
     observer.thread, observer.failed = None, None
     observer.thread_id, observer.round_index = threading.get_ident, 0
@@ -109,7 +109,7 @@ def test_graph_evidence_failure_does_not_skip_original_engine_retirement(monkeyp
     import threading
     from types import SimpleNamespace
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
     observer = object.__new__(window.WindowTeacher)
     engine = SimpleNamespace(rank=0, _closed=False, _lifecycle=threading.RLock())
     observer.engine, observer.decoder = engine, SimpleNamespace(graphs=object())
@@ -146,7 +146,7 @@ def test_graph_evidence_failure_does_not_skip_original_engine_retirement(monkeyp
 def test_forced_keep_records_original_acceptance_and_uses_actual_commit_path_shape():
     from types import SimpleNamespace
 
-    from tensorfold.cuda.streams import accept
+    from providerone.cuda.streams import accept
     observer = object.__new__(window.WindowTeacher)
     case = plan(8)['sequences'][0]
     stream = SimpleNamespace(sid=1, out=[7])
@@ -193,7 +193,7 @@ def test_forced_sampler_rows_reach_mtp_refresh_while_original_predictions_remain
 def test_forced_keep_does_not_relabel_original_argmax_acceptance():
     from types import SimpleNamespace
 
-    from tensorfold.cuda.streams import accept
+    from providerone.cuda.streams import accept
     observer = object.__new__(window.WindowTeacher)
     case = plan(8)['sequences'][0]
     stream = SimpleNamespace(sid=1, out=[7])
@@ -214,9 +214,9 @@ def test_actual_serial_draft_loop_consumes_gold_at_every_proposal_step(confidenc
 
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda.decode import draft
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda.decode import draft
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
     observer = object.__new__(window.WindowTeacher)
     data = plan(8)
     data['mtp_confidence'] = confidence
@@ -272,8 +272,8 @@ def test_actual_batched_drafter_chains_gold_after_recording_low_probability_orig
 
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda import multi
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
     observer = object.__new__(window.WindowTeacher)
     data = plan(8)
     decoder = SimpleNamespace(w=SimpleNamespace(dspark=None), graphs=None, depth=4, confidence=.7,
@@ -343,8 +343,8 @@ def test_actual_eight_state_mtp_staging_binds_gold_device_ids_and_coordinates(fa
     import torch
     from test_qwen4_exp_position_coordinates import policy
 
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
-    from tensorfold.families.qwen4_exp.cuda.mtp import _mtp_stage
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.mtp import _mtp_stage
 
     observer = object.__new__(window.WindowTeacher)
     data = plan(8)

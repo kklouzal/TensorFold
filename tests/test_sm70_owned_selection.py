@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda import moe
-from tensorfold.cuda.sm70 import family_ops, routing_native
+from providerone.cuda import moe
+from providerone.cuda.sm70 import family_ops, routing_native
 
 
 def buffers(rows=3):

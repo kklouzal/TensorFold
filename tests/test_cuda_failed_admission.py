@@ -8,12 +8,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cleanup import finish
+from providerone.cleanup import finish
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import Stream
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import Stream
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
 
 WAIT = 10.0                                   # seconds a reply may take; a stopped worker never replies
@@ -71,7 +71,7 @@ class St:
 def decoders(monkeypatch, allocations):  # noqa: F811
     """``make(world)``: the 27B's ``MultiDecoder`` on CPU stand-ins; ``fail["copy"]`` fails the next prompt-end entry."""
 
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     fail = {"copy": False}
 
     def prefill_state(w, prompt, st, *, keep_at=None, **kw):

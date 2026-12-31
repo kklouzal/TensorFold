@@ -24,7 +24,7 @@ def file_record(path):
 
 
 def inner(mode="cuda"):
-    return {"schema": "tensorfold.native-contract-result-v1", "mode": mode,
+    return {"schema": "providerone.native-contract-result-v1", "mode": mode,
             "pytest_exit": 0, "JUnit": {"tests": "2", "errors": "0", "failures": "0", "skipped": "0"},
             "post_errors": [], "primary_error": None, "diagnostic_errors": [], "context_fatal": False,
             "source_after_match": True, "first_failure_observed": False, "source_commit": "c" * 40,
@@ -36,7 +36,7 @@ def document(spec, state=None):
     value = {"Id": CID, "Name": "/" + spec["name"], "Image": spec["image_id"],
             "Config": {"User": "1000:1000", "Env": [k + "=" + v for k, v in spec["environment"].items()],
                        "Entrypoint": [spec["entrypoint"]], "Cmd": spec["argv"], "WorkingDir": "/canonical",
-                       "Labels": {"org.tensorfold.native-contract": host.ownership_label(spec)}},
+                       "Labels": {"org.providerone.native-contract": host.ownership_label(spec)}},
             "HostConfig": {"Runtime": "nvidia" if spec["uuids"] else "runc", "NetworkMode": "none",
                            "ReadonlyRootfs": True, "Privileged": False, "Devices": [], "CapAdd": None, "PidMode": "",
                            "SecurityOpt": ["label=disable"] if r["ipc"] == "host" else None,
@@ -59,7 +59,7 @@ def document(spec, state=None):
 def verification_data(spec):
     contract = spec["verification_launcher"]
     expected = host.validate_data(spec)
-    return {"schema": "tensorfold.verification-launcher-preflight-v1", "mode": host.VERIFICATION_MODE,
+    return {"schema": "providerone.verification-launcher-preflight-v1", "mode": host.VERIFICATION_MODE,
             "image_id": spec["image_id"], "source_commit": expected["source_commit"],
             "verification_launcher": copy.deepcopy(contract), "PID": 1, "uids": [1000]*4, "gids": [1000]*4,
             "caps": {name: host.VERIFICATION_CAP for name in ("CapInh", "CapPrm", "CapEff", "CapBnd", "CapAmb")},
@@ -69,7 +69,7 @@ def verification_data(spec):
                          "bytes": contract["launcher"]["source_bytes"], "sha256": contract["launcher"]["source_sha256"],
                          "mode": 0o444, "uid": 0}},
             "python": {**contract["python"], "resolved_path": "/opt/python3.15/bin/python3.15", "mode": 0o755, "uid": 0},
-            "runtime": expected["runtime"], "providers": {"schema": "tensorfold.native-elf-observation-v3",
+            "runtime": expected["runtime"], "providers": {"schema": "providerone.native-elf-observation-v3",
                 "identity_method": "kernel-vma-backed-fd-v1", "PID": 1, "missing_required_provider_paths": [],
                 "required_providers": contract["providers"], "mapped_elfs": [
                     {"path": path, **record} for path, record in contract["providers"].items()]}}
@@ -193,7 +193,7 @@ class Contracts(unittest.TestCase):
             p.mkdir()
         (self.source / "empty.py").write_bytes(b"")
         (self.source / "test.py").write_text("pass\n")
-        manifest = {"schema": "tensorfold.reviewed-test-only-input-fixture-v1", "base_commit": "c" * 40,
+        manifest = {"schema": "providerone.reviewed-test-only-input-fixture-v1", "base_commit": "c" * 40,
                     "base_app_image": "sha256:" + "a" * 64, "snapshot_clean_commit": False,
                     "source_host": str(self.source), "archive_sha256": "d" * 64,
                     "files": {p.name: {"type": "file", "bytes": p.stat().st_size,
@@ -205,7 +205,7 @@ class Contracts(unittest.TestCase):
         driver = self.operator / "v100_native_contract_driver.py"
         driver.write_text("# immutable test driver DATA\n")
         inner_spec = self.operator / "spec.json"
-        inner_spec.write_text(json.dumps({"schema": "tensorfold.v100-native-contract.v1", "mode": "cuda",
+        inner_spec.write_text(json.dumps({"schema": "providerone.v100-native-contract.v1", "mode": "cuda",
                                           "UUIDs": U[:], "SM": [7, 0], "image_id": "sha256:" + "a" * 64,
                                           "source_commit": "c" * 40, "modules": ["tests/test_contract.py"]}))
         inner_identity = file_record(inner_spec)
@@ -282,13 +282,13 @@ class Contracts(unittest.TestCase):
                          "source_bytes": 8000, "source_sha256": "2"*64, "file_capability_hex": host.VERIFICATION_XATTR},
             "python": {"path": host.VERIFICATION_PYTHON, "bytes": 33989216, "sha256": "3"*64},
             "providers": {"/opt/venv/lib/python3.15/site-packages/torch/_C.cpython-315-x86_64-linux-gnu.so": {"bytes": 1024, "sha256": "4"*64},
-                          "/opt/venv/lib/python3.15/site-packages/tensorfold/_fd_owner.abi3-x86_64-linux-gnu.so": {"bytes": 37936, "sha256": "7"*64}}}
+                          "/opt/venv/lib/python3.15/site-packages/providerone/_fd_owner.abi3-x86_64-linux-gnu.so": {"bytes": 37936, "sha256": "7"*64}}}
         path = self.operator/"spec.json"
         data = json.loads(path.read_text())
         data.update(image_id=spec["image_id"], verification_launcher=copy.deepcopy(spec["verification_launcher"]),
-                    app_root="/opt/venv/lib/python3.15/site-packages/tensorfold",
+                    app_root="/opt/venv/lib/python3.15/site-packages/providerone",
                     expected_app={"__init__.py": {"bytes": 10, "sha256": "5"*64, "mode": 0o644}},
-                    sdk_manifest={"path": "/opt/tensorfold-pins/v100-source-foundation.json", "sha256": "6"*64},
+                    sdk_manifest={"path": "/opt/providerone-pins/v100-source-foundation.json", "sha256": "6"*64},
                     fd={"sha256": "7"*64, "source_sha256": "8"*64},
                     torch={"git_version": "9"*40, "cuda": "12.9"})
         path.write_text(json.dumps(data))
@@ -612,10 +612,10 @@ class Contracts(unittest.TestCase):
         self.output.mkdir(mode=0o700)
         token, newer = "1" * 64, "2" * 64
         identity = self.output / "controller-identity.json"
-        identity.write_text(json.dumps({"schema": "tensorfold.native-contract-control-v1", "run_token": token}))
+        identity.write_text(json.dumps({"schema": "providerone.native-contract-control-v1", "run_token": token}))
         self.assertFalse(host.request_cancel(self.output, token)["already_requested"])
         self.assertTrue(host.request_cancel(self.output, token)["already_requested"])
-        identity.write_text(json.dumps({"schema": "tensorfold.native-contract-control-v1", "run_token": newer}))
+        identity.write_text(json.dumps({"schema": "providerone.native-contract-control-v1", "run_token": newer}))
         with self.assertRaisesRegex(ValueError, "stale/reused"):
             host.request_cancel(self.output, token)
         self.assertFalse((self.output / ("cancel-" + newer + ".json")).exists())
@@ -729,7 +729,7 @@ assert 'torch' not in sys.modules
         self.output.mkdir(mode=0o700)
         token = "1" * 64
         (self.output / "controller-identity.json").write_text(json.dumps({
-            "schema": "tensorfold.native-contract-control-v1", "run_token": token}))
+            "schema": "providerone.native-contract-control-v1", "run_token": token}))
         primary, cleanup = OSError("cancel publication"), OSError("temporary cleanup")
         with patch.object(host.os, "link", side_effect=primary), patch.object(host.os, "unlink", side_effect=cleanup):
             with self.assertRaises(OSError) as caught:
@@ -782,7 +782,7 @@ assert 'torch' not in sys.modules
         self.output.mkdir(mode=0o700)
         token = "1" * 64
         identity = self.output / "controller-identity.json"
-        identity.write_text(json.dumps({"schema": "tensorfold.native-contract-control-v1", "run_token": token}))
+        identity.write_text(json.dumps({"schema": "providerone.native-contract-control-v1", "run_token": token}))
         original = host.os.read
         with patch.object(host.os, "read", side_effect=lambda fd, n: original(fd, min(n, 3))):
             self.assertTrue(host.request_cancel(self.output, token)["requested"])
@@ -1057,7 +1057,7 @@ assert 'torch' not in sys.modules
             reference = assets['reference']
             identities += [{'path': reference['root']+'/'+name, **reference['files'][name]} for name in sorted(reference['files'])]
             identities += [reference['host_result'], reference['completion']]
-        binding = {'schema': 'tensorfold.owned-model-content-binding-v1', 'completed': True,
+        binding = {'schema': 'providerone.owned-model-content-binding-v1', 'completed': True,
                    'assets': [{'identity': item, 'stat': [1, 2, 3, item['bytes'], 4, 5]} for item in identities]}
         record = self.output/'model-content-binding.json'
         record.write_text(json.dumps(binding))
@@ -1094,7 +1094,7 @@ assert 'torch' not in sys.modules
             elif change == 'four-ranks':
                 bad['uuids'] = bad['uuids'][:4]
             else:
-                bad['environment']['TENSORFOLD_SM70_PROFILE'] = 'optimized'
+                bad['environment']['PROVIDERONE_SM70_PROFILE'] = 'optimized'
             with self.subTest(change=change), self.assertRaises(ValueError):
                 c.validate_host_operation(bad, data)
 
@@ -1192,7 +1192,7 @@ assert 'torch' not in sys.modules
         expected = host.validate_data(spec)
         self.output.mkdir()
         inner_result = self.model_outcome(expected)
-        closure = {'schema': 'tensorfold.native-contract-host-result-v1', 'report_complete': True,
+        closure = {'schema': 'providerone.native-contract-host-result-v1', 'report_complete': True,
                    'source_match': True, 'health_match': True, 'primary_error': None, 'cleanup_errors': [],
                    'attach_exit': 0, 'container': document(spec, state()), 'inner': inner_result}
         c = host.model_contract
@@ -1256,7 +1256,7 @@ assert 'torch' not in sys.modules
                       'selection': ref('benchmark/trace/prefill-selection.json'),
                       'receipt': ref('benchmark/trace/c1-prefill-start-ge-1-round-receipt.json'),
                       'chrome': ref('benchmark/trace/c1-prefill-start-ge-1-round.json')}}
-        binding = {'schema': 'tensorfold.owned-model-content-binding-v1', 'completed': True,
+        binding = {'schema': 'providerone.owned-model-content-binding-v1', 'completed': True,
                    'assets': [{'identity': item} for item in c.benchmark_operation_assets(op)]}
         path = self.output/'model-content-binding.json'
         path.write_text(json.dumps(binding))

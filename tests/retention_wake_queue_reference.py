@@ -12,9 +12,9 @@ import threading
 import time
 import uuid
 
-from tensorfold.cleanup import raise_failures, rollback
-from tensorfold.cuda.store_wait import timed_out
-from tensorfold.thread_work import ThreadWork
+from providerone.cleanup import raise_failures, rollback
+from providerone.cuda.store_wait import timed_out
+from providerone.thread_work import ThreadWork
 
 MAX_WORD = (1 << 63) - 1
 MAX_PACKET_BYTES = 64
@@ -75,7 +75,7 @@ class RetentionWakeRelay:
                     owner._receiver = base.clone()
                     owner._receiver.set_timeout(owner.timeout)
                     owner._worker = ThreadWork(owner._receive)
-                    owner._thread = threading.Thread(target=owner._worker.run, name="tensorfold-retention-wake", daemon=False)
+                    owner._thread = threading.Thread(target=owner._worker.run, name="providerone-retention-wake", daemon=False)
             return owner
         except BaseException as primary:
             rollback(owner, primary, lambda: owner.close(timeout=0 if owner.timeout is None else owner.timeout.total_seconds()))

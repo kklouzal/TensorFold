@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / 'src/tensorfold/cuda/kernels/qmm.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/providerone/cuda/kernels/qmm.py'
 
 
 class Tensor:

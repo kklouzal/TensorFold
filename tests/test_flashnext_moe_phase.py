@@ -12,7 +12,7 @@ pytestmark = pytest.mark.torch
 @pytest.mark.parametrize("optional", [False, True])
 @pytest.mark.parametrize("rows", [1, 18, 25])
 def test_custom_expert_prefill_dispatch_uses_phase_not_row_count_or_output_policy(monkeypatch, kernel, prefill, optional, rows):
-    from tensorfold.families.qwen4_exp.cuda import forward as module
+    from providerone.families.qwen4_exp.cuda import forward as module
 
     calls = []
     routing_policy = []

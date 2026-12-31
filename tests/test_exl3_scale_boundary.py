@@ -7,9 +7,9 @@ import pytest
 
 torch=pytest.importorskip("torch")
 from flashnext_exl3_fixture import write_checkpoint  # noqa: E402
-from tensorfold.cuda.exl3 import experts as native,host_experts as compact  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import exl3  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack  # noqa: E402
+from providerone.cuda.exl3 import experts as native,host_experts as compact  # noqa: E402
+from providerone.families.qwen4_exp.cuda import exl3  # noqa: E402
+from providerone.families.qwen4_exp.cuda.exl3_pack import Pack  # noqa: E402
 from test_exl3_host_experts import Checkpoint,PREFIX,SHARED  # noqa: E402
 
 

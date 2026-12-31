@@ -7,8 +7,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.gguf import decode_rows
-from tensorfold.gguf_file import PackedTensor
+from providerone.families.qwen4_exp.gguf import decode_rows
+from providerone.gguf_file import PackedTensor
 
 DIRECTORY = Path(__file__).parent / "fixtures"
 # Independent GGML wire schemas and quant multiplier bounds; no production tables.

@@ -12,16 +12,16 @@ import pytest
 import torch
 from nvfp4_tiny import write
 
-from tensorfold.cuda import moe as moe_mod
-from tensorfold.cuda import precision
-from tensorfold.cuda.expert_cache import HostExpertCache, entry_bytes_for
-from tensorfold.cuda.nvfp4.host_experts import load_nvfp4_host_experts
-from tensorfold.cuda.read_budget import reader_host_bytes
-from tensorfold.families.qwen4_exp import ram_experts
-from tensorfold.families.qwen4_exp.cuda import nvfp4_moe
-from tensorfold.families.qwen4_exp.cuda.nvfp4_moe import load_moe_host
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader
-from tensorfold.families.qwen4_exp.cuda.weights import load
+from providerone.cuda import moe as moe_mod
+from providerone.cuda import precision
+from providerone.cuda.expert_cache import HostExpertCache, entry_bytes_for
+from providerone.cuda.nvfp4.host_experts import load_nvfp4_host_experts
+from providerone.cuda.read_budget import reader_host_bytes
+from providerone.families.qwen4_exp import ram_experts
+from providerone.families.qwen4_exp.cuda import nvfp4_moe
+from providerone.families.qwen4_exp.cuda.nvfp4_moe import load_moe_host
+from providerone.families.qwen4_exp.cuda.reader import _Reader
+from providerone.families.qwen4_exp.cuda.weights import load
 
 
 @pytest.fixture
@@ -66,7 +66,7 @@ def test_routed_gpu_packing_is_admitted_without_mtp(tmp_path):
     ("mtp.layers.0.mlp.experts.1.gate_proj.weight_scale", {"shape": [2]}),
 ])
 def test_invalid_nvfp4_headers_stop_before_any_authority_allocation(tmp_path, monkeypatch, field, damage):
-    from tensorfold.cuda.capacity import headers
+    from providerone.cuda.capacity import headers
 
     model = write(tmp_path, hidden=512, mtp_experts="fp8", mtp_scale="row")
     infos = deepcopy(headers(model))
@@ -195,10 +195,10 @@ def test_cached_item_eviction_preserves_all_native_slots_and_logical_plan(tmp_pa
 @pytest.mark.usefixtures("weight_only_math")
 @pytest.mark.parametrize("table_format", ["affine", "bf16", "nvfp4", "mxfp8"])
 def test_full_cached_model_serial_draft_and_concurrent_match_resident(tmp_path, table_format):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     options = {"ple_bf16": table_format == "bf16", "ple_nvfp4": table_format in ("nvfp4", "mxfp8"),
                "mxfp8": table_format == "mxfp8"}
@@ -246,11 +246,11 @@ def test_full_cached_model_serial_draft_and_concurrent_match_resident(tmp_path, 
 @cuda
 @pytest.mark.usefixtures("weight_only_math")
 def test_public_engine_admits_and_closes_nvfp4_host_authority_with_ssd(tmp_path, monkeypatch):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     model = write(tmp_path, hidden=512, ple_nvfp4=True)
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", "256")
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", "256")
     entry = ram_experts.layout(model, "auto").entry_bytes
     options = {"depth": 2, "draft_vocab": 128, "max_len": 128, "context_explicit": True,
                "prefetch": False, "graphs": True, "ple_on_ssd": True}

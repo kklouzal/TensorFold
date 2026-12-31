@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.server.prompts import prepare_images
-from tensorfold.vision import images
+from providerone.server.prompts import prepare_images
+from providerone.vision import images
 
 
 class ImageBudget(unittest.TestCase):

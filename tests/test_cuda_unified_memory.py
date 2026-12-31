@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
-from tensorfold.cuda.capacity import Geometry, Weights, choose, make_plan
+from providerone.cuda import capacity
+from providerone.cuda.capacity import Geometry, Weights, choose, make_plan
 
 pytestmark = pytest.mark.usefixtures("default_memory_policy")
 
@@ -41,7 +41,7 @@ def test_a_discrete_grant_ignores_host_memory(monkeypatch):
 
 def test_the_reserve_override_moves_the_unified_floor(meminfo, monkeypatch):
     _total, available = meminfo
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "6")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "6")
     assert capacity.available_bytes(device(True)) == available - 6 * capacity.GIB
 
 
@@ -52,7 +52,7 @@ def test_a_unified_grant_pays_the_floor_when_its_pool_is_small(meminfo, monkeypa
 
 
 def test_the_limit_env_caps_the_grant_on_both_bounds(meminfo, monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "20")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", "20")
     # 20 GiB is under the unified grant (117.5e6 kB less a tenth of RAM) and under the discrete card's free memory
     assert capacity.available_bytes(device(True)) == 20 * capacity.GIB
     assert capacity.available_bytes(device(False, 50 * GB, 128 * GB)) == 20 * capacity.GIB
@@ -60,34 +60,34 @@ def test_the_limit_env_caps_the_grant_on_both_bounds(meminfo, monkeypatch):
 
 def test_a_discrete_grant_under_a_limit_keeps_the_cards_floor(monkeypatch):
     monkeypatch.setattr(capacity, "_meminfo", lambda: None)
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "31")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", "31")
     # the card keeps its floor under a limit too: four GiB by default, two at the smallest reserve
     assert capacity.available_bytes(device(False, 32 * capacity.GIB, 32 * capacity.GIB)) == 28 * capacity.GIB
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "2")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "2")
     assert capacity.available_bytes(device(False, 32 * capacity.GIB, 32 * capacity.GIB)) == 30 * capacity.GIB
 
 
 def test_the_limit_env_leaves_the_floored_grant_the_ceiling(meminfo, monkeypatch):
     total, available = meminfo
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "1000")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", "1000")
     assert capacity.available_bytes(device(True)) == available - total // 10
     assert capacity.available_bytes(device(False, 20 * GB, 80 * GB)) == 12 * GB
 
 
 def test_the_limit_env_applies_without_host_memory(monkeypatch):
     monkeypatch.setattr(capacity, "_meminfo", lambda: None)
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "40")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", "40")
     # no /proc/meminfo means a unified GPU's grant is its free memory less a tenth of it, and 40 GiB is under that
     assert capacity.available_bytes(device(True, 68 * GB, 128 * capacity.GIB)) == 40 * capacity.GIB
     # one pool, so the four GiB the host keeps free comes off the grant: 30 GB leaves 25.71 GiB for weights and cache
-    monkeypatch.delenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB")
+    monkeypatch.delenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB")
     assert capacity.available_bytes(device(True, 30 * GB, 40 * capacity.GIB)) == 30 * GB - 4 * capacity.GIB
 
 
 @pytest.mark.parametrize("value", ["", "0", "-1", "nan", "inf", "12GB"])
 def test_an_invalid_limit_env_is_refused(monkeypatch, value):
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", value)
-    with pytest.raises(ValueError, match="TENSORFOLD_CUDA_MEMORY_LIMIT_GB"):
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", value)
+    with pytest.raises(ValueError, match="PROVIDERONE_CUDA_MEMORY_LIMIT_GB"):
         capacity.available_bytes(device(True))
 
 

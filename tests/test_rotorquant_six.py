@@ -5,8 +5,8 @@ import struct
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
-from tensorfold.families.qwen4_exp.kv_formats import get
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.families.qwen4_exp.kv_formats import get
 from test_rotorquant_wide import certified_source, scale_interval, wide_index_envelope
 
 

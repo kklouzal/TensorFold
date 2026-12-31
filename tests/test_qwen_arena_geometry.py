@@ -7,8 +7,8 @@ driver mappings/lifetimes remain covered by CUDA tests. No CUDA hardware or payl
 import pytest
 from cuda_27b_headers import TEXT
 
-from tensorfold.cuda import geometry
-from tensorfold.families.qwen3_5_moe.cuda.engine import stream_geometry
+from providerone.cuda import geometry
+from providerone.families.qwen3_5_moe.cuda.engine import stream_geometry
 
 
 def _mapped(window, world):

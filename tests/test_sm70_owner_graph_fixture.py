@@ -6,11 +6,11 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging, coordinate_rows
-from tensorfold.families.qwen4_exp.cuda.history_owner import _encode
-from tensorfold.families.qwen4_exp.cuda.state import State, KVNumericError
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda.compact_indexer import Staging, coordinate_rows
+from providerone.families.qwen4_exp.cuda.history_owner import _encode
+from providerone.families.qwen4_exp.cuda.state import State, KVNumericError
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tests.cuda import test_sm70_owner_graphs as fixture
 from tests.test_native_owner_adapter import _weights
 
@@ -220,7 +220,7 @@ def test_cleanup_preparation_exhaustion_keeps_primary_and_live_owners(monkeypatc
 
 def graph_metadata(head4):
     """Stored host fields only; no graph construction or CUDA execution."""
-    from tensorfold.families.qwen4_exp.cuda.owner_graphs import OwnerAttentionGraphs
+    from providerone.families.qwen4_exp.cuda.owner_graphs import OwnerAttentionGraphs
     weights = _weights(0)
     weights.mtp = None
     weights.cfg.index_budget = 8
@@ -357,7 +357,7 @@ def funding_inputs():
 
 
 def test_graph_grant_is_joint_remainder_not_observed_capture_or_double_debit(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(torch.cuda, 'synchronize', lambda *args: None)
     weights, workspace, scratch, send, receive = funding_inputs()
     plan = fixture._fixture_future_plan(weights, True, workspace)
@@ -386,7 +386,7 @@ def test_graph_grant_is_joint_remainder_not_observed_capture_or_double_debit(mon
 
 
 def test_caller_pressure_and_peer_refusal_stop_before_next_allocation(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(torch.cuda, 'synchronize', lambda *args: None)
     weights, workspace, scratch, send, receive = funding_inputs()
     plan = fixture._fixture_future_plan(weights, True, workspace)
@@ -413,7 +413,7 @@ def test_caller_pressure_and_peer_refusal_stop_before_next_allocation(monkeypatc
 
 
 def test_clone_ownership_transfer_and_final_floor_check(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(torch.cuda, 'synchronize', lambda *args: None)
     weights, workspace, scratch, send, receive = funding_inputs()
     plan = fixture._fixture_future_plan(weights, True, workspace)
@@ -502,7 +502,7 @@ def test_both_report_failures_keep_original_body_and_all_cleanup(monkeypatch):
 
 
 def test_rn_fixture_binds_h1_explicitly_and_refuses_ignored_configuration():
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY
     calls = []
     workspace = NS(native_kernel_family='old', native_heads_per_block=None)
     def configure(family, *, heads_per_block):
@@ -518,7 +518,7 @@ def test_rn_fixture_binds_h1_explicitly_and_refuses_ignored_configuration():
 
 
 def test_rn_graph_identity_requires_actual_prepared_family_and_head():
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, RN_GRAPH_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, RN_GRAPH_FAMILY
     workspace = NS(native_kernel_family=RN_KERNEL_FAMILY, native_heads_per_block=1)
     record = {'kernel_family': RN_KERNEL_FAMILY, 'graph_family': RN_GRAPH_FAMILY, 'rn_heads_per_block': 1}
     graph = NS(prepared=True, kernel_family=RN_KERNEL_FAMILY, heads_per_block=1, record=lambda: dict(record))

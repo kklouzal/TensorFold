@@ -18,13 +18,13 @@ def _qualify(native, rank, world, port, results):
     from test_flashnext_sm70_bound_graphs import _assert_state
     from test_flashnext_sm70_mtp import _weights_with_stock_mtp_protocol
 
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import family_ops
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import padded_linears
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     comm, failed = NCCL(), False
     graphs = []

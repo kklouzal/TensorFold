@@ -1,7 +1,7 @@
 """Prove HTTP imports avoid accelerator runtimes in a fresh stdlib-only process.
 
 Other tests may already have imported Torch or NumPy in the parent pytest
-process. The child inspects the same TensorFold package location, with SDK
+process. The child inspects the same ProviderOne package location, with SDK
 imports denied before loading any project module and site initialization off.
 """
 
@@ -9,7 +9,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-import tensorfold
+import providerone
 
 
 _IMPORT_CHECK = r'''
@@ -22,7 +22,7 @@ forbidden = {"torch", "numpy", "mlx", "triton", "xgrammar", "tokenizers", "ctype
 
 class NoSDK(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
-        if fullname.split(".")[0] in forbidden or fullname == "tensorfold._fd_owner":
+        if fullname.split(".")[0] in forbidden or fullname == "providerone._fd_owner":
             raise RuntimeError("accelerator/native import during HTTP import check: " + fullname)
 
 sys.meta_path.insert(0, NoSDK())
@@ -32,13 +32,13 @@ for name in sys.argv[2:]:
     module = importlib.import_module(name)
     if not Path(module.__file__).resolve().is_relative_to(package):
         raise AssertionError("HTTP import resolved outside the selected package: " + name)
-if any(name.split(".")[0] in forbidden or name == "tensorfold._fd_owner" for name in sys.modules):
+if any(name.split(".")[0] in forbidden or name == "providerone._fd_owner" for name in sys.modules):
     raise AssertionError("HTTP imports initialized an accelerator/native runtime")
 '''
 
 
 def assert_accelerator_free_imports(*modules):
-    package = Path(tensorfold.__file__).resolve().parent
+    package = Path(providerone.__file__).resolve().parent
     try:
         subprocess.run(
             [sys.executable, "-I", "-S", "-W", "error", "-c", _IMPORT_CHECK, str(package), *modules],

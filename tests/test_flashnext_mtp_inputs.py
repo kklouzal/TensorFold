@@ -6,10 +6,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import mtp
-from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
-from tensorfold.families.qwen4_exp.cuda.weight_types import MTPW
+from providerone.families.qwen4_exp.cuda import mtp
+from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.families.qwen4_exp.cuda.weight_types import MTPW
 
 from test_dspark_taps_forward import cpu_weights
 
@@ -39,7 +39,7 @@ def buffers(weights):
 
 
 def test_mtp_proposal_filter_keeps_actual_head_target_outputs_and_all_row_history(family, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.forward import forward
+    from providerone.families.qwen4_exp.cuda.forward import forward
 
     c = family.cfg
     tokens = [4, 17, 31]
@@ -184,7 +184,7 @@ def test_partial_alias_snapshot_failure_preserves_inputs_and_original_error(fami
     assert all(torch.equal(saved, tensor) for saved, tensor in
                zip(before, (buf.mtp_in, buf.ids, buf.ids_host, buf.last, buf.last_host)))
     if retirement_fails:
-        assert primary.__cause__ is secondary and primary._tensorfold_retained_owners
+        assert primary.__cause__ is secondary and primary._providerone_retained_owners
 
 
 
@@ -208,9 +208,9 @@ def test_ready_media_cannot_use_placeholder_lookup_without_actual_next_embedding
 
 @pytest.mark.parametrize("role", ["target", "mixed", "mtp", "missing-media"])
 def test_postpreparation_input_guard_contains_the_cohort_before_cache_writes(family, monkeypatch, role):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import forward
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
 
     state, buf = State(family, 32, 4, "fp16"), buffers(family)
     # The numerical body is never entered. Bind the actual preparation owner
@@ -261,7 +261,7 @@ def test_bad_complete_window_refuses_before_target_cache_mutation(family, monkey
 
 
 def test_engine_supplied_inputs_bypass_token_lookup_graph_without_changing_legacy_route(family, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine
+    from providerone.families.qwen4_exp.cuda.decode import Engine
 
     engine = object.__new__(Engine)
     engine.w, engine.st, engine.mbuf = family, State(family, 32, 4, "fp16"), buffers(family)

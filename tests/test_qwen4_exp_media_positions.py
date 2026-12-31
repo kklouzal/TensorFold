@@ -9,7 +9,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp",
                     reason="requires the pinned Qwen4Exp position provider")
 
-from tensorfold.families.qwen4_exp.media_positions import plan_media_positions
+from providerone.families.qwen4_exp.media_positions import plan_media_positions
 
 IMAGE, VIDEO, START, END = 90, 91, 92, 93
 
@@ -96,7 +96,7 @@ def test_invalid_expansion_or_grid_fails_before_coordinate_allocation(monkeypatc
 
 
 def test_large_axis_is_checked_before_narrowing_and_chunk_limits_are_independent():
-    from tensorfold.families.qwen4_exp.position_profile import MAX_POSITION
+    from providerone.families.qwen4_exp.position_profile import MAX_POSITION
 
     with pytest.raises(ValueError, match="integer THW"):
         plan((1, 2), images=((1, MAX_POSITION, 2),))

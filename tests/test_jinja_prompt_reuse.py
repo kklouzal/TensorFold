@@ -16,8 +16,8 @@ pytest.importorskip("jinja2")
 
 from cuda_http_fixtures import model_directory
 
-from tensorfold.cuda.prompt_reuse import PromptReuse
-from tensorfold.cuda.server import App
+from providerone.cuda.prompt_reuse import PromptReuse
+from providerone.cuda.server import App
 
 GOOGLE = "deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja"
 TOOLS = [{"type": "function", "function": {"name": "w0", "description": "w1", "parameters": {

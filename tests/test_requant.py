@@ -1,4 +1,4 @@
-"""Load-time requantization of BF16 weights (tensorfold.cuda.requant): FP8 (E4M3 codes, one scale an output row) and
+"""Load-time requantization of BF16 weights (providerone.cuda.requant): FP8 (E4M3 codes, one scale an output row) and
 NVFP4 (E2M1 codes, an E4M3 scale per 16 inputs, one global scale)."""
 
 import itertools
@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-requant = pytest.importorskip("tensorfold.cuda.requant")
+requant = pytest.importorskip("providerone.cuda.requant")
 E4M3_MAX, requant_rows = requant.E4M3_MAX, requant.requant_rows
 
 MAGS = (0.0, 0.5, 1.0, 1.5, 2.0, 3.0, 4.0, 6.0)                # E2M1 magnitudes by code (OCP MX), the oracles' own copy
@@ -66,7 +66,7 @@ def test_a_head_without_floating_weights_is_refused_before_quantization(source):
 
 
 def test_accounting_matches_the_copy_and_refuses_unknown_kinds():
-    from tensorfold.cuda.requant import resident_bytes, staging_bytes
+    from providerone.cuda.requant import resident_bytes, staging_bytes
 
     assert resident_bytes("fp8", 1000, 256) == 1024 * 256 + 1024 * 4
     assert staging_bytes("fp8", 262144, 2816) > resident_bytes("fp8", 262144, 2816)
@@ -77,7 +77,7 @@ def test_accounting_matches_the_copy_and_refuses_unknown_kinds():
 
 @pytest.mark.parametrize("n,k", [(1, 64), (3, 64), (7, 256), (127, 64), (129, 256), (4100, 256), (16385, 64)])
 def test_fp8_staging_covers_padded_fragment_storage_for_small_and_non_aligned_projections(n, k):
-    from tensorfold.cuda.nvfp4.linear import FRAGMENT_ROWS, fragment_index
+    from providerone.cuda.nvfp4.linear import FRAGMENT_ROWS, fragment_index
 
     linear = requant.requantize(torch.ones(n, k, dtype=torch.bfloat16), "fp8")
     rows = min(linear.npad, FRAGMENT_ROWS)
@@ -96,7 +96,7 @@ def test_fp8_staging_covers_padded_fragment_storage_for_small_and_non_aligned_pr
 
 
 def _recipe_oracle(x):
-    """The NVFP4 recipe as tensorfold.cuda.nvfp4.experts computed it before nvfp4_rows (an independent oracle: whole
+    """The NVFP4 recipe as providerone.cuda.nvfp4.experts computed it before nvfp4_rows (an independent oracle: whole
     tensor at once, nearest magnitude by argmin over the eight E2M1 distances, ties to the first, i.e. smaller)."""
     n, k = x.shape
     x = x.float()
@@ -112,13 +112,13 @@ def _recipe_oracle(x):
 
 def _nvfp4_values(codes, scales, g):
     """What an NVFP4 copy holds, exactly, in FP32: the checkpoint format's numpy dequantizer (CPU tensors)."""
-    from tensorfold.cuda.nvfp4.format import dequant
+    from providerone.cuda.nvfp4.format import dequant
 
     return torch.from_numpy(dequant("nvfp4", codes.numpy(), scales.numpy(), float(g)))
 
 
 def test_nvfp4_rows_match_the_recipe_bit_for_bit_in_any_chunking():
-    from tensorfold.cuda.requant import nvfp4_rows
+    from providerone.cuda.requant import nvfp4_rows
 
     gen = torch.Generator().manual_seed(4)
     w = (torch.randn(200, 128, generator=gen) * torch.logspace(-3, 0.5, 200)[:, None]).bfloat16()
@@ -134,7 +134,7 @@ def test_nvfp4_rows_match_the_recipe_bit_for_bit_in_any_chunking():
 
 def test_nvfp4_ties_round_to_the_smaller_magnitude_like_the_recipe():
     """Global 2**-10 and a unit block scale make the quotients exact: every E2M1 midpoint, signs, and the grid."""
-    from tensorfold.cuda.requant import nvfp4_rows
+    from providerone.cuda.requant import nvfp4_rows
 
     mids = [(a + b) / 2 for a, b in itertools.pairwise(MAGS)]
     row = [6.0] + mids + [-m for m in mids] + [0.0]            # 16 values; the block max 6 sets its scale to 1
@@ -149,7 +149,7 @@ def test_nvfp4_ties_round_to_the_smaller_magnitude_like_the_recipe():
 
 
 def test_nvfp4_values_stay_within_one_block_step():
-    from tensorfold.cuda.requant import nvfp4_rows
+    from providerone.cuda.requant import nvfp4_rows
 
     gen = torch.Generator().manual_seed(8)
     w = (torch.randn(64, 256, generator=gen) * torch.logspace(-2, 1, 64)[:, None]).bfloat16()
@@ -163,14 +163,14 @@ def test_nvfp4_values_stay_within_one_block_step():
 @pytest.mark.parametrize("bad", [torch.zeros(4, 24), torch.zeros(2, 32, dtype=torch.int32),
                                  torch.tensor([[1.0, float("inf")] * 8])])
 def test_malformed_nvfp4_weights_are_refused(bad):
-    from tensorfold.cuda.requant import nvfp4_rows
+    from providerone.cuda.requant import nvfp4_rows
 
     with pytest.raises(ValueError):
         nvfp4_rows(bad)
 
 
 def test_nvfp4_accounting():
-    from tensorfold.cuda.requant import resident_bytes, staging_bytes
+    from providerone.cuda.requant import resident_bytes, staging_bytes
 
     assert resident_bytes("nvfp4", 1000, 256) == 1024 * 128 + 1024 * 16
     assert staging_bytes("nvfp4", 248320, 2048) > resident_bytes("nvfp4", 248320, 2048)
@@ -198,7 +198,7 @@ def test_token_head_aliases_immutable_fp8_payload_without_mutating_or_repacking(
 
 @pytest.mark.parametrize('cap', [None, 30.0])
 def test_token_head_explicit_fp32_owning_output_and_single_softcap(monkeypatch, cap):
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4 import checkpoint
     source = _token_head_source(cap)
     native = requant.TokenFp8Head(source)
     x = torch.ones((4, 64), dtype=torch.bfloat16)
@@ -234,7 +234,7 @@ def test_token_head_refuses_an_incompatible_existing_copy(change):
 @pytest.mark.parametrize('rows,width,dtype', [(0, 64, torch.bfloat16), (5, 64, torch.bfloat16),
                                             (1, 63, torch.bfloat16), (1, 64, torch.float32)])
 def test_token_head_bad_input_refuses_before_native_work(monkeypatch, rows, width, dtype):
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4 import checkpoint
     native = requant.TokenFp8Head(_token_head_source())
     monkeypatch.setattr(checkpoint, 'matmul', lambda *args, **kwargs: pytest.fail('invalid head input reached native work'))
     with pytest.raises(ValueError, match='matching BF16 rows'):
@@ -242,7 +242,7 @@ def test_token_head_bad_input_refuses_before_native_work(monkeypatch, rows, widt
 
 
 def test_token_head_does_not_clamp_nonfinite_logits_or_retry_native_failure(monkeypatch):
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4 import checkpoint
     native = requant.TokenFp8Head(_token_head_source())
     x = torch.ones((1, 64), dtype=torch.bfloat16)
     monkeypatch.setattr(checkpoint, 'matmul', lambda *args, **kwargs: torch.full((1, 128), float('nan')))

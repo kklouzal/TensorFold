@@ -1,8 +1,8 @@
 # Survey of another 1Cat-vLLM deployment on eight V100s, 2026-11-14
 
 What a friend of the project changed in 1Cat-vLLM for Qwen3.8 Flash Next and DeepSeek-V4.1 on the same kind of server, what it
-gained there, and which ideas could help TensorFold. Read from their files only; no number in the ranked list was measured with
-TensorFold. The list is no longer updated. Outcome of ideas that were tried here: [before the 1214
+gained there, and which ideas could help ProviderOne. Read from their files only; no number in the ranked list was measured with
+ProviderOne. The list is no longer updated. Outcome of ideas that were tried here: [before the 1214
 checkpoint](../../development/experiments-before-1214.md) and [since](../../development/experiments.md). Guide: [V100
 deployment](../../../deploy/v100/README.md).
 
@@ -12,7 +12,7 @@ Sources are mirrored (text only) in a private build-cache directory, written `$F
 `$FRIEND_1CAT/snap/lp-snap-c1es8-.../`, `top/` and `misc/` are the deploy-root copies.
 
 Evidence labels: **VERIFIED** = number found in a result file (path given); **claim** = README/STATUS text without a result
-file; **contradiction** = the friend's own gate disagrees with what was adopted. "Ours" = TensorFold SC117 on our host.
+file; **contradiction** = the friend's own gate disagrees with what was adopted. "Ours" = ProviderOne SC117 on our host.
 
 ## 1. Summary
 
@@ -50,7 +50,7 @@ file; **contradiction** = the friend's own gate disagrees with what was adopted.
 
 ## 2. How they structured the deployment (architecture we have not tried)
 
-| Aspect | Friend | TensorFold today | Note |
+| Aspect | Friend | ProviderOne today | Note |
 |---|---|---|---|
 | Parallel layout | PP2 x TP4: TP inside each NVLink quad, PP across NUMA nodes; experts TP-sharded, all GPU-resident | TP8 non-expert / ETP4 experts across both quads | TP4-in-quad already ledger item 13 (user decision). Their evidence: PP2xTP4 = 97-99% of DP2 (2x TP4) throughput with 2.56x the KV pool (8.85M vs 1.73M tokens/engine; `bench/results/*-kv.txt`, seq21/seq26) |
 | Process model | vLLM V1: API proc + EngineCore (scheduler) + 8 spawned workers, NUMA-bound (`--numa-bind-nodes [0,0,0,0,1,1,1,1]`); SchedulerOutput via shm broadcast queue; DS41 Engram 110 GB held by a sidecar holder process (memfd, mlocked, SCM_RIGHTS) | rank processes + coordinator rank; TCPStore/FIFO control plane | Holder process = restart-time trick (Engram reattach 252 s -> ~9 s) |
@@ -75,7 +75,7 @@ All friend rows: UD-Q4_K_XL, same server model. Full list with labels in Appendi
 | m-d0 (tiers + depth-0 patches 50-52) | PP2xTP4 | tiers | planar4 | 91.5 | - | 600.9 | 843.3 | - | seq28 (candidate only; NaN bug) |
 | cand6 (Oct 31 production) | PP2xTP4 | none | planar4 | **82.1** | **460.9** | **721.4** | **981.7** | 6853 / 8262 | R/seq49-gate.json |
 | Nov 10 production | PP2xTP4 | none | planar4 | 83.1 | 474.6 | - | 987.4 | - / 7804 | R/seqqcycle2-1.log |
-| **TensorFold SC117** | TP8 / ETP4 | MTP4 conf 0.7 | int8 | ~48.5-53 | ~114-123 | n/m | n/m | 4K ~1770, 16K ~2520 | our ledger (different prompt set; 150 W) |
+| **ProviderOne SC117** | TP8 / ETP4 | MTP4 conf 0.7 | int8 | ~48.5-53 | ~114-123 | n/m | n/m | 4K ~1770, 16K ~2520 | our ledger (different prompt set; 150 W) |
 
 Readings: (a) at C8 they are 3-4x ours **with or without MTP**, so speculation policy alone does not explain our C8 gap;
 (b) their MTP tables show fixed depth 4 collapsing with concurrency (TP4 MTP4 c16 124 vs no-MTP 440), MTP2 best at c8, and
@@ -106,13 +106,13 @@ c8 +9.2%, c32 819.6 -> production 58.7 / 357.6 / 818.3. Prefill 8K 1422 -> 3605 
    decisive at long context (c16 x 200K 64 -> 413 tok/s with indexer fixes).
 6. **No speculation at concurrency** (DS41 spec analysis projected c8 x0.748; Qwen MTP loses >= 16 users).
 
-## 5. Ranked adoption list for TensorFold
+## 5. Ranked adoption list for ProviderOne
 
 Estimated effects are reasoning from their evidence plus our ledger round breakdown (C1 round ~46 ms: verify GPU ~25 ms,
 host ~16 ms, MTP steps); none is measured on our side. "Known" = already in our ledger (1Cat/Strata surveys or agent
 sections); the friend's data adds magnitude and a recipe.
 
-| Rank | Item (friend source) | TensorFold mapping | Expected effect | Status vs ours |
+| Rank | Item (friend source) | ProviderOne mapping | Expected effect | Status vs ours |
 |---|---|---|---|---|
 | 1 | **Host off the critical path: device token handoff + next round prepared while the current one runs; async readback via output thread** (22, 52, 262, PP micro-batches) | `families/qwen4_exp/cuda/multi.py` round loop, `tp_scheduler.py`, `control_pipes`, post-verify sample/commit | C1: up to ~10-14 ms/round (their C1 token is pure GPU); C8: +4-9% from output thread alone | Known (ledger survey item 1). Friend hit our blocker too: async depth only when no drafts are in flight (52) |
 | 2 | **Speculation depth policy by active stream count** (05 tiers + hysteresis + graphs per tier; DS41 spec analysis) | `cuda/adaptive_controller.py`, `multi.py _proposal_limit`, `server/runtime.py proposal_limit` | C4-C8: possibly the largest no-kernel lever (their TP4: MTP2 c8 372.8 vs MTP4 ~201-288; tiers +11.6% c8 vs fixed 4). C1: none | New. First step: measure C4/C8 at proposal_limit 0/1/2/4 live (no code) |
@@ -121,7 +121,7 @@ sections); the friend's data adds magnitude and a recipe.
 | 5 | **Packed pinned input staging** (350: one pinned rectangle -> one H2D into persistent buffers; reused metadata objects) | `input_preparation.py`, `position_coordinates.py`, `descriptor_upload.py` | 1-3 ms/round of the 3.1 ms verify staging + ~2.5 ms/MTP step; their +1.8-3% decode | Same family as survey item 1; concrete recipe |
 | 6 | **Expert-major (distinct-expert) MoE for multi-row verify** (110, 75) | `cuda/sm70/onecat_moe_gu.cu` / `onecat_moe_down.cu` are route-major (`grid(5, routes)`); `routing.cu` | C8 (400 routes, ~279 distinct of 512): ~30% fewer MoE bytes; C4 smaller; C1 none (keep per-route below ~16 rows: friend lost 6% there) | New |
 | 7 | **Dense one-weight-pass tiles for 17-40 rows + merged same-input projections** (112, 122) | `cuda/sm70/dense_small.{cu,py}` (MAX_ROWS 32, splits > 16), `dense_backends`, `dense_projections.py` | C4-C8 verify dense (our dense small GEMMs ~12 ms/round at C1, more at C8); their +3% each | New |
-| 8 | **Router batch kernel band 5..40 rows** (61: +2.9% c16; slower >= 12 rows in their shape) + **top-16 select** (78) | `cuda/sm70/routing_native.py` (native serial logits selected by default for 1-256 rows; the former `TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS` opt-in was removed), `routing.cu` | ~0.1-0.2 ms/round | Partially have |
+| 8 | **Router batch kernel band 5..40 rows** (61: +2.9% c16; slower >= 12 rows in their shape) + **top-16 select** (78) | `cuda/sm70/routing_native.py` (native serial logits selected by default for 1-256 rows; the former `PROVIDERONE_PRIVATE_SM70_ROUTER_LOGITS` opt-in was removed), `routing.cu` | ~0.1-0.2 ms/round | Partially have |
 | 9 | **Padded-row MoE masking** (19; neutral for them with dense graph sizes) | `multi.py:2301-2311` pads verify windows to depth+1 rows | measure expert-union widening first; matters only with coarse buckets | New, measure-first |
 | 10 | **Shared-memory bank-conflict audit (ncu) of SM70 prefill/MoE mma kernels** (340: pad A rows, warp 32x64, CTA_K 64; bit-identical) | `cuda/sm70/gguf_ops.cu`, `onecat_moe_*.cu`, `prefill_dense.cu`, `prompt_attention.cu` | prefill +5-6% if same conflict class | New (method) |
 | 11 | **Prefill MoE route/unroute and elementwise launch counts** (70: +18% prefill from one unroute kernel; 101 counting-sort route +1.2%; 140 device route sort, no host sync, +79%) | `gguf_prefill.py`, `onecat_experts.py` prefill path | count kernels in a prefill trace first | Check |
@@ -221,7 +221,7 @@ StreamDecoder generated-ids-only (490), no per-pass `empty_cache` (321).
 ## 9. Catalogue (per-patch detail)
 
 The appendices below are the per-scope survey notes, unabridged. Each has a per-patch table (mechanism, model scope,
-measured effect with evidence path, status, TensorFold relevance), per-item notes, rejected paths and open questions. Where an
+measured effect with evidence path, status, ProviderOne relevance), per-item notes, rejected paths and open questions. Where an
 appendix's own "top adoptable" ranking differs from section 5, section 5 is the consolidated ranking.
 
 - Appendix A: patches 01-28 (NUMA, PP host path, MTP tiers, rotor KV, sampler) + Qwen measurement history and like-for-like table.
@@ -275,9 +275,9 @@ Note: 08/09 do not exist. Patch 05's module (local_spec_depth.py) is embedded in
 - Host: performance governor (seq31) + nvidia-power-limit.service 300 W (STATUS.md). Ours: powersave by USER DECISION.
 
 ### Patch table (01-28)
-| # name | purpose / mechanism | scope | measured effect (EVIDENCE) | status | TensorFold relevance |
+| # name | purpose / mechanism | scope | measured effect (EVIDENCE) | status | ProviderOne relevance |
 |---|---|---|---|---|---|
-| 01 numa_wrapper | install missing vllm/utils/numa_wrapper.sh so `--numa-bind` workers exec | both models | functional only | prod (numa-bind on) | already-have: src/tensorfold/cuda/rank_placement.py (strict NUMA rank bootstrap, libnuma) |
+| 01 numa_wrapper | install missing vllm/utils/numa_wrapper.sh so `--numa-bind` workers exec | both models | functional only | prod (numa-bind on) | already-have: src/providerone/cuda/rank_placement.py (strict NUMA rank bootstrap, libnuma) |
 | 02 numa_nested_spawn | EngineCore re-exec loop fix (100% CPU) + serialize configure_subprocess global swap across spawning threads | both | functional; no numa on/off speed A/B for Qwen found (seqdsnuma-1 DS41 arm failed to start) | prod | already-have (rank_placement.py); lesson: bind rank->GPU-local node + membind (they later hit node-0 OOM, patch 272) |
 | 03 pp_hcx_stage_end | last layer of non-final PP stage keeps normal reduction (HCX packed MoE payload would be consumed on next stage); plain hc_combine at stage end | Qwen PP | correctness (assert in _hc_combine) | prod | N/A unless we activate PP (families/qwen4_exp/pipeline_stage.py is a non-serving scaffold); note for any PP port: HC/HCX fusion must not cross a stage boundary |
 | 04 pp_mtp | final-stage MTP drafter shares target embed_tokens + lm_head (was uninitialised table under PP -> garbage drafts) | Qwen PP+MTP | correctness | used only in MTP arms | N/A (no PP); lesson: assert draft-head weight sharing at startup |
@@ -332,7 +332,7 @@ All friend rows: UD-Q4_K_XL GGUF, 8x V100-SXM2 32 GB (same server model). Image 
 | m-52 / m-51 | PP2xTP4 | tiers + 52 / + 51 | planar4 | 87.1 / 77.9 | - | 601.3 / 514.7 | 841.6 / 756.0 | - | - | |
 | cand6 = Oct 31 gate | PP2xTP4 | none | planar4 | 82.1 | 460.9 | 721.4 | 981.7 | 6853 | 8262 | + patches 70-79, 100-105 (other scopes) |
 | q-final (11-01) | PP2xTP4 | none | planar4 | 82.0 | 460.8 | 721.5 | 982.5 | 6483 | 7800 | later Qwen state; prefill lower than cand6 (not in scope) |
-| **TensorFold SC117** | TP8 non-expert / ETP4 experts | MTP4 conf 0.7 | int8 | ~48.5-53 (501/601/602/611 prompt sets) | ~114-123 | not measured | not measured | 4K ~1770 | 16K ~2520 | IQ3_S GGUF; different prompt set/lengths; no c16/c32 numbers on our side |
+| **ProviderOne SC117** | TP8 non-expert / ETP4 experts | MTP4 conf 0.7 | int8 | ~48.5-53 (501/601/602/611 prompt sets) | ~114-123 | not measured | not measured | 4K ~1770 | 16K ~2520 | IQ3_S GGUF; different prompt set/lengths; no c16/c32 numbers on our side |
 Takeaways: (a) their best C1 configs are speculative (TP4 MTP4 99.1 original storage; PP tiers 81.5 -> 91.5 with depth-0
 work); their production C1 82.1 is no-MTP after kernel patches 60-79/100-105. (b) MTP crossover on PP: wins c1 (+34%),
 roughly ties c8 (346.5 vs 262.2 before patch 27; no post-27 MTP c8 measured), loses c16 (413.2 vs 456.5) and c32
@@ -351,7 +351,7 @@ policy; it is our per-round cost (host ~16 ms + verify 25 ms) vs their ~22 ms/st
 - Speculation tiers table detail (TODO s.1): verify graphs captured for {q_len: max_reqs} = {1:16, 3:16, 4:8, 5:2};
   depth chosen from TOTAL running count though each PP micro-batch holds half; median MTP acceptance ~2.5 (README/TODO
   claim). Owner idea (not built): per-request adaptive depth from recent acceptance under a per-step verify-token budget.
-  TensorFold already has the building blocks (engine/family_depth.py `_draft_budgets` allocates by per-depth acceptance
+  ProviderOne already has the building blocks (engine/family_depth.py `_draft_budgets` allocates by per-depth acceptance
   vs shared costs for some families; qwen4_exp cuda uses fixed depth + confidence stop + manual proposal_limit).
 - MTP depth-0 NaN bug (seq28/29, VERIFIED in logs): server STARTED with TIERS=0 (only q_len-1 graphs) gives NaN logprobs
   (HTTP 400) on 2nd c1 greedy+logprobs request; started with tiers and switched live to 0 is clean. Lesson: start-time
@@ -361,7 +361,7 @@ policy; it is our per-round cost (host ~16 ms + verify 25 ms) vs their ~22 ms/st
   Their decode is insensitive because host work is off the GPU critical path (run-ahead); ours is host-bound (~16 ms/round),
   so a governor A/B could matter more for us -> needs USER DECISION (governor is powersave by user decision).
 
-### Top adoptable for TensorFold (ranked by expected effect on OUR bottlenecks)
+### Top adoptable for ProviderOne (ranked by expected effect on OUR bottlenecks)
 1. Hidden host-sync audit of the round path (from 27; VERIFIED +27-32% c8/c16 for them, mechanism = sync kills run-ahead).
    Map: families/qwen4_exp/cuda/multi.py round loop, coordinate/round-table staging (ledger: issue_coordinates pageable
    torch.tensor H2D syncs the stream), row_sampling.py. Use CUDA_LAUNCH_BLOCKING-free nsys/torch-profiler search for
@@ -437,14 +437,14 @@ Greedy c1 identical across RESTARTS of the same config only 0-7/8 (TurboMind re-
 
 ### 1. Patch table
 
-| # | name | mechanism (short) | measured (EVIDENCE) | status (runtime.production.json) | TensorFold relevance |
+| # | name | mechanism (short) | measured (EVIDENCE) | status (runtime.production.json) | ProviderOne relevance |
 |---|---|---|---|---|---|
 | 40 | rotor4_prefill_page4 | per layer, dequant the request's rotor4 KV once into FP16 scratch (rotated domain), rotate Q once, run stock FP16 mma884 page4 attention, rotate output back; replaces Triton split-K reader (Triton 3.x tl.dot on SM70 = FMA, each row re-reads 2051 tokens) | VERIFIED R/p40-bench.log: per QSA layer call 2048 rows 35.7->4.76 ms (7.5x), 8192 rows 129.7->11.5 ms (11.3x), within 1.03-1.09x of FP16 KV; serving R/seq25.log l11-off->l11-p40 prefill 8K 3293->5471 (+66%), 32K 4187->6681 (+60%), decode same, PPL 3.5273 | PRODUCTION (MAX_TOKENS 524288) | ALREADY-HAVE: cuda/sm70/prompt_attention.cu = TC mma884 on Q8 codes decoded in-register. Lesson: never let SM70 Triton dot (FMA) carry prefill attention |
 | 50 | spec_m1_parity | under MTP, target M=1 decode uses no-spec kernels (HC down GEMV, fused PLE short-conv) | part of m-d0 arm only | not in prod (MTP off) | n/a (our verify is never M=1) |
 | 51 | spec_depth0_host_trim | skip SpecReplayState.prepare / record_accepted / GDN common metadata (.item()) at depth 0 when provably no device change | VERIFIED R/seq28.log: m-51 alone 77.9/514.7/756.0 vs m-tiers 88.5/524.7/757.3 (c1 -12%: NEGATIVE alone) | not prod | lesson only |
 | 52 | pp_async_depth_spec0 | PP batch queue depth pp_size+1 with MTP while every queued step is depth 0 (exact optimistic num_computed_tokens) | R/seq28.log: m-52 87.1/601.3/841.6 vs m-tiers 88.5/524.7/757.3 (c16 +14.6%, c32 +11%); m-d0 (50+51+52) 91.5/600.9/843.3 | not prod: owner kept no-MTP (TODO.md s.1); depth-0 NaN-logprob bug at start with TIERS=0 (TONIGHT 12:20-12:35) | model-agnostic idea: keep pipeline (async) depth full when speculation degenerates; maps to our MTP/adaptive_controller.py + engine round pipelining |
 | 60 | lmhead_q8_canonical | Q8_0 lm_head (62080x2560/rank) -> canonical TurboMind FP16xint8 GEMM for M 2..32 instead of llama.cpp MMQ | VERIFIED R/p6061-bench.log: M=8 573.8->238.6 us, M=16 1146.7->244.7, M=32 2290->308; serving R/seq26.log u-27 -> u-2760 c32 831.3->871.0 (+4.8%), c16 576.8->588.2 | PRODUCTION | ALREADY KNOWN (LEDGER 1Cat survey #8 quantized LM head). For us: head over verify rows (C*5) -> M 5..40 band matters |
-| 61 | router_batch_decode | router [512,2560] FP16 for decode M in band -> SM70 batch router kernel (4 ordered FP32 K640 partitions) instead of cuBLAS wmma 32 one-warp CTAs | R/p6061-bench.log: 9.9->6.3 us M=5, 10.0->7.4 M=8, SLOWER at M>=12 (10.3 vs 9.6 at 16) -> band 5,16 in prod; serving u-2760 -> u-276061 c16 588.2->605.5 (+2.9%), c32 flat | PRODUCTION band 5,16 | CHECK: our router logits default path (cuda/sm70/routing_native.py: _NATIVE_LOGITS False, serial_logits only via TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS) -> qualify for verify rows 5..40; ~3-4 us/layer x 40 layers |
+| 61 | router_batch_decode | router [512,2560] FP16 for decode M in band -> SM70 batch router kernel (4 ordered FP32 K640 partitions) instead of cuBLAS wmma 32 one-warp CTAs | R/p6061-bench.log: 9.9->6.3 us M=5, 10.0->7.4 M=8, SLOWER at M>=12 (10.3 vs 9.6 at 16) -> band 5,16 in prod; serving u-2760 -> u-276061 c16 588.2->605.5 (+2.9%), c32 flat | PRODUCTION band 5,16 | CHECK: our router logits default path (cuda/sm70/routing_native.py: _NATIVE_LOGITS False, serial_logits only via PROVIDERONE_PRIVATE_SM70_ROUTER_LOGITS) -> qualify for verify rows 5..40; ~3-4 us/layer x 40 layers |
 | 70 | moe_prefill_unroute | prefill MoE unroute torch chunk loop (2097 of 4428 kernels, 51 of 315 ms per 32K step) -> one Triton launch/layer, bit-identical (same reduction order) | VERIFIED R/p70-gpu.log M=3088: 2978.8->276.5 us (10.8x), 71.5->6.6 ms per stage-step; serving R/seq33.log v-base->v-70 prefill 5404->6392 (+18.3%), 6716->7874 (+17.2%), decode same | PRODUCTION | CHECK our prefill MoE route/unroute for torch-op chains at M>32 (gguf_prefill.py / onecat_experts.py); lesson: count kernels in a prefill trace |
 | 71 | rotor4_decode_profile | per-row-count (splits, BLOCK_N, warps) override for rotor4 split-K decode reader | R/p71-sweep.log: rows 32 695->579 us, 16 374->314, 8 -12 us, 1/2 stock best; serving R/seq33.log v-71 c32 874.5->884.1 (+1.1%) c1-16 flat; seq47 alt profiles x-71r1..3 = wash | PRODUCTION profile 4:32:16:2,8:64:16:2,16:64:16:2,32:64:16:2 | ADOPTABLE (small): sweep our paged_attention decode split plan per rows (cuda/sm70/paged_attention*.py) - helps C>=4 only |
 | 72 | moe_decode_compact | small-M decode MoE: instead of TurboMind grouped GEMM over 512 experts (10,260 CTAs, 200 used) gather the selected experts' StridedPtr records -> grid of M*top_k single-row slots, same operators | VERIFIED R/seq42b.log (zipf): per MoE layer M1 167.9->75.8 us (2.22x), M4 237.6->118.8, M8 1.34x, M16 1.02x, M32 slower (421 vs 281); serving R/seq34.log w-base->w-7072 c1 63.1->70.7 (+12%), c8 367.1->423.0 (+15%) (with 70) | PRODUCTION band 1,16 | ALREADY-HAVE: our onecat_moe_gu.cu grid (5, routes) and onecat_moe_down are per-route compact kernels |
@@ -538,7 +538,7 @@ NOT set: 50/51/52 (MTP off), 76, 100, 102 variants, 104, 106.
   tiers at >=16 users (TODO.md: 61.0 vs 81.5 c1 but 456.5 vs 413.2 c16, 695.9 vs 665.1 c32 on -local9) and later kernel work brought
   no-MTP c1 to 82-83. MTP depth-0 path had a NaN-logprob bug at start with TIERS=0.
 
-### 5. Top adoptable for TensorFold (ranked by expected effect on OUR bottlenecks)
+### 5. Top adoptable for ProviderOne (ranked by expected effect on OUR bottlenecks)
 
 1. Dense graph row buckets for verify rows (qtrim GRAPHS, +19.9% at a padded load). Map: families/qwen4_exp/cuda/owner_execution.py
    row_buckets + m-profile7 manifest. Effect: C2-C8 throughput (non-pow2 verify rows); zero C1. Cheap; costs capture memory/time.
@@ -589,7 +589,7 @@ Already have / known: 40 (TC prompt attention on Q8), 72/74 (per-route compact G
 Paths: M=$FRIEND_1CAT ; README = M/snap/lp-snap-*/README.md (row `| NN `) ; patches M/snap/lp-snap-*/patches/ ;
 R = M/bench/results ; prod config = M/misc/ds41/runtime.ds41.production.json (+ live file M/misc/ds41-knobs/decode_cap:
 `{"cap":2048,"decode_first":0,"mixed_ms":0,"step_total":2048,"prefill_share":0.5,"prefill_depth":2,"small_first":16384,"share_boost":0.8,...,"prefill_train":4}`).
-VERIFIED = a results file supports the number. TF = TensorFold.
+VERIFIED = a results file supports the number. TF = ProviderOne.
 
 ### 1. Architecture / how they restructured 1Cat for DS41 (MULTIUSER_DESIGN.md, BRINGUP.md, prod config)
 
@@ -772,7 +772,7 @@ Status: P = production (env in prod config / live file), R = rejected/not adopte
   housekeeping) c8 -12.3 % -> aborted. TF uses powersave by USER DECISION: governor effect on our 16 ms host path is a user
   decision item, not a recommendation.
 
-### 5. Top adoptable for TensorFold (ranked by expected effect on OUR bottlenecks)
+### 5. Top adoptable for ProviderOne (ranked by expected effect on OUR bottlenecks)
 
 1. MTP off / depth-limited at concurrency (agnostic lesson from DS41 spec analysis + Qwen production no-MTP at 32 users).
    Their projection: drafts at c8 x0.748. TF C8 117 aggregate with MTP4 verify of 40 rows. Action: measure C4/C8 with MTP0/1/2
@@ -978,7 +978,7 @@ covered above only at status level.
   prefix lookups skipped in held passes (275).
 - Decode: FULL_DECODE_ONLY CUDA graphs at every size 1..16,24,32; async last-stage output (262).
 
-### 5. Top adoptable for TensorFold (ranked by expected effect on OUR bottlenecks)
+### 5. Top adoptable for ProviderOne (ranked by expected effect on OUR bottlenecks)
 1. 350-style packed pinned input staging (one async H2D of a packed rectangle into persistent device buffers; no pageable
    torch.tensor H2D in the round). Target: verify staging 3.1 ms + MTP per-step staging ~2.5 ms/step (LEDGER dec4).
    Their result: -0.57 ms runner/step, +1.8-3.0 % decode at c1-c32. Ours plausibly 1-3 ms/round (+2-6 % C1). Files:
@@ -1064,7 +1064,7 @@ Labels: VERIFIED means the number comes from a result file; claim means it comes
      (`bench/results/ds41/iq2s-t1.json`).
    - The whole-layer integrated result is negative (E.4.6), so the "NOT" status stands.
 
-### E.2 Phase 1 (Oct 23-24): stock 1Cat 6a143197, TP8, the same layout family as TensorFold (NEW)
+### E.2 Phase 1 (Oct 23-24): stock 1Cat 6a143197, TP8, the same layout family as ProviderOne (NEW)
 
 Evidence: `extra/logs/bench-*.json`, `smoke-*.json`, `startup-*.log`, `concurrency*-mtp2.json`, `fp8-c6-bench-6.json`, and
 `extra/research/{final-report,status,benchmark-summary}.json`, `metrics-*.txt`, `runtime-*.json`.
@@ -1127,12 +1127,12 @@ Setup:
 - Not attempted on V100: it needs SGLang aux-state hooks that 1Cat lacked.
 - The H100 model card reports native MTP at 7 steps beating DSpark beyond 32K context (4.13 vs 3.46 committed tokens per
   verify step).
-- TensorFold already has `families/qwen4_exp/cuda/dspark_*` and `dflash2_*`.
+- ProviderOne already has `families/qwen4_exp/cuda/dspark_*` and `dflash2_*`.
 
-**`research/tensorfold-integration*-review.json`:** they reviewed TensorFold branches (base 437e61e5, then python-0.6 @94d84f51).
+**`research/providerone-integration*-review.json`:** they reviewed ProviderOne branches (base 437e61e5, then python-0.6 @94d84f51).
 - These files are metadata only: 31 files reviewed, no native V100 run, no performance result, preparation and arm build
   "UNRUN", CUDA 12.9.2 selected.
-- The findings are in `TensorFold-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
+- The findings are in `ProviderOne-iCat-V100-integration-handoff-final.md` in the home directory on their host. That file was not
   mirrored and is not on ours. Ask the friend for it.
 
 **Upstream 1Cat v1.5.1 notes** (`research/1cat-release.json`):
@@ -1145,7 +1145,7 @@ Setup:
 - `LOCAL_KV_LAYOUT_REPORT`: a binary search for the largest context that fits six streams at block granularity.
 - Superseded by rotor4. Not performance work.
 
-**TensorFold relevance (highest-value new evidence in the audit):**
+**ProviderOne relevance (highest-value new evidence in the audit):**
 - Untuned 1Cat on our TP8 layout reaches C1 77-83 and C2 136, against our C1 ~50 and C8 ~114-123.
 - So the gap is per-round structure, not TP8 vs PP: a whole decode+draft step in one FULL graph per stream-count bucket,
   on-device greedy verify, and no host work between draft and verify. This strengthens ranks 1, 3 and 4.
@@ -1169,7 +1169,7 @@ Source: R/prof/p36-c{1,8,16,32}/profiler_out_*.txt, image -local15, torch profil
   vs 67.8.
 - Decode TP collectives are their fused `hcx_kernel` (21-61 us per call), not NCCL. NCCL carries only the PP hand-off.
 - Prefill at 32K: "Command Buffer Full" is 17-23% of the time, meaning prefill is GPU-bound.
-- TensorFold: build the same rows-to-ms table for our verify path (5/10/20/40 rows, `multi.py`). MoE
+- ProviderOne: build the same rows-to-ms table for our verify path (5/10/20/40 rows, `multi.py`). MoE
   (`onecat_moe_gu/down.cu`) is the first suspect. This supports ranks 6-7.
 
 #### E.3.2 Power by phase at a 300 W limit (NEW, VERIFIED)
@@ -1225,7 +1225,7 @@ Source: R/kv-*-quality.json and R/ppl-*. Setup: TP4, WikiText-2 with 8 x 2048 to
 | rotor8 | 3.5010 / 3.5186 | about equal to FP16 |
 
 - Differences under about 0.5% are not resolvable with 16K scored tokens.
-- TensorFold has planar/iso 4- and 3-bit formats, but no K4/V3 split. K4/V3 is the usable middle point if KV capacity ever
+- ProviderOne has planar/iso 4- and 3-bit formats, but no K4/V3 split. K4/V3 is the usable middle point if KV capacity ever
   binds. Validate with our KL gate, not their PPL.
 
 #### E.3.5 Equivalence methodology and results (THIN -> detailed)
@@ -1319,7 +1319,7 @@ VLLM_QWEN4EXP_PLE_HOST_GIB 8 (per-layer embeddings in host RAM), gpu-memory-util
      experts per layer, -26.5% routed bytes.
    - EM3 kernel time with real routing is 12-18% lower at M >= 8.
    - The top 10% of experts take 13-25% of routed ids; the effective expert count is about 185-277 of 384.
-   - TensorFold: rank 6 (expert-major MoE for multi-row verify) is worth more than its uniform estimate. Microbenchmark it
+   - ProviderOne: rank 6 (expert-major MoE for multi-row verify) is worth more than its uniform estimate. Microbenchmark it
      on recorded routing ids. Skew-specific schedule tuning gave nothing.
 4. **210 dsls, layer-sliced long prefill** (5 revisions):
    - rev1: garbage output (MoE layer counter).
@@ -1339,14 +1339,14 @@ VLLM_QWEN4EXP_PLE_HOST_GIB 8 (per-layer embeddings in host RAM), gpu-memory-util
    - With linear matching, API CPU went from 9.27 to 1.40 s per request on 242-image requests, and median TTFT from 20.6 to
      14.5 s. 420 alone gave decode x0.908.
    - In production via the hookfix1 modules (R/seqdsimgkeep-2.log).
-   - TensorFold: check `media_plan.py` and `vision/qwen_processing.py` for per-image prompt re-scans.
+   - ProviderOne: check `media_plan.py` and `vision/qwen_processing.py` for per-image prompt re-scans.
    - Also flagged: our `families/qwen4_exp/cuda/multi.py:1500` calls `empty_cache()` on image admission without a media
      runtime. They measured about 33 ms of GPU idle per such call.
 9. **440 tool_sep** (NEW, reply 2 overlay only):
    - A DSML "\n\n" separator came back as content and was re-rendered differently, which broke reply-prefix reuse on every
      tool turn.
    - The fix gave uncached tokens per turn x0.797. The window was not positive (TTFT median x1.37), so it was not adopted.
-   - TensorFold: statically check that `cuda/chat_template.py`, `cuda/reply_text.py` and `engine/tool_draft.py` round-trip
+   - ProviderOne: statically check that `cuda/chat_template.py`, `cuda/reply_text.py` and `engine/tool_draft.py` round-trip
      exactly.
 10. **460 cold experts**: the estimated cold-list hit and miss rates are in helper B 2.10. Upstream #1489 now has its own
     host expert pool with async eviction and predictive prefetch (`VLLM_V41_ASYNC_EVICT`, `VLLM_V41_PREFETCH`).
@@ -1357,7 +1357,7 @@ VLLM_QWEN4EXP_PLE_HOST_GIB 8 (per-layer embeddings in host RAM), gpu-memory-util
 12. **Host idle at long context** (R/seqdsprof6.log, R/seqdsprof5.log):
     - Before patch 173, a decode-graph step at c4 x 128K took 116.4 ms wall vs 8.57 ms GPU.
     - After the host O(context) fixes, c4 x 128K went from 67 to 173 tok/s.
-    - TensorFold: time one round at 128K vs 4K (open question at the end of Appendix D).
+    - ProviderOne: time one round at 128K vs 4K (open question at the end of Appendix D).
 13. **Methodology:**
     - In-server ncu of graph-replayed decode yields nothing (0 results, 67 min of downtime).
     - An interleaved same-server A/B overturned a 3% cross-restart "regression" (pfxfix2-dec).
@@ -1422,7 +1422,7 @@ HCX. This matches the friend's patch-100 rejection and bears on our HC/HCX multi
   - 195: NO-GO at c1 x0.976, then a MIN-rows band brought it to x1.020.
   - 197: a c8 0/8 output diff was batching noise; the CPU proof was bit-identical.
 
-### E.7 New findings ranked by expected value for TensorFold
+### E.7 New findings ranked by expected value for ProviderOne
 
 1. **Stock 1Cat on TP8 + MTP2:** C1 77-83, C2 136, C6 234 tok/s (E.2). Our gap is round structure, not layout. This raises
    confidence in ranks 1, 3 and 4.
@@ -1440,7 +1440,7 @@ HCX. This matches the friend's patch-100 rejection and bears on our HC/HCX multi
 9. **Round-trip exactness of tool-call templates** (440); per-image prompt re-scans (430); `empty_cache` on image admission.
 10. **K4/V3 KV** as a capacity option: +1.2% PPL, +9% tokens (E.3.4). Test hygiene: decode-garbage and batch-invariance checks
     in the style of their rotor sanitizer.
-11. **Ask the friend** for `TensorFold-iCat-V100-integration-handoff-final.md`. They reviewed TensorFold; the verdict is not in
+11. **Ask the friend** for `ProviderOne-iCat-V100-integration-handoff-final.md`. They reviewed ProviderOne; the verdict is not in
     our mirror.
 
 ## Coverage

@@ -3,7 +3,7 @@ from dataclasses import replace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import (
+from providerone.families.deepseek_v4.cuda.expert_rebalance_wire import (
     PeerRefusal, Phase, Receipt, Refusal, Transaction, decode_receipt, encode_receipt,
     placement_digest, placement_from_ids, validate_receipts,
 )

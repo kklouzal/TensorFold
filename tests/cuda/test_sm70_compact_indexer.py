@@ -11,7 +11,7 @@ def required_device():
 
 
 def test_guarded_publication_preserves_unselected_rows_and_rejects_stale_generation():
-    from tensorfold.cuda.sm70.compact_indexer import publish
+    from providerone.cuda.sm70.compact_indexer import publish
 
     source = torch.arange(4 * 128, device="cuda").reshape(4, 128).half()
     destination = torch.full((16, 128), 17, dtype=torch.float16, device="cuda")
@@ -27,7 +27,7 @@ def test_guarded_publication_preserves_unselected_rows_and_rejects_stale_generat
 
 
 def test_native_publication_rejects_generation_and_status_alias_destinations():
-    from tensorfold.cuda.sm70.compact_indexer import publish
+    from providerone.cuda.sm70.compact_indexer import publish
 
     generations = torch.tensor([2], dtype=torch.int64, device="cuda")
     status = torch.tensor([0, -2], dtype=torch.int32, device="cuda")
@@ -39,8 +39,8 @@ def test_native_publication_rejects_generation_and_status_alias_destinations():
 
 
 def test_chunked_compact_pools_and_tail_match_same_gpu_full_history_reference():
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Cache, Span, Staging
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Cache, Span, Staging
     from types import SimpleNamespace as NS
 
     torch.manual_seed(37)

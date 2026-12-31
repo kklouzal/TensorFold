@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.routing_native import route
+from providerone.cuda.sm70.routing_native import route
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
     or torch.cuda.get_device_capability() != (7, 0), reason="requires native SM70")
@@ -122,7 +122,7 @@ def test_fused_route_refuses_overlapping_outputs_and_payloads():
 
 @pytest.mark.parametrize("count", [1, 10, 32])
 def test_indices_and_fused_weights_preserve_signed_nan_payload_radix_order(count):
-    from tensorfold.cuda.sm70.routing_native import indices
+    from providerone.cuda.sm70.routing_native import indices
 
     raw = torch.zeros((4, 513), device="cuda", dtype=torch.int32)
     positive = torch.tensor([0x7f800001, 0x7fc00000, 0x7fc00001, 0x7fffffff], device="cuda", dtype=torch.int32)

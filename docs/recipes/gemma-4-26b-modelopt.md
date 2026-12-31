@@ -17,14 +17,14 @@ you need this checkpoint.
 ## Start
 
 ```sh
-tensorfold serve /models/gemma4-26b-modelopt --backend cuda --precision checkpoint \
+providerone serve /models/gemma4-26b-modelopt --backend cuda --precision checkpoint \
   --name gemma4-26b-a4b --no-drafts --parallel 1 --context 131072 --kv-dtype bf16 \
   --vision --thinking --thinking-budget 0 --host 0.0.0.0 --port 8888
 ```
 
 On a GB10, use the container, as in the [GB10 guide](../../deploy/gb10/README.md); `compose.gemma4.yaml` is written for the AEON pair, so change
 the model path and the drafter arguments. On 2026-11-01 the service ran with a 40 GiB limit for CUDA memory
-(`TENSORFOLD_CUDA_MEMORY_LIMIT_GB=40`).
+(`PROVIDERONE_CUDA_MEMORY_LIMIT_GB=40`).
 
 Thinking is off in this checkpoint's template and on in this command. Sampling defaults come from the checkpoint: temperature 1, top-k 64,
 top-p 0.95.
@@ -32,7 +32,7 @@ top-p 0.95.
 ## What is stored how
 
 Only the routed experts are NVFP4 (FP4 weights and FP4 activations with the checkpoint's own scales). Attention, shared MLP, routers, embedding
-and head, norms, vision and KV are BF16. ModelOpt and compressed-tensors scales mean different things; TensorFold reads each format as its
+and head, norms, vision and KV are BF16. ModelOpt and compressed-tensors scales mean different things; ProviderOne reads each format as its
 publisher wrote it and never converts one into the other.
 
 ## Options

@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 
-if os.environ.get("TENSORFOLD_ROOT_REMOTE_QUALIFICATION") != "fd-owner-fault-v1":
+if os.environ.get("PROVIDERONE_ROOT_REMOTE_QUALIFICATION") != "fd-owner-fault-v1":
     raise SystemExit("ROOT remote FD qualification guard required before any native load")
 if sys.platform != "linux" or sys.implementation.name != "cpython" or sys.version_info < (3, 11):
     raise SystemExit("Linux CPython >=3.11 qualification required")
@@ -52,7 +52,7 @@ def raise_grouped(primary, causes):
     """
     try:
         dictionary = BaseException.__dict__['__dict__'].__get__(primary, type(primary))
-        dict.__setitem__(dictionary, '_tensorfold_retained_failures', causes)
+        dict.__setitem__(dictionary, '_providerone_retained_failures', causes)
     except BaseException as retention:
         if retention is primary:
             raise primary
@@ -63,7 +63,7 @@ def raise_grouped(primary, causes):
         if allocation is primary:
             raise primary
         raise primary from allocation
-    dict.__delitem__(dictionary, '_tensorfold_retained_failures')
+    dict.__delitem__(dictionary, '_providerone_retained_failures')
     raise primary from grouped
 
 
@@ -75,7 +75,7 @@ def _transport(primary, errors):
     previous = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary))
     try:
         dictionary = BaseException.__dict__['__dict__'].__get__(primary, type(primary))
-        retained = dict.get(dictionary, '_tensorfold_retained_failures')
+        retained = dict.get(dictionary, '_providerone_retained_failures')
         if retained is not None and type(retained) is not list:
             raise ValueError('owned retained failure payload must remain a list')
         retained = () if retained is None else tuple(retained)
@@ -224,7 +224,7 @@ def load_suppliers(args, provider_module=None):
         raise ValueError("LD_PRELOAD close symbol is not the approved shim")
     module = provider_module
     if module is None:
-        module = sys.modules.get("tensorfold._fd_owner")
+        module = sys.modules.get("providerone._fd_owner")
     reused = module is not None
     if module is None:
         spec = importlib.util.spec_from_file_location("_fd_owner", provider)
@@ -250,7 +250,7 @@ class Controls(unittest.TestCase):
     witnesses = {}
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="tensorfold-fd-fault-")
+        temporary = tempfile.TemporaryDirectory(prefix="providerone-fd-fault-")
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.original, self.replacement, self.sentinel = [self.directory / name for name in ("original", "replacement", "sentinel")]
@@ -485,7 +485,7 @@ class Controls(unittest.TestCase):
                     monitor = sys.monitoring
                     tool = next((i for i in range(6) if monitor.get_tool(i) is None), None)
                     self.assertIsNotNone(tool)
-                    monitor.use_tool_id(tool, "tensorfold-fd-actual-SIGINT-before-store")
+                    monitor.use_tool_id(tool, "providerone-fd-actual-SIGINT-before-store")
                     monitor_primary = None
                     try:
                         monitor.register_callback(tool, monitor.events.INSTRUCTION, witness)

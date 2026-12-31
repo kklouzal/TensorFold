@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda import prefix
-from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Pool
+from providerone.families.deepseek_v4.cuda import prefix
+from providerone.families.deepseek_v4.cuda.target import BLOCK, Pool
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 CUDA required")
@@ -18,7 +18,7 @@ ROWS = 40_000                       # an extent's positions: 20,000 to 40,000 ro
 
 def _state(device, slab, **options):
     """A rank's prefix copies over a pool of two full windows on ``device``."""
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
 
     layout = PackedLayout({2: 2, 8: 2, 14: 2, 20: 1}, BLOCK, rotorquant=True)
     pool = Pool(SimpleNamespace(layers=40), 2 * PAGES + 200, 3, device, layout=layout)
@@ -35,7 +35,7 @@ def _state(device, slab, **options):
 
 
 def _slab():
-    from tensorfold.cuda.host_arena import HostArena
+    from providerone.cuda.host_arena import HostArena
 
     return HostArena.of(torch.zeros(64 << 20, dtype=torch.uint8, pin_memory=True))
 
@@ -166,7 +166,7 @@ def test_two_gpus_restore_what_was_spilled_while_one_of_them_is_behind(busy):
 
 
 def test_a_full_windows_page_table_row_leaves_queued_work_running(slots, load):
-    from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
+    from providerone.families.deepseek_v4.cuda.graphs import SlotPages
 
     table = SlotPages(2, PAGES, "cuda")
     assert _running(load, lambda i: table.set(i, slots.pool.owned[i]))
@@ -174,8 +174,8 @@ def test_a_full_windows_page_table_row_leaves_queued_work_running(slots, load):
 
 
 def test_slot_resets_leave_queued_work_running(load):
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import MuEngramHashState
+    from providerone.families.deepseek_v4.cuda.dspark_head import DSparkHead
+    from providerone.families.deepseek_v4.cuda.kernels.mu_state import MuEngramHashState
 
     history = SimpleNamespace(history=torch.full((3, 4), 7, dtype=torch.int64, device="cuda"))
     head = SimpleNamespace(device=torch.device("cuda"), window_start=torch.zeros(3, dtype=torch.int64, device="cuda"),

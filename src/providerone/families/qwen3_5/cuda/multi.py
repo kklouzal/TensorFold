@@ -1,0 +1,858 @@
+"""The 27B's concurrent rounds: every stream commits exactly its own path, so it equals its serial decoding."""
+
+from __future__ import annotations
+
+import time
+
+import torch
+
+from providerone.cuda.capacity import available_bytes
+from providerone.cuda.markers import MIN_GAP
+from providerone.cuda.memory_gate import MemoryGate, NoRoom, torch_live
+from providerone.cuda.sampling import sample_streams
+from providerone.cuda.streams import PrefixCache, Stream, accept, next_fill
+from providerone.engine.grammar import GrammarError, pack
+from providerone.engine.penalties import History
+
+from .decode import CopyIndex, clone_state
+from .decode_tp import (
+    SAMPLING_WORDS as W,
+)
+from .decode_tp import (
+    _sample_split,
+    _share,
+    first_token,
+    pack_sampling,
+    split_sampling_plan,
+    unpack_sampling,
+)
+from .draft_tree import RejectionResult, allocate, chain_probabilities, copy_packet
+from .engine import entry_end
+from .forward import State, _paths, commit_streams, multi_tree_forward, path_indices, reserve
+from .prefill import CHUNK, Piece, prefill_batch, prefill_state
+from .weights import Weights
+
+ADMIT, ROUND, DONE, FILL, FILLS = 1, 2, 3, 4, 5   # rank 0's messages
+COPY, TREE, ONE, CHAIN, COPY_CHAIN = 0, 1, 2, 3, 4    # greedy windows, serial, and stochastic q-bearing windows
+STEP = 1024                             # prompt rows a prefill step takes while other streams decode
+GROW = 8192                             # rows a stream's attention caches grow by at a time (one GPU)
+GIB = 1024**3
+TIMED = 16                              # the last rounds whose time beside the forward sets a stream count's overhead
+DEPTH_CHIPS = ((12, 0),)                # tuned planning (measured overhead, curve steps, the block); else 0.6.0's
+BATCH = True                            # queued foreground prompts' steps share one prefill forward
+
+
+def calibration_rows(streams: int, steps: bool = True) -> list[int]:
+    """Row counts the startup curve times: ``streams`` full windows and (``steps``) a point past each tile step."""
+
+    grid = [r for r in (1, 2, 4, 8, 12, 16, 17, 24, 32, 33, 48, 64, 65, 96, 128, 129, 192, 256, 257, 384, 512)
+            if steps or r not in (17, 33, 65, 129, 257)]
+    return sorted({r for r in grid if r <= 16 * streams} | {16 * streams})
+
+
+def private(st: State, rows: int, most: int | None = None) -> State:
+    """A fresh or kept state on private attention caches, reserved for ``most`` rows (default ``rows``).
+
+    The input is a fresh State, or a kept/viewed entry clipped to its committed ``pos``. Callers request more rows
+    than those views hold (a strictly longer prompt and its reply), so ``reserve`` enters ``grow`` and replaces
+    every cache under the new owner. The first ``rows`` map now, with the committed prefix copied in.
+    """
+
+    other = clone_state(st)
+    other.kv = list(st.kv)                            # its own list and owner: the caches reserved next are this
+    other.kv_owner = object()                         # stream's (moved into its arenas; prefill never moves them)
+    other.limit = rows if most is None else most
+    reserve(other, rows)
+    return other
+
+
+def own(snap):
+    """A drafter snapshot with its own per-layer lists (``add_taps_streams`` replaces their entries in place)."""
+
+    return None if snap is None else (list(snap[0]), list(snap[1]), snap[2], snap[3])
+
+
+def viewed(st: State) -> State:
+    """A kept state whose DeltaNet states are its own already: attention rows below ``pos`` viewed in place."""
+
+    st.kv = [None if kv is None else (kv[0][:st.pos], kv[1][:st.pos]) for kv in st.kv]
+    return st
+
+
+def kept(st: State) -> State:
+    """A cached state: attention rows below ``pos`` viewed in place (commits only write past a stream's ``pos``), DeltaNet states copied (decoding replays them in place)."""
+
+    other = clone_state(st)
+    other.kv = [None if kv is None else (kv[0][:st.pos], kv[1][:st.pos]) for kv in st.kv]
+    other.rec = [None if r is None else r.clone() for r in st.rec]
+    other.conv = [None if c is None else c.clone() for c in st.conv]
+    return other
+
+
+def _unflatten(flat: list[int], pairs: bool, *, groups: int | None = None, max_rows: int | None = None) -> list:
+    """Decode complete bounded frames before the receiver mutates stream state.
+
+    The received integer list remains borrowed and unchanged for this call.
+    ``pairs`` carries tokens then parents; standalone zero-length groups retain
+    their original meaning. A serving window/path has one to ``max_rows`` rows.
+    """
+
+    from operator import index
+
+    if type(pairs) is not bool:
+        raise ValueError("dense frame pair policy must be boolean")
+    for name, value in (("groups", groups), ("max_rows", max_rows)):
+        if value is not None:
+            try:
+                if isinstance(value, bool):
+                    raise TypeError("boolean frame count")
+                normalized = index(value)
+            except TypeError as error:
+                raise ValueError(f"dense frame {name} must be an integer count") from error
+            if normalized < (1 if name == "max_rows" else 0):
+                raise ValueError(f"dense frame {name} is outside its count domain")
+            if name == "groups":
+                groups = normalized
+            else:
+                max_rows = normalized
+
+    out, i = [], 0
+    while i < len(flat):
+        try:
+            if isinstance(flat[i], bool):
+                raise TypeError("boolean row count")
+            n = index(flat[i])
+        except TypeError as error:
+            raise ValueError("dense frame row count must be an integer") from error
+        if (n < 0 or n > (len(flat) - i - 1) // (2 if pairs else 1)
+                or max_rows is not None and not 1 <= n <= max_rows
+                or groups is not None and len(out) >= groups):
+            raise ValueError("dense frame has an invalid, truncated or unexpected row group")
+        if pairs:
+            out.append((flat[i + 1:i + 1 + n], flat[i + 1 + n:i + 1 + 2 * n]))
+            i += 1 + 2 * n
+        else:
+            out.append(flat[i + 1:i + 1 + n])
+            i += 1 + n
+    if groups is not None and len(out) != groups:
+        raise ValueError("dense frame group count differs from its admitted plan")
+    return out
+
+
+def _received_windows(wins, maximum: int, vocab: int) -> None:
+    """Prove received tokens/tree parents before grammar or target-cache work."""
+
+    for tokens, parents in wins:
+        if not 1 <= len(tokens) <= maximum or len(parents) != len(tokens):
+            raise ValueError("dense received window geometry differs from admission")
+        for row, (token, parent) in enumerate(zip(tokens, parents)):
+            bad_parent = type(parent) is not int or (parent != -1 if row == 0 else not 0 <= parent < row)
+            if type(token) is not int or not 0 <= token < vocab or bad_parent:
+                raise ValueError("dense received token/tree reference is invalid")
+
+
+def _received_paths(wins, paths) -> None:
+    """Prove the complete received root-first tree paths before any commit."""
+
+    if len(wins) != len(paths):
+        raise ValueError("dense received path count differs from its admitted windows")
+    for (_, parents), path in zip(wins, paths):
+        previous = -1
+        if not path or path[0] != 0:
+            raise ValueError("dense received committed path must begin at the root")
+        for row in path:
+            if type(row) is not int or not 0 <= row < len(parents) or parents[row] != previous:
+                raise ValueError("dense received committed path is not an ordered tree path")
+            previous = row
+
+
+class MultiDecoder:
+    """The ``Scheduler``'s decoder on one GPU or as ``rank`` of two; a stream's window holds at most 16 rows."""
+
+    memory_gate: MemoryGate | None = None     # one GPU: streams' caches grow by use (two ranks reserve up front)
+    block: int = 16                           # rows of the drafter's next block with several streams (pending, masks)
+    depth: bool = True                        # whether the block follows the trees here (DEPTH_CHIPS)
+    spent: dict | None = None                 # streams -> the last rounds' ms beside the forward
+    last: tuple | None = None                 # (start, streams, rows) of the round before
+
+    def __init__(self, w: Weights, draft=None, *, max_rows: int = 16, allow_copy: bool = True, stop_eos: bool = True,
+                 keep: int = 8, rank: int = 0, world: int = 1, context: int = 0, points=None, vision=None) -> None:
+        if not 1 <= max_rows <= 16:
+            raise ValueError("a stream's window is 1 to 16 rows (the multi-stream GDN tree kernel's limit)")
+        self.w, self.draft, self.max_rows, self.allow_copy = w, draft, max_rows, allow_copy
+        self.vision = vision
+        self.context = context                                # prompt plus reply tokens a stream holds (0: no bound)
+        self.eos = tuple(w.config.eos) if stop_eos else ()
+        self.rank, self.world, self.device = rank, world, w.norm.device
+        cuda = torch.device(self.device).type == "cuda"     # a CPU stand-in on a GPU machine runs as on a host box
+        self.depth = cuda and tuple(torch.cuda.get_device_capability(self.device)) in DEPTH_CHIPS
+        self.split = world == 2 and 2 * w.head.n == w.config.vocab       # each rank holds half the head
+        self._sampling_plan = split_sampling_plan(int(w.head.n), self.device, rank) if self.split else None
+        self.drafts = draft is not None and (rank == 0 or getattr(draft, "world", 1) == 2)
+        self.streams: dict[int, Stream] = {}                  # decoding
+        self.filling: list[Stream] = []                        # admitted, prompts still prefilling (oldest first)
+        self.points = points                                  # a prompt's message starts to keep states at, or None
+        self.cache = PrefixCache(keep)
+        self.next_id = 0
+        self.broken: Exception | None = None
+        self.costs: list[tuple[int, float]] | None = None     # (rows, ms) of the forward: tree widths by the curve
+        self.overhead = (8.0, 1.5)                            # a round's other ms until measured: fixed, per stream
+        self.block = max_rows
+        # one GPU: a stream's caches hold its prompt, then grow a step at a time while the gate has room
+        c, att = w.config, sum(1 for layer in getattr(w, "layers", ()) if not layer.linear)
+        self.layer_bytes = 2 * getattr(c, "kv_heads", 0) * getattr(c, "head_dim", 0) * 2     # a row of one layer
+        self.row_bytes = att * self.layer_bytes
+        self.memory_gate = (MemoryGate(1 << 62, reserve=2 * GIB, live=torch_live(torch, available_bytes))
+                     if world == 1 and cuda else None)
+
+    def live(self) -> int:
+        return len(self.streams) + len(self.filling)
+
+    def _send(self, values: list[int]) -> None:
+        if self.world == 2 and self.broken is None:
+            _share(values, 0, self.device)
+
+    def _check(self) -> None:
+        if self.broken is not None:
+            raise RuntimeError("the two ranks are out of step after an error; restart both") from self.broken
+
+    @torch.no_grad()
+    def admit(self, s: Stream) -> None:
+        """Queue a request on the longest cached prefix of its prompt; rounds prefill the rest a step at a time."""
+
+        self._check()
+        if s.penalties is not None:              # a replay admits again with a fresh history
+            if self.world != 1:
+                raise ValueError("presence, frequency and repetition penalties require one GPU (--tp 1)")
+            s.history = History(s.penalties, s.prompt)
+        if self.context:
+            room = self.context - len(s.prompt) - 1
+            if room < 1:
+                raise ValueError(f"a prompt of {len(s.prompt)} tokens leaves no room in the {self.context}-token "
+                                 "context (--context)")
+            s.count = min(s.count, room)
+        if self.memory_gate is not None:
+            self._room(s)
+        prepared = getattr(s, "vision", None)
+        if prepared is not None and self.vision is None:
+            raise ValueError("image inputs require starting this engine with --vision")
+        encoded = self.vision.encode(prepared, s.prompt) if prepared is not None else None
+        hit = self.cache.longest(s.prompt) if s.draft and encoded is None else None
+        s.sid, s.cached = self.next_id, len(hit[0]) if hit else 0
+        self.next_id += 1
+        # the request's grammar rides after the fields (rank 1 compiles the same): a plain ADMIT is unchanged
+        self._send([ADMIT, s.sid, s.count, int(s.draft), s.cached, *pack_sampling(s.sampling),
+                    int(encoded is not None), *pack(s.constraint)])
+        self._send(list(s.prompt))
+        if self.world == 2 and encoded is not None:     # rank 1 takes the image rows as rank 0 encoded them
+            from providerone.vision.qwen_cuda import broadcast_encoded
+
+            encoded = broadcast_encoded(encoded, 0, self.device, hidden=self.w.config.hidden,
+                                        prompt_length=len(s.prompt))
+        s.vision = encoded
+        self._queue(s, hit)
+
+    def _queue(self, s: Stream, hit) -> None:
+        drafter = self.draft if s.draft and self.drafts else None
+        rows = self._most(s) if self.memory_gate is None else self._first(s)
+        state = private(hit[1] if hit else State(self.w), rows, self._most(s))
+        s.st = state
+        s.snap = None if drafter is None else own(hit[2]) if hit and hit[2] is not None else \
+            ([None] * drafter.layers, [None] * drafter.layers, 0, 0)
+        s.stops = ([p for p in self.points(s.prompt) if p >= state.pos + MIN_GAP]
+                   if self.points is not None and s.draft and s.vision is None else [])    # image prompts keep none
+        self.filling.append(s)
+
+    def _most(self, s: Stream) -> int:
+        """The most a stream's attention caches ever hold: its prompt and reply, within the context."""
+
+        need = len(s.prompt) + s.count
+        return min(self.context, need) if self.context else need
+
+    def _first(self, s: Stream) -> int:
+        """The rows a stream's caches start with (one GPU): its prompt and a window, a step at a time."""
+
+        return min(self._most(s), -(-(len(s.prompt) + self.max_rows + 2) // GROW) * GROW)
+
+    def _room(self, s: Stream) -> None:
+        """A new prompt's rows fit beside the live streams, cached prompt ends going first; else it waits (NoRoom)."""
+
+        if any(x.waiting for x in self.streams.values()):
+            raise NoRoom("streams already wait for memory; a new request waits until one finishes")
+        while not self.memory_gate.fits(self._cache_bytes(self._first(s))):
+            from providerone.cuda.kv_arena import pending_bytes, reap
+
+            if pending_bytes():             # physical-fit failure: complete queued releases before evicting more
+                reap()
+                continue
+            if not self.cache.evict():
+                if not self.live():
+                    return                          # alone: startup fitted one stream's whole window
+                raise NoRoom(f"a {len(s.prompt)}-token prompt waits for memory until a live stream finishes")
+            torch.cuda.empty_cache()
+
+    def _cache_bytes(self, rows: int) -> int:
+        """What a stream's attention caches map at ``rows`` rows: each layer's keys and values an arena, rounded up
+        to its granule (``geometry.ARENA_GRANULE``)."""
+
+        from providerone.cuda.geometry import ARENA_GRANULE
+
+        tensor = -(-rows * self.layer_bytes // 2 // ARENA_GRANULE) * ARENA_GRANULE
+        return 2 * tensor * (self.row_bytes // self.layer_bytes if self.layer_bytes else 0)
+
+    def _grow(self, st: State, have: int, size: int, alone: bool) -> bool:
+        """Grow ``st``'s caches from ``have`` mapped rows to ``size`` while the gate has room (mapped in place)."""
+
+        while not self.memory_gate.fits(self._cache_bytes(size) - self._cache_bytes(have)):
+            from providerone.cuda.kv_arena import pending_bytes, reap
+
+            if pending_bytes():             # do not end/wait a stream while its required bytes can be reclaimed
+                reap()
+                continue
+            if not self.cache.evict():
+                if alone:
+                    break                           # startup fitted one stream's whole window
+                return False
+            torch.cuda.empty_cache()
+        reserve(st, size)                           # maps memory at the caches' ends: nothing old to give back
+        return True
+
+    def _make_room(self, live: list[Stream]) -> list[Stream]:
+        """Before a round: grow window caches oldest-first; no-growth streams run; the newest may end."""
+
+        live = sorted(live, key=lambda x: x.sid)
+        blocked = False
+        for s in live:
+            rows = min(s.st.pos + self.max_rows + 2, self._most(s))   # a stream never commits past its prompt and reply
+            have = next((kv[0].shape[0] for kv in s.st.kv if kv is not None), rows)
+            if rows <= have:
+                s.waiting = False
+                continue
+            size = max(rows, min(self._most(s), -(-rows // GROW) * GROW))
+            s.waiting = blocked or not self._grow(s.st, have, size, alone=len(live) == 1 and not self.filling)
+            blocked = blocked or s.waiting
+        if len(live) > 1 and live[0].waiting:          # even the oldest can't grow: the newest ends
+            newest = live[-1]
+            newest.error = RuntimeError(
+                f"This server ran out of memory with {len(live)} streams decoding, so the newest (this request, after "
+                f"{len(newest.out)} tokens) was stopped for the older ones to finish. Retry it, shorten the prompt or "
+                "max_tokens, or start the server with a smaller --parallel.")
+            newest.done, newest.waiting = True, False
+            self.memory_gate.ends += 1
+            self.streams.pop(newest.sid, None)
+            newest.st = None                         # its caches go now (a cached prompt end may still view them)
+            torch.cuda.empty_cache()
+            return [newest, *self._make_room(live[:-1])]
+        return []
+
+    def _fill(self) -> list[Stream]:
+        """Prefill queued prompts a step: several foreground ones in one forward (``_batch``), else the oldest to its
+        next kept state, or STEP rows while others decode."""
+
+        batch = self._batch() if BATCH and sum(not x.background for x in self.filling) > 1 else []
+        if len(batch) > 1:
+            return self._fill_batch(batch)
+        s = next_fill(self.filling)
+        pos, n = s.st.pos, len(s.prompt)
+        stop = next((p for p in s.stops if p > pos), n)
+        if s.background or any(not x.done for x in self.streams.values()):   # a later foreground prompt waits one step
+            stop = min(stop, pos + STEP)
+        self._send([FILL, s.sid, stop])
+        try:
+            first = self._step(s, stop)
+        except Exception as exc:
+            if self.world == 2:
+                raise
+            self.filling = [x for x in self.filling if x is not s]
+            s.error, s.done = exc, True
+            return [s]
+        if first is None:
+            return []
+        s.take([first], self._ends(s))
+        return [s] if s.done else []
+
+    def _batch(self) -> list[tuple[Stream, int]]:
+        """Foreground prompts oldest first, each to its next kept state or end: at most STEP rows while streams
+        decode, always within the forward's admitted prompt rows; the last one takes the rows left."""
+
+        room = getattr(self.w, "prompt_rows", CHUNK)
+        if any(not x.done for x in self.streams.values()):
+            room = min(STEP, room)
+        out = []
+        for s in self.filling:
+            if s.background:
+                continue
+            if s.vision is not None or room <= 0:          # an image prompt goes alone, in its turn
+                break
+            pos = s.st.pos
+            stop = min(next((p for p in s.stops if p > pos), len(s.prompt)), pos + room)
+            out.append((s, stop))
+            room -= stop - pos
+        return out
+
+    def _fill_batch(self, batch: list[tuple[Stream, int]]) -> list[Stream]:
+        """``_fill`` for several prompts at once; on one GPU an error ends each of them alone, as one prompt's would."""
+
+        self._send([FILLS, len(batch), *[x for s, stop in batch for x in (s.sid, stop)]])
+        try:
+            firsts = self._steps(batch)
+        except Exception as exc:
+            if self.world == 2:
+                raise
+            failed = {id(s) for s, _ in batch}
+            self.filling = [x for x in self.filling if id(x) not in failed]
+            for s, _ in batch:
+                s.error, s.done = exc, True
+            return [s for s, _ in batch]
+        done = []
+        for (s, _), first in zip(batch, firsts):
+            if first is not None:
+                s.take([first], self._ends(s))
+                if s.done:
+                    done.append(s)
+        return done
+
+    def _steps(self, batch: list[tuple[Stream, int]]) -> list[int | None]:
+        """``_step`` for several streams in one forward (``prefill_batch``): each stream's states, kept entries and
+        first token have the bits ``_step`` gives it alone."""
+
+        t0 = time.perf_counter()
+        drafter = self.draft if self.drafts else None
+        ends, pieces = [], []
+        for s, stop in batch:
+            end = self._entry(s, stop)
+            ends.append(end)
+            pieces.append(Piece(s.prompt[:stop], s.st, end, s.snap if s.draft and drafter is not None else None))
+        firsts = []
+        try:
+            outs = prefill_batch(self.w, pieces, tp=self.world == 2, draft=drafter)
+            for (s, stop), end, (normed, at, snap) in zip(batch, ends, outs):
+                if snap is not None:
+                    s.snap = snap
+                if stop in s.stops:
+                    self.cache.add(list(s.prompt[:stop]), kept(s.st), own(s.snap))
+                n = len(s.prompt)
+                firsts.append(None if stop < n else first_token(self.w, normed, n, s.sampling, self.rank, self.world,
+                                                                s.constraint, plan=self._sampling_plan,
+                                                                history=s.history))
+                if end is not None:
+                    self.cache.add(list(s.prompt[:end]), viewed(at[0]) if end < n else kept(at[0]), own(at[1]))
+        except Exception as exc:
+            if self.world == 2:
+                self.broken = exc
+            raise
+        finally:
+            spent = time.perf_counter() - t0
+            for s, _ in batch:
+                s.prefill_s += spent
+        for (s, _), first in zip(batch, firsts):
+            if first is not None:
+                self._start(s)
+        return firsts
+
+    def _entry(self, s: Stream, stop: int) -> int | None:
+        """Where a prefill to ``stop`` keeps the prompt's end: one token early, unless a message start covers it."""
+
+        n = len(s.prompt)
+        return entry_end(s.prompt) if (stop == n and s.draft and s.vision is None
+                                       and not (s.stops and n - s.stops[-1] < MIN_GAP)) else None
+
+    def _start(self, s: Stream) -> None:
+        """A prefilled stream starts decoding; called after every step that can fail, so a failure leaves it queued."""
+
+        s.copies = CopyIndex() if self.allow_copy and s.draft and self.rank == 0 else None
+        s.context = list(s.prompt)
+        s.started = time.perf_counter()
+        self.filling = [x for x in self.filling if x is not s]
+        self.streams[s.sid] = s
+
+    def _step(self, s: Stream, stop: int) -> int | None:
+        """Prefill prompt[pos:stop] (the same bits for any stops); at the end, sample the first token and start decoding."""
+
+        t0 = time.perf_counter()
+        drafter = self.draft if s.draft and self.drafts else None
+        try:
+            if drafter is not None:
+                drafter.restore(s.snap)
+            n = len(s.prompt)
+            end = self._entry(s, stop)
+            out = prefill_state(self.w, s.prompt[:stop], s.st, tp=self.world == 2, draft=drafter, keep_at=end,
+                                vision=s.vision)
+            normed = out if end is None else out[0]
+            if drafter is not None:
+                s.snap = drafter.snapshot()
+                drafter.skip(0)                  # no reference of its own: rounds read and replace s.snap's context
+            if stop in s.stops:
+                self.cache.add(list(s.prompt[:stop]), kept(s.st), own(s.snap))
+            first = None if stop < n else first_token(self.w, normed, n, s.sampling, self.rank, self.world,
+                                                     s.constraint, plan=self._sampling_plan, history=s.history)
+            if end is not None:
+                at, snap = out[1]
+                self.cache.add(list(s.prompt[:end]), viewed(at) if end < n else kept(at), own(snap))
+        except Exception as exc:
+            if self.world == 2:
+                self.broken = exc
+            raise
+        finally:
+            s.prefill_s += time.perf_counter() - t0
+        if first is not None:
+            self._start(s)
+        return first
+
+    @torch.no_grad()
+    def round(self) -> list[Stream]:
+        """A prefill step for the next queued prompt, then one round over the decoding streams; returns the finished."""
+
+        self._check()
+        self._timed(time.perf_counter())
+        done = self._fill() if self.filling else []
+        start = time.perf_counter()
+        live = [s for s in self.streams.values() if not s.done]
+        if self.memory_gate is not None:
+            done += self._make_room(live)
+            live = [s for s in live if not s.done and not s.waiting]
+        if not live:
+            self.last = None
+            return done
+        copied: dict[int, list[int]] = {}
+        plan = [(s.sid, self._mode(s, copied), s.out[-1], len(s.context)) for s in live]
+        self._send([ROUND, len(plan), *[x for item in plan for x in item]])
+        wins, record, taps, starts, sampled = self._verify(plan, copied)
+        paths, ends = [], []
+        for s, (tokens, parents), rows in zip(live, wins, sampled):
+            path, end = rows if isinstance(rows, RejectionResult) else \
+                accept(tokens, parents, rows, s.count - len(s.out), self._ends(s))
+            paths.append(path)
+            ends.append(end)
+        self._send([x for path in paths for x in (len(path), *path)])
+        self._commit(plan, wins, record, taps, starts, paths)
+        self.last = (start, len(plan), sum(len(t) for t, _ in wins)) if self.costs is not None else None
+        for s, (tokens, _), path, end in zip(live, wins, paths, ends):
+            new = [tokens[r] for r in path[1:]] + [end]
+            if s.history is not None:
+                s.history.extend(new)
+            if s.constraint is not None and s.error is None:
+                try:
+                    s.constraint.advance(new)
+                except GrammarError as exc:
+                    s.error = exc
+            if s.error is not None:                   # its grammar failed: this request ends alone, with the error
+                s.done, s.finished = True, time.perf_counter()
+                continue
+            s.take(new, self._ends(s))
+        if all(s.done for s in live):
+            self.last = None                          # the next round waits for requests: not this round's time
+        return done + [s for s in live if s.done]
+
+    def _timed(self, now: float) -> None:
+        """The round before: its time beside the forward (its start to this round's, less the curve's forward)."""
+
+        if self.last is None:
+            return
+        start, n, rows = self.last
+        self.last = None
+        if self.spent is None:
+            self.spent = {}
+        seen = self.spent.setdefault(n, [])
+        seen.append(max(0.0, 1e3 * (now - start) - self._cost(rows)))
+        del seen[:-TIMED]
+
+    def _overhead(self, n: int) -> float:
+        """A round's ms beside the forward at ``n`` streams: the median of the last rounds' (one stream: the prior)."""
+
+        seen = (self.spent or {}).get(n) if n > 1 and self.depth else None
+        if not seen or len(seen) < 4:
+            return self.overhead[0] + self.overhead[1] * n
+        return sorted(seen)[len(seen) // 2]
+
+    def _ends(self, s: Stream) -> tuple[int, ...]:
+        """The end tokens that end this stream: none when its request ignores them (rank 1 follows rank 0's paths)."""
+
+        return self.eos if s.stop_eos else ()
+
+    def _mode(self, s: Stream, copied: dict[int, list[int]]) -> int:
+        if not s.draft:
+            return ONE
+        stochastic = s.sampling is not None and s.sampling.temperature > 0
+        nodes = min(self.draft.trained if self.draft is not None else self.max_rows, self.max_rows) - 1 \
+            if stochastic else self.max_rows - 1
+        copied[s.sid] = s.copies.propose(s.context, nodes) if s.copies is not None else []
+        if copied[s.sid]:
+            return COPY_CHAIN if stochastic else COPY
+        return (CHAIN if stochastic else TREE) if self.draft is not None else ONE
+
+    def _trees(self, plan, blocks) -> dict[int, tuple[list[int], list[int], list[float]]]:
+        """Rank 0: each tree stream's nodes, parents and path scores, in the policy's pop order."""
+
+        return {sid: self.draft.finish_tree(blocks[sid], length, self.max_rows - 1, self.streams[sid].sampling,
+                                            self.streams[sid].history)
+                for sid, mode, _, length in plan if mode == TREE and blocks.get(sid) is not None}
+
+    def _cost(self, rows: int) -> float:
+        pts = self.costs
+        for (r0, t0), (r1, t1) in zip(pts, pts[1:]):
+            if rows <= r1 or (r1, t1) == pts[-1]:
+                return t0 + (t1 - t0) * (rows - r0) / (r1 - r0)
+        return pts[0][1]
+
+    def _windows(self, plan, copied, blocks, chains=None) -> list[tuple[list[int], list[int]]]:
+        """Rank 0: every stream's window; with a cost curve, the trees' widths by expected tokens a millisecond."""
+
+        chains = {} if chains is None else chains
+        trees = self._trees(plan, blocks)
+        keep = {sid: len(t[0]) for sid, t in trees.items()}
+        if self.costs is not None and trees:
+            sids = list(trees)
+            fixed = sum(1 + (len(chains[sid].tokens) if sid in chains else len(copied[sid]) if mode == COPY else 0)
+                        for sid, mode, _, _ in plan)
+            counts = allocate([trees[sid][2] for sid in sids], fixed, float(len(plan)), self._cost,
+                              self._overhead(len(plan)))
+            keep = dict(zip(sids, counts))
+        wins = []
+        for sid, mode, pending, _ in plan:
+            if mode in (CHAIN, COPY_CHAIN) and sid not in chains:
+                raise ValueError("a stochastic window requires its original probability packet")
+            guesses, parents = [], []
+            if sid in chains:
+                guesses = list(chains[sid].tokens)
+                parents = list(range(-1, len(guesses) - 1))
+            elif mode == COPY:
+                guesses, parents = copied[sid], list(range(-1, len(copied[sid]) - 1))
+            elif sid in trees:
+                guesses, parents = trees[sid][0][:keep[sid]], trees[sid][1][:keep[sid]]
+            tokens, ancestors = [pending] + list(guesses), [-1] + [0 if p < 0 else p + 1 for p in parents]
+            if sid in chains:
+                room = self.streams[sid].count - len(self.streams[sid].out)
+                tokens, ancestors = tokens[:room], ancestors[:room]
+            wins.append((tokens, ancestors))
+        return wins
+
+    @torch.no_grad()
+    def calibrate(self, streams: int, reps: int = 3) -> None:
+        """Time the forward at the row counts ``streams`` windows bring; every rank runs the same forwards."""
+
+        st, points = State(self.w), []
+        for r in calibration_rows(streams, self.depth):
+            n = -(-r // 16)
+            sizes = [r // n + (i < r % n) for i in range(n)]
+            wins = [([0] * k, list(range(-1, k - 1)), st) for k in sizes]
+            times = []
+            for i in range(reps + 1):
+                torch.cuda.synchronize()
+                t0 = time.perf_counter()
+                multi_tree_forward(self.w, wins, full_logits=self.split or self.rank == 0, tp=self.world == 2)
+                torch.cuda.synchronize()
+                if i:
+                    times.append(1e3 * (time.perf_counter() - t0))
+            points.append((r, sorted(times)[len(times) // 2]))
+        self.costs = points
+        torch.cuda.empty_cache()                      # the widest windows' scratch goes back before any request
+
+    def _verify(self, plan, copied=None):
+        """Both ranks: drafter blocks, rank 0's windows, the forward and each stream's samples."""
+
+        blocks, chains = {}, {}
+        tree = [(sid, pending, mode) for sid, mode, pending, _ in plan if mode in (TREE, CHAIN)] if self.drafts else []
+        block = self.block if self.depth else self.max_rows    # one stream too: DFlash2 drafts best near 8 rows
+        if tree:                                      # every stream's block in one drafter pass
+            for sampled in (False, True):
+                group = [(sid, pending) for sid, pending, mode in tree if (mode == CHAIN) == sampled]
+                if not group:
+                    continue
+                snaps = [self.streams[sid].snap for sid, _ in group]
+                pendings = [pending for _, pending in group]
+                launched = (self.draft.launch_chains(snaps, pendings, self.max_rows - 1,
+                                                    histories=[self.streams[sid].history for sid, _ in group]) if sampled else
+                            self.draft.launch_blocks(snaps, pendings, self.max_rows - 1, block,
+                                                     histories=[self.streams[sid].history for sid, _ in group]))
+                blocks.update({sid: value for (sid, _), value in zip(group, launched)})
+        grammars = {}
+        if self.rank == 0:
+            for sid, mode, _, length in plan:
+                s = self.streams[sid]
+                if mode == CHAIN:
+                    chains[sid] = self.draft.finish_chain(blocks[sid], length, self.max_rows - 1,
+                                                         s.sampling, s.history)
+                elif mode == COPY_CHAIN:
+                    chains[sid] = copy_packet(copied[sid], length)
+            wins = self._windows(plan, copied, blocks, chains)
+            grammars = self._constrain(plan, wins)
+            self._send([x for tokens, parents in wins for x in (len(tokens), *tokens, *parents)])
+        else:
+            wins = _unflatten(_share(None, 1, self.device), pairs=True, groups=len(plan), max_rows=self.max_rows)
+            _received_windows(wins, self.max_rows, self.w.config.vocab)
+            grammars = self._masks(plan, wins) if self.split else {}
+        self.block = self._deepest(plan, wins, block)
+        states = [self.streams[item[0]].st for item in plan]
+        taps_wanted = self.drafts and any(self.streams[item[0]].draft for item in plan)
+        logits, record, taps, starts = multi_tree_forward(
+            self.w, [(t, p, st) for (t, p), st in zip(wins, states)],
+            full_logits=self.split or self.rank == 0, tp=self.world == 2, capture_taps=taps_wanted)
+        for k, window in grammars.items():          # a constrained stream's rows, each masked by its path
+            self.streams[plan[k][0]].constraint.mask(logits[starts[k]:starts[k + 1]], window,
+                                                     self.rank * self.w.head.n if self.split else 0)
+        histories = [self.streams[item[0]].history for item in plan] if self.rank == 0 else []
+        if any(h is not None for h in histories):     # penalized streams' rows, each by its path, in FP32 (exact
+            logits = logits.float()                   # for the others: their scores widen without rounding)
+            for k, history in enumerate(histories):
+                if history is not None:
+                    history.apply(logits[starts[k]:starts[k + 1]], *wins[k])
+        positions = [[st.pos + d + 1 for d in _paths(parents)[0]] for (_, parents), st in zip(wins, states)]
+        samplings = [self.streams[item[0]].sampling for item in plan]
+        rejecting = any(mode in (CHAIN, COPY_CHAIN) for _, mode, _, _ in plan)
+        if rejecting:
+            from providerone.cuda.sampling import sample_rows
+            from providerone.engine.rejection import verify
+
+            sampled = []
+            for k, (sid, mode, _, _) in enumerate(plan):
+                s = self.streams[sid]
+                scores = logits[starts[k]:starts[k + 1]] if self.split or self.rank == 0 else None
+                if mode in (CHAIN, COPY_CHAIN):
+                    chain = chains.get(sid)
+                    # Followers need the same collectives; only the leader owns q and consumes the outcome.
+                    p = chain_probabilities(scores, s.sampling, len(chain.tokens) + 1 if chain is not None else
+                                            len(wins[k][0]), plan=self._sampling_plan) if self.split else \
+                        chain_probabilities(scores, s.sampling, len(chain.tokens) + 1) if self.rank == 0 else None
+                    result = verify(chain, p, s.sampling.seed, room=s.count - len(s.out), eos=self._ends(s)) \
+                        if self.rank == 0 else None
+                    del p                         # do not overlap one stream's full p rows with the next extraction
+                    sampled.append(RejectionResult(*result) if result is not None else None)
+                else:
+                    sampled.append(_sample_split(scores, positions[k], samplings[k], self.rank,
+                                                  plan=self._sampling_plan) if self.split else
+                                   sample_rows(scores, positions[k], samplings[k]) if self.rank == 0 else None)
+        elif self.split:                              # both ranks gather their halves' candidates
+            sampled = [_sample_split(logits[starts[k]:starts[k + 1]], positions[k], samplings[k], self.rank,
+                                     plan=self._sampling_plan) for k in range(len(plan))]
+        else:
+            sampled = sample_streams(logits, starts, positions, samplings) if self.rank == 0 else [None] * len(plan)
+        return wins, record, taps, starts, sampled
+
+    def _deepest(self, plan, wins, block: int) -> int:
+        """The drafter's next block: past the deepest kept tree node, between its trained block and ``max_rows``."""
+
+        deepest = max((max(_paths(parents)[0]) for (_, mode, _, _), (_, parents) in zip(plan, wins) if mode == TREE),
+                      default=-1)
+        if deepest < 0:
+            return self.block
+        floor = max(4, getattr(self.draft, "trained", 4))      # a shorter block cuts runs the drafter would have kept
+        return min(self.max_rows, max(floor, deepest + (5 if deepest >= block - 1 else 2)))
+
+    def _constrain(self, plan, wins) -> dict:
+        """Rank 0: each constrained stream's window without the drafts its grammar rules out, and its rows' masks."""
+
+        grammars = {}
+        for k, (sid, *_) in enumerate(plan):
+            s = self.streams[sid]
+            if s.constraint is None or s.error is not None:
+                continue
+            try:
+                window = s.constraint.window(*wins[k])
+            except GrammarError as exc:              # this request ends after the round; the others go on
+                s.error = exc
+                continue
+            wins[k] = (window.tokens, window.parents)
+            grammars[k] = window
+        return grammars
+
+    def _masks(self, plan, wins) -> dict:
+        """Rank 1 of a split head: each constrained stream's rows masked as rank 0 masks them (it sent the windows)."""
+
+        grammars = {}
+        for k, (sid, *_) in enumerate(plan):
+            s = self.streams[sid]
+            if s.constraint is not None:
+                if getattr(s, "behind", False):         # the last round's final token is this window's first
+                    s.constraint.advance(wins[k][0][:1])
+                grammars[k] = s.constraint.window(*wins[k])
+        return grammars
+
+    def _commit(self, plan, wins, record, taps, starts, paths) -> None:
+        rows = [[starts[k] + r for r in path] for k, path in enumerate(paths)]
+        indices = path_indices(record, rows)
+        streams = [self.streams[item[0]] for item in plan]
+        commit_streams([s.st for s in streams], record, rows, indices, in_place=True)
+        drafting = []
+        for s, (tokens, _), path, (_, _, take) in zip(streams, wins, paths, indices):
+            s.committed.extend(tokens[r] for r in path)
+            if s.draft and self.drafts:
+                drafting.append((s, taps.index_select(0, take)))
+            s.counted(len(tokens))
+        if drafting:                                  # every stream's kept rows into its drafter context, one pass
+            snaps = self.draft.add_taps_streams([s.snap for s, _ in drafting], [t for _, t in drafting])
+            for (s, _), snap in zip(drafting, snaps):
+                s.snap = snap
+
+    def finish(self, done: list[Stream]) -> None:
+        """Drop finished streams on every rank (their prompt-end states joined the prefix cache at admission)."""
+
+        if done:
+            self._send([DONE, len(done), *[s.sid for s in done]])
+            for s in done:
+                self._finish(s.sid)
+
+    def _finish(self, sid: int) -> None:
+        self.streams.pop(sid, None)
+
+    def drop(self) -> list[Stream]:
+        """After an error in a round: forget the live streams (two ranks can no longer be trusted to agree)."""
+
+        live = [s for s in self.streams.values() if not s.done]
+        for s in live:
+            del self.streams[s.sid]
+        live += self.filling
+        self.filling = []
+        if self.world == 2 and self.broken is None:
+            self.broken = RuntimeError("a round failed")
+        return live
+
+    @torch.no_grad()
+    def follow(self) -> None:
+        """Rank 1: mirror rank 0's admissions, rounds and completions until rank 0 sends an empty message."""
+
+        while True:
+            msg = _share(None, 1, self.device)
+            if not msg:
+                return
+            if msg[0] == ADMIT:
+                sid, count, draft, cached = msg[1:5]
+                s = Stream(_share(None, 1, self.device), count, unpack_sampling(msg[5:5 + W]), draft=bool(draft),
+                           sid=sid)
+                vision = None
+                if len(msg) > 5 + W and msg[5 + W]:
+                    from providerone.vision.qwen_cuda import broadcast_encoded
+
+                    vision = broadcast_encoded(None, 1, self.device, hidden=self.w.config.hidden,
+                                               prompt_length=len(s.prompt))
+                packed = msg[6 + W:]
+                if packed:                              # compiled here as on rank 0
+                    from providerone.engine import grammar
+
+                    s.constraint = grammar.compiler(self, self.model_dir, self.eos).follow(packed)
+                hit = self.cache.named(s.prompt, cached) if cached else None
+                if cached and hit is None:
+                    raise RuntimeError(f"rank 1 has no cached state for the {cached} tokens rank 0 resumes from")
+                s.cached = cached
+                s.vision = vision
+                self._queue(s, hit)
+            elif msg[0] == FILL:
+                self._step(next(s for s in self.filling if s.sid == msg[1]), msg[2])
+            elif msg[0] == FILLS:
+                pairs = msg[2:2 + 2 * msg[1]]
+                self._steps([(next(s for s in self.filling if s.sid == sid), stop)
+                             for sid, stop in zip(pairs[::2], pairs[1::2])])
+            elif msg[0] == ROUND:
+                plan = [tuple(msg[2 + 4 * i:6 + 4 * i]) for i in range(msg[1])]
+                wins, record, taps, starts, _ = self._verify(plan)
+                paths = _unflatten(_share(None, 1, self.device), pairs=False, groups=len(plan), max_rows=self.max_rows)
+                _received_paths(wins, paths)
+                self._commit(plan, wins, record, taps, starts, paths)
+                for (sid, *_), (tokens, _), path in zip(plan, wins, paths):
+                    s = self.streams[sid]
+                    if s.constraint is not None and self.split:     # the kept drafts now, the last token next round
+                        s.constraint.advance([tokens[r] for r in path[1:]])
+                        s.behind = True
+            elif msg[0] == DONE:
+                for sid in msg[2:2 + msg[1]]:
+                    self._finish(sid)

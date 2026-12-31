@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.memory_gate import MemoryGate, NoRoom
-from tensorfold.families.qwen4_exp.ram_experts import check_kv_full_windows, reserved_growth
+from providerone.cuda.memory_gate import MemoryGate, NoRoom
+from providerone.families.qwen4_exp.ram_experts import check_kv_full_windows, reserved_growth
 from tests import test_flashnext_absolute_grow_host
 from tests.test_cuda_geometry import allocations  # noqa: F401 - pytest fixture
 
@@ -14,7 +14,7 @@ from tests.test_cuda_geometry import allocations  # noqa: F401 - pytest fixture
 @pytest.mark.parametrize("pinned,label", [(0, "pageable host authority"), (2**30, "pinned host authority"),
                                           (2**29, "host authority (0.50 GiB pinned, 0.50 GiB pageable)")])
 def test_startup_describes_actual_pinning_including_partial_auto_refusal(pinned, label):
-    from tensorfold.families.qwen4_exp.cuda.engine import _expert_authority
+    from providerone.families.qwen4_exp.cuda.engine import _expert_authority
 
     receipt = {"pinned_bytes": pinned, "registration_refusals": int(pinned != 2**30)}
     cache = NS(host_bytes=2**30, pin_policy=NS(receipt=lambda: receipt))
@@ -25,7 +25,7 @@ def test_startup_describes_actual_pinning_including_partial_auto_refusal(pinned,
 
 @pytest.mark.parametrize("value", [0, -1, True, 1.0, "2"])
 def test_invalid_window_count_fails_before_checkpoint_access(value):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     with pytest.raises(ValueError, match="--kv-full-windows.*positive whole"):
         FlashNextEngine(Path("/unavailable-checkpoint"), streams=4, vram_experts="auto", kv_full_windows=value)
@@ -34,7 +34,7 @@ def test_invalid_window_count_fails_before_checkpoint_access(value):
 @pytest.mark.parametrize("options", [{"streams": 1, "vram_experts": "auto"}, {"streams": 4, "vram_experts": 2},
                                      {"streams": 4, "vram_experts": None}, {"streams": 4, "vram_experts": "auto", "tp": 2}])
 def test_irrelevant_policy_is_refused_before_checkpoint_access(options):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     with pytest.raises(ValueError, match="--kv-full-windows requires"):
         FlashNextEngine(Path("/unavailable-checkpoint"), kv_full_windows=1, **options)
@@ -61,7 +61,7 @@ def growth():
 
 @pytest.mark.parametrize("capped", [False, True])
 def test_isolated_shared_budget_never_escapes_gate_or_allocates_before_refusal(growth, monkeypatch, capped):
-    from tensorfold.cuda.capacity import LIMIT_ENV
+    from providerone.cuda.capacity import LIMIT_ENV
 
     if not capped:
         monkeypatch.delenv(LIMIT_ENV)
@@ -80,7 +80,7 @@ def test_isolated_shared_budget_never_escapes_gate_or_allocates_before_refusal(g
 
 
 def test_a_decoder_waits_for_filling_owner_then_recovers_without_gate_escape(growth, monkeypatch):
-    from tensorfold.cuda.capacity import LIMIT_ENV
+    from providerone.cuda.capacity import LIMIT_ENV
 
     filling, decoding = growth.waiting_and_decoding()
     monkeypatch.delenv(LIMIT_ENV)
@@ -101,7 +101,7 @@ def test_a_decoder_waits_for_filling_owner_then_recovers_without_gate_escape(gro
 
 
 def test_all_blocked_decoders_end_newest_explicitly_and_oldest_finishes_its_full_window(growth):
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
     dec = growth.dec
     old, new = [Stream([1], 20) for _ in range(2)]
@@ -130,9 +130,9 @@ def test_all_blocked_decoders_end_newest_explicitly_and_oldest_finishes_its_full
 @pytest.mark.parametrize("overallocate", [False, True])
 def test_final_auto_pool_receipt_and_gate_preserve_all_other_reservations(
         headroom, windows, selected, cap, overallocate, capsys, monkeypatch):
-    from tensorfold.cuda.capacity import LIMIT_ENV
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
+    from providerone.cuda.capacity import LIMIT_ENV
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.prompt_plan import POINTS
     gib, entry = 2**30, 2**20
     if cap is None:
         monkeypatch.delenv(LIMIT_ENV, raising=False)
@@ -213,7 +213,7 @@ def test_final_auto_pool_receipt_and_gate_preserve_all_other_reservations(
     assert f"{headroom / 2**20:g} MiB headroom" in output
     assert result["headroom_bytes"] == headroom
     before = engine.multi.memory_gate.live()
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "15")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "15")
     assert engine.multi.memory_gate.live() == before  # policy is selected once, not read during growth.
 
 
@@ -229,8 +229,8 @@ def test_interrupted_grow_charges_actual_partial_or_completed_replacement(monkey
     from tests.test_cuda_growing_caches import decoder, weights
     from tests.test_flashnext_resize_failure import attached_bytes
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = decoder(multi, state, torch, room=1 << 62)
     dec.failed_slots = []
     st = state.State(weights(), 256, 4, "int4", limit=65536)
@@ -278,12 +278,12 @@ def test_accounting_failure_before_or_after_publication_contains_the_decoder(
 
     import torch
 
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
     from tests.test_cuda_growing_caches import decoder, weights
     from tests.test_flashnext_resize_failure import attached_bytes
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = decoder(multi, state, torch, room=1 << 62)
     dec.failed_slots = []
     st = state.State(weights(), 256, 4, "int4", limit=65536)
@@ -355,11 +355,11 @@ def test_traceback_held_storage_blocks_inference_until_model_retirement(monkeypa
 
     import torch
 
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
     from tests.test_cuda_growing_caches import decoder, weights
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = decoder(multi, state, torch, room=1 << 62)
     dec.failed_slots = []
     dec._memory_error = None
@@ -416,8 +416,8 @@ def test_failed_slot_publication_restores_quarantine_before_retry(failure_type):
 
     from tests.test_cuda_growing_caches import decoder, weights
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = decoder(multi, state, torch, room=1 << 62)
     st = state.State(weights(), 256, 4, "int4", limit=65536)
     dec.failed_slots = [st]
@@ -447,11 +447,11 @@ def test_failed_admission_retires_partial_storage_and_preserves_following_reques
 
     import torch
 
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
     from tests.test_cuda_growing_caches import decoder, weights
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = decoder(multi, state, torch, room=1 << 62)
     dec.failed_slots = []
     dec.next_id = 0

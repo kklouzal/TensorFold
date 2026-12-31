@@ -5,11 +5,11 @@ from contextlib import contextmanager
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
-from tensorfold.families.qwen4_exp.cuda.service_memory import cache_resize_overlap
-from tensorfold.families.qwen4_exp.cuda.state import State
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
+from providerone.families.qwen4_exp.cuda.service_memory import cache_resize_overlap
+from providerone.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.state import KVNumericError
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tests.test_indexer_history import Allocator, data
 from tests.test_sm70_rotorquant_state import model
 

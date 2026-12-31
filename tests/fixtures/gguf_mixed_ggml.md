@@ -17,7 +17,7 @@ python tools/generate_gguf_mixed_fixture.py \
 The generator checks both original source SHA256 values, extracts the six
 original function bodies unchanged and compiles them with the original header.
 Its conversion shim uses the C compiler's `_Float16` conversion. It never reads
-TensorFold's layouts, decoders or integer codebooks to derive expected values.
+ProviderOne's layouts, decoders or integer codebooks to derive expected values.
 GGML MIT attribution is retained in `THIRD_PARTY_NOTICES.md` and
 `LICENSES/GGML-MIT.txt`.
 

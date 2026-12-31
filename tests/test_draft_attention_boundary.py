@@ -7,7 +7,7 @@ import unittest
 from pathlib import Path
 from types import SimpleNamespace
 
-SOURCE = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/qwen3_5/cuda/draft_attention.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/providerone/families/qwen3_5/cuda/draft_attention.py'
 
 
 class Tensor:

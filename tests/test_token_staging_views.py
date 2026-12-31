@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 import torch
-from tensorfold.families.qwen4_exp.cuda import forward,mtp
+from providerone.families.qwen4_exp.cuda import forward,mtp
 
 
 class Event:
@@ -22,7 +22,7 @@ def buffers(rows):
 
 @pytest.mark.parametrize('sizes',[(1,),(1,)*8,(256,),(5,)*24,(1,)*256,(256,)*16])
 def test_target_and_mtp_payloads_match_original_conversion_and_keep_suffix(sizes,monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
     monkeypatch.setattr(compact_indexer,'stage_text_indexer_frame',lambda *a:None)
     count=sum(sizes);b=buffers(count+1);windows=[];at=0
     for size in sizes:

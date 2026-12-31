@@ -2,7 +2,7 @@ import pytest
 
 def test_glm_omitted_effort_stays_the_template_default_and_a_medium_default_is_high():
     jinja2 = pytest.importorskip("jinja2")
-    from tensorfold.server.request_options import coerce_effort, effort_levels
+    from providerone.server.request_options import coerce_effort, effort_levels
 
     source = ("{%- set effective_reasoning_effort = reasoning_effort if reasoning_effort is defined "
               "and reasoning_effort in ['low', 'high'] else 'max' -%}{{ effective_reasoning_effort }}")
@@ -21,7 +21,7 @@ def test_glm_and_qwen_templates_hear_the_nearest_named_level():
     """GLM-5.3's effort line and Qwen3.8's effort line, the text in those checkpoints."""
 
     jinja2 = pytest.importorskip("jinja2")
-    from tensorfold.server.request_options import coerce_effort, effort_levels, heard_effort
+    from providerone.server.request_options import coerce_effort, effort_levels, heard_effort
 
     glm = ("{%- set effective_reasoning_effort = reasoning_effort if reasoning_effort is defined "
            "and reasoning_effort in ['low', 'high'] else 'max' -%}{{ effective_reasoning_effort }}")
@@ -47,7 +47,7 @@ def test_glm_and_qwen_templates_hear_the_nearest_named_level():
 
 
 def test_nearest_named_effort_direct():
-    from tensorfold.server.request_options import nearest_named_effort
+    from providerone.server.request_options import nearest_named_effort
 
     nearest = nearest_named_effort
     assert nearest("medium", frozenset({"xhigh", "low"})) == "low"      # non-tie, downward

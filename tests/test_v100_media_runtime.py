@@ -7,14 +7,14 @@ import subprocess
 
 import pytest
 
-PINS = Path("/opt/tensorfold-media-pins")
+PINS = Path("/opt/providerone-media-pins")
 pytestmark = pytest.mark.skipif(not (PINS / "media-install.json").is_file(), reason="selected media image required")
 
 
 def producer():
-    sys.path.insert(0, "/opt/tensorfold-pins")
+    sys.path.insert(0, "/opt/providerone-pins")
     try:
-        return readonly_module("installed_media_producer", Path("/opt/tensorfold-pins/media_foundation.py"))
+        return readonly_module("installed_media_producer", Path("/opt/providerone-pins/media_foundation.py"))
     finally:
         sys.path.pop(0)
 
@@ -35,7 +35,7 @@ def test_actual_installed_media_inventory_and_cpu_codecs():
     assert result["software_integrity"] == "passed" and result["release_qualified"] is False
     actual = manifest["runtime"]
     assert actual["torchvision_cuda"] == -1
-    foundation = media.read_json(Path("/opt/tensorfold-pins/source-pins.json"))[0]
+    foundation = media.read_json(Path("/opt/providerone-pins/source-pins.json"))[0]
     selected = foundation["targets"]["pytorch"] + "+tfcu129sm70"
     assert actual["packages"]["torch"] == selected
     assert actual["image_backend"] == "torchvision" and actual["decoder_backend"] == "pyav"
@@ -60,8 +60,8 @@ def test_official_processors_decoder_and_actual_tiny_fp16_model():
 
 def test_warm_media_and_base_process_binding_use_the_same_actual_process(monkeypatch):
     import torchvision
-    from tensorfold.cuda.sm70 import software_binding as binding
-    from tensorfold.cuda.sm70.software_binding import issue_source_binding, verify_source_binding
+    from providerone.cuda.sm70 import software_binding as binding
+    from providerone.cuda.sm70.software_binding import issue_source_binding, verify_source_binding
 
     media = producer()
     manifest = media.read_json(PINS / "media-install.json")[0]
@@ -80,8 +80,8 @@ def test_warm_media_and_base_process_binding_use_the_same_actual_process(monkeyp
 
 def test_provider_metadata_queries_capture_their_own_lazy_mappings_before_returning():
     command = (
-        "import sys;sys.path.insert(0,'/opt/tensorfold-pins');import source_foundation as f;"
-        "p=f.read_json(f.Path('/opt/tensorfold-pins/source-pins.json'))[0];"
+        "import sys;sys.path.insert(0,'/opt/providerone-pins');import source_foundation as f;"
+        "p=f.read_json(f.Path('/opt/providerone-pins/source-pins.json'))[0];"
         "a=f.runtime_identity(p);b=f.runtime_identity(p);"
         "changed=[key for key in a if a[key]!=b[key]];"
         "print(changed);sys.exit(bool(changed))"

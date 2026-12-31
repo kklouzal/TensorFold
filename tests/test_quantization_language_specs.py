@@ -6,14 +6,14 @@ from pathlib import Path
 import random
 import unittest
 
-from tensorfold import quantization as quant
+from providerone import quantization as quant
 
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def language_operation():
-    path = ROOT / "src/tensorfold/families/qwen3_5/__init__.py"
+    path = ROOT / "src/providerone/families/qwen3_5/__init__.py"
     node = next(n for n in ast.parse(path.read_text()).body
                 if isinstance(n, ast.FunctionDef) and n.name == "_language_specs")
     node.body = [n for n in node.body if not isinstance(n, ast.ImportFrom)]

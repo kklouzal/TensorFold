@@ -9,8 +9,8 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, scalar_reference
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFExperts, GGUFPacked
-from tensorfold.gguf_file import FORMATS
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFExperts, GGUFPacked
+from providerone.gguf_file import FORMATS
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 projection warps")
 

@@ -6,7 +6,7 @@ import os
 
 import pytest
 
-from tensorfold.cuda.sm70 import software_binding as binding
+from providerone.cuda.sm70 import software_binding as binding
 
 
 PRODUCER = b'''RUNTIME = "a" * 64
@@ -18,7 +18,7 @@ def audit_process(manifest,pins):
     if pins.get("fail"): raise ValueError("owned audit refusal")
     if pins.get("mutate"):
         with open(pins["mutate"],"wb") as output: output.write(b"changed during audit")
-    return {"schema":"tensorfold.v100-source-foundation-process-audit","version":1,
+    return {"schema":"providerone.v100-source-foundation-process-audit","version":1,
             "software_integrity":"passed","release_qualified":False,"runtime_sha256":RUNTIME,
             "pending_gates":["compiler-6111901"],"additional_process_libraries":[],"host_driver_artifacts":[]}
 '''
@@ -161,7 +161,7 @@ def test_authority_refuses_a_foreign_pid_before_reading_protected_inputs(protect
 
 
 def test_failed_metadata_close_preserves_primary_and_cleanup_roots(protected, monkeypatch):
-    from tensorfold import file_io
+    from providerone import file_io
 
     install_fixture(protected)
     actual = protected[0].open("rb")
@@ -192,7 +192,7 @@ def test_failed_metadata_close_preserves_primary_and_cleanup_roots(protected, mo
             binding._read_protected(protected[0])
         assert caught.value is primary
         assert cleanup is primary.__cause__ or isinstance(primary.__cause__, BaseExceptionGroup)
-        assert isinstance(primary.__dict__["_tensorfold_checkpoint_file_scope"], Scope)
+        assert isinstance(primary.__dict__["_providerone_checkpoint_file_scope"], Scope)
     finally:
         actual.close()
 

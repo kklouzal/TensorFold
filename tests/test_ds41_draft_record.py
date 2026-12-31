@@ -11,8 +11,8 @@ from ds41_record_reference import COPY_AT, COPY_SUMS, frame, kept_here, record, 
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.sm70 import ds41_reject
-from tensorfold.families.deepseek_v4.cuda.dspark_serving import RECORD_ENV, REJECTION_ENV, record_every
+from providerone.cuda.sm70 import ds41_reject
+from providerone.families.deepseek_v4.cuda.dspark_serving import RECORD_ENV, REJECTION_ENV, record_every
 
 VOCABULARY, DEPTH = 3, 3
 COPY = (0, 1, 1)

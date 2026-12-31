@@ -8,8 +8,8 @@ import threading
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
-from tensorfold.families.qwen4_exp.cuda.profile_construction import (
+from providerone.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
+from providerone.families.qwen4_exp.cuda.profile_construction import (
     Construction, ConstructionFatal, ConstructionRefused, replay,
 )
 
@@ -140,7 +140,7 @@ def test_go_is_binding_when_fast_peer_refuses_a_later_step():
 
 def test_issued_collective_failure_is_fatal_and_not_a_load_refusal(monkeypatch):
     notices = []
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
     comm = Comm(0, 1, Store())
 
     def fail(*args):
@@ -191,7 +191,7 @@ def test_graph_launch_has_readiness_but_original_graph_remains_owned():
 @pytest.mark.parametrize("failure,fatal", [(ValueError("agreed refusal"), False), (MemoryError("unvoted failure"), True)])
 def test_existing_protocol_must_own_its_refusals_after_the_entry_frontier(monkeypatch, failure, fatal):
     notices = []
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
     scope = Construction(Comm(0, 1, Store()), 12)
 
     def operation():

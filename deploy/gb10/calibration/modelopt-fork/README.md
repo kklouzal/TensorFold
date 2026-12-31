@@ -13,7 +13,7 @@ of test collection into its own test.
 
 | File | Content |
 | --- | --- |
-| [modelopt-triton39.bundle](modelopt-triton39.bundle) | the commit; its branch is `tensorfold-triton39` |
+| [modelopt-triton39.bundle](modelopt-triton39.bundle) | the commit; its branch is `providerone-triton39` |
 | [modelopt-triton39.patch](modelopt-triton39.patch) | the same change to read. Generated from the commit: change the commit, not this file |
 | [source.json](source.json) | upstream and fork commits, SHA256 values, signing key. Its `gpu_tests` and `status` fields are from before the tests ran |
 
@@ -24,7 +24,7 @@ Compare the SHA256 values of the bundle and the patch with `source.json` first. 
 
 ```bash
 git bundle verify /absolute/path/modelopt-triton39.bundle
-git fetch /absolute/path/modelopt-triton39.bundle refs/heads/tensorfold-triton39
+git fetch /absolute/path/modelopt-triton39.bundle refs/heads/providerone-triton39
 git switch --detach a851b028ecbd5f843eb1fc05b93cc2d0abed0de3
 ```
 

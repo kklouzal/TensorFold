@@ -4,11 +4,11 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import serve_options
-from tensorfold.server.prompts import prepare_images
-from tensorfold.vision.images import DEFAULT_LIMITS, ImageLimits
-from tensorfold.vision.qwen_cuda import MAX_PATCHES, TOKENS_PER_IMAGE, image_runs
-from tensorfold.vision.qwen_processing import QwenImageProcessor
+from providerone import serve_options
+from providerone.server.prompts import prepare_images
+from providerone.vision.images import DEFAULT_LIMITS, ImageLimits
+from providerone.vision.qwen_cuda import MAX_PATCHES, TOKENS_PER_IMAGE, image_runs
+from providerone.vision.qwen_processing import QwenImageProcessor
 from tests.test_qwen_vision_processor import CONFIG, ImageProcessor, Tokenizer, image
 from tests.test_vision_server import Frontend, image_messages
 

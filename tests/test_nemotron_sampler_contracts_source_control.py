@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/nemotron_h/cuda/sampler.py'
+SOURCE = ROOT / 'src/providerone/families/nemotron_h/cuda/sampler.py'
 
 
 def functions(path):
@@ -62,7 +62,7 @@ class SourceControls(unittest.TestCase):
     def setUp(self):
         original = builtins.__import__
         def guarded(name, *a, **kw):
-            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'cuda', 'cupy', 'ctypes', 'tensorfold'}:
+            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'cuda', 'cupy', 'ctypes', 'providerone'}:
                 raise AssertionError('numerical/native imports forbidden: ' + name)
             return original(name, *a, **kw)
         owner = patch.object(builtins, '__import__', guarded)

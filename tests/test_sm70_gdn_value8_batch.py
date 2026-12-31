@@ -6,9 +6,9 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gdn_value8
-from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch
-from tensorfold.families.qwen4_exp.cuda.gdn_multi import RoundTables
+from providerone.cuda.sm70 import gdn_value8
+from providerone.families.qwen4_exp.cuda.gdn import GDNScratch
+from providerone.families.qwen4_exp.cuda.gdn_multi import RoundTables
 
 
 def setup(monkeypatch, *, slots=2, width=5, layers=1, inference=False):
@@ -52,7 +52,7 @@ def test_launch_bound_depends_only_on_exact_key_and_registered_width(rows, count
 
 def test_new_batch_resource_facts_are_directly_publishable_on_strict_control_channel():
     import json
-    from tensorfold.engine.model_identity import canonical_runtime_json
+    from providerone.engine.model_identity import canonical_runtime_json
 
     facts = gdn_value8.batch_layout(120, 24, 5)
     assert json.loads(canonical_runtime_json(facts, max_bytes=4096)) == facts

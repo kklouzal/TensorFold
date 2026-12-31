@@ -11,8 +11,8 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.serving_runtime import ServingProfiles
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.families.qwen4_exp.cuda.serving_runtime import ServingProfiles
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
 
 class Catalog:

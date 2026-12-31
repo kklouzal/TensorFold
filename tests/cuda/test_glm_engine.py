@@ -17,8 +17,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.glm5_next.cuda import split
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.glm5_next.cuda import split
 
 D, V, S = 512, 1024, 4
 MOE = 256                 # expert width: each rank's half (128) a whole EXL3 Hadamard block
@@ -257,8 +257,8 @@ class _SamplingGather:
 def _sampling_contract():
     """Supply typed mock-role metadata around the real sampler codec for this module's two-copy communicator."""
 
-    from tensorfold.cuda import sampling
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.cuda import sampling
+    from providerone.families.glm5_next.cuda import decode
 
     original_codec, original_gather = sampling._stacked, decode.comm_gather
 
@@ -285,8 +285,8 @@ def _sampling_contract():
 def test_two_copy_sampling_transport_keeps_disjoint_ids_and_serial_samples():
     """A full-vocabulary one-rank oracle and the fixture's two equal score shards make identical keyed choices."""
 
-    from tensorfold.cuda.sampling import ShardSampler, comm_gather, one_rank, sample_shards
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.cuda.sampling import ShardSampler, comm_gather, one_rank, sample_shards
+    from providerone.families.glm5_next.cuda import decode
 
     comm = _TwoCopies()
     with pytest.raises(ValueError, match="distinct global token IDs"):
@@ -300,7 +300,7 @@ def test_two_copy_sampling_transport_keeps_disjoint_ids_and_serial_samples():
         expected = sample_shards(torch.cat([logits, logits], dim=1), [10, 11, 12], sampling, plan=whole)
         assert got == expected
 
-    from tensorfold.cuda import sampling as packets
+    from providerone.cuda import sampling as packets
 
     for packet, expected in (
         ([[0x3F800000, 0x40000000, 1, -1, 2]], [[0x3F800000, 0x40000000, 513, -1, 2]]),
@@ -315,7 +315,7 @@ def test_two_copy_sampling_transport_keeps_disjoint_ids_and_serial_samples():
 
 @pytest.fixture(scope="module")
 def engine(tmp_path_factory):
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm")
     _checkpoint(path)
@@ -326,7 +326,7 @@ def engine(tmp_path_factory):
 def engine_f(tmp_path_factory):
     """The same model with the DFlash2 drafter loaded, so the default policy chooses between two drafters."""
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_f")
     _checkpoint(path / "model")
@@ -338,7 +338,7 @@ def engine_f(tmp_path_factory):
 def engine_x(tmp_path_factory):
     """The model as an EXL3 checkpoint (trellis experts, BF16 elsewhere), with the drafter."""
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_x")
     _checkpoint(path / "model", exl3=True)
@@ -373,8 +373,8 @@ def _state(e) -> list[torch.Tensor]:
 def test_prompt_chunks_leave_the_same_state(engine):
     """Any prompt chunking leaves bit-identical states and first tokens; decode windows land within bf16 rounding."""
 
-    from tensorfold.families.glm5_next.cuda.decode import Engine, prefill
-    from tensorfold.families.glm5_next.cuda.forward import commit
+    from providerone.families.glm5_next.cuda.decode import Engine, prefill
+    from providerone.families.glm5_next.cuda.forward import commit
 
     w = engine.w
     prompt = [int(t) for t in np.random.default_rng(5).integers(0, 1000, size=100)]
@@ -423,7 +423,7 @@ def test_drafter_choice_equals_serial(engine_f, sampling):
     prompt = np.random.default_rng(6).integers(0, 1000, size=41).tolist()
     serial, _ = _generate(engine_f, prompt, sampling, draft=False, tokens=40)
     seen = set()
-    from tensorfold.families.glm5_next.cuda.engine import encode_policy
+    from providerone.families.glm5_next.cuda.engine import encode_policy
 
     assert engine_f._effective(encode_policy("auto")) == encode_policy("auto")        # MLX weights: the choice
     for policy in (None, "auto:1:2:0", "auto:1:1:0", "auto:2:3:0.5", "f3", "fc5:0.3", "2", "c3:0.35"):
@@ -478,8 +478,8 @@ def test_resumed_prompts_equal_fresh_prefills(engine, sampling):
 def test_exl3_checkpoint_drafted_equals_serial(engine_x, sampling):
     """An EXL3 checkpoint through the same engine: every policy's reply equals serial decoding."""
 
-    from tensorfold.cuda.exl3.experts import Exl3RoutedExperts
-    from tensorfold.families.glm5_next.cuda.engine import EXL3_AUTO, encode_policy
+    from providerone.cuda.exl3.experts import Exl3RoutedExperts
+    from providerone.families.glm5_next.cuda.engine import EXL3_AUTO, encode_policy
 
     assert isinstance(engine_x.w.layers[1].moe.experts, Exl3RoutedExperts)
     assert engine_x.w.layers[1].moe.shared is not None
@@ -550,7 +550,7 @@ def test_exl3_prompt_chunks_past_128_rows_leave_the_same_state(engine_x):
     """An EXL3 checkpoint's 300-row prompt chunk leaves the bits 64-row chunks leave, and drafted equals serial after
     it; 0.3.5.1's BF16 projections refused any prompt chunk past 128 rows."""
 
-    from tensorfold.families.glm5_next.cuda.decode import Engine, prefill
+    from providerone.families.glm5_next.cuda.decode import Engine, prefill
 
     prompt = [int(t) for t in np.random.default_rng(128).integers(0, 1000, size=300)]
     runs = []
@@ -570,7 +570,7 @@ def test_exl3_prompt_chunks_past_128_rows_leave_the_same_state(engine_x):
 def engine_n(tmp_path_factory):
     """A checkpoint without the MTP head, with the drafter: every policy drafts with DFlash2."""
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_n")
     _checkpoint(path / "model", mtp=False)
@@ -585,7 +585,7 @@ def test_no_mtp_head_drafts_with_dflash2(engine_n, sampling):
     """Without the MTP head the default and every MTP spec run as DFlash2 drafts: still windows, still serial's
     tokens, never one token a round."""
 
-    from tensorfold.families.glm5_next.cuda.engine import DFLASH_POLICY, encode_policy
+    from providerone.families.glm5_next.cuda.engine import DFLASH_POLICY, encode_policy
 
     assert engine_n.w.mtp is None
     assert engine_n._effective(encode_policy("auto")) == encode_policy(DFLASH_POLICY)
@@ -605,7 +605,7 @@ def engine_off(tmp_path_factory):
 
     import os
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_off")
     _checkpoint(path / "model")
@@ -628,7 +628,7 @@ def engine_off(tmp_path_factory):
 def test_mtp_off_beside_dflash2_gives_the_same_replies(engine_off, engine_f, sampling):
     """Without the MTP head the engine holds less and every policy gives the replies the engine with the head gives."""
 
-    from tensorfold.families.glm5_next.cuda.engine import DFLASH_POLICY, encode_policy
+    from providerone.families.glm5_next.cuda.engine import DFLASH_POLICY, encode_policy
 
     off, on = engine_off, engine_f
     assert off.w.mtp is None and off.e.mbuf is None and not hasattr(off.e.st, "mtp_kc")
@@ -668,7 +668,7 @@ def test_mtp_off_resumes(engine_off):
 def engine_long(tmp_path_factory):
     """The model with a context past the dense limit (2,051 tokens), so rows attend to DSA-selected tokens."""
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     path = tmp_path_factory.mktemp("glm_long")
     _checkpoint(path)
@@ -690,7 +690,7 @@ def test_long_prompt_chunks_leave_the_same_state(engine_long):
     """Past the dense limit, 2,048-row prompt chunks leave the bits 64-row chunks leave; 0.3.5.1's sparse attention
     lost rows 128 and up of a chunk, and GLM answered "!!!!" past 2,051 tokens (#53)."""
 
-    from tensorfold.families.glm5_next.cuda.decode import Engine, prefill
+    from providerone.families.glm5_next.cuda.decode import Engine, prefill
 
     prompt = [int(t) for t in np.random.default_rng(53).integers(0, 1000, size=2400)]
     runs = []
@@ -727,7 +727,7 @@ def test_identical_resend_and_thinking_turn_reuse_prompt_prefix(engine, sampling
 
 @pytest.mark.parametrize("point", [1, 5, 128])
 def test_prompt_cut_keeps_fresh_prefix_bits_and_full_forward(engine_f, point, monkeypatch):
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.families.glm5_next.cuda import decode
 
     e, drafter = engine_f.e, engine_f.drafter
     prompt = list(range(11, 140))
@@ -760,7 +760,7 @@ def test_prompt_cut_keeps_fresh_prefix_bits_and_full_forward(engine_f, point, mo
 def test_three_resends_preserve_every_kept_glm_state(engine, sampling):
     from prefix_checks import same_tokens
 
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.families.glm5_next.cuda import decode
 
     _forget(engine)
     ref = decode.Engine(engine.w, capacity=2560, prefill_rows=engine.e.prefill_rows)

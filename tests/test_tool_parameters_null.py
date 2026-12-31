@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from tensorfold.engine.tool_draft import ToolCallStreamer
+from providerone.engine.tool_draft import ToolCallStreamer
 
-from tensorfold.server.tools import parse_tool_calls_from_content
+from providerone.server.tools import parse_tool_calls_from_content
 
 TOOLS = [{"type": "function", "function": {"name": "get_time", "description": "now", "parameters": None}}]
 

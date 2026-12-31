@@ -3,7 +3,7 @@
 import pytest
 
 from tests.test_cuda_capacity import Loaded, checkpoint, fake_runtime, small_config  # noqa: F401
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 torch = pytest.importorskip("torch")
 
@@ -12,7 +12,7 @@ BITS = {"bf16": 16, "int8": 8, "int4": 4}
 
 
 def build(path, kv_dtype, streams=1, requested=None, explicit=None, **kw):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     obj = FlashNextEngine.__new__(FlashNextEngine)
     return obj, lambda: obj.__init__(path, max_len=requested, context_explicit=explicit, depth=3, kv_dtype=kv_dtype,
@@ -21,8 +21,8 @@ def build(path, kv_dtype, streams=1, requested=None, explicit=None, **kw):
 
 @pytest.mark.parametrize("kv_dtype", ["bf16", "int8", "int4"])
 def test_the_cache_holds_what_admission_counts(kv_dtype):
-    from tensorfold.cuda.geometry import kv_bytes
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.cuda.geometry import kv_bytes
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
 
     cache = KVCache(64, 2, 256, "cpu", kv_dtype)
     scalars = 4 if kv_dtype == "bf16" else 0                 # a bf16 cache keeps two one-element scale tensors
@@ -33,16 +33,16 @@ def test_the_cache_holds_what_admission_counts(kv_dtype):
 
 
 def test_the_family_and_the_cache_list_the_same_dtypes():
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import kvcache
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import kvcache
 
     assert qwen4_exp.CUDA_KV_DTYPES == kvcache.DTYPES == tuple(kvcache.BITS_OF)
 
 
 @pytest.mark.parametrize("streams", [1, 4])
 def test_quantized_caches_admit_longer_windows_on_the_same_budget(tmp_path, monkeypatch, fake_runtime, streams):  # noqa: F811
-    from tensorfold.cuda.geometry import gdn_geometry, indexed_stream_geometry, multi_graph_request
-    from tensorfold.families.qwen4_exp.cuda.engine import KEEP, KEEP_SERIAL
+    from providerone.cuda.geometry import gdn_geometry, indexed_stream_geometry, multi_graph_request
+    from providerone.families.qwen4_exp.cuda.engine import KEEP, KEEP_SERIAL
 
     checkpoint(tmp_path, small_config(), WEIGHTS)
     calls, capacity = fake_runtime
@@ -96,7 +96,7 @@ def test_an_unknown_cache_is_refused_before_loading(tmp_path, fake_runtime, kv_d
 
 @pytest.mark.parametrize("peer", ["bf16", "int4"])
 def test_two_ranks_with_different_caches_refuse_to_start(fake_runtime, peer):  # noqa: F811
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     class Comm:
         def __init__(self, other=None):
@@ -108,7 +108,7 @@ def test_two_ranks_with_different_caches_refuse_to_start(fake_runtime, peer):  #
 
     def rank(kv_dtype, comm):
         obj = FlashNextEngine.__new__(FlashNextEngine)
-        from tensorfold.families.qwen4_exp.rope import RopeParameters
+        from providerone.families.qwen4_exp.rope import RopeParameters
         obj.rope = RopeParameters.from_config(small_config())
         obj.depth, obj.confidence, obj.max_len, obj.comm = 6, 0.3, 8192, comm
         obj.kv_pair = get_pair(kv_dtype)
@@ -123,8 +123,8 @@ def test_two_ranks_with_different_caches_refuse_to_start(fake_runtime, peer):  #
 
 
 def test_two_ranks_with_different_prompt_precision_refuse_to_start(fake_runtime):  # noqa: F811
-    from tensorfold.cuda import prompt_precision
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.cuda import prompt_precision
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     class Comm:
         def __init__(self, other=None):
@@ -136,7 +136,7 @@ def test_two_ranks_with_different_prompt_precision_refuse_to_start(fake_runtime)
 
     def rank(comm):
         obj = FlashNextEngine.__new__(FlashNextEngine)
-        from tensorfold.families.qwen4_exp.rope import RopeParameters
+        from providerone.families.qwen4_exp.rope import RopeParameters
         obj.rope = RopeParameters.from_config(small_config())
         obj.depth, obj.confidence, obj.max_len, obj.comm = 6, 0.3, 8192, comm
         obj.kv_pair = get_pair("bf16")
@@ -162,8 +162,8 @@ def test_a_draft_confidence_outside_0_to_1_is_refused_before_loading(tmp_path, f
 
 
 def test_two_ranks_must_agree_on_full_window_reservation(fake_runtime):  # noqa: F811
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     class Comm:
         def __init__(self, peer=None):

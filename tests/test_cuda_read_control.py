@@ -10,16 +10,16 @@ import threading
 from types import SimpleNamespace
 import unittest
 
-from tensorfold.cuda.capacity import SIZES
-from tensorfold.cleanup import chain_state, raise_failures, restore_chain
-from tensorfold.tensor_file import MAX_HEADER_BYTES, MAX_DIMENSION, byte_range, read_header, tensor_shape
+from providerone.cuda.capacity import SIZES
+from providerone.cleanup import chain_state, raise_failures, restore_chain
+from providerone.tensor_file import MAX_HEADER_BYTES, MAX_DIMENSION, byte_range, read_header, tensor_shape
 from snapshot_fd_transport import substitute_owners
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def controls():
-    path = ROOT / "src/tensorfold/cuda/direct_read.py"
+    path = ROOT / "src/providerone/cuda/direct_read.py"
     tree = ast.parse(path.read_bytes())
     selected = [node for node in tree.body if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                 and node.name in ("ReadAhead", "Reader", "in_background")]
@@ -198,7 +198,7 @@ class ReadControl(unittest.TestCase):
 
 class FamilyReader(unittest.TestCase):
     def reader(self, directory):
-        path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/reader.py"
+        path = ROOT / "src/providerone/families/qwen4_exp/cuda/reader.py"
         tree = ast.parse(path.read_bytes())
         node = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "_Reader")
         namespace = {"json": json, "os": os, "Path": Path, "_DT": {"BF16": "BF16"}}

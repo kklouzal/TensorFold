@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import ds41_reject, ds41_round
+from providerone.cuda.sm70 import ds41_reject, ds41_round
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
@@ -108,7 +108,7 @@ def staged_frame(anchors, positions, slots, flags):
 @pytest.mark.parametrize("lanes,sizes,price", [(2, (8, 12), .26), (3, (8, 14, 16), .24), (5, (16, 24), .32)])
 def test_the_row_count_is_chosen_step_by_step_where_a_lane_is_tested(lanes, sizes, price, flagged):
     """``tests/test_ds41_row_choice.py`` has the law of this choice, and runs the launch on the CPU."""
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows, stepwise_size
+    from providerone.families.deepseek_v4.cuda.dspark_graph import chosen_size, shared_rows, stepwise_size
 
     seen = set()
 
@@ -155,7 +155,7 @@ def test_time_of_both_launches_at_a_one_and_a_four_stream_frame():
 
 
 def test_a_lanes_copies_count_for_the_row_count_once_its_own_drafts_are_all_verified():
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import COPY_BREAK, COPY_PRICE, shared_rows, stepwise_size
+    from providerone.families.deepseek_v4.cuda.dspark_graph import COPY_BREAK, COPY_PRICE, shared_rows, stepwise_size
 
     lanes, sizes, price, depth = 2, (8, 12, 24), 0.28, 15
     g, seen = torch.Generator().manual_seed(1), set()
@@ -383,7 +383,7 @@ def test_equal_sure_tokens_pass_through_a_block():
 
 def recorded(f, sums, copies=True):
     """The passive record of frame ``f`` (``ds41_record_reference``), rank after rank, into ``sums`` [WORLD, ...]."""
-    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, TEMPERED
+    from providerone.cuda.sm70.ds41_reject import BONUSES, FACTORS, TEMPERED
 
     native, keep = ds41_reject.extension(), ds41_reject.Reject(f.rows, SimpleNamespace(world=WORLD), "cuda")
     parts = torch.empty(f.rows * native.PARTS * (len(FACTORS) - 1), dtype=torch.float64, device="cuda")
@@ -426,7 +426,7 @@ def test_time_of_the_record_at_a_one_and_a_four_stream_frame():
     """Two launches; the all-gather between them and the ranks' sums now and then come on top."""
     from ds41_record_reference import frame
 
-    from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
+    from providerone.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
 
     native = ds41_reject.extension()
     for lanes in (1, 4, 8):

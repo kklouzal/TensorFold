@@ -4,7 +4,7 @@ from dataclasses import replace
 import pytest
 import torch
 
-from tensorfold.cuda.b16_lossless import pack, unpack_cpu
+from providerone.cuda.b16_lossless import pack, unpack_cpu
 
 
 def bits(words):

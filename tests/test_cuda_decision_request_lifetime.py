@@ -8,8 +8,8 @@ import pytest
 pytest.importorskip('tokenizers')
 pytest.importorskip('jinja2')
 
-from tensorfold.cuda.server import App
-from tensorfold.server.errors import CapacityError
+from providerone.cuda.server import App
+from providerone.server.errors import CapacityError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import TextTokenizer
 

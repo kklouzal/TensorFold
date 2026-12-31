@@ -10,9 +10,9 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server.errors import CONTEXT_LIMIT, ContextLengthError, RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import EOS, THINK, Tokens
 
@@ -138,7 +138,7 @@ def test_cuda_context_errors_name_the_field(tmp_path, chat, stream):
 
 
 def test_an_error_without_a_code_has_a_null_param_and_code():
-    from tensorfold.server.errors import error_body
+    from providerone.server.errors import error_body
 
     assert error_body(RequestError("bad"), "messages") == {"message": "bad", "type": "invalid_request_error",
                                                            "param": None, "code": None}
@@ -149,7 +149,7 @@ def test_an_error_without_a_code_has_a_null_param_and_code():
 def test_glm_s_own_context_refusal_is_context_length_exceeded(tmp_path):
     from types import SimpleNamespace
 
-    from tensorfold.families.glm5_next.cuda.app import GlmApp
+    from providerone.families.glm5_next.cuda.app import GlmApp
 
     app = cuda_app(tmp_path)
     app.__class__ = GlmApp

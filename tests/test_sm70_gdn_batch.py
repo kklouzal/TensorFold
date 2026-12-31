@@ -12,8 +12,8 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda.geometry import multi_static_domains
-from tensorfold.families.qwen4_exp.cuda.gdn_multi import RoundTables, NativeTables
+from providerone.cuda.geometry import multi_static_domains
+from providerone.families.qwen4_exp.cuda.gdn_multi import RoundTables, NativeTables
 
 DEVICE = 'owned-cuda-like-device'
 
@@ -220,8 +220,8 @@ def test_exact_additional_pointer_words_are_charged_in_both_domains():
 
 
 def test_native_extension_declares_its_owned_source_root_with_the_real_stager(monkeypatch, tmp_path):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import gdn_native, provider, source_cache
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import gdn_native, provider, source_cache
 
     root = Path(gdn_native.__file__).parent.parent
     # Normal installed execution is unchanged: both roots are the same CUDA
@@ -253,7 +253,7 @@ def test_native_extension_declares_its_owned_source_root_with_the_real_stager(mo
 def test_loaded_weights_are_owned_before_fallible_capability_publication(key, cleanup_fails):
     from tests.test_flashnext_t47_lifecycle_source import subject, roots
 
-    source = Path(__file__).resolve().parents[1]/'src/tensorfold/families/qwen4_exp/cuda/engine.py'
+    source = Path(__file__).resolve().parents[1]/'src/providerone/families/qwen4_exp/cuda/engine.py'
     cls_ast = next(n for n in ast.parse(source.read_bytes()).body
                    if isinstance(n, ast.ClassDef) and n.name == 'FlashNextEngine')
     initialize = next(n for n in cls_ast.body if isinstance(n, ast.FunctionDef) and n.name == '_initialize')
@@ -301,7 +301,7 @@ def test_loaded_weights_are_owned_before_fallible_capability_publication(key, cl
     # Keep the real constructor diagnostic module outside the temporary module
     # map: patch.dict would otherwise remove its sys.modules entry while the
     # parent package retained a different, stale module for later fatal tests.
-    importlib.import_module('tensorfold.cuda.cohort')
+    importlib.import_module('providerone.cuda.cohort')
     with patch.dict(sys.modules, {'torch': runtime}):
         with pytest.raises(MemoryError) as caught:
             engine(Path('opaque-loaded-checkpoint'))
@@ -317,7 +317,7 @@ def test_paid_m32_projection_registers_physical_span_and_uses_real_layer_stride(
     static, b, states, _ = fixture(monkeypatch, slots=4, width=3)
     physical = Array((static.lin, 32, 2060))
     b.proj = physical[:, :b.rows]
-    from tensorfold.families.qwen4_exp.cuda.padded_linears import PaddedLinears
+    from providerone.families.qwen4_exp.cuda.padded_linears import PaddedLinears
     b.padded_linears = PaddedLinears.__new__(PaddedLinears)  # CPU registration boundary double
     b.padded_linears.owned_panels, b.padded_linears.physical_rows = True, 32
     b.padded_linears.owners = {'proj': physical}
@@ -337,7 +337,7 @@ def test_only_the_exact_paid_projection_view_can_relax_global_contiguity(monkeyp
     static, b, states, _ = fixture(monkeypatch)
     physical = Array((static.lin, 32, 2060))
     b.proj = physical[:, 1:1 + b.rows]
-    from tensorfold.families.qwen4_exp.cuda.padded_linears import PaddedLinears
+    from providerone.families.qwen4_exp.cuda.padded_linears import PaddedLinears
     b.padded_linears = PaddedLinears.__new__(PaddedLinears)  # CPU registration boundary double
     b.padded_linears.owned_panels, b.padded_linears.physical_rows = True, 32
     b.padded_linears.owners = {'proj': physical}

@@ -5,9 +5,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import sampling, speculative
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import draw, proposal_row
+from providerone.cuda import sampling, speculative
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import draw, proposal_row
 
 
 @pytest.fixture(autouse=True)

@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_backends as backend, paged_attention as native
+from providerone.cuda.sm70 import attention_backends as backend, paged_attention as native
 from tests.cuda.test_sm70_paged_attention import shard, expected_value
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from tensorfold import cli
-from tensorfold.families.qwen4_exp.position_profile import resolve_position_profile
+from providerone import cli
+from providerone.families.qwen4_exp.position_profile import resolve_position_profile
 from gguf_fixture import tiny_model
 
 
@@ -26,7 +26,7 @@ def position_manifest(directory, *, head_dim, factor=2):
 
 
 def gguf_source(directory):
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
+    from providerone.families.qwen4_exp.gguf import metadata_config
 
     directory.mkdir()
     path = tiny_model(directory / "target.gguf")
@@ -71,7 +71,7 @@ def test_cli_refuses_mismatched_or_replica_profile_before_server_launch(tmp_path
 
 def test_nv_cached_plan_uses_resolved_position_policy_not_native_default(tmp_path, monkeypatch):
     from sm70_nvfp4_fixture import write
-    from tensorfold.families.qwen4_exp.cuda.sm70_weight_manifest import prepare
+    from providerone.families.qwen4_exp.cuda.sm70_weight_manifest import prepare
 
     source, _ = write(tmp_path / "source")
     family = source / "family.json"

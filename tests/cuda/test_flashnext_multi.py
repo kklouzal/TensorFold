@@ -8,14 +8,14 @@ if not torch.cuda.is_available():
 
 from test_flashnext_forward import V, _model  # noqa: E402
 
-from tensorfold.families.qwen4_exp.cuda import attention as attn_mod, qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention as attn_mod, qmm  # noqa: E402
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, forward, stage  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import commit, compute, forward, stage  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
 
 PROMPTS = [[5, 17, 99, 250], [1023, 7, 64, 300, 11, 12], [13], [8, 8, 9, 2000, 31]]
 
@@ -293,7 +293,7 @@ def test_a_window_and_a_prompt_pass_share_each_layers_experts_and_keep_their_bit
     """One forward for a decode window and a prompt pass launches each layer's experts once for both rows, and both
     get the rows they get apart."""
 
-    from tensorfold.families.qwen4_exp.cuda import forward as fwd
+    from providerone.families.qwen4_exp.cuda import forward as fwd
 
     w = _model()
     db, pb = Buffers(w, 16, 1024, moe_prefill=True), Buffers(w, 48, 1024, prefill=True)
@@ -363,7 +363,7 @@ def test_prompts_fill_between_rounds_while_streams_decode(kv_dtype):
 def test_prompts_fill_between_rounds_where_experts_cannot_share_a_launch(monkeypatch):
     """Experts that share no launch (NVFP4, EXL3): a long prompt fills between rounds beside a decoding stream."""
 
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     monkeypatch.setattr(multi, "converges", lambda w: False)
     w = _model()
@@ -420,7 +420,7 @@ def test_packed_prompt_passes_keep_each_prompt_its_solo_run(kv_dtype, decoding):
 
 def test_waiting_stream_keeps_its_recurrence_when_other_rounds_reuse_shared_scratch(monkeypatch):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     monkeypatch.setattr(multi, "FIRST", 8)
     monkeypatch.setattr(multi, "STEP", 16)
@@ -457,7 +457,7 @@ def test_several_kept_points_in_one_pass_each_keep_a_fresh_prefills_state(kv_dty
     the prompt up to it leaves, the reply is the one decoded alone, and a prompt diverging after a point resumes there.
     A point past CUTS ends the pass instead (one 128-row piece here holds four)."""
 
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import CUTS
+    from providerone.families.qwen4_exp.cuda.prompt_plan import CUTS
 
     w = _model(5)
     g = torch.Generator().manual_seed(17)

@@ -6,7 +6,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda.b16 import matmul, matmul_pair, prompt, prompt_pair
+from providerone.families.qwen3_5.cuda.b16 import matmul, matmul_pair, prompt, prompt_pair
 
 
 @pytest.mark.parametrize("n,k", [(48, 5120), (96, 6144), (130, 256)])
@@ -23,7 +23,7 @@ def test_rows_do_not_depend_on_the_row_count(n, k):
 
 @pytest.mark.parametrize("dtype", [torch.bfloat16, torch.float16])
 def test_prepared_row_reuse_keeps_shipping_singleton_bits(dtype):
-    from tensorfold.families.qwen3_5.cuda.b16 import _ext
+    from providerone.families.qwen3_5.cuda.b16 import _ext
 
     generator = torch.Generator(device="cuda").manual_seed(17032)
     x = torch.empty(33, 2048, dtype=dtype, device="cuda").uniform_(-0.5, 0.5, generator=generator)
@@ -112,7 +112,7 @@ def test_paired_launches_keep_each_weights_bits(n0, n1, k):
 
 
 def test_native_prompt_alignment_and_large_empty_storage_metadata_refuse_before_allocation():
-    from tensorfold.families.qwen3_5.cuda.b16 import _ext
+    from providerone.families.qwen3_5.cuda.b16 import _ext
 
     native = _ext()
     x = torch.zeros((1, 64), dtype=torch.bfloat16, device='cuda')
@@ -145,7 +145,7 @@ def test_native_prompt_capture_after_every_tile_is_warm():
 
 
 def test_native_prompt_specializations_switch_between_compatible_devices():
-    from tensorfold.families.qwen3_5.cuda.b16 import _ext
+    from providerone.families.qwen3_5.cuda.b16 import _ext
 
     if torch.cuda.device_count() < 2:
         pytest.skip('second compatible CUDA device unavailable')

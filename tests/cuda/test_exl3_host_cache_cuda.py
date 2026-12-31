@@ -7,8 +7,8 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
 from test_exl3_host_experts import Checkpoint, PREFIX, SHARED  # noqa: E402
-from tensorfold.cuda.exl3 import experts as native  # noqa: E402
-from tensorfold.cuda.exl3 import host_experts as host  # noqa: E402
+from providerone.cuda.exl3 import experts as native  # noqa: E402
+from providerone.cuda.exl3 import host_experts as host  # noqa: E402
 
 
 def make_cached(pk=None, capacity=2, layer=0, cache=None):
@@ -73,7 +73,7 @@ def test_waved_act_f32_exact_native_outputs_all_codebooks_widths_and_cells(cb, w
 
 @pytest.mark.parametrize("signs", [False, True])
 def test_publication_points_at_original_compact_projection_bytes_and_copy_stats(signs):
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Weights
+    from providerone.families.qwen4_exp.cuda.weight_types import Weights
 
     pk, cache, cached = make_cached(Checkpoint(signs=signs), 2)
     weights = Weights(None, (cached, cached), [], None, None, torch.empty(0, device="cuda"))

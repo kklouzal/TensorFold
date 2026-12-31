@@ -10,9 +10,9 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_backends as backend
-from tensorfold.cuda.sm70 import flash_v100_artifact as artifact
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+from providerone.cuda.sm70 import attention_backends as backend
+from providerone.cuda.sm70 import flash_v100_artifact as artifact
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
 from types import SimpleNamespace as NS
 from tests.cuda.test_sm70_paged_attention import shard, expected_value
 
@@ -22,8 +22,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
 
 @pytest.fixture(scope='module')
 def artifacts():
-    path = os.environ.get('TENSORFOLD_FLASH_NATIVE_MANIFEST')
-    digest = os.environ.get('TENSORFOLD_FLASH_NATIVE_MANIFEST_SHA256')
+    path = os.environ.get('PROVIDERONE_FLASH_NATIVE_MANIFEST')
+    digest = os.environ.get('PROVIDERONE_FLASH_NATIVE_MANIFEST_SHA256')
     if not path or not digest: pytest.skip('requires explicitly staged sealed operator')
     checked = artifact.validate_manifest(Path(path), digest)
     owners = [artifact.load_native(checked) for _ in range(4)]

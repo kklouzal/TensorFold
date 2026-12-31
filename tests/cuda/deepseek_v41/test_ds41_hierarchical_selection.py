@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.ds41_index_select import Selection
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops, index_shard, mu_packed, mu_reindex, mu_topk
+from providerone.cuda.sm70.ds41_index_select import Selection
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops, index_shard, mu_packed, mu_reindex, mu_topk
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 pytestmark = pytest.mark.skipif(DEVICE == "cpu" and os.environ.get("TRITON_INTERPRET") != "1",
@@ -127,7 +127,7 @@ def test_mixed_selector_writes_candidate_rows_back_in_step_order(monkeypatch):
 @pytest.mark.skipif(DEVICE == "cpu", reason="the selection is a CUDA kernel")
 def test_position_sharded_reindex_uses_globally_gathered_scores():
     blocks, block, width, ranks = 128, 8, 1536, 8
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import BN
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import BN
     positions = torch.tensor([1024, width - 1], device=DEVICE)
     valid = torch.ones(2, dtype=torch.bool, device=DEVICE)
     source = (torch.arange(width, device=DEVICE) // block).half().expand(2, -1).contiguous()
@@ -199,7 +199,7 @@ def test_block_maxima_rank_the_same_positions_and_pool_as_every_score(monkeypatc
     they are (4,000), a newest block that is the worst of all and one that is the best, rows shorter than the pool and
     than the top 512, and dead rows. Whatever the kernels leave uninitialized is NaN."""
     from ds41_index_scan_torch import block_maxima
-    from tensorfold.cuda.sm70 import ds41_index_scan, ds41_pool_scores
+    from providerone.cuda.sm70 import ds41_index_scan, ds41_pool_scores
 
     blocks, block, width = 1024, 8, 10_000
     g = torch.Generator().manual_seed(levels)
@@ -246,7 +246,7 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch, first):
     of the full scan's scores inside the pool, also in a chunk that crosses the pool cutoff (1,024 positions), whose
     first rows see fewer blocks than the pool holds."""
     from ds41_index_scan_torch import _pool_scores, plain_scores
-    from tensorfold.cuda.sm70 import ds41_index_scan, ds41_pool_scores
+    from providerone.cuda.sm70 import ds41_index_scan, ds41_pool_scores
 
     blocks, block, tokens, world = 128, 8, 40, 2
     end = first + tokens
@@ -289,8 +289,8 @@ def test_a_pool_consumers_prompt_rows_read_only_their_pool(monkeypatch, first):
 
 
 def test_target_publish_consume_and_reset_per_forward(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.kernels import rope_qdq
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.families.deepseek_v4.cuda.kernels import rope_qdq
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     monkeypatch.setattr(rope_qdq, "rope_qdq", lambda q, *args, **kwargs: q)
     monkeypatch.setattr(index_shard, "head_weights", lambda x, weight, out=None: out)

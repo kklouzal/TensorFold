@@ -74,7 +74,7 @@ def load_references(directory, kv_dtype):
 
 
 def capacity_proof(stats, *, parallel, context, kv_dtype):
-    require(stats.get('object') == 'tensorfold.stats', 'ordinary public stats required')
+    require(stats.get('object') == 'providerone.stats', 'ordinary public stats required')
     model, plan = stats.get('model') or {}, stats.get('capacity_plan') or {}
     require(model.get('kv_dtype') == kv_dtype and kv_dtype in FORMATS, 'service KV format mismatch')
     require(model.get('context_length') == context and plan.get('context_window') == context, 'context mismatch')

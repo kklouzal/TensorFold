@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen3_5.cuda.weights import _rotary_frequencies
+from providerone.families.qwen3_5.cuda.weights import _rotary_frequencies
 
 
 def config(theta, pairs, active):

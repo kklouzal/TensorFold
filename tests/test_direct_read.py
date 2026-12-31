@@ -10,7 +10,7 @@ import pytest
 torch = pytest.importorskip("torch")
 safetensors_torch = pytest.importorskip("safetensors.torch")
 
-from tensorfold.cuda import direct_read  # noqa: E402
+from providerone.cuda import direct_read  # noqa: E402
 
 
 def tensors() -> dict:

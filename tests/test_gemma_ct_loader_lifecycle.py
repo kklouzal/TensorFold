@@ -6,15 +6,15 @@ import pytest
 import torch
 
 from gemma_cuda_target_nvfp4_metadata_test import fixture
-from tensorfold.families.gemma4.cuda import nvfp4_weights as loader
-from tensorfold.families.gemma4.cuda.modelopt_weights import ModelOptLoadStatus
+from providerone.families.gemma4.cuda import nvfp4_weights as loader
+from providerone.families.gemma4.cuda.modelopt_weights import ModelOptLoadStatus
 
 
 def fake_ct(monkeypatch, tmp_path, *, drain_error=None, native_error=None):
-    from tensorfold import checkpoint_metadata
-    from tensorfold.cuda import direct_read
-    from tensorfold.cuda.nvfp4 import checkpoint, linear
-    from tensorfold.families.gemma4.cuda import nvfp4_experts
+    from providerone import checkpoint_metadata
+    from providerone.cuda import direct_read
+    from providerone.cuda.nvfp4 import checkpoint, linear
+    from providerone.families.gemma4.cuda import nvfp4_experts
     raw, headers = fixture()
     (tmp_path / 'model.safetensors').write_bytes(b'CPU transport fixture')
     retired, reads = [], []
@@ -61,7 +61,7 @@ def fake_ct(monkeypatch, tmp_path, *, drain_error=None, native_error=None):
 
 
 def test_ct_raw_tied_head_retires_before_return(monkeypatch, tmp_path):
-    from tensorfold.families.qwen3_5.cuda.weights import Plain
+    from providerone.families.qwen3_5.cuda.weights import Plain
     status, retired, reads = fake_ct(monkeypatch, tmp_path)
     result = loader.load(tmp_path, status=status)
     assert result.numerics == 'ct_nvfp4' and type(result.embed) is Plain
@@ -121,7 +121,7 @@ def test_ct_safe_layer_publication_failure_releases_retained_frame_fields(monkey
 
 
 def test_ct_finish_entry_failure_preserves_native_primary_and_roots(monkeypatch, tmp_path):
-    from tensorfold.families.gemma4.cuda import modelopt_weights
+    from providerone.families.gemma4.cuda import modelopt_weights
     primary = ValueError('native read failure')
     native = RuntimeError('original native cause')
     primary.__cause__ = native

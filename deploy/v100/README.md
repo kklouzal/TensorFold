@@ -1,4 +1,4 @@
-# TensorFold on eight V100 GPUs
+# ProviderOne on eight V100 GPUs
 
 How to build and start the three servers that run on eight V100-SXM2 GPUs with 32 GB each. One of them uses all eight GPUs, so only one
 runs at a time.
@@ -38,7 +38,7 @@ What the model needs and what each flag does: [recipe](../../docs/recipes/qwen3.
 
 ### Production launch (Compose default)
 
-1. Get an image. The Compose file uses `tensorfold-v100:verified`, or the one in `TENSORFOLD_V100_IMAGE`.
+1. Get an image. The Compose file uses `providerone-v100:verified`, or the one in `PROVIDERONE_V100_IMAGE`.
 2. Make the [NUMA plan and the seccomp profile](#gpu-local-cpu-and-host-memory-placement) once for this host and image. They set
    `TF_GPU_UUIDS`, `TF_NUMA_PLAN`, `TF_NUMA_PLAN_SHA256`, `TF_NUMA_CPUSET` and `TF_NUMA_SECCOMP`, which the Compose file requires.
 3. Stop any other server on the GPUs.
@@ -62,7 +62,7 @@ The server listens on `127.0.0.1:8000` (`TF_BIND_ADDRESS`, `TF_PORT`). Without o
   262,144 tokens.
 - **Drafting:** the stock MTP head, depth 4, confidence 0.7.
 - **Requests:** 32 running and 32 waiting, 65 HTTP connections, 603,981,568 bytes of waiting input, 900 s in the queue.
-- **Prompts:** pieces of 1,024 rows. `TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` and `TF_SMALL_GATHER_BYTES=262144` are set for
+- **Prompts:** pieces of 1,024 rows. `PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` and `TF_SMALL_GATHER_BYTES=262144` are set for
   you.
 
 Each of the 32 windows keeps its finished conversation until the slot is needed, so a repeated or longer prompt uses its cached prefix.
@@ -85,7 +85,7 @@ PCI list, the NUMA nodes and the container's limits, and gives each GPU its own 
 GPU has no usable cores on its node; it does not fall back to node 0.
 
 ```bash
-export TF_IMAGE=tensorfold-v100:verified
+export TF_IMAGE=providerone-v100:verified
 export TF_GPU_UUIDS=GPU-full-uuid-0,GPU-full-uuid-1,GPU-full-uuid-2,GPU-full-uuid-3,GPU-full-uuid-4,GPU-full-uuid-5,GPU-full-uuid-6,GPU-full-uuid-7
 export TF_NUMA_DIRECTORY=/absolute/new/numa-inputs
 mkdir -p "$TF_NUMA_DIRECTORY"
@@ -93,7 +93,7 @@ mkdir -p "$TF_NUMA_DIRECTORY"
 docker run --rm --runtime runc --network none --user 1000:1000 \
   -e NVIDIA_VISIBLE_DEVICES=void --entrypoint /opt/venv/bin/python \
   -v "$TF_NUMA_DIRECTORY:/numa:rw" "$TF_IMAGE" \
-  -m tensorfold.cuda.rank_placement plan --gpus "$TF_GPU_UUIDS" --output /numa/plan.json
+  -m providerone.cuda.rank_placement plan --gpus "$TF_GPU_UUIDS" --output /numa/plan.json
 ```
 
 It prints a SHA256 and the CPUs and memory nodes in use. Set `TF_NUMA_PLAN_SHA256`, `TF_NUMA_CPUSET` and `TF_NUMA_MEMSET` to them
@@ -117,7 +117,7 @@ Make both again after a change of the GPUs or their order, the topology, the CPU
 
 What the launcher does with them: it binds CPUs and memory policy before each worker starts. After CUDA is up, and again before the
 server takes requests, each worker checks its GPU's UUID, the memory policy, its own and pinned pages and the CPUs of all its threads.
-The receipts go to a new folder in the cache volume at every start (`TENSORFOLD_NUMA_RECEIPT_DIR`). `NCCL_IGNORE_CPU_AFFINITY=0` is
+The receipts go to a new folder in the cache volume at every start (`PROVIDERONE_NUMA_RECEIPT_DIR`). `NCCL_IGNORE_CPU_AFFINITY=0` is
 required: NCCL may narrow the CPUs, never widen them. Compose has no field for the memory nodes of a container, so startup checks the
 inherited ones; `docker run` can set them with `--cpuset-mems`.
 
@@ -216,7 +216,7 @@ both with KV formats that have no personal profile.
 
 ### Prefill rows (prompt-piece size)
 
-`TF_PREFILL_ROWS=N` in Compose, `TENSORFOLD_PREFILL_ROWS=N` in the environment or `tensorfold serve --prefill-rows N` (which wins) set
+`TF_PREFILL_ROWS=N` in Compose, `PROVIDERONE_PREFILL_ROWS=N` in the environment or `providerone serve --prefill-rows N` (which wins) set
 how many tokens of a prompt run in one pass: 256 to 16,384. The default for Flash Next on V100 is 1,024; before 2026-11-18 it was
 2,048.
 
@@ -302,7 +302,7 @@ Sessions, host memory, GPU slots and waiting requests are separate limits. Retai
 is refused together with the host tier.
 
 **Stored conversations.** `--api-record-store` and `--api-record-limits` belong together and need `--max-http-connections`. They keep
-the JSON of the Responses and Conversations APIs. The limits file must hold the whole `tensorfold.api-record-limits` schema. Mount the
+the JSON of the Responses and Conversations APIs. The limits file must hold the whole `providerone.api-record-limits` schema. Mount the
 database folder read-write, for the server's user only, and the limits file read-only. [API reference](../../docs/api.md).
 
 ### Triton/V100 compatibility and persistent caches
@@ -311,7 +311,7 @@ The images hold Triton 3.2, which still compiles for the V100 ([source foundatio
 images used Triton 3.8, which no longer lists the V100, with a few checked kernels
 ([record](history/sc117-qualification-2026-10.md#triton-38-in-the-first-images)).
 
-Compiled kernels live in the volume `tensorfold-v100-cache`, mounted at `/cache`:
+Compiled kernels live in the volume `providerone-v100-cache`, mounted at `/cache`:
 
 | Folder | Holds |
 | --- | --- |
@@ -350,19 +350,19 @@ to set the memory nodes, which Compose cannot.
 : "${TF_NUMA_MEMSET:?Set the plan memory-node union}"
 : "${TF_NUMA_SECCOMP:?Generate the worker-purpose policy first}"
 TF_NUMA_RECEIPTS=$(mktemp -d /absolute/writable/numa-receipts.XXXXXXXX)
-docker run -d --name tensorfold-flash-next --gpus all --ipc host \
+docker run -d --name providerone-flash-next --gpus all --ipc host \
   --cpuset-cpus "$TF_NUMA_CPUSET" --cpuset-mems "$TF_NUMA_MEMSET" \
   --security-opt "seccomp=$TF_NUMA_SECCOMP" \
   --ulimit memlock=-1:-1 --ulimit stack=67108864 --ulimit core=0 \
   -p 127.0.0.1:8000:8000 \
-  -e PYTHONUNBUFFERED=1 -e TENSORFOLD_NO_UPDATE_CHECK=1 \
+  -e PYTHONUNBUFFERED=1 -e PROVIDERONE_NO_UPDATE_CHECK=1 \
   -e TF_GGUF_ASSETS_DIR=/cache/gguf_assets -e NCCL_IGNORE_CPU_AFFINITY=0 \
-  -e TENSORFOLD_NUMA_RECEIPT_DIR=/numa-receipts \
+  -e PROVIDERONE_NUMA_RECEIPT_DIR=/numa-receipts \
   -v "$TF_NUMA_RECEIPTS:/numa-receipts:rw" \
-  -v "$TF_NUMA_PLAN:/run/tensorfold-v100/numa/plan.json:ro" \
-  -v tensorfold-v100-cache:/cache -v /path/to/models:/models:ro \
+  -v "$TF_NUMA_PLAN:/run/providerone-v100/numa/plan.json:ro" \
+  -v providerone-v100-cache:/cache -v /path/to/models:/models:ro \
   "$TF_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$TF_GPU_UUIDS" \
-  --numa-plan /run/tensorfold-v100/numa/plan.json --numa-plan-sha256 "$TF_NUMA_PLAN_SHA256" -- \
+  --numa-plan /run/providerone-v100/numa/plan.json --numa-plan-sha256 "$TF_NUMA_PLAN_SHA256" -- \
   /models/Flash-Next-00001-of-00004.gguf --backend cuda \
   --host 0.0.0.0 --port 8000 --name flash-next \
   --max-pending-requests "$TF_MAX_PENDING_REQUESTS" \
@@ -402,7 +402,7 @@ python tools/v100_rotorquant_live.py --url http://127.0.0.1:8000 \
 Its CPU tests, inside an image (they need the tool sources in `/src`):
 
 ```bash
-docker run --rm -e PYTHONPATH=/src tensorfold-v100:verified -m pytest \
+docker run --rm -e PYTHONPATH=/src providerone-v100:verified -m pytest \
   -c /verification/pytest.ini -q /src/tests/test_v100_rotorquant_quality.py \
   /src/tests/test_v100_rotorquant_live.py
 ```
@@ -426,7 +426,7 @@ export TF_PARALLEL=4 TF_KV_FULL_WINDOWS=4       # explicit numbers are required
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
-For a direct run add `--indexer-history ram` to the TensorFold command. Startup shows the archive and its pinned buffers apart from the
+For a direct run add `--indexer-history ram` to the ProviderOne command. Startup shows the archive and its pinned buffers apart from the
 GPU's caches. Less history on the GPU does not mean that more full windows fit: check the capacity that startup reports.
 
 ### One-loaded-session correctness

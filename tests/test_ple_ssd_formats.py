@@ -8,8 +8,8 @@ import threading
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.host_table import open_table
-from tensorfold.families.qwen4_exp.ssd_table import EncodedSSDTable
+from providerone.families.qwen4_exp.host_table import open_table
+from providerone.families.qwen4_exp.ssd_table import EncodedSSDTable
 
 torch = pytest.importorskip("torch")
 

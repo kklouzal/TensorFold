@@ -7,16 +7,16 @@ from types import SimpleNamespace
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
-from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DraftWindow
-from tensorfold.families.qwen4_exp.cuda.media_mtp import MTPBoundary
-from tensorfold.families.qwen4_exp.cuda.method_retention import (
+from providerone.cuda.streams import Stream
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
+from providerone.families.qwen4_exp.cuda.dflash2_runtime import DraftWindow
+from providerone.families.qwen4_exp.cuda.media_mtp import MTPBoundary
+from providerone.families.qwen4_exp.cuda.method_retention import (
     commit_method_restore, method_inventory, method_restore_resources, method_restore_targets, validate_method_restore,
 )
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import copy_coordinates, issue_coordinates
-from tensorfold.families.qwen4_exp.cuda.retained_parts import part_specs
+from providerone.families.qwen4_exp.cuda.position_coordinates import copy_coordinates, issue_coordinates
+from providerone.families.qwen4_exp.cuda.retained_parts import part_specs
 from test_flashnext_dflash2 import small_config
 from test_qwen4_exp_position_coordinates import policy
 from test_flashnext_mtp_inputs import family as _registered_mtp_family  # noqa: F401 - pytest fixture registration
@@ -116,7 +116,7 @@ def test_legacy_text_hc_and_already_drawn_proposals_remain_exact_without_samplin
     request = stream(original)
     destination = state(position=0, generation=8, df=False, mtp=True)
     destination.media_profile_identity = destination.media_identity = None
-    from tensorfold.engine import exact_sampling
+    from providerone.engine import exact_sampling
     monkeypatch.setattr(exact_sampling, "uniform", lambda *_a: pytest.fail("retention consumed a draw"))
     before = (list(request.out), list(request.drafts), request.sampling)
     inventory, _targets, handoff = transfer(original, destination, source_stream=request,
@@ -172,8 +172,8 @@ def test_missing_or_retyped_tensor_parts_refuse_before_destinations_are_allocate
 
 
 def test_actual_state_mtp_handoff_leaves_core_scalar_and_device_frontiers_unpublished(request):
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.prompt_plan import POINTS
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("_registered_mtp_family")
     original, destination = [State(weights, 32, 4, "fp16") for _ in range(2)]
@@ -251,7 +251,7 @@ def test_actual_protected_dflash_window_remains_distinct_from_overwritten_live_r
 
 
 def test_protected_media_hc_coordinates_are_exported_and_reissued_without_old_proof_retention():
-    from tensorfold.families.qwen4_exp.cuda.media_mtp import snapshot_state, validate_snapshot
+    from providerone.families.qwen4_exp.cuda.media_mtp import snapshot_state, validate_snapshot
 
     original = state(position=6, df=False, mtp=True)
     original.mtp_len = 5

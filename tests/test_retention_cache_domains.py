@@ -8,8 +8,8 @@ import threading
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference
-from tensorfold.server.api_records import ApiRecordStore
+from providerone.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference
+from providerone.server.api_records import ApiRecordStore
 from test_api_records import begin, limits, response
 from test_live_scheduler_cohort import running_cohort
 

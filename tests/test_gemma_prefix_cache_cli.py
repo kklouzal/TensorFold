@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
+from providerone import cli, families
+from providerone.families import gemma4
 from test_gemma_prepared_global_prompt_cli import raw, family
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
@@ -54,8 +54,8 @@ def test_non_moe_metadata_is_refused_before_engine(monkeypatch, tmp_path, metada
 
 @pytest.mark.parametrize("selected", [None, 0, 123456])
 def test_family_forwards_exact_bytes_without_changing_serving_arguments(monkeypatch, tmp_path, selected):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine
     monkeypatch.setattr(families, "read_config", lambda *_: raw())
     monkeypatch.setattr(precision, "mode", lambda: precision.CHECKPOINT)
     seen = []
@@ -75,8 +75,8 @@ def test_family_forwards_exact_bytes_without_changing_serving_arguments(monkeypa
 
 @pytest.mark.parametrize("selected", [None, 0, 123456])
 def test_cuda_service_forwards_explicit_byte_control(monkeypatch, tmp_path, request, selected):
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
     seen = []
     def engine(*args, **kwargs):
         seen.append(kwargs)

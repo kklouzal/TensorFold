@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import draw, proposal_row
-from tensorfold.families.gemma4.cuda import assistant_sampled as candidate
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import draw, proposal_row
+from providerone.families.gemma4.cuda import assistant_sampled as candidate
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 from tests.test_gemma_assistant import tiny
 

@@ -1,7 +1,7 @@
 """Qwen3.8 JSON-schema replies: greedy serial identity, stochastic repeat, concurrent/solo identity and validation.
 
-Needs ``TENSORFOLD_MLX_MODEL=<TensorFold/Qwen3.8-27B-MLX-4bit dir>``, ``TENSORFOLD_QWEN27_DRAFTER=<z-lab/Qwen3.8-27B-DFlash2
-dir>`` and xgrammar (``pip install 'tensorfold[grammar]'``); skipped otherwise. About 22 GB of GPU memory.
+Needs ``PROVIDERONE_MLX_MODEL=<TensorFold/Qwen3.8-27B-MLX-4bit dir>``, ``PROVIDERONE_QWEN27_DRAFTER=<z-lab/Qwen3.8-27B-DFlash2
+dir>`` and xgrammar (``pip install 'providerone[grammar]'``); skipped otherwise. About 22 GB of GPU memory.
 """
 
 from __future__ import annotations
@@ -19,11 +19,11 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 pytest.importorskip("xgrammar")
 
-from tensorfold.engine import grammar  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.engine import grammar  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
 
-MODEL = os.environ.get("TENSORFOLD_MLX_MODEL", "")
-DRAFTER = os.environ.get("TENSORFOLD_QWEN27_DRAFTER", "")
+MODEL = os.environ.get("PROVIDERONE_MLX_MODEL", "")
+DRAFTER = os.environ.get("PROVIDERONE_QWEN27_DRAFTER", "")
 CONTEXT = 8192
 SAMPLINGS = {"greedy": None, "seed7": Sampling(7, 1.0, 20, 0.95)}
 
@@ -83,8 +83,8 @@ def _sha(ids: list[int]) -> str:
 @pytest.fixture(scope="module")
 def engine():
     if not (MODEL and Path(MODEL).is_dir() and DRAFTER and Path(DRAFTER).is_dir()):
-        pytest.skip("needs TENSORFOLD_MLX_MODEL and TENSORFOLD_QWEN27_DRAFTER")
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        pytest.skip("needs PROVIDERONE_MLX_MODEL and PROVIDERONE_QWEN27_DRAFTER")
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     return Qwen27Engine(Path(MODEL), Path(DRAFTER), max_rows=12, context=CONTEXT, context_explicit=True)
 
@@ -93,7 +93,7 @@ def engine():
 def chat(engine):
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     tok = Tokenizer.from_file(str(Path(MODEL) / "tokenizer.json"))
     template = ChatTemplate(Path(MODEL))
@@ -171,9 +171,9 @@ def test_concurrent_constrained_replies_equal_their_solo_runs(engine, chat):
     """Constrained and plain requests share rounds (the engine's --parallel 4 decoder on the same weights); each reply
     equals its solo run through the same decoder and its serial reply on the one-stream engine."""
 
-    from tensorfold.cuda.scheduler import Scheduler
-    from tensorfold.families.qwen3_5.cuda.engine import KEEP
-    from tensorfold.families.qwen3_5.cuda.multi import MultiDecoder
+    from providerone.cuda.scheduler import Scheduler
+    from providerone.families.qwen3_5.cuda.engine import KEEP
+    from providerone.families.qwen3_5.cuda.multi import MultiDecoder
 
     multi = MultiDecoder(engine.w, engine.draft, allow_copy=True, context=4096, keep=KEEP, points=engine.points)
     multi.calibrate(4)

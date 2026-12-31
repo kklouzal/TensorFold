@@ -5,9 +5,9 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
 
 @pytest.mark.parametrize("method", ["mtp", "dflash2"])

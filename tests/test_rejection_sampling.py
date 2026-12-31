@@ -5,9 +5,9 @@ from fractions import Fraction
 import numpy as np
 import pytest
 
-from tensorfold.engine import rejection
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import (
+from providerone.engine import rejection
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import (
     PROPOSAL,
     RESIDUAL,
     ChainPacket,
@@ -39,7 +39,7 @@ def test_archived_without_replacement_node_distribution_gate(children):
     p, q = row({0: .4, 1: .25, 2: .2, 3: .1, 4: .05}), row({0: .1, 1: .5, 2: .05, 3: .3, 4: .05})
     counts = np.zeros(5)
     for seed in range(20000):
-        from tensorfold.engine.exact_sampling import uniform
+        from providerone.engine.exact_sampling import uniform
 
         order = np.argsort(-(np.log(q.probs) - np.log(-np.log(uniform(seed, 17, q.ids)))), kind="stable")
         kids = q.ids[order[:children]].tolist()
@@ -192,7 +192,7 @@ def test_integer_residual_matches_independent_fraction_conditioning(a, b):
 
 
 def test_acceptance_bounds_and_exact_fallback_match_rational_comparison(monkeypatch):
-    from tensorfold.engine.exact_sampling import uniform
+    from providerone.engine.exact_sampling import uniform
 
     fixtures = [
         (row({0: .3, 1: .7}), row({0: np.nextafter(.3, 1.), 1: .7})),

@@ -1,4 +1,4 @@
-"""Campaign benchmark of a TensorFold OpenAI server: fixed prompt depths, model-card sampling and greedy, per-request
+"""Campaign benchmark of a ProviderOne OpenAI server: fixed prompt depths, model-card sampling and greedy, per-request
 engine stats, and interleaved A/B analysis with drift-cancelling per-cycle ratios. Standard library only.
 
   corpus   OUT SOURCE_DIR...             the fixed text corpus (.py and .md files, sources interleaved) + its sha256
@@ -13,7 +13,7 @@ Student t interval over independent units (positions for absolute values, cycles
 reports no interval. The analysis lists runs that stopped mid-schedule, replies whose token count differs from the
 profile's max_tokens, and the campaign_bench.py versions (sha256, recorded per run) a series was measured with.
 
-Metrics per request: engine decode tok/s (the ``tensorfold`` block's decode_tps = (tokens - 1) / decode_s), wall
+Metrics per request: engine decode tok/s (the ``providerone`` block's decode_tps = (tokens - 1) / decode_s), wall
 decode tok/s (SSE arrival of the first and last text pieces; a piece can carry several tokens), prefill tok/s
 ((prompt - cached) / prefill_s, cold requests), server TTFT (arrival to first token) and client TTFT (send to first
 piece), queue_s, DFlash acceptance (accepted / drafted) and tokens per round, minimum host MemAvailable while the
@@ -40,7 +40,7 @@ import urllib.request
 
 if sys.version_info < (3, 11):
     print(f"Python 3.11+ is required (this is {sys.version.split()[0]}); "
-          "TensorFold's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/campaign_bench.py ...", file=sys.stderr)
+          "ProviderOne's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/campaign_bench.py ...", file=sys.stderr)
     sys.exit(4)                     # an error, never a verdict (campaign_gates and campaign_kl import this)
 
 if __package__:
@@ -139,7 +139,7 @@ def expected_tokens(body: dict) -> int:
 def stream_chat(base: str, body: dict, *, limits: protocol.Limits = LIMITS, timeout: float = TIMEOUT_S,
                 route: str = "/v1/chat/completions", prompt_tokens: int | None = None, label: str = "") -> dict:
     """One streamed completion (chat by default; ``route="/v1/completions"`` for a text or token-id ``prompt``):
-    client timings, text, reasoning, the final usage and ``tensorfold`` block. Reports its phase to ``Progress``
+    client timings, text, reasoning, the final usage and ``providerone`` block. Reports its phase to ``Progress``
     (``label`` names the request; ``prompt_tokens``, when known, sizes the supervisor's prefill allowance, else
     ``expected_tokens``); the heartbeat is written before the client clock starts."""
 
@@ -192,7 +192,7 @@ def _read_stream(req, timeout: float, limits: protocol.Limits, sent: float) -> d
                 Progress.update("decode", chunks=Progress.state.get("chunks", 0) + 1)
     done = time.perf_counter()
     if usage is None or runtime is None:
-        raise ValueError("stream ended without usage and the tensorfold block (include_usage)")
+        raise ValueError("stream ended without usage and the providerone block (include_usage)")
     return {"sent": sent, "headers": headers, "first": first, "last": last, "done": done, "pieces": pieces,
             "usage": usage, "stats": runtime, "finish": finish, "content": "".join(content),
             "reasoning": "".join(reasoning), "tool_call_deltas": calls}
@@ -305,7 +305,7 @@ def file_sha256(path: str) -> str:
 
 
 def reply_token_ids(record: dict) -> list[int]:
-    """A streamed reply's ids from its ``tensorfold`` block (the request sent ``return_token_ids``). Missing ids or
+    """A streamed reply's ids from its ``providerone`` block (the request sent ``return_token_ids``). Missing ids or
     a count other than ``usage.completion_tokens`` is an error, never an empty list that compares equal to another."""
 
     ids, n = record["stats"].get("token_ids"), record["usage"].get("completion_tokens")

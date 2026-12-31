@@ -6,23 +6,23 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import execution_identity as identity
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+from providerone.families.qwen4_exp.cuda import execution_identity as identity
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
 _RUNTIME_OBSERVER = identity._runtime
 
 
 def test_backend_tuning_inputs_bind_without_exposing_values_or_process_labels():
     environment = {"NCCL_SOCKET_NTHREADS": "2", "PYTORCH_CUDA_ALLOC_CONF": "backend:native",
-                   "CUDA_FORCE_PTX_JIT": "0", "TENSORFOLD_TP_FAILURE_FD": "42",
-                   "TENSORFOLD_SOURCE_REVISION": "documentary", "HF_TOKEN": "not-an-execution-input"}
+                   "CUDA_FORCE_PTX_JIT": "0", "PROVIDERONE_TP_FAILURE_FD": "42",
+                   "PROVIDERONE_SOURCE_REVISION": "documentary", "HF_TOKEN": "not-an-execution-input"}
     original = identity.tuning_environment_identity(environment)
     assert len(original) == 64 and all(character in "0123456789abcdef" for character in original)
     for name, value in (("NCCL_SOCKET_NTHREADS", "4"),
                         ("PYTORCH_CUDA_ALLOC_CONF", "backend:cudaMallocAsync"), ("CUDA_FORCE_PTX_JIT", "1")):
         assert identity.tuning_environment_identity({**environment, name: value}) != original
-    for name in ("TENSORFOLD_TP_FAILURE_FD", "TENSORFOLD_SOURCE_REVISION", "HF_TOKEN"):
+    for name in ("PROVIDERONE_TP_FAILURE_FD", "PROVIDERONE_SOURCE_REVISION", "HF_TOKEN"):
         assert identity.tuning_environment_identity({**environment, name: "different"}) == original
     assert "not-an-execution-input" not in original
 
@@ -131,7 +131,7 @@ def test_bad_replacement_table_preserves_previously_bound_registry(packet):
     identity.begin_execution_manifest(engine, path)
     first = identity.bind_execution_manifest(engine, path)
     before = engine.multi.controller.record()
-    body["profiles"] = {"schema": "tensorfold.execution-profiles", "version": 1,
+    body["profiles"] = {"schema": "providerone.execution-profiles", "version": 1,
                         "identity": {**first["identity"], "source": "0" * 64}, "profiles": []}
     path.write_text(json.dumps(body))
     with pytest.raises(ValueError, match="identity"):
@@ -196,13 +196,13 @@ def test_role_evidence_reads_actual_raw_artifacts_and_validates_measurements(pac
                                      "lower_gain": .1, "upper_gain": 1.5, "protocol_source_sha256": protocol_sha}},
     }
     raw = root / "raw.json"
-    raw_body = {"schema": "tensorfold.execution-profile-" + role, "version": 1,
+    raw_body = {"schema": "providerone.execution-profile-" + role, "version": 1,
                 "identity": actual, "workload": {}, "execution": {}, "measurements": measurements[role]}
     raw.write_text(json.dumps(raw_body))
-    receipt = {"schema": "tensorfold.execution-profile-evidence", "version": 1, "kind": role,
+    receipt = {"schema": "providerone.execution-profile-evidence", "version": 1, "kind": role,
                "qualification": "live", "verdict": "passed", "identity": actual,
                "workload": {}, "execution": {}, "proof": {
-                   "protocol": "tensorfold.execution-profile-" + role + "-v1",
+                   "protocol": "providerone.execution-profile-" + role + "-v1",
                    "record_sha256": hashlib.sha256(raw.read_bytes()).hexdigest(), "artifacts": [
                        {"path": p.name, "size": p.stat().st_size, "sha256": hashlib.sha256(p.read_bytes()).hexdigest()}
                        for p in (raw, reference, protocol)]}}
@@ -253,7 +253,7 @@ def test_query_primary_survives_independent_child_cleanup_failures(monkeypatch):
             pending.extend(error.exceptions)
     assert kill_error in retained
     assert close_error in retained
-    assert primary._tensorfold_retained_owners == [child]
+    assert primary._providerone_retained_owners == [child]
 
 
 @pytest.mark.parametrize("divergent", [None, "host", "file", "uuid", "uuid-alias"])
@@ -402,7 +402,7 @@ def test_mutable_runtime_change_invalidates_stale_proof_even_if_replacement_is_b
     identity.begin_execution_manifest(engine, path)
     old = identity.bind_execution_manifest(engine, path)["identity"]
     changed[0] = True
-    body["profiles"] = {"schema": "tensorfold.execution-profiles", "version": 1, "identity": old, "profiles": []}
+    body["profiles"] = {"schema": "providerone.execution-profiles", "version": 1, "identity": old, "profiles": []}
     path.write_text(json.dumps(body))
     with pytest.raises(ValueError, match="identity"):
         identity.bind_execution_manifest(engine, path, rebind=True)
@@ -544,7 +544,7 @@ def test_one_rank_read_failure_votes_refusal_without_mismatched_retirement_wait(
 
 def test_missing_relative_manifest_is_agreed_diagnostic_and_preserves_registry(packet, monkeypatch):
     from concurrent.futures import ThreadPoolExecutor
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     engines, path, values, poison, _ = _eight_rank_cohort(packet, monkeypatch)
     with ThreadPoolExecutor(max_workers=8) as workers:
@@ -583,7 +583,7 @@ def test_registration_observes_uncached_backend_policy_and_fresh_configured_gpu_
     from uuid import UUID
 
     import torch
-    from tensorfold.cuda.sm70 import attention_qualification
+    from providerone.cuda.sm70 import attention_qualification
 
     engine, path, body, _ = packet
     engine.w.device = torch.device("cpu")
@@ -661,8 +661,8 @@ def test_registration_observes_uncached_backend_policy_and_fresh_configured_gpu_
             assert identity.digest(observed) != identity.digest(original_observed)
             return
         if fact == "owned-expert-native":
-            from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-            from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan
+            from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+            from providerone.families.qwen4_exp.cuda.owned_experts import Plan
 
             plan = Plan(ExpertPartition(8, 0, 512, 640, 4), 2560, 11, 32, 2048, False)
             engine.w.meta["owned_expert_plan"] = plan
@@ -671,12 +671,12 @@ def test_registration_observes_uncached_backend_policy_and_fresh_configured_gpu_
             assert authority(engine.w.device)["fp16_reduced_precision"] is False
             assert authority.__wrapped__(engine.w.device)["fp16_reduced_precision"] is True
         elif fact == "qsa-policy":
-            from tensorfold.families.qwen4_exp import qsa_selection
+            from providerone.families.qwen4_exp import qsa_selection
 
             monkeypatch.setattr(qsa_selection, "POLICY", qsa_selection.POLICY + "-changed")
         else:
             power[0] = "140"
-        body["profiles"] = {"schema": "tensorfold.execution-profiles", "version": 1,
+        body["profiles"] = {"schema": "providerone.execution-profiles", "version": 1,
                             "identity": old, "profiles": []}
         path.write_text(json.dumps(body))
         with pytest.raises(ValueError, match="identity"):
@@ -710,14 +710,14 @@ def test_native_retained_owner_cannot_be_hidden_by_exception_attribute_overrides
 
     class HiddenCause(OSError):
         def __getattribute__(self, name):
-            if name in ("__cause__", "__context__", "_tensorfold_model_fd_scope"):
+            if name in ("__cause__", "__context__", "_providerone_model_fd_scope"):
                 return None
             return super().__getattribute__(name)
 
     primary = HiddenCause("input failed with retained native owner")
     cause = OSError("descriptor retirement did not finish")
     namespace = BaseException.__dict__["__dict__"].__get__(cause, type(cause))
-    namespace["_tensorfold_model_fd_scope"] = object()
+    namespace["_providerone_model_fd_scope"] = object()
     BaseException.__cause__.__set__(primary, cause)
 
     def operation():
@@ -748,7 +748,7 @@ def test_actual_decode_share_and_cpu_draft_map_reject_old_profile_without_checkp
         engine.multi.share = .5
     else:
         engine.multi.draft_host = selection([1, 18, 63])
-    body["profiles"] = {"schema": "tensorfold.execution-profiles", "version": 1,
+    body["profiles"] = {"schema": "providerone.execution-profiles", "version": 1,
                         "identity": old, "profiles": []}
     path.write_text(json.dumps(body))
     with pytest.raises(ValueError, match="identity"):
@@ -790,8 +790,8 @@ def test_overrideable_exception_accessors_are_not_used_for_refusal_classificatio
 
     class ThrowingAccessors(OSError):
         def __getattribute__(self, name):
-            if name in ("__cause__", "__context__", "__dict__", "_tensorfold_retained_owners",
-                        "_tensorfold_model_fd_scope", "_tensorfold_checkpoint_file_scope"):
+            if name in ("__cause__", "__context__", "__dict__", "_providerone_retained_owners",
+                        "_providerone_model_fd_scope", "_providerone_checkpoint_file_scope"):
                 inspected.append(name)
                 raise RuntimeError("untrusted exception accessor must not run")
             return super().__getattribute__(name)
@@ -825,7 +825,7 @@ def test_group_children_cannot_be_hidden_by_metaclass_mro_or_exceptions_properti
             return ()
 
     retained = OSError("native checkpoint owner still retained")
-    BaseException.__dict__["__dict__"].__get__(retained, type(retained))["_tensorfold_checkpoint_file_scope"] = object()
+    BaseException.__dict__["__dict__"].__get__(retained, type(retained))["_providerone_checkpoint_file_scope"] = object()
     primary = OSError("input operation failed")
     BaseException.__cause__.__set__(primary, HiddenGroup("cleanup", [retained]))
 

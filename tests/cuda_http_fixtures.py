@@ -47,7 +47,7 @@ def stream_calls(body):
         if not line.startswith("data:") or line == "data: [DONE]":
             continue
         chunk = json.loads(line[5:])
-        assert "tensorfold_error" not in chunk and "error" not in chunk
+        assert "providerone_error" not in chunk and "error" not in chunk
         for choice in chunk.get("choices", []):
             for call in choice["delta"].get("tool_calls", []):
                 target = calls.setdefault(call["index"], {"name": "", "arguments": ""})

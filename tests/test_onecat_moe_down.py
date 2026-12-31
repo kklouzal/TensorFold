@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import onecat_moe_down as down, onecat_moe_down_packing as packing
+from providerone.cuda.sm70 import onecat_moe_down as down, onecat_moe_down_packing as packing
 from tests.onecat_down_oracle import q8_block, quantization_bound
 from tests.sm70_native_rn_oracle import bits_to_fraction, round_fraction
 

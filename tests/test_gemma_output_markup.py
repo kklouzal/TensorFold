@@ -1,8 +1,8 @@
 """Independent T4 fixture matrix: classification, literal data and every delta boundary."""
 import pytest
 
-from tensorfold.markup_lex import CALL_MARKS, markup_regions
-from tensorfold.server.gemma_values import (GEMMA_OPEN, GEMMA_CLOSE, THOUGHT_OPEN, THOUGHT_CLOSE,
+from providerone.markup_lex import CALL_MARKS, markup_regions
+from providerone.server.gemma_values import (GEMMA_OPEN, GEMMA_CLOSE, THOUGHT_OPEN, THOUGHT_CLOSE,
                                            hide_gemma_calls, split_gemma_thinking)
 
 
@@ -114,7 +114,7 @@ def test_xml_parameter_quotes_and_unicode_do_not_hide_following_real_envelope():
 
 
 def test_literal_stream_decoder_preserves_control_data_and_utf8_boundaries():
-    from tensorfold.cuda.reply_text import StreamDecoder
+    from providerone.cuda.reply_text import StreamDecoder
     class Tokens:
         control_token_ids = frozenset({202})
         unused_token_ids = frozenset({203})
@@ -160,7 +160,7 @@ def test_stopped_initial_known_thought_name_prefix_stays_framing():
     ('<|tool_call>', '<|tool_call>call:echo{'),
 ])
 def test_strict_header_intent_does_not_turn_bare_openers_into_calls(opener, header):
-    from tensorfold.markup_lex import pending_call_header, structural_call_header, structural_marker
+    from providerone.markup_lex import pending_call_header, structural_call_header, structural_marker
     headers = (header,)
     bare = 'Reason ' + opener + ' 9 days<channel|>'
     assert structural_call_header(bare, opener, headers) is None
@@ -185,7 +185,7 @@ def test_strict_header_intent_does_not_turn_bare_openers_into_calls(opener, head
 @pytest.mark.parametrize('opened', [False, True])
 @pytest.mark.parametrize('tool', [False, True])
 def test_native_close_ends_opened_thought_despite_prose_quotes_without_touching_answer_data(thought, opened, tool):
-    from tensorfold.server.tools import parse_tool_calls_from_content
+    from providerone.server.tools import parse_tool_calls_from_content
 
     answer = ('<|tool_call>call:echo{text:<|"|>literal `<channel|>` and "quotes"<|"|>}<tool_call|>' if tool
               else 'The answer. ```json\n{"literal":"<channel|>"}\n```')

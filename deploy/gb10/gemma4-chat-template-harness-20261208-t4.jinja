@@ -22,7 +22,7 @@
       `<|channel>thought\n`. (file -t4, 2026-11-19)
   T5  Returned reasoning (an earlier model message's `reasoning`/`reasoning_content`, where the thought gate renders
       it) is rendered as the model generated it: `<|channel>thought\n` + reasoning + `<channel|>`, without the
-      newline Google's template adds before the close. TensorFold returns the text between the channel's opener and
+      newline Google's template adds before the close. ProviderOne returns the text between the channel's opener and
       its close verbatim (the model rarely ends it with a newline), so an agent step that returns the reasoning
       re-renders the previous step's tokens and resumes past its reply. Renders without returned reasoning are
       unchanged. (files -20261208, 2026-12-08)

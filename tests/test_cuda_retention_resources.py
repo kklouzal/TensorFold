@@ -12,15 +12,15 @@ pytest.importorskip("jinja2")
 
 from tokenizers import Tokenizer, decoders, models
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.profile_binding import ProfileGate
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.retention_resources import HostBaseline, tokenizer_presentation_bound
-from tensorfold.server.api_records import ApiRecordStore
-from tensorfold.server.errors import RequestError
-from tensorfold.server.token_routes import count_chat
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.profile_binding import ProfileGate
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.retention_resources import HostBaseline, tokenizer_presentation_bound
+from providerone.server.api_records import ApiRecordStore
+from providerone.server.errors import RequestError
+from providerone.server.token_routes import count_chat
 from tests.cuda_http_fixtures import model_directory
 from tests.test_api_records import limits
 from tests.test_cuda_admission import Engine
@@ -80,7 +80,7 @@ def configured_app(tmp_path, monkeypatch, policy, *, max_http_body_bytes=None, l
         assert owned[0].tok is engine.vision.tokenizer
         admission.append((total, materialized_owned_bytes))
         return {"release_qualified": False}
-    monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment", admit)
+    monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment", admit)
     app = server.App(engine, tmp_path, "resource-test", max_tokens=3, max_pending_requests=2,
                      max_http_connections=4, max_http_body_bytes=max_http_body_bytes,
                      logical_api_limits=logical_api_limits, startup_owner=owned.append)
@@ -100,9 +100,9 @@ def test_actual_adopted_tokenizer_and_host_receipt_precede_scheduler_admission(t
 
 
 def test_full_future_input_credit_caps_generation_owners_through_between_subruns():
-    from tensorfold.cuda.scheduler import AdmissionStatus, Waiting
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _model_host_projection
-    from tensorfold.server.errors import CapacityError
+    from providerone.cuda.scheduler import AdmissionStatus, Waiting
+    from providerone.families.qwen4_exp.cuda.retention_resources import _model_host_projection
+    from providerone.server.errors import CapacityError
 
     selected = catalog(None)
     selected.states = [NS(limit=262147, logical_context=262144)]
@@ -169,7 +169,7 @@ def test_failed_host_admission_refuses_before_configuring_requests(tmp_path, mon
     primary = ValueError("actual host commitment does not fit")
     def refuse(*_args, **_kwargs):
         raise primary
-    monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment", refuse)
+    monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment", refuse)
     with pytest.raises(ValueError) as caught:
         server.App(engine, tmp_path, "resource-test", max_pending_requests=2, max_http_connections=4,
                    startup_owner=owned.append)
@@ -248,7 +248,7 @@ def test_ordinary_engine_keeps_unconfigured_constraints(tmp_path):
 
 
 def test_actual_route_aggregation_is_in_the_pre_admission_host_receipt(tmp_path, monkeypatch):
-    from tensorfold.cuda.http import GENERATION_BODY_LIMIT
+    from providerone.cuda.http import GENERATION_BODY_LIMIT
     normal, larger = tmp_path / "normal", tmp_path / "larger"
     normal.mkdir()
     larger.mkdir()
@@ -266,7 +266,7 @@ def test_unconfigured_fifo_retention_preserves_other_effective_decoders(tmp_path
     engine = ConstraintEngine()
     engine.retention_catalog = catalog(None)
     engine.scheduler = Scheduler(NS(), max_streams=1, admission_policy="fifo", max_waiting_input_bytes=4096)
-    monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment", lambda *_args, **_kwargs: {"release_qualified": False})
+    monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment", lambda *_args, **_kwargs: {"release_qualified": False})
     app = server.App(engine, tmp_path, "ordinary-fifo", max_pending_requests=2, max_http_connections=2)
     assert engine.scheduler._request_limit is app._request_limit
     assert engine.retention_catalog.host_resource_envelope["tokenizer"]["decoder"]
@@ -327,14 +327,14 @@ def test_prepare_cleanup_lookup_failure_preserves_validation_primary_and_owner(t
     monkeypatch.setattr(app, "check", refuse)
     with pytest.raises(RequestError) as caught:
         app.prepare({"messages": [{"role": "user", "content": "a"}]}, True)
-    assert caught.value is primary and prepared in primary._tensorfold_retained_owners
+    assert caught.value is primary and prepared in primary._providerone_retained_owners
     assert not owner.closed
     server.PreparedRequest.release_media(prepared)
     assert owner.closed
 
 
 def test_actual_cuda_dispatch_and_host_projection_share_existing_body_caps(tmp_path, monkeypatch):
-    from tensorfold.cuda import http
+    from providerone.cuda import http
     model_directory(tmp_path)
     app = server.App(ConstraintEngine(), tmp_path, "caps")
     observed = []
@@ -377,7 +377,7 @@ def test_actual_profile_stage_finalizes_adopted_frontend_before_publication(tmp_
         if fails:
             raise primary
         return {"release_qualified": False}
-    monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment", admission)
+    monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment", admission)
     profile = PreparedDouble("new.json", "new", "a" * 64, "b" * 64, new_dir,
                               MappingProxyType({}), MappingProxyType({"served": "new"}), ())
     if fails:

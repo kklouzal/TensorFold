@@ -1,7 +1,7 @@
 """Whitespace around tool calls is held until the server can classify it."""
 import pytest
 
-from tensorfold.server.tool_policy import visible_tool_prose
+from providerone.server.tool_policy import visible_tool_prose
 from tests.test_tool_call_repair import function, reply_events, stream_summary
 
 

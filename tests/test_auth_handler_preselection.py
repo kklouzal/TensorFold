@@ -7,10 +7,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server import auth_http, metrics
-from tensorfold.server.authentication import KeyStore
-from tensorfold.server.http import Server
+from providerone.cuda.http import make_handler as cuda_handler
+from providerone.server import auth_http, metrics
+from providerone.server.authentication import KeyStore
+from providerone.server.http import Server
 
 
 def test_absent_and_disabled_stores_return_the_same_base_type_without_attribute_changes():

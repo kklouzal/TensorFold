@@ -12,9 +12,9 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.engine.exact_sampling import Sampling
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.engine.exact_sampling import Sampling
 from tests.test_cuda_admission import http_server
 from tests.text_tokenizer_fixture import TextTokenizer as BaseTextTokenizer
 
@@ -184,7 +184,7 @@ def test_chat_template_kwargs_null_or_empty_object_is_read_as_absent(tmp_path, v
 
 
 def test_glm_check_reports_what_prepare_refuses(tmp_path):
-    from tensorfold.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
+    from providerone.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
 
     app = app_for(tmp_path, GlmApp)
     app.template = ThinkingOffTemplate(app.template)
@@ -209,7 +209,7 @@ def test_unexpected_error_while_preparing_gets_500_and_is_logged(tmp_path, strea
     assert "tokenizer stand-in failed" in json.loads(text)["error"]["message"]
     assert after[0] == 200 and len(app.engine.calls) == 1
     err = capsys.readouterr()
-    assert "[tensorfold] request error: RuntimeError: tokenizer stand-in failed" in err.out
+    assert "[providerone] request error: RuntimeError: tokenizer stand-in failed" in err.out
     assert "Traceback" in err.err
 
 
@@ -236,7 +236,7 @@ def test_engine_failure_non_streamed_gets_500(tmp_path, chat, emitted, capsys):
                                           "param": None, "code": None}}
     assert after[0] == 200 and len(app.engine.calls) == 2      # the lock was released
     err = capsys.readouterr()
-    assert "[tensorfold] request error: RuntimeError: CUDA out of memory (stand-in)" in err.out
+    assert "[providerone] request error: RuntimeError: CUDA out of memory (stand-in)" in err.out
     assert "Traceback" in err.err
 
 
@@ -264,7 +264,7 @@ def test_engine_failure_streamed_gets_an_error_event_then_done(tmp_path, chat, e
     assert all(c["choices"][0]["finish_reason"] is None for c in chunks)
     assert after[0] == 200 and events(after[2])[-1] == "[DONE]" and len(app.engine.calls) == 2
     err = capsys.readouterr()
-    assert "[tensorfold] request error: RuntimeError: CUDA out of memory (stand-in)" in err.out
+    assert "[providerone] request error: RuntimeError: CUDA out of memory (stand-in)" in err.out
     assert "Traceback" in err.err
 
 

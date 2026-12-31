@@ -3,7 +3,7 @@
 The subset (tools/openai_spec_subset.py) keeps only constraining JSON Schema keywords; this validator implements exactly
 those: type, properties, required, enum, const, items, anyOf, oneOf, allOf, $ref, additionalProperties, minimum,
 maximum, minItems, maxItems and nullable. Unknown properties are allowed unless a schema says otherwise, as the spec allows the
-server's own extensions (``tensorfold``, ``reasoning_content``).
+server's own extensions (``providerone``, ``reasoning_content``).
 """
 
 from __future__ import annotations

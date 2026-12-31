@@ -30,7 +30,7 @@
   "ttft_s": 6.7026,
   "decode_tps": 11.08,
   "cache_publication": {
-   "schema": "tensorfold.gemma-canonical-publication-v1",
+   "schema": "providerone.gemma-canonical-publication-v1",
    "mode": "raw_ids",
    "status": "published",
    "complete": true,

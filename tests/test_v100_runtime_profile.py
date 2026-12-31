@@ -23,11 +23,11 @@ def inputs(tmp_path):
     profile["triton"].update(SOURCE.file_identity(wheel))
     row = {"version": "3.9.0", "url": "https://files.pythonhosted.org/packages/triton-3.9.0-py3-none-any.whl",
            "sha256": "a" * 64, "requires_dist": []}
-    base = {"schema": "tensorfold.v100-source-runtime", "version": 2, "environment": {},
+    base = {"schema": "providerone.v100-source-runtime", "version": 2, "environment": {},
             "lock_sha256": "b" * 64, "resolver_report_sha256": "c" * 64,
             "packages": {"triton": row, "filelock": {**row, "version": "4.2.10"}},
             "source_distributions": {"torch": {"version": "2.16.0+owned", "requires_dist": []},
-                                     "tensorfold": {"version": "0.6.6", "requires_dist": []}},
+                                     "providerone": {"version": "0.6.6", "requires_dist": []}},
             "triton_execution": "original restricted FMA evidence"}
     raw = SOURCE.canonical(base)
     report = {"environment": {"sys_platform": "linux", "platform_machine": "x86_64",
@@ -112,7 +112,7 @@ def test_generated_recipe_audits_before_and_after_and_never_rebuilds_framework(t
     assert "--require-hashes" in recipe and "--no-deps" in recipe and "pip check" in recipe
     assert "framework --" not in recipe and "pip wheel" not in recipe
     assert "/" + receipt["lock_sha256"] + "/triton" in recipe
-    assert "TENSORFOLD_SM70_TRITON_PROFILE=sm70-triton32-v1" in recipe
+    assert "PROVIDERONE_SM70_TRITON_PROFILE=sm70-triton32-v1" in recipe
     assert recipe.index("chmod 0555 /runtime-profile") < recipe.index("apply-runtime-profile")
     assert recipe.index("chmod 0444 /runtime-profile/revision-before.json") < recipe.index("apply-runtime-profile")
     assert recipe.index("os.setgroups([])") < recipe.index("os.setgid(1000)") < recipe.index("os.setuid(1000)")
@@ -175,7 +175,7 @@ def test_post_install_revision_proves_original_bytes_and_keeps_build_provenance(
     artifacts = [{"path": str(directory / "source_foundation.py"), **SOURCE.file_identity(old_producer)},
                  {"path": str(directory / "source-runtime-amd64.json"), **SOURCE.file_identity(prior / "source-runtime-amd64.json")},
                  {"path": str(torch), **SOURCE.file_identity(torch)}, {"path": str(build), **SOURCE.file_identity(build)}, removed]
-    previous = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+    previous = {"schema": "providerone.v100-source-foundation-install", "version": 2,
         "pins_sha256": hashlib.sha256(SOURCE.canonical(pins)).hexdigest(), "release_qualified": False,
         "runtime": identity, "build_receipt": {"path": str(build), **SOURCE.file_identity(build)}, "artifacts": artifacts}
     (prior / "v100-source-foundation.json").write_bytes(SOURCE.canonical(previous))

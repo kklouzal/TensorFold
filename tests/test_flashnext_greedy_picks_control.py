@@ -10,7 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/qwen4_exp/cuda/multi.py'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/providerone/families/qwen4_exp/cuda/multi.py'
 
 
 class Row(list):

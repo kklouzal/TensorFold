@@ -5,15 +5,15 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 from test_flashnext_sm70_family import _small_weights
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 prompt phase")
 
 
 def test_short_cached_prompt_suffix_uses_prompt_experts_and_preserves_complete_state():
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(include_ple=True)
     calls = []

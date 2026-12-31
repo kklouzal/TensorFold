@@ -1,5 +1,5 @@
 """A reply that ended at an end token inside its think block: one warning line, and with
-TENSORFOLD_FAILURE_CAPTURE_DIR set its request (images redacted), token ids and stats in a bounded directory. Nothing
+PROVIDERONE_FAILURE_CAPTURE_DIR set its request (images redacted), token ids and stats in a bounded directory. Nothing
 for a normal reply, and the reply itself is never changed. CPU only."""
 
 from __future__ import annotations
@@ -12,7 +12,7 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.server import failure_capture, thinking_notes
+from providerone.server import failure_capture, thinking_notes
 from tests.test_cuda_admission import http_server, post
 from tests.test_cuda_tool_choice import END, EOS, Tokens, app_for
 

@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import comm  # noqa: E402
+from providerone.cuda import comm  # noqa: E402
 
 
 def test_open_comm_is_nccl_and_other_backends_are_refused(monkeypatch):

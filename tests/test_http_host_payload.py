@@ -9,9 +9,9 @@ import socket
 
 import pytest
 
-from tensorfold.server import host_payload as hp
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.errors import CapacityError
+from providerone.server import host_payload as hp
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.errors import CapacityError
 
 
 def pool(capacity=100, deadline=None):
@@ -233,7 +233,7 @@ def test_receive_credit_funds_parse_before_reader_returns(monkeypatch):
         body = hp.current().begin_body()
         body.receive(7)
         return b'{"x":1}'
-    from tensorfold.server import request_body
+    from providerone.server import request_body
     import json
     original = json.loads
     def parse(value):
@@ -373,7 +373,7 @@ def test_owned_tokenizer_callbacks_never_wait_even_with_empty_owner():
 
 
 def test_tokenize_observes_native_count_before_ids_and_lexical_materialization():
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     p = pool(10000)
     p.ids_bound = lambda count, *args, **kwargs: (10 * count + 1001, 1000)
@@ -408,7 +408,7 @@ def test_tokenize_observes_native_count_before_ids_and_lexical_materialization()
     (False, 4096, (262144, 262144), {"grammar": ("spec", "compiled")}),
     (False, 4096, (262144, 262144), {"calls": object()})])
 def test_generation_pays_its_prepared_token_extent(thinking, prompt, expected, constraint):
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     p = pool(1 << 20)
     p.context_tokens = 262144
@@ -455,7 +455,7 @@ def test_generation_rebases_tokenization_ids_paid_before_it():
 
 
 def test_keepalive_without_a_header_slot_closes_before_parsing_without_poison():
-    from tensorfold.server.json_output import bind_handler
+    from providerone.server.json_output import bind_handler
 
     p = pool()
     p.max_handlers = 1
@@ -501,7 +501,7 @@ def test_stream_rpc_and_mailbox_share_one_borrow_until_terminal_retirement():
 
 
 def test_actual_worker_error_terminal_transfers_loan_without_http_context():
-    from tensorfold.cuda.scheduler import Scheduler
+    from providerone.cuda.scheduler import Scheduler
 
     enabled = gc.isenabled()
     gc.disable()
@@ -575,7 +575,7 @@ def test_container_finalizer_install_failure_poison_retains_uncertain_loan(monke
 
 
 def test_actual_fifo_idle_wait_drops_only_obsolete_snapshot_aliases():
-    from tensorfold.cuda.scheduler import Scheduler
+    from providerone.cuda.scheduler import Scheduler
 
     p = pool()
     stream, mailbox = SimpleNamespace(), SimpleNamespace()
@@ -610,7 +610,7 @@ def test_actual_fifo_idle_wait_drops_only_obsolete_snapshot_aliases():
 
 
 def test_listener_does_not_clear_a_pool_retirement_notification_after_predicate():
-    from tensorfold.server.http import Server
+    from providerone.server.http import Server
 
     changed = threading.Event()
     class Pool:
@@ -634,7 +634,7 @@ def test_listener_does_not_clear_a_pool_retirement_notification_after_predicate(
 
 @pytest.mark.parametrize("stop", [False, True], ids=["peer-close", "server-stop"])
 def test_actual_operation_early_credit_wait_observes_socket_or_stop_without_poison(stop):
-    from tensorfold.server.json_output import bind_handler
+    from providerone.server.json_output import bind_handler
 
     p = pool(100, deadline=5)
     p.metadata_wire_bytes = 1
@@ -709,12 +709,12 @@ def test_failed_metadata_claim_does_not_pin_replaced_source_in_retained_error():
         retained = error
     assert sys.getrefcount(metadata) == before
     assert p.used == 0 and p.failure is None
-    assert retained._tensorfold_host_refusal["phase"] == "metadata-snapshots"
+    assert retained._providerone_host_refusal["phase"] == "metadata-snapshots"
     owner.close()
 
 
 def test_controller_snapshot_refusal_precedes_clones_and_releases_identity_lock(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import adaptive_controller as module
+    from providerone.families.qwen4_exp.cuda import adaptive_controller as module
 
     controller = module.AdaptiveController(slots=2, row_budget=6, proposal_limit=2, prefill_tokens=16)
     copies = []
@@ -730,7 +730,7 @@ def test_controller_snapshot_refusal_precedes_clones_and_releases_identity_lock(
 
 
 def test_execution_snapshot_copies_exact_generation_that_was_credited():
-    from tensorfold.families.qwen4_exp.cuda.execution_observations import ExecutionObservations
+    from providerone.families.qwen4_exp.cuda.execution_observations import ExecutionObservations
 
     observations = ExecutionObservations(4)
     before = observations._published
@@ -921,7 +921,7 @@ def test_reply_tokens_past_the_paid_ceiling_are_funded_before_presentation(monke
 
 
 def test_output_funding_ceiling_parks_production_until_paid_and_follows_continuations():
-    from tensorfold.cuda.output_mailbox import OutputFunding, OutputMailbox
+    from providerone.cuda.output_mailbox import OutputFunding, OutputMailbox
 
     funding = OutputFunding(8)
     woke = []
@@ -945,7 +945,7 @@ def test_output_funding_ceiling_parks_production_until_paid_and_follows_continua
 
 
 def test_output_funding_does_not_keep_its_mailbox_or_payload_borrow_alive():
-    from tensorfold.cuda.output_mailbox import OutputFunding, OutputMailbox
+    from providerone.cuda.output_mailbox import OutputFunding, OutputMailbox
 
     funding = OutputFunding(8)
     box = OutputMailbox(100)

@@ -13,13 +13,13 @@ import torch
 
 
 def _worker(rank, port, format_name):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode, attention_layer
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode, attention_layer
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     torch.set_num_threads(1)
     torch.cuda.set_device(rank)
@@ -115,15 +115,15 @@ def test_sm70_tp8_unique_histories(format_name):
 
 def _empty_prefix_worker(rank, port, format_name, start):
     """Fresh process and current frame fixture; never rewrites the legacy worker."""
-    from tensorfold.cleanup import raise_failures
-    from tensorfold.cuda.comm import NCCL, validate_store_origin
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda import history_owner as h
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cleanup import raise_failures
+    from providerone.cuda.comm import NCCL, validate_store_origin
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda import history_owner as h
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     from tests.test_flashnext_history_placement import _seed_zero_indexer_prefix
 
     torch.set_num_threads(1)

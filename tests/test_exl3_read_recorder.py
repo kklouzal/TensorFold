@@ -2,7 +2,7 @@
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.cuda.direct_read import ReadAhead  # noqa: E402
+from providerone.cuda.direct_read import ReadAhead  # noqa: E402
 from exl3_read_recorder import read_ahead_recorder  # noqa: E402
 
 

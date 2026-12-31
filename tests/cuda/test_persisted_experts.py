@@ -7,11 +7,11 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped, host_experts  # noqa: E402
-from tensorfold.cuda.packed_experts import PackedExpertCache  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
+from providerone.cuda import experts as grouped, host_experts  # noqa: E402
+from providerone.cuda.packed_experts import PackedExpertCache  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
+from providerone.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
 from test_flashnext_tp import _checkpoint, _save  # noqa: E402
 from tests.cuda.test_host_experts import inputs  # noqa: E402
 
@@ -53,7 +53,7 @@ def test_complete_engine_cache_hit_keeps_greedy_sampled_serial_and_mtp_tokens(tm
     config = json.loads(config_path.read_text())
     config["max_position_embeddings"] = 256
     config_path.write_text(json.dumps(config))
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", "256")
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", "256")
     options = dict(depth=2, max_len=128, context_explicit=True, prefetch=False, graphs=False,
                    yarn_factor=2, draft_vocab=None, confidence=0.0)
     prompt = [5, 17, 99, 250, 1023, 7, 64, 300]

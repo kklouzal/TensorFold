@@ -6,11 +6,11 @@ from types import SimpleNamespace
 import pytest
 
 from gemma_cuda_target_metadata_test import tiny_config
-from tensorfold.cuda import capacity as common
-from tensorfold.families import gemma4
-from tensorfold.families.gemma4.cuda import capacity
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.cuda import capacity as common
+from providerone.families import gemma4
+from providerone.families.gemma4.cuda import capacity
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda.weights import Config
 
 
 def raw_modelopt():
@@ -21,7 +21,7 @@ def raw_modelopt():
 
 
 def test_family_native_modelopt_gate_and_no_automatic_drafter(monkeypatch):
-    import tensorfold.families as families
+    import providerone.families as families
     raw = raw_modelopt()
     gemma4.check_metadata(raw)
     monkeypatch.setattr(families, 'read_config', lambda _: raw)
@@ -39,10 +39,10 @@ def test_family_rejects_different_math(field, value):
 
 
 def _capacity_boundary(monkeypatch, *, uma):
-    import tensorfold.checkpoint_metadata as metadata
+    import providerone.checkpoint_metadata as metadata
     raw = raw_modelopt()
     cfg = Config.from_dict(raw)
-    from tensorfold.families.gemma4.cuda import modelopt_weights
+    from providerone.families.gemma4.cuda import modelopt_weights
     bounds = {'resident': 1000, 'device_staging': 200, 'host_staging': 300, 'mapped': 0}
     monkeypatch.setattr(metadata, 'read_config', lambda _: raw)
     pytest.importorskip('torch')
@@ -74,7 +74,7 @@ def test_mixed_storage_bounds_and_no_double_uma_host_charge(monkeypatch, tmp_pat
     assert result['sampling'][0] == 16 * vocab  # R1 bias copies/gather; no rejection q/p owners
     assert result['sampling'][1] >= 12 * vocab
     assert result['geometry'].needed(128) > 12345
-    from tensorfold.families.gemma4.cuda.state import capacity_bytes, widest_forward
+    from providerone.families.gemma4.cuda.state import capacity_bytes, widest_forward
     expected_archive = capacity_bytes(Config.from_dict(raw_modelopt()),128,widest_forward(1))
     assert result['prefix_cache_bytes']==result['prefix_cache_default_bytes']==expected_archive
 
@@ -91,8 +91,8 @@ def test_host_cgroup_refusal_precedes_device_admission(monkeypatch, tmp_path):
 
 def test_modelopt_noncheckpoint_math_refused_before_cuda(monkeypatch, tmp_path):
     import torch
-    from tensorfold.checkpoint_metadata import read_config
-    from tensorfold.cuda import precision
+    from providerone.checkpoint_metadata import read_config
+    from providerone.cuda import precision
     monkeypatch.setattr(sys.modules[read_config.__module__], 'read_config', lambda _: raw_modelopt())
     monkeypatch.setattr(precision, 'mode', lambda: precision.FULL)
     monkeypatch.setattr(torch.cuda, 'set_device', lambda *a: pytest.fail('CUDA touched'))
@@ -101,7 +101,7 @@ def test_modelopt_noncheckpoint_math_refused_before_cuda(monkeypatch, tmp_path):
 
 
 def test_modelopt_plain_prompt_and_decode_do_not_quantize_activation_groups(monkeypatch):
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target, checkpoint
+    from providerone.families.gemma4.cuda.forward import Gemma4Target, checkpoint
     target = object.__new__(Gemma4Target)
     target._native, target._plain_prompt = False, True
     monkeypatch.setattr(checkpoint, 'matmul_group', lambda *a, **k: pytest.fail('BF16 shared projections grouped as FP4'))
@@ -126,4 +126,4 @@ def test_unknown_modelopt_constructor_retirement_retains_primary_and_engine():
     with pytest.raises(ValueError) as caught:
         target._retain_modelopt_failure(primary)
     assert caught.value is primary
-    assert any(owner is target for owner in primary._tensorfold_retained_owners)
+    assert any(owner is target for owner in primary._providerone_retained_owners)

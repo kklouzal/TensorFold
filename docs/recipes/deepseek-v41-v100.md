@@ -1,6 +1,6 @@
 # DeepSeek-V4.1-Flash on eight V100s (TP8)
 
-How TensorFold runs DeepSeek-V4.1-Flash on eight V100 (SM70) GPUs with 32 GB each: how to start it, how the model lies on the GPUs,
+How ProviderOne runs DeepSeek-V4.1-Flash on eight V100 (SM70) GPUs with 32 GB each: how to start it, how the model lies on the GPUs,
 how requests are served, and what a change must pass. The page describes release `9fcee292` of 2026-12-25.
 
 | You want to | Read |
@@ -111,7 +111,7 @@ Kept prompts (how they work: [kept prompts](#kept-prompts) and the [prefix cache
   cache keep their place. Rank 0 logs the split that it samples.
 - Do not rewrite the model file while a server runs: its pages are the registered Engram table.
 - Each rank runs on the CPUs and in the memory of its GPU's NUMA node. `tools/launch_cuda_tp.py` starts it through
-  `python -m tensorfold.cuda.numa_memory`, which binds itself and then becomes the rank, so nothing is loaded elsewhere first. A rank
+  `python -m providerone.cuda.numa_memory`, which binds itself and then becomes the rank, so nothing is loaded elsewhere first. A rank
   that another launcher starts binds right after it selects its GPU. A sealed NUMA plan skips this step; where the PCI topology cannot
   be read, the rank logs that and stays unbound.
 - `docker stop -t` must be longer than the launcher's `shutdown grace`, which it logs at startup
@@ -222,7 +222,7 @@ that a reply follows.
 
 #### Rejection sampling of drafts
 
-On by default as [block verification](https://arxiv.org/abs/2403.10444); `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off.
+On by default as [block verification](https://arxiv.org/abs/2403.10444); `PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION=0` turns it off.
 The keyed rule above keeps a draft only if two draws agree.
 With rejection sampling a draft *d* is kept with chance min(1, p(*d*) / q(*d*)), where p is the target's distribution and q the
 drafter's; a refused one is replaced by a draw from the positive part of p - q. Every token still follows p exactly, and a draft
@@ -248,9 +248,9 @@ Below temperature 0.2 such a stream is verified one by one. It needs no further 
 With block verification the drafter also draws from a slightly different distribution than its own. Any distribution keeps the replies exact, as
 long as the scores kept for the verification are those of the distribution the drafts came from; both are changed together, on the GPU:
 
-- **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN`).
+- **Sharper.** The drafter's inverse temperature is 1.07 times the request's (`PROVIDERONE_DS41_EXPERIMENT_DRAFT_SHARPEN`).
 - **Drawn to the copy.** While a round's drafts follow the stream's staged copy (above: copied drafts), the copy's next token gets 4.0
-  more in the scores (`TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
+  more in the scores (`PROVIDERONE_DS41_EXPERIMENT_DRAFT_STEER`). From the first draft that differs, nothing is added.
 
 A factor of `1` and a bonus of `0` restore the drafter's own distribution. Greedy streams and streams under the keyed rule are not changed.
 
@@ -288,11 +288,11 @@ For tests only. Each variable replaces one built-in value, is read once at start
 
 | Setting | Built in | Meaning |
 | --- | --- | --- |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_ROWS=r1,r2,...` | `3/5/6/16/32@.10,6/8/12/24@.20,8/14/16@.24,8/16/24@.36,8/16/24@.36,16/24@.36,16/24/32@.40,16/24/32@.42,32,32,32,24/32@.50` | verify rows of a frame of 1, 2, ... streams (1 to 16 entries). For `w` streams from `w + 1` to `6w` rows, the streams' newest tokens included |
 | an entry `r/s/t@p` | | a menu of 2 to 8 ascending row counts, at most 32. Each round the GPU runs the count whose drafts add the most expected tokens, after `p` tokens (below 1, up to four decimals) are taken off for every row of the drafter's drafts, and 0.4 for every copied one |
-| `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH=N` | 31 | the most drafts with copied ones: 0 for none, or 6 to 31. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` | 13 | admitted requests from which rounds are ordinary (1 to 32) |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` | 6 | the same while a prompt has a paused chunk or more than one 8,192-row chunk left |
+| `PROVIDERONE_DS41_EXPERIMENT_COPY_DEPTH=N` | 31 | the most drafts with copied ones: 0 for none, or 6 to 31. A menu may list a count that only copies can fill, at most `(N + 1) w` and 32 |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=N` | 13 | admitted requests from which rounds are ordinary (1 to 32) |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=N` | 6 | the same while a prompt has a paused chunk or more than one 8,192-row chunk left |
 | `--dspark-fixed-depth N` | off | N drafts (1 to 5) for every stream, in frames of up to five streams and 12 rows. Replaces `--mtp-drafts`; refused with the row table and copy depth. It has no limits unless the variables set them, and the fill limit then needs the other one |
 
 Menus stop at 32 rows because the graph nodes that hold them cannot run the NCCL calls of wider frames. Every row count of a width is
@@ -326,11 +326,11 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 ```
 
 - Exactly these settings get a smaller graph allowance: 1,536 MiB on each GPU for the 48 graphs listed in `H64_128K_GRAPH_KEYS`
-  (`src/tensorfold/families/deepseek_v4/cuda/engine.py`). Every other combination gets the general one, 128 MiB plus 16 MiB for each
+  (`src/providerone/families/deepseek_v4/cuda/engine.py`). Every other combination gets the general one, 128 MiB plus 16 MiB for each
   capture. Give the 16 GiB host tier explicitly: it is part of the profile.
 - ETP4 text with RotorQuant and a context of at most 128K, without `--kv-full-windows`, reserves 2.5 GiB on each GPU for prompts
   instead of the 1,856 MiB of the other ETP4 profiles.
-- `TENSORFOLD_DS41_EXPERIMENT_W576_FP32=1` and `TENSORFOLD_DS41_EXPERIMENT_SP_FP32=1` start only with this profile on RotorQuant KV.
+- `PROVIDERONE_DS41_EXPERIMENT_W576_FP32=1` and `PROVIDERONE_DS41_EXPERIMENT_SP_FP32=1` start only with this profile on RotorQuant KV.
   With the native cache format they have no effect.
 - `shape_keys` in `graphs.py` owns the list of captures. After a change there the general allowance applies until `H64_128K_GRAPH_KEYS`
   and `H64_128K_GRAPH_BYTES` are qualified again: free and reserved memory on all eight ranks through startup, capture and an expert
@@ -479,7 +479,7 @@ The scan of one layer for a chunk of 8,192 rows takes 2.1 ms at 8,192 visible ke
 
 ## The prompt
 
-TensorFold renders DeepSeek-V4.1's prompts itself, by default and without a flag: `prompts_v41.py` and
+ProviderOne renders DeepSeek-V4.1's prompts itself, by default and without a flag: `prompts_v41.py` and
 `literal_prompts_v41.py`, an adaptation of the encoder that DeepSeek publishes with Flash 1214 (`encoding/encoding.py`,
 SHA-256 `bd194ea0...`, bundled unmodified). The checkpoint's `chat_template.jinja` is not used; DeepSeek ships it for
 reference only. The startup log names the renderer and its SHA-256; `/v1/tokenize` returns that as `chat_template_sha256`.
@@ -487,7 +487,7 @@ reference only. The startup log names the renderer and its SHA-256; `/v1/tokeniz
 Against that file it follows DeepSeek's production toolkit, [deepseek-recipe](https://github.com/deepseek-ai/deepseek-recipe)
 0.2.0, where the two differ:
 
-| | DeepSeek's file | TensorFold |
+| | DeepSeek's file | ProviderOne |
 |---|---|---|
 | A tool's definition | every key the client sent, in its order | name, description (`""` if absent), parameters (`{}` if absent), then other keys; `strict` is not shown |
 | `response_format` | the whole field | the JSON schema, or `{"type": "json_object"}` |
@@ -580,7 +580,7 @@ PNG of that size 30 ns, lossy WebP 33 ns), Pillow decode and resize on the V100 
   from such a point. Points stay at message boundaries.
 - **Reasoning recall** works here too: a client that sends a reply back without its reasoning gets the prompt that the model saw, so
   the next turn extends it.
-- Prompt scoring (`/v1/tensorfold/score`) takes text only.
+- Prompt scoring (`/v1/providerone/score`) takes text only.
 
 ## Routed expert placement
 
@@ -682,7 +682,7 @@ GPUs.
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
-- **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. TensorFold's
+- **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. ProviderOne's
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients.
@@ -752,16 +752,16 @@ Environment variables, read at startup:
 
 | Variable | What it does | Limits |
 | --- | --- | --- |
-| `TENSORFOLD_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
-| `TENSORFOLD_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. `copies`: while a reply follows text staged behind it, how often a draft leaves that text although it was right, and, behind 16 or more matching tokens, how many of the drafter's five were kept and how many tokens the text itself would have given. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_SHARPEN=X` | factor on the drafter's inverse temperature for drafts tested by rejection sampling. Default 1.07; `1`: none | from 0.5 to 1.25 |
-| `TENSORFOLD_DS41_EXPERIMENT_DRAFT_STEER=X` | what the staged copy's next token gains in the drafter's scores while the drafts follow the copy, for drafts tested by rejection sampling. Default 4; `0`: none | from 0 to 16 |
-| `TENSORFOLD_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
-| `TENSORFOLD_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
-| `TENSORFOLD_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, which the shared pool needs: add `--no-graphs`, or the start is refused |
-| `TENSORFOLD_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`, and `--kv-dtype bf16` or `--no-graphs`: the shared pool refuses it |
-| `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=N` | moves one pair of experts of layer 0 about once a minute under load, up to epoch N | saves test placements: give it its own `--expert-balance-state` |
+| `PROVIDERONE_DS41_DRAFT_TRACE=1` | completed requests log why they drafted or not: `ordinary_decode`, `partial_window`, `insufficient_draft_room` and the blockers of the request. No prompt or tool content | |
+| `PROVIDERONE_DS41_DRAFT_DETAIL=1` | `/stats` gains `dspark.detail`: by width, how many drafts were judged and kept at each depth, split by the age of the draft window and by how drafts were chosen. `copies`: while a reply follows text staged behind it, how often a draft leaves that text although it was right, and, behind 16 or more matching tokens, how many of the drafter's five were kept and how many tokens the text itself would have given. The `done` line of a request gets its own counts. No prompt or reply content | host counters only |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION=0` | drafts of sampled streams are verified by the keyed draw instead of [rejection sampling](#rejection-sampling-of-drafts). `block` is the default | with `0` a sampled reply is the undrafted one of its seed again; about 3% fewer sampled tokens/s |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_SHARPEN=X` | factor on the drafter's inverse temperature for drafts tested by rejection sampling. Default 1.07; `1`: none | from 0.5 to 1.25 |
+| `PROVIDERONE_DS41_EXPERIMENT_DRAFT_STEER=X` | what the staged copy's next token gains in the drafter's scores while the drafts follow the copy, for drafts tested by rejection sampling. Default 4; `0`: none | from 0 to 16 |
+| `PROVIDERONE_DS41_DRAFT_RECORD=8` | of the frames with drafts tested by rejection sampling, every 8th (any number; `0`, the default: none) is read once more on the GPUs. `/stats` gains `dspark.record`: what drafters of another temperature, or ones drawn to a staged copy, would have kept, and the confidence beside the true chance to be kept, by draft position. Replies are bit for bit the same. Sums only, no tokens. [`draft_decisions.py`](../../tools/ds41_checks/README.md) reads it | refused with `PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION=0`; a recorded frame has two launches and one small all-gather more (estimated 40 to 70 us, not measured yet), and 2 MB a GPU |
+| `PROVIDERONE_DS41_SCHED_TRACE=1` | prints the scheduler's layer groups and their costs | |
+| `PROVIDERONE_DS41_ENGRAM_TRACE=FILE` | rank 0 appends each forward's Engram row numbers to FILE | **disables the decode graphs**, which the shared pool needs: add `--no-graphs`, or the start is refused |
+| `PROVIDERONE_DS41_SMOKE_LAYERS=N` | loads only the first N layers (1 also skips the Engram table), to test the plumbing. Outputs are meaningless | needs `--no-expert-balance`, and `--kv-dtype bf16` or `--no-graphs`: the shared pool refuses it |
+| `PROVIDERONE_DS41_TEST_EXPERT_REBALANCES=N` | moves one pair of experts of layer 0 about once a minute under load, up to epoch N | saves test placements: give it its own `--expert-balance-state` |
 
 The settings that change drafting are under [test settings](#test-settings), those of the 128K experiment
 [there](#the-compact-128k-text-profile).

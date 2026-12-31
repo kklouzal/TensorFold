@@ -6,7 +6,7 @@ No fitted tolerance: prepared and raw attention outputs must be bit-identical.
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda import attention
+from providerone.families.gemma4.cuda import attention
 
 
 @pytest.mark.parametrize('start,rows',

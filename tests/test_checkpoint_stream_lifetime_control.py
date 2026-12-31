@@ -11,8 +11,8 @@ import unittest
 from unittest.mock import patch
 
 from snapshot_fd_transport import TransportOwner
-from tensorfold import file_io
-from tensorfold import tensor_file
+from providerone import file_io
+from providerone import tensor_file
 
 
 class StreamControls(unittest.TestCase):
@@ -155,7 +155,7 @@ class StreamControls(unittest.TestCase):
             self.assertEqual(len(calls), 2)
             self.assertFalse(self.owners[0].closed)
             namespace = BaseException.__dict__['__dict__'].__get__(primary)
-            scope = dict.__getitem__(namespace, '_tensorfold_checkpoint_file_scope')
+            scope = dict.__getitem__(namespace, '_providerone_checkpoint_file_scope')
             self.assertIs(scope.live_owners[0], self.owners[0])
             self.assertEqual(BaseException.__cause__.__get__(primary).exceptions, (cleanup,))
             refused[0] = False
@@ -184,7 +184,7 @@ class StreamControls(unittest.TestCase):
         self.assertIs(caught.exception, primary)
         self.assertIs(BaseException.__cause__.__get__(primary), allocation)
         namespace = BaseException.__dict__['__dict__'].__get__(primary)
-        failures = dict.__getitem__(namespace, '_tensorfold_checkpoint_file_failures')
+        failures = dict.__getitem__(namespace, '_providerone_checkpoint_file_failures')
         self.assertEqual(failures, [cause, context, cleanup])
         self.assert_retired(self.owners[0])
 

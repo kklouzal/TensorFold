@@ -6,9 +6,9 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
+from providerone.families.deepseek_v4.serving_v41 import ReasoningMemory
 
-MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", ""))
+MODEL = Path(os.environ.get("PROVIDERONE_DS41_MODEL", ""))
 TOOLS = [{"type": "function", "function": {"name": "run_shell", "parameters": {
     "type": "object", "properties": {"command": {"type": "string"}}}}}]
 THOUGHT = "I should list the files first to see the layout."
@@ -70,7 +70,7 @@ def test_restore_digest_is_the_conversation_chain():
     every message's canonical identity, as the key was always derived."""
     import hashlib
 
-    from tensorfold.families.deepseek_v4.serving_v41 import _canonical
+    from providerone.families.deepseek_v4.serving_v41 import _canonical
 
     messages = follow(history(), turn(reasoning_content=THOUGHT))
     expected = b""
@@ -81,10 +81,10 @@ def test_restore_digest_is_the_conversation_chain():
 
 
 @pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(),
-                    reason="set TENSORFOLD_DS41_MODEL to the served DeepSeek-V4.1 model directory")
+                    reason="set PROVIDERONE_DS41_MODEL to the served DeepSeek-V4.1 model directory")
 def test_template_renders_aliased_and_recalled_reasoning():
     pytest.importorskip("tokenizers")
-    from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate
+    from providerone.families.deepseek_v4.serving_v41 import V41ChatTemplate
 
     template = V41ChatTemplate(MODEL)
     render = lambda messages: str(template.render(messages, tools=TOOLS, enable_thinking=True))

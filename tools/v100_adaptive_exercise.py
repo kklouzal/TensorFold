@@ -93,7 +93,7 @@ def correctness_cases():
 def correctness_reply(reply, maximum=64, *, required_finish="stop"):
     selected = live.completion(reply, maximum)
     message, ids = selected["message"], selected["ids"]
-    stats, usage = reply["tensorfold"], reply["usage"]
+    stats, usage = reply["providerone"], reply["usage"]
     if (not ids or (required_finish is not None and selected["finish"] != required_finish) or type(message["content"]) is not str
             or message.get("reasoning_content")
             or usage.get("completion_tokens_details", {}).get("reasoning_tokens", 0) != 0):
@@ -128,7 +128,7 @@ def supplied_long(suite):
         histories.add(row["prompt_token_ids_sha256"])
     if len(histories) != capacity:
         raise ValueError("supplied-long requires C distinct actual tokenizer ID histories")
-    result = {"schema": "tensorfold.supplied-long-correctness-v1", "passed": False, "cases": {}, "resident_capacity": capacity,
+    result = {"schema": "providerone.supplied-long-correctness-v1", "passed": False, "cases": {}, "resident_capacity": capacity,
               "prompt_tokens": floor, "declared_reply_tokens": allowance, "context_tokens": context,
               "expected_generation_calls": 3 * capacity,
               "oracles": copy.deepcopy(suite.oracles), "context_exhaustion": "UNRUN; use the separate context scenario",
@@ -178,9 +178,9 @@ def supplied_long(suite):
     # Concurrent SSE equals serial; the prior nonstream MTP/serial proof gives
     # SSE/nonstream parity without another C full-history requests.
     result["sse_nonstream_parity_passed"] = True
-    result["drafted_total"] = sum(pair["mtp"]["tensorfold"].get("drafted", 0)
+    result["drafted_total"] = sum(pair["mtp"]["providerone"].get("drafted", 0)
                                   for pair in result["cases"].values())
-    result["drafted_total"] += sum(row["reply"]["tensorfold"].get("drafted", 0)
+    result["drafted_total"] += sum(row["reply"]["providerone"].get("drafted", 0)
                                    for row in result["concurrent"]["results"])
     result["mtp_work"] = "observed" if result["drafted_total"] > 0 else "unsupported-no-proposals"
     result["strict_simultaneous_history"] = "unsupported; advisory runtime has no stable-owner publication proof"
@@ -210,7 +210,7 @@ def correctness(suite):
     """One loaded service; fixed answers, cold serial oracles and SSE parity."""
     cases = correctness_cases()
     model = suite.effective["model"]["id"]
-    result = {"schema": "tensorfold.live-correctness-v1", "cases": [], "failures": [],
+    result = {"schema": "providerone.live-correctness-v1", "cases": [], "failures": [],
               "contract_sha256": hashlib.sha256(json.dumps(cases, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
               "runtime_identity": copy.deepcopy(suite.effective), "requests": 0,
               "request_count_scope": "attempted generation calls; all HTTP exchanges are recorded separately",
@@ -360,7 +360,7 @@ class Suite:
         self.initial_runtime = None
         self.changed_settings = False
         self.cancelled_group = False
-        self.report = {"schema": "tensorfold.v100-adaptive-exercise", "schema_version": 1,
+        self.report = {"schema": "providerone.v100-adaptive-exercise", "schema_version": 1,
                        "evidence": "recorded-HTTP-scenarios", "complete": False, "passed": False,
                        "qualification": "not-granted-by-this-tool", "scenarios": [],
                        "selected_scenarios": list(args.scenarios),
@@ -460,7 +460,7 @@ class Suite:
             if error.code == 404:
                 raise Unsupported("service has no adaptive runtime receipt") from error
             raise
-        if result.get("object") != "tensorfold.runtime" or result.get("context_tokens") != self.effective["context_tokens"]:
+        if result.get("object") != "providerone.runtime" or result.get("context_tokens") != self.effective["context_tokens"]:
             raise ValueError("runtime context/profile differs from the effective service contract")
         sessions = result.get("sessions") or {}
         for key in ("retained", "active", "decode", "prefill"):
@@ -527,8 +527,8 @@ class Suite:
             raise ValueError("completed request exceeded its context allowance")
         return {"request": name, "tokens": len(completed["ids"]), "finish": completed["finish"],
                 "token_ids_sha256": hashlib.sha256(json.dumps(completed["ids"], separators=(",", ":")).encode()).hexdigest(),
-                "cached_prompt_tokens": (result.get("tensorfold") or {}).get("cached"),
-                "runtime_timings": {key: value for key, value in (result.get("tensorfold") or {}).items()
+                "cached_prompt_tokens": (result.get("providerone") or {}).get("cached"),
+                "runtime_timings": {key: value for key, value in (result.get("providerone") or {}).items()
                                     if key in ("prefill_s", "decode_s", "ttft_s", "decode_tps", "queue_s", "drafted", "accepted")}}
 
     def require_concurrency(self, count):

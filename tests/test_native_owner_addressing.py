@@ -6,11 +6,11 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnedKVCache, OwnerBuffers
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
-from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-from tensorfold.families.qwen4_exp.cuda.state import State
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.history_owner import OwnedKVCache, OwnerBuffers
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+from providerone.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tests.test_native_owner_adapter import _weights
 
 

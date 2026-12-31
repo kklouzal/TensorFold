@@ -359,7 +359,7 @@ def render(baseline, provenance, *, purpose='archive', capture_role='default'):
     profile = copy.deepcopy(baseline)
     profile['syscalls'].extend(added)
     baseline_bytes, profile_bytes = encoded(baseline), encoded(profile)
-    manifest = {'schema_version': 1, 'purpose': 'tensorfold-numa-local-rank-worker' if purpose=='worker' else 'tensorfold-numa-local-archive',
+    manifest = {'schema_version': 1, 'purpose': 'providerone-numa-local-rank-worker' if purpose=='worker' else 'providerone-numa-local-archive',
                 'baseline_sha256': digest(baseline_bytes), 'profile_sha256': digest(profile_bytes),
                 'generator_sha256': digest(Path(__file__).read_bytes()),
                 'added_rules': added, 'provenance': provenance,
@@ -367,7 +367,7 @@ def render(baseline, provenance, *, purpose='archive', capture_role='default'):
                                'https://github.com/opencontainers/runtime-spec/blob/v1.2.1/config-linux.md#seccomp'],
                 'qualification': 'generated; actual placement and target runtime checks still required'}
     if capture_role == CAP40_ROLE:
-        manifest.update(schema_version=2, purpose='tensorfold-numa-verification-cap40-worker', capture_role=CAP40_ROLE)
+        manifest.update(schema_version=2, purpose='providerone-numa-verification-cap40-worker', capture_role=CAP40_ROLE)
     return {'baseline-seccomp.json': baseline_bytes, 'seccomp.json': profile_bytes,
             'manifest.json': encoded(manifest)}
 

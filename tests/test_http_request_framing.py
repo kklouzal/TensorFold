@@ -12,10 +12,10 @@ from types import SimpleNamespace
 
 from http_import_control import assert_accelerator_free_imports
 
-from tensorfold.cuda.http import make_handler as cuda
-from tensorfold.server import request_body
-from tensorfold.server.errors import RequestError
-from tensorfold.server.http import Server
+from providerone.cuda.http import make_handler as cuda
+from providerone.server import request_body
+from providerone.server.errors import RequestError
+from providerone.server.http import Server
 from tests.cli_server_fixture import prepared_chat_template
 from tests.http_fakes import SocketConnection
 
@@ -58,7 +58,7 @@ def exchange(factory, first, *, decisions=True):
             return None
 
         def _prepare(self, body, chat, *, for_generation=True):
-            from tensorfold.cuda.server import PreparedRequest
+            from providerone.cuda.server import PreparedRequest
 
             return PreparedRequest([1, 2, 3], 1, [], False, None)
 
@@ -181,7 +181,7 @@ class Framing(unittest.TestCase):
         self.assertEqual(statuses, [200, 200])
 
     def test_token_counting_harness_uses_same_framing_and_nonempty_contract(self):
-        path = Path(__file__).resolve().parents[1] / 'deploy/gb10/tensorfold_harness.py'
+        path = Path(__file__).resolve().parents[1] / 'deploy/gb10/providerone_harness.py'
         spec = importlib.util.spec_from_file_location('owned_framing_harness_fixture', path)
         bridge = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(bridge)
@@ -201,7 +201,7 @@ class Framing(unittest.TestCase):
             self.assertIn(b'"count": 3', raw)
 
     def test_no_real_accelerator_runtime_imports(self):
-        assert_accelerator_free_imports("tensorfold.server.request_body", "tensorfold.server.http", "tensorfold.cuda.http")
+        assert_accelerator_free_imports("providerone.server.request_body", "providerone.server.http", "providerone.cuda.http")
 
     def test_real_loopback_socket_contains_bad_frame_and_keeps_valid_pipeline(self):
         class App:

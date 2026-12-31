@@ -4,7 +4,7 @@ set -euo pipefail
 
 tf_media=${TF_MEDIA_STATE:-/media}
 tf_project=${TF_PROJECT_ROOT:-/src}
-tf_media_prefix=${TF_MEDIA_PREFIX:-/opt/tensorfold-media}
+tf_media_prefix=${TF_MEDIA_PREFIX:-/opt/providerone-media}
 tf_jobs=${MAX_JOBS:-4}
 if ! [[ "$tf_jobs" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]]; then
     echo "media source MAX_JOBS must be 1..64" >&2
@@ -43,11 +43,11 @@ acquire)
 prepare)
     python "$tf_project/deploy/v100/media_foundation.py" snapshot-inherited-provider \
         --pins "$tf_project/deploy/v100/media-pins.json" \
-        --base-runtime /opt/tensorfold-pins/source-runtime-amd64.json \
+        --base-runtime /opt/providerone-pins/source-runtime-amd64.json \
         --receipt "$tf_media/receipts/base-transformers-before.json"
     python "$tf_project/deploy/v100/media_foundation.py" verify-native-requirements \
         --pins "$tf_project/deploy/v100/media-native-apt.json" \
-        --foundation-pins /opt/tensorfold-pins/source-pins.json
+        --foundation-pins /opt/providerone-pins/source-pins.json
     python -m pip download --no-deps --require-hashes \
         -r "$tf_project/deploy/v100/requirements-media-build-amd64.lock" --dest "$tf_media/support-wheels"
     python -m pip download --no-deps --require-hashes \
@@ -58,7 +58,7 @@ prepare)
     python -m pip check
     python "$tf_project/deploy/v100/media_foundation.py" verify-inherited-provider \
         --pins "$tf_project/deploy/v100/media-pins.json" \
-        --base-runtime /opt/tensorfold-pins/source-runtime-amd64.json \
+        --base-runtime /opt/providerone-pins/source-runtime-amd64.json \
         --receipt "$tf_media/receipts/base-transformers-before.json"
     ;;
 torchvision)
@@ -123,7 +123,7 @@ pyav)
 export)
     python "$tf_project/deploy/v100/media_foundation.py" capture-build \
         --pins "$tf_project/deploy/v100/media-pins.json" --state "$tf_media" --project "$tf_project" \
-        --base-runtime /opt/tensorfold-pins/source-runtime-amd64.json
+        --base-runtime /opt/providerone-pins/source-runtime-amd64.json
     ;;
 *)
     echo "media_build.sh requires acquire, prepare, torchvision, dav1d, ffmpeg, pyav or export" >&2

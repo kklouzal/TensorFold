@@ -24,9 +24,9 @@ def _cuda() -> bool:
 
 collect_ignore_glob = [] if _cuda() else ["test_*.py"]
 
-# tensorfold.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS),
+# providerone.cuda.build.arch_flags's refusal of a GPU below an extension's requirement (MIN_CAPABILITY, CLUSTERS),
 # naming the device's capability; a child process's stderr shown through a repr escapes its apostrophe
-_REFUSAL = re.compile(r"TensorFold\\?'s CUDA kernels need compute capability (\d+)\.(\d+) or newer \([^)]*\); "
+_REFUSAL = re.compile(r"ProviderOne\\?'s CUDA kernels need compute capability (\d+)\.(\d+) or newer \([^)]*\); "
                       r"this GPU \(.*\) is (\d+)\.(\d+)")
 # a traceback's exception line, in a child process's report (newlines possibly repr-escaped)
 _RAISED = re.compile(r"^\s*(?:RuntimeError|ValueError): (.*?)\s*$")
@@ -104,13 +104,13 @@ def _give_back_gpu_memory():
 
 @pytest.fixture(autouse=True)
 def _pdl_policy():
-    """Each test leaves the process-wide PDL launch policy (``tensorfold.cuda.pdl.ON``) as it found it: a concurrent
+    """Each test leaves the process-wide PDL launch policy (``providerone.cuda.pdl.ON``) as it found it: a concurrent
     Flash Next decoder sets it at construction and each round, and every later launch of a shared kernel follows it."""
 
-    module = sys.modules.get("tensorfold.cuda.pdl")
+    module = sys.modules.get("providerone.cuda.pdl")
     before = module.ON if module is not None else False
     yield
-    module = sys.modules.get("tensorfold.cuda.pdl")
+    module = sys.modules.get("providerone.cuda.pdl")
     if module is not None:
         module.ON = before
 
@@ -119,7 +119,7 @@ def _pdl_policy():
 def fp8(request):
     """Each test that takes it once with bf16 prompts (the default) and once with --prefill-fp8."""
 
-    from tensorfold.cuda import prompt_precision
+    from providerone.cuda import prompt_precision
 
     with prompt_precision.using(request.param):
         yield request.param

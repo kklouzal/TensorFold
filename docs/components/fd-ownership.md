@@ -4,11 +4,11 @@ A small C extension that owns one file descriptor, so that an interrupted open o
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/_fd_owner.c` |
-| Used | always: `src/tensorfold/file_io.py`, the export of offline quantization, and the media workers of the V100 lanes open files through it |
+| Code | `src/providerone/_fd_owner.c` |
+| Used | always: `src/providerone/file_io.py`, the export of offline quantization, and the media workers of the V100 lanes open files through it |
 | A change must keep | one system call per open and close, no retries, and the state published before anything can fail |
 
-`tensorfold._fd_owner.OwnedFD()` constructs a valid closed descriptor slot on the
+`providerone._fd_owner.OwnedFD()` constructs a valid closed descriptor slot on the
 declared Linux CPython targets. Construction acquires no descriptor.
 The caller must publish that slot into its operation journal **before** calling
 `owner.open(path, flags, mode=0o600, *, dir_fd=None)`. Open returns `None`; acquired

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f benchmarks/deepseek_v41/tests/test_topk_par.py (blob 1f0b6191a5215e5e27b333279462f11724c2f922).
-# TensorFold changes: imports; the script body is one pytest function asserting its own "ALL OK" criterion;
+# ProviderOne changes: imports; the script body is one pytest function asserting its own "ALL OK" criterion;
 # its CUDA-event timing loop is dropped (benchmark output, not a check).
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk, index_topk_parallel
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import index_topk, index_topk_parallel
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

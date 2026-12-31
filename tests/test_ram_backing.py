@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.ram_backing import RamObjects
+from providerone.families.qwen4_exp.cuda.ram_backing import RamObjects
 
 
 IDENTITY = "a" * 64
@@ -66,7 +66,7 @@ def test_exhaustion_and_corruption_are_explicit_and_do_not_erase_source():
 
 
 def test_reader_constructor_failure_does_not_publish_or_leak_a_claim(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda import ram_backing
 
     store = RamObjects(8, max_objects=2, max_readers=1)
     key = put(store, b"abcd")
@@ -88,8 +88,8 @@ def test_reader_constructor_failure_does_not_publish_or_leak_a_claim(monkeypatch
 
 
 def test_failed_verification_keeps_original_error_and_failed_close_owner(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     store = RamObjects(8, max_objects=2, max_readers=1)
     key = put(store, b"abcd")
@@ -115,7 +115,7 @@ def test_failed_verification_keeps_original_error_and_failed_close_owner(monkeyp
 
 @pytest.mark.parametrize("existing", [False, True])
 def test_finished_reference_return_cut_is_owned_or_rolled_back_before_caller_publication(monkeypatch, existing):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda import ram_backing
 
     store = RamObjects(16, max_objects=3, max_readers=1)
     old = put(store, b"abcd") if existing else None
@@ -143,8 +143,8 @@ def test_finished_reference_return_cut_is_owned_or_rolled_back_before_caller_pub
 
 
 def test_backing_allocation_failure_preserves_primary_and_unretired_builder(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     store = RamObjects(8, max_objects=2, max_readers=1)
     primary = MemoryError("backing allocation failure")
@@ -162,15 +162,15 @@ def test_backing_allocation_failure_preserves_primary_and_unretired_builder(monk
         with pytest.raises(MemoryError) as caught:
             store.begin(IDENTITY, 4)
     assert caught.value is primary and _unretired(primary)
-    for owner in primary.__dict__["_tensorfold_retained_owners"]:
+    for owner in primary.__dict__["_providerone_retained_owners"]:
         if isinstance(owner, ram_backing.RamBuilder):
             original(owner)
     store.close()
 
 
 def test_reuse_collision_and_reader_close_failure_preserve_both_owned_outcomes(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     store = RamObjects(16, max_objects=3, max_readers=1)
     key = put(store, b"abcd")
@@ -192,7 +192,7 @@ def test_reuse_collision_and_reader_close_failure_preserve_both_owned_outcomes(m
 
 
 def test_builder_constructor_failure_publishes_no_reservation(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda import ram_backing
 
     store = RamObjects(8, max_objects=2, max_readers=1)
     primary = MemoryError("builder construction failed")
@@ -321,9 +321,9 @@ def test_builder_checks_failure_again_after_actor_poison_before_lock_acquisition
 
 @pytest.mark.parametrize("path", ["acquire", "context", "finish"])
 def test_failed_reader_cleanup_has_durable_owner_when_diagnostic_marker_cannot_allocate(monkeypatch, path):
-    import tensorfold.cleanup as cleanup
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    import providerone.cleanup as cleanup
+    from providerone.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     store = RamObjects(16, max_objects=3, max_readers=2)
     key = put(store, b"abcd")
@@ -338,7 +338,7 @@ def test_failed_reader_cleanup_has_durable_owner_when_diagnostic_marker_cannot_a
     class FailedMarker(dict):
         @staticmethod
         def __setitem__(mapping, name, value):
-            if name == "_tensorfold_retained_owners":
+            if name == "_providerone_retained_owners":
                 raise MemoryError("diagnostic ownership marker failed")
             dict.__setitem__(mapping, name, value)
 

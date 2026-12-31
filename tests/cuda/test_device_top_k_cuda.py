@@ -1,4 +1,4 @@
-"""Native device top-k draws (``DeviceSampler.top_k``, tensorfold.cuda.sm70.topk_draw_native) on an SM70 GPU against
+"""Native device top-k draws (``DeviceSampler.top_k``, providerone.cuda.sm70.topk_draw_native) on an SM70 GPU against
 the host sampler, ranks simulated by threads on one device. The host oracles are the serving host paths themselves:
 ``sample_rows`` (candidates plus exact tie repair, then ``choose_rows``) and ``proposal_row`` (the target sampler's
 filtered, normalized distribution) for the support. The device's FP64 exp/log are libdevice's, so a draw may differ
@@ -14,10 +14,10 @@ np = pytest.importorskip("numpy")
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
     pytest.skip("an SM70 CUDA device required", allow_module_level=True)
 
-from tensorfold.cuda import device_sampling as ds
-from tensorfold.cuda import sampling as host
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import ProbabilityRow, proposal_row
+from providerone.cuda import device_sampling as ds
+from providerone.cuda import sampling as host
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import ProbabilityRow, proposal_row
 
 
 class ThreadComm:

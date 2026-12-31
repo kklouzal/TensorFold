@@ -8,7 +8,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.sm70 import gdn_chunk64_artifact as artifact
+from providerone.cuda.sm70 import gdn_chunk64_artifact as artifact
 from tools import v100_g3_native_observation as observed
 from tools import v100_native_contract_driver as driver
 
@@ -122,7 +122,7 @@ def test_actual_installed_nm_reads_held_genuine_fd_elf_and_retires_descriptor(mo
     import errno
     import os
 
-    import tensorfold._fd_owner as genuine
+    import providerone._fd_owner as genuine
 
     path = Path(genuine.__file__)
     assert str(path).startswith("/opt/venv/") and path.suffix == ".so"

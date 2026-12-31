@@ -5,7 +5,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+from providerone.families.qwen4_exp.cuda.execution_identity import digest
 from tools import v100_target_window_teacher as window
 
 

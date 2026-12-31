@@ -20,7 +20,7 @@ IMAGE = "sha256:" + "a" * 64
 
 @pytest.fixture(autouse=True)
 def ordinary_profile(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_SM70_PROFILE", "optimized")
+    monkeypatch.setenv("PROVIDERONE_SM70_PROFILE", "optimized")
 
 
 @pytest.fixture(scope="module")
@@ -233,7 +233,7 @@ def test_fused_native_proxy_preserves_call_and_qualifies_without_standalone_enco
     assert proxy.ordinary is native.ordinary
     assert proxy.prep_q4("unchanged", kcodec, vcodec) is result
     assert called == [(("unchanged", kcodec, vcodec), {})]
-    observer.returned("tensorfold.cuda.sm70.attention_native.attention", {"kcodec": kcodec, "vcodec": vcodec})
+    observer.returned("providerone.cuda.sm70.attention_native.attention", {"kcodec": kcodec, "vcodec": vcodec})
     coverage = quality.native_coverage(observer.counts, q4_required=True)
     assert coverage["passed"] and coverage["fused_prep_q4_calls"] == 1 and coverage["standalone_encode_calls"] == 0
     warm = {key.replace("teacher:", "warm:"): value for key, value in observer.counts.items()}
@@ -241,7 +241,7 @@ def test_fused_native_proxy_preserves_call_and_qualifies_without_standalone_enco
 
 
 def test_required_native_coverage_names_match_exact_sm70_candidates():
-    from tensorfold.families.qwen4_exp.cuda.sm70_kv import ROTOR_Q4, ROTOR_Q4_NORM, COMPACT_Q4
+    from providerone.families.qwen4_exp.cuda.sm70_kv import ROTOR_Q4, ROTOR_Q4_NORM, COMPACT_Q4
 
     # This frozen 714-step quality tool observes the historical Signed128 and
     # Signed64-norm kernels. Compact Planar4 has separate codec/native gates;
@@ -257,8 +257,8 @@ def test_required_native_coverage_names_match_exact_sm70_candidates():
 def test_other_codec_flags_cannot_satisfy_q4_native_coverage(codec):
     observer = quality.NativeObserver()
     observer.phase = "teacher"
-    observer.returned("tensorfold.cuda.sm70.family_native.prep_q4", {"kcodec": codec, "vcodec": 0})
-    observer.returned("tensorfold.cuda.sm70.attention_native.attention", {"kcodec": codec, "vcodec": 0})
+    observer.returned("providerone.cuda.sm70.family_native.prep_q4", {"kcodec": codec, "vcodec": 0})
+    observer.returned("providerone.cuda.sm70.attention_native.attention", {"kcodec": codec, "vcodec": 0})
     assert not quality.native_coverage(observer.counts, q4_required=True)["passed"]
 
 
@@ -441,7 +441,7 @@ def test_diagnostic_retention_exhaustion_happens_after_both_owners_retire(tmp_pa
 
 
 def owned_plan_data(mode='capture', reference=None):
-    return {'schema': 'tensorfold.owned-teacher-plan-v1', 'mode': mode, 'vocab': 16, 'context': 64,
+    return {'schema': 'providerone.owned-teacher-plan-v1', 'mode': mode, 'vocab': 16, 'context': 64,
             'input_ids': [1, 2, 3], 'max_frames': 2, 'reference': reference, 'read_timeout_s': 60,
             'identity': {'run_id': 'run1', 'case_id': 'case1', 'model_sha256': 'a' * 64,
                          'frontend_sha256': 'b' * 64, 'profile_sha256': 'c' * 64}}
@@ -449,7 +449,7 @@ def owned_plan_data(mode='capture', reference=None):
 
 def load_owned_plan(tmp_path, monkeypatch, data):
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda import retention_resources
+    from providerone.families.qwen4_exp.cuda import retention_resources
     # Pure logic tests deliberately substitute the selected-runtime proof;
     # they do not qualify this ARM test container's Python/native projection.
     monkeypatch.setattr(retention_resources, '_json_payload_policy',
@@ -509,10 +509,10 @@ def teacher_fixture(tmp_path, monkeypatch, prepared, *, chosen=3, close_error=No
         return decode.tp_sample_rows(w, kwargs['logits'], positions, sampling)
     decode.tp_sample_rows = multi.tp_sample_rows = sample
     decode.choose_gathered = multi.choose_gathered = gathered
-    package = ModuleType('tensorfold.families.qwen4_exp.cuda')
+    package = ModuleType('providerone.families.qwen4_exp.cuda')
     package.decode, package.multi = decode, multi
-    package.retention_resources = sys.modules['tensorfold.families.qwen4_exp.cuda.retention_resources']
-    monkeypatch.setitem(sys.modules, 'tensorfold.families.qwen4_exp.cuda', package)
+    package.retention_resources = sys.modules['providerone.families.qwen4_exp.cuda.retention_resources']
+    monkeypatch.setitem(sys.modules, 'providerone.families.qwen4_exp.cuda', package)
     monkeypatch.setitem(sys.modules, 'torch', runtime)
     def gather(source, destination):
         events.append('all-gather')
@@ -625,7 +625,7 @@ def spy_teacher_rank_records(observer, prepared):
     for rank in range(8):
         profile = json.loads((observer.directory.parent / f'teacher-rank{rank}/summary.json').read_text())['actual_owned_profile']
         (observer.directory.parent / f'rank-{rank}.json').write_text(json.dumps({
-            'schema': 'tensorfold.private-owned-qualification-v1', 'rank': rank, 'world': 8, 'mtp_banks': 0,
+            'schema': 'providerone.private-owned-qualification-v1', 'rank': rank, 'world': 8, 'mtp_banks': 0,
             'teacher_profile': profile, 'tool_sha256': 'c' * 64, 'runtime_cli_sha256': 'd' * 64,
             'history_host_obligation': {'global_bytes': prepared['resources']['global_host_obligation_bytes'],
                                         'input_sha256': prepared['input_sha256']}}))
@@ -770,7 +770,7 @@ def test_owned_teacher_local_rank_close_is_not_a_cohort_authority(tmp_path, monk
 
 def test_owned_teacher_replay_metadata_failure_precedes_any_payload_traversal(tmp_path, monkeypatch):
     prepared = load_owned_plan(tmp_path, monkeypatch, owned_plan_data())
-    reference = {'schema': 'tensorfold.owned-teacher-authority-v1', 'mode': 'capture', 'method': 'none',
+    reference = {'schema': 'providerone.owned-teacher-authority-v1', 'mode': 'capture', 'method': 'none',
                  'closed': True, 'finished': True, 'failed': False, 'cohort_complete': True, 'launch_exit': 0,
                  'vocab': 16, 'input_ids': [1, 2, 3], 'teacher_ids': [3, 3],
                  'declared_identity': prepared['data']['identity'], 'rank_receipts': [{}] * 8,
@@ -803,7 +803,7 @@ class Block(importlib.abc.MetaPathFinder):
   if fullname.split('.')[0] in ('torch','numpy'):
    raise AssertionError('accelerator/array runtime imported by parent DATA validation')
 sys.meta_path.insert(0, Block())
-from tensorfold.families.qwen4_exp.cuda import retention_resources
+from providerone.families.qwen4_exp.cuda import retention_resources
 retention_resources._json_payload_policy=lambda:SimpleNamespace(frame_work=1024,identity='CPU-spy-not-selected-proof')
 from tools import v100_rotorquant_quality as quality
 prepared=quality.owned_teacher_plan(sys.argv[1])
@@ -817,7 +817,7 @@ assert 'torch' not in sys.modules and 'numpy' not in sys.modules
 
 
 def test_owned_teacher_unsupported_runtime_policy_refuses_before_input_read(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retention_resources
+    from providerone.families.qwen4_exp.cuda import retention_resources
     primary = ValueError('selected runtime proof unavailable')
     def refuse():
         raise primary
@@ -884,7 +884,7 @@ def test_owned_teacher_failure_path_uses_preloaded_helper_and_preserves_notifica
     observer.fail = notify_then_fail
     original_import = builtins.__import__
     def late_import(name, *args, **kwargs):
-        if name == 'tensorfold.cleanup':
+        if name == 'providerone.cleanup':
             raise MemoryError('late failure-path helper import is forbidden')
         return original_import(name, *args, **kwargs)
     monkeypatch.setattr(builtins, '__import__', late_import)
@@ -998,7 +998,7 @@ def test_owned_teacher_alias_restore_keeps_sampler_primary_under_aggregation_exh
 def hc_teacher_engine(monkeypatch, *, rows=9, policy=None):
     """Typed owner without CUDA effects; validates adapter admission only."""
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda import hc_readout_graphs, hc_plans
+    from providerone.families.qwen4_exp.cuda import hc_readout_graphs, hc_plans
     if policy is not None:
         monkeypatch.setattr(hc_readout_graphs, 'POLICY', policy)
     plans = object.__new__(hc_readout_graphs.HCReadoutGraphs)

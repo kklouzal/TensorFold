@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.cuda.sm70 import rotorquant_q4_tables as tables
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.cuda.sm70 import rotorquant_q4_tables as tables
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
 
 def test_native_tables_are_exact_authority_materialization():

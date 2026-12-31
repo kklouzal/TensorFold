@@ -10,7 +10,7 @@ import pytest
 
 
 def test_windows_dumps_stacks_through_a_python_handler(monkeypatch):
-    from tensorfold.server import stacks
+    from providerone.server import stacks
 
     seen = {}
     monkeypatch.setattr(stacks, "faulthandler", types.SimpleNamespace(dump_traceback=lambda **kw: seen.update(kw)))
@@ -23,7 +23,7 @@ def test_windows_dumps_stacks_through_a_python_handler(monkeypatch):
 
 
 def test_a_hung_up_client_reads_as_cancelled():
-    from tensorfold.server.cancellation import socket_cancellation
+    from providerone.server.cancellation import socket_cancellation
 
     listen, other = socket.socketpair()
     other.close()                              # the client hung up: the next peek says so, on either OS
@@ -34,7 +34,7 @@ def test_a_hung_up_client_reads_as_cancelled():
 
 
 def test_a_live_connection_never_reads_as_cancelled():
-    from tensorfold.server.cancellation import socket_cancellation
+    from providerone.server.cancellation import socket_cancellation
 
     listen, other = socket.socketpair()
     with listen, other:                        # a byte to peek is not a hang-up, and either answer must not block
@@ -44,7 +44,7 @@ def test_a_live_connection_never_reads_as_cancelled():
 
 def test_a_windows_read_stages_through_a_pinned_block(tmp_path):
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda import direct_read
+    from providerone.cuda import direct_read
 
     data = bytes(range(256)) * 4
     path = tmp_path / "weights.bin"
@@ -58,7 +58,7 @@ def test_a_windows_read_stages_through_a_pinned_block(tmp_path):
 
 def test_tensor_parallel_is_refused_on_windows_by_name():
     pytest.importorskip("torch")
-    from tensorfold.cuda import comm
+    from providerone.cuda import comm
 
     with mock.patch.object(os, "name", "nt"):
         with pytest.raises(RuntimeError, match="does not run tensor-parallel"):
@@ -66,7 +66,7 @@ def test_tensor_parallel_is_refused_on_windows_by_name():
 
 
 def test_an_sm75_card_is_refused_by_name_at_startup():
-    from tensorfold.cuda import build
+    from providerone.cuda import build
 
     gpu = types.SimpleNamespace(
         version=types.SimpleNamespace(cuda="13.2"),

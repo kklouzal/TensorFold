@@ -6,13 +6,13 @@ import torch
 
 from test_flashnext_dspark_runtime import attach, exact, target_equal, weights
 from test_flashnext_dspark_taps import oracle
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.decode import prefill
-from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
-from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, KVNumericError
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.decode import prefill
+from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
+from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+from providerone.families.qwen4_exp.cuda.state import Buffers, KVNumericError
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native DSpark target graph composition")
 
@@ -141,7 +141,7 @@ def test_six_lane_target_bound_replay_matches_eager_context_and_partial_commit_w
                 st.cur = [1 - parity for parity in st.cur]
                 # This fixture-only equivalent physical parity transition must
                 # be explicitly acknowledged by its auxiliary stamp.
-                from tensorfold.families.qwen4_exp.cuda.dspark_cuda import _Stamp
+                from providerone.families.qwen4_exp.cuda.dspark_cuda import _Stamp
                 st.dspark.stamp = _Stamp.read(st)
         states, counts = list(reversed(dec.free)), (1, 3, 2, 1, 2, 3)
         reference = Buffers(w, dec.buf.rows, 64, moe_prefill=dec.buf.moe.plan.prefill)

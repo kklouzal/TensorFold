@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.cuda import capacity
+from providerone.cuda import capacity
 
 GIB = 1 << 30
 
@@ -21,7 +21,7 @@ def physical(monkeypatch):
         calls["cgroup"] += 1
         return 12 * GIB
 
-    monkeypatch.delenv("TENSORFOLD_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MEMORY_RESERVE_GIB", raising=False)
     monkeypatch.setattr(capacity, "_meminfo", memory)
     monkeypatch.setattr(capacity, "host_cgroup_bytes", cgroup)
     monkeypatch.setattr(capacity, "host_stream_bytes", lambda: pytest.fail("admission must not resample memory"))
@@ -63,7 +63,7 @@ def test_no_exposed_cgroup_controller_uses_physical_authority(physical, monkeypa
 
 
 def test_existing_explicit_host_reserve_is_consumed_without_another_knob(physical, monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "6")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "6")
     result = capacity.admit_host_commitment(4 * GIB)
     assert result["effective_os_reserve_bytes"] == 6 * GIB and result["usable_remaining_bytes"] == 4 * GIB
 
@@ -153,7 +153,7 @@ def test_missing_actual_membership_interface_keeps_physical_authority(monkeypatc
             raise FileNotFoundError(path)
         return original(path, *args, **kwargs)
 
-    monkeypatch.delenv("TENSORFOLD_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MEMORY_RESERVE_GIB", raising=False)
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 64 * GIB, "MemAvailable": 10 * GIB})
     monkeypatch.setattr(Path, "read_text", read)
     result = capacity.admit_host_commitment(1)

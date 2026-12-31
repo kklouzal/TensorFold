@@ -9,7 +9,7 @@ import __future__
 from pathlib import Path
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/direct_read.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone/cuda/direct_read.py"
 
 
 class Controls(unittest.TestCase):

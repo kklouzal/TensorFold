@@ -1,8 +1,8 @@
-name: tensorfold-discrete-gpu
+name: providerone-discrete-gpu
 
 services:
-  tensorfold:
-    image: ${TENSORFOLD_IMAGE:?Set TENSORFOLD_IMAGE to the built fork image}
+  providerone:
+    image: ${PROVIDERONE_IMAGE:?Set PROVIDERONE_IMAGE to the built fork image}
     command:
       - serve
       - /model
@@ -46,7 +46,7 @@ services:
       TMPDIR: /tmp
       HF_HOME: /work/huggingface
       HF_HUB_OFFLINE: '1'
-      TENSORFOLD_NO_UPDATE_CHECK: '1'
+      PROVIDERONE_NO_UPDATE_CHECK: '1'
       MAX_JOBS: '8'
       PYTHONUNBUFFERED: '1'
     volumes:

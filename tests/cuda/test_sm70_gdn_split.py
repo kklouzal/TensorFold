@@ -4,8 +4,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.sm70 import gdn_native  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch, widths  # noqa: E402
+from providerone.cuda.sm70 import gdn_native  # noqa: E402 - optional backend guard precedes CUDA imports
+from providerone.families.qwen4_exp.cuda.gdn import GDNScratch, widths  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="the FP16 GDN provider requires actual SM70 execution")

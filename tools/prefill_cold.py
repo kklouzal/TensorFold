@@ -1,7 +1,7 @@
 """Cold prefill against any OpenAI server: chat prompts of fixed token lengths from the Python standard library,
 a unique first line each so no cached prefix resumes; TTFT and prompt tok/s per length.
 
-build (where tensorfold is installed): python3 tools/prefill_cold.py build MODEL_DIR PROMPTS.json
+build (where providerone is installed): python3 tools/prefill_cold.py build MODEL_DIR PROMPTS.json
 run (any client):                      python3 tools/prefill_cold.py run URL MODEL PROMPTS.json OUT.json
 Response budgets: --response-mib defaults to 16MiB, --sse-line-kib to 64KiB.
 Raise them for larger valid replies or servers that batch a response into one
@@ -43,7 +43,7 @@ def build(model_dir: str, out: str) -> None:
 
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     tok = Tokenizer.from_file(str(Path(model_dir) / "tokenizer.json"))
     template = ChatTemplate(Path(model_dir))

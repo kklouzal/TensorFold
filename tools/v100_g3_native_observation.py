@@ -50,7 +50,7 @@ def _exports(path, driver):
 
 
 def provider_paths(prepared):
-    from tensorfold.cuda.sm70.gdn_chunk64_artifact import loaded_compiler
+    from providerone.cuda.sm70.gdn_chunk64_artifact import loaded_compiler
 
     from . import v100_native_contract_driver as driver
 

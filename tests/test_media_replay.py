@@ -10,11 +10,11 @@ from types import SimpleNamespace
 from PIL import Image
 import pytest
 
-from tensorfold.vision.images import ImageSource
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.media_frontend import MediaExecutor, ReplayMediaFrontend
-from tensorfold.vision.replay import MediaBusy, MediaCancelled, MediaEnvelope, MediaProbe, ReplayRef, ReplayStore, open_replay
-from tensorfold.vision.videos import VideoSource
+from providerone.vision.images import ImageSource
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.media_frontend import MediaExecutor, ReplayMediaFrontend
+from providerone.vision.replay import MediaBusy, MediaCancelled, MediaEnvelope, MediaProbe, ReplayRef, ReplayStore, open_replay
+from providerone.vision.videos import VideoSource
 
 
 def envelope(**changes):
@@ -135,7 +135,7 @@ def test_ref_mutation_symlink_and_wrong_owner_are_rejected(tmp_path):
 
 
 def test_url_staging_reuses_bounded_security_fetch(tmp_path, monkeypatch):
-    from tensorfold.vision import images_http, media_worker
+    from providerone.vision import images_http, media_worker
     raw = b"not-decoded-at-staging"
     calls = []
     monkeypatch.setattr(images_http, "fetch_image", lambda url, **kwargs: (calls.append((url, kwargs)) or (raw, "image/png")))
@@ -152,9 +152,9 @@ def test_url_staging_reuses_bounded_security_fetch(tmp_path, monkeypatch):
 
 
 def test_bounded_source_hook_precedes_eager_decode_and_preserves_interleaving(tmp_path, monkeypatch):
-    from tensorfold.server.prompts import prepare_images
-    from tensorfold.vision import images
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
+    from providerone.server.prompts import prepare_images
+    from providerone.vision import images
+    from providerone.vision.media_frontend import PreparedReplayMedia
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     monkeypatch.setattr(images, "load_images", lambda *a, **kw: pytest.fail("eager decode called"))
@@ -188,7 +188,7 @@ def test_actual_pts_adapter_has_explicit_identity_and_exact_temporal_means():
 
 
 def test_cancelled_executor_never_starts_a_worker(tmp_path, monkeypatch):
-    from tensorfold.vision import media_frontend
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     lease = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
@@ -200,8 +200,8 @@ def test_cancelled_executor_never_starts_a_worker(tmp_path, monkeypatch):
 
 
 def test_unresolved_worker_poison_preserves_capacity_and_replay_owners(tmp_path, monkeypatch):
-    from tensorfold.cuda.expert_launch import UnresolvedRankSessions
-    from tensorfold.vision import media_frontend
+    from providerone.cuda.expert_launch import UnresolvedRankSessions
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     lease = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
@@ -230,7 +230,7 @@ def test_replay_root_requires_actual_service_ownership_and_no_symlink(tmp_path):
 
 
 def test_failed_partial_stage_keeps_encoded_charge_when_removal_fails(tmp_path, monkeypatch):
-    from tensorfold.vision import replay
+    from providerone.vision import replay
     store = ReplayStore(tmp_path, envelope())
     primary = ValueError("staging failed after writing")
     def failed(self, record, target, cancelled, **kwargs):
@@ -248,8 +248,8 @@ def test_failed_partial_stage_keeps_encoded_charge_when_removal_fails(tmp_path, 
 
 def test_diagnostic_seal_failure_closes_exact_raw_descriptor(tmp_path, monkeypatch):
     import os
-    from tensorfold import _fd_owner
-    from tensorfold.vision import media_frontend
+    from providerone import _fd_owner
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     original, acquired, descriptors = _fd_owner.OwnedFD, [], []
     def create():
@@ -271,7 +271,7 @@ def test_diagnostic_seal_failure_closes_exact_raw_descriptor(tmp_path, monkeypat
 
 def test_supervisor_constructor_oom_fallback_retains_owner_and_capacity(tmp_path, monkeypatch):
     import tempfile
-    from tensorfold.cuda import expert_launch
+    from providerone.cuda import expert_launch
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     primary = RuntimeError("retirement proof failed")
@@ -302,7 +302,7 @@ def test_supervisor_constructor_oom_fallback_retains_owner_and_capacity(tmp_path
 
 def test_supervisor_hostile_exception_needs_no_attribute_inspection(tmp_path, monkeypatch):
     import tempfile
-    from tensorfold.vision import media_frontend
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     class OverriddenError(RuntimeError):
@@ -330,8 +330,8 @@ def test_borrow_handle_concurrent_close_retires_once(tmp_path):
 
 
 def test_server_source_publication_failure_retires_acquired_replay(tmp_path, monkeypatch):
-    from tensorfold.server import prompts
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
+    from providerone.server import prompts
+    from providerone.vision.media_frontend import PreparedReplayMedia
     store = ReplayStore(tmp_path, envelope())
     source = image_source()
     lease = store.stage([source], allow_urls=False, cancelled=lambda: False)
@@ -356,7 +356,7 @@ def test_foreign_size_and_probe_option_ranges_reject_before_conversion(changes):
 
 
 def test_replay_partial_close_refuses_borrows_and_requires_containment(tmp_path, monkeypatch):
-    from tensorfold.vision import replay
+    from providerone.vision import replay
     store = ReplayStore(tmp_path, envelope())
     lease = store.stage([image_source(), image_source()], allow_urls=False, cancelled=lambda: False)
     original, count = replay.shutil.rmtree, 0
@@ -383,8 +383,8 @@ def test_replay_partial_close_refuses_borrows_and_requires_containment(tmp_path,
 def test_diagnostic_close_uses_observable_native_retirement(tmp_path, monkeypatch, failure):
     import os
     import tempfile
-    from tensorfold import _fd_owner
-    from tensorfold.vision import media_frontend
+    from providerone import _fd_owner
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     original, captured = _fd_owner.OwnedFD, []
@@ -426,7 +426,7 @@ def test_diagnostic_close_uses_observable_native_retirement(tmp_path, monkeypatc
 @pytest.mark.parametrize("failure", ["handle", "reservation"])
 def test_pixel_partial_close_rejects_new_borrows_and_release_is_idempotent(tmp_path, monkeypatch, failure):
     import tempfile
-    from tensorfold.vision.media_frontend import PixelUnitLease
+    from providerone.vision.media_frontend import PixelUnitLease
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     replay = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
@@ -470,7 +470,7 @@ def test_pixel_partial_close_rejects_new_borrows_and_release_is_idempotent(tmp_p
 @pytest.mark.parametrize("kind", ["replay", "pixels"])
 def test_interrupted_borrow_retirement_cannot_expose_retired_storage(tmp_path, kind):
     import tempfile
-    from tensorfold.vision.media_frontend import PixelUnitLease
+    from providerone.vision.media_frontend import PixelUnitLease
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     replay = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
@@ -503,7 +503,7 @@ def test_interrupted_borrow_retirement_cannot_expose_retired_storage(tmp_path, k
 
 def test_replay_hash_reads_only_the_admitted_extent_plus_one(tmp_path, monkeypatch):
     from contextlib import contextmanager
-    from tensorfold import tensor_file
+    from providerone import tensor_file
     store = ReplayStore(tmp_path, envelope())
     lease = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
     ref = lease.refs[0]
@@ -539,7 +539,7 @@ def test_replay_hash_reads_only_the_admitted_extent_plus_one(tmp_path, monkeypat
 @pytest.mark.parametrize("target", ["stage", "metadata", "pixels"])
 def test_post_publication_staging_failure_releases_the_caller_known_token(tmp_path, monkeypatch, target):
     import tempfile
-    from tensorfold.vision.media_worker import PROCESSOR_ID
+    from providerone.vision.media_worker import PROCESSOR_ID
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     replay = None
@@ -571,7 +571,7 @@ def test_post_publication_staging_failure_releases_the_caller_known_token(tmp_pa
 def test_post_release_interruption_does_not_orphan_worker_capacity(tmp_path, monkeypatch, target):
     import os
     import tempfile
-    from tensorfold.vision import media_frontend
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     original = executor._release_staging if target == "metadata" else executor._retire_worker
@@ -599,7 +599,7 @@ def test_post_release_interruption_does_not_orphan_worker_capacity(tmp_path, mon
 def test_preentry_cleanup_failure_retains_claims_and_requires_containment(tmp_path, monkeypatch, target):
     import os
     import tempfile
-    from tensorfold.vision import media_frontend
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     primary = MemoryError("before resource retirement")
@@ -623,7 +623,7 @@ def test_preentry_cleanup_failure_retains_claims_and_requires_containment(tmp_pa
 
 @pytest.mark.parametrize("target", ["stage", "stage_existing_fatal", "pixels"])
 def test_preentry_unpublished_cleanup_failure_contains_the_store(tmp_path, monkeypatch, target):
-    from tensorfold.vision.media_worker import PROCESSOR_ID
+    from providerone.vision.media_worker import PROCESSOR_ID
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     replay = None
@@ -664,7 +664,7 @@ def test_preentry_unpublished_cleanup_failure_contains_the_store(tmp_path, monke
 
 
 def test_directory_wrapper_failure_removes_the_already_created_directory(tmp_path, monkeypatch):
-    from tensorfold.vision import replay
+    from providerone.vision import replay
     store = ReplayStore(tmp_path, envelope())
     def failed(*args):
         raise MemoryError("path wrapper failed")
@@ -675,7 +675,7 @@ def test_directory_wrapper_failure_removes_the_already_created_directory(tmp_pat
 
 
 def test_uncertain_removed_directory_retry_preserves_reused_path_and_new_claims(tmp_path, monkeypatch):
-    from tensorfold.vision import replay
+    from providerone.vision import replay
     store = ReplayStore(tmp_path, envelope())
     old = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
     directory = Path(old.refs[0].path).parent
@@ -745,8 +745,8 @@ def test_replay_borrow_pressure_is_busy_and_recovers_after_retirement(tmp_path):
 
 @pytest.mark.parametrize("busy,status", [(True, 503), (False, 400)])
 def test_source_preparation_preserves_typed_busy_and_bad_input(tmp_path, busy, status):
-    from tensorfold.server.errors import RequestError, status_of
-    from tensorfold.server.prompts import prepare_images
+    from providerone.server.errors import RequestError, status_of
+    from providerone.server.prompts import prepare_images
     error = MediaBusy("temporarily occupied") if busy else ImageInputError("invalid media")
     def failed(*args, **kwargs):
         raise error
@@ -760,7 +760,7 @@ def test_source_preparation_preserves_typed_busy_and_bad_input(tmp_path, busy, s
 
 
 def test_fatal_probe_context_preserves_primary_and_retained_borrow(tmp_path, monkeypatch):
-    from tensorfold.vision import media_frontend
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     lease = store.stage([image_source()], allow_urls=False, cancelled=lambda: False)
@@ -772,14 +772,14 @@ def test_fatal_probe_context_preserves_primary_and_retained_borrow(tmp_path, mon
         executor.probe_replay(lease.refs[0], cancelled=lambda: False)
     assert raised.value is primary and store._failure is primary
     assert lease._borrows == 1 and store._staging > 0 and store._bytes > 0
-    retained = BaseException.__dict__["__dict__"].__get__(primary)["_tensorfold_retained_owners"]
+    retained = BaseException.__dict__["__dict__"].__get__(primary)["_providerone_retained_owners"]
     assert any(owner in lease._borrowers for owner in retained)
 
 
 def test_server_fatal_value_error_is_containment_not_input_refusal(tmp_path, monkeypatch):
-    from tensorfold.server.prompts import prepare_images
-    from tensorfold.server.errors import RequestError
-    from tensorfold.vision import media_frontend
+    from providerone.server.prompts import prepare_images
+    from providerone.server.errors import RequestError
+    from providerone.vision import media_frontend
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     frontend = ReplayMediaFrontend(store, executor, lambda *a, **k: None, cancelled=lambda: False, allow_urls=False)
@@ -796,9 +796,9 @@ def test_server_fatal_value_error_is_containment_not_input_refusal(tmp_path, mon
 
 
 def test_server_planner_error_with_terminal_directory_cleanup_is_containment(tmp_path, monkeypatch):
-    from tensorfold.server.prompts import prepare_images
-    from tensorfold.vision import replay
-    from tensorfold.vision.media_worker import PROCESSOR_ID
+    from providerone.server.prompts import prepare_images
+    from providerone.vision import replay
+    from providerone.vision.media_worker import PROCESSOR_ID
     store = ReplayStore(tmp_path, envelope())
     executor = MediaExecutor(store)
     primary, cleanup = ValueError("invalid expanded input"), OSError("terminal directory cleanup")
@@ -818,5 +818,5 @@ def test_server_planner_error_with_terminal_directory_cleanup_is_containment(tmp
             {"type": "image_url", "image_url": {"url": source.url}}]}], str)
     assert store._failure is cleanup and store._leases == 1
     assert BaseException.__cause__.__get__(primary) is cleanup
-    retained = BaseException.__dict__["__dict__"].__get__(primary)["_tensorfold_retained_owners"]
+    retained = BaseException.__dict__["__dict__"].__get__(primary)["_providerone_retained_owners"]
     assert retained and retained[0]._directory_failure is cleanup

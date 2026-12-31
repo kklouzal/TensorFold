@@ -9,12 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import prefix
-from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
-from tensorfold.families.deepseek_v4.cuda.tier_index import TierIndex
-from tensorfold.families.gemma4.sm70 import prefix_host
-from tensorfold.families.qwen4_exp.cuda import prefix_index
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex, compact
+from providerone.families.deepseek_v4.cuda import prefix
+from providerone.families.deepseek_v4.cuda.prefix import chunk_end
+from providerone.families.deepseek_v4.cuda.tier_index import TierIndex
+from providerone.families.gemma4.sm70 import prefix_host
+from providerone.families.qwen4_exp.cuda import prefix_index
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex, compact
 from tests.test_deepseek_v41_prefix import A, T, U, _Head, _host_owner
 
 NOW = prefix.HostTier
@@ -107,7 +107,7 @@ def _build(monkeypatch, walks, mib, retain, pin, clock):
 
 
 def _turn(o, prompt, reply, session):
-    from tensorfold.cuda.memory_gate import NoRoom
+    from providerone.cuda.memory_gate import NoRoom
     s = SimpleNamespace(prompt=compact(prompt), count=4, draft=True, session=session, publish=True)
     try:
         o.place(s, o._cap(len(prompt) + 4), True)

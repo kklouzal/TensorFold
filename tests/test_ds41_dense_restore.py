@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.sm70 import ds41_dense as dense
+from providerone.cuda.sm70 import ds41_dense as dense
 
 
 def _member(weight):

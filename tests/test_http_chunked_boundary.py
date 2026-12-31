@@ -4,8 +4,8 @@ from io import BytesIO
 from types import SimpleNamespace
 import unittest
 
-from tensorfold.server import request_body
-from tensorfold.server.errors import RequestError
+from providerone.server import request_body
+from providerone.server.errors import RequestError
 
 
 def request(wire, *, version='HTTP/1.1'):

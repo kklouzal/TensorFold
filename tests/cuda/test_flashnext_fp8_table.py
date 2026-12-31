@@ -19,9 +19,9 @@ torch = pytest.importorskip("torch")
 
 from tests.cuda.nvfp4_tiny import write  # noqa: E402
 
-from tensorfold.cleanup import raise_failures  # noqa: E402
-from tensorfold.families.qwen4_exp import check  # noqa: E402
-from tensorfold.families.qwen4_exp.host_table import BF16Table, FP8Table  # noqa: E402
+from providerone.cleanup import raise_failures  # noqa: E402
+from providerone.families.qwen4_exp import check  # noqa: E402
+from providerone.families.qwen4_exp.host_table import BF16Table, FP8Table  # noqa: E402
 
 # Binary non-power-of-two scale, with exact BF16 halfway cases and ordinary
 # finite model-sized rows. 1.0 * this scale rounds to the even BF16 neighbour.
@@ -110,7 +110,7 @@ def _pair(root: Path, *, prefix: str = "", nested: bool = False, scale: np.float
 
 @contextmanager
 def _loaded(directory: Path):
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     weights = load(directory, mtp=True, draft_vocab=128)
     primary = None
@@ -132,9 +132,9 @@ def _loaded(directory: Path):
 @pytest.mark.parametrize("prefix,nested", [("", False), ("model.language_model.", True)],
                          ids=["plain-flat", "published-nested"])
 def test_fp8_table_admission_loading_and_staging_are_bf16_byte_exact(tmp_path, prefix, nested):
-    from tensorfold.families.qwen4_exp.cuda import glue
-    from tensorfold.families.qwen4_exp.cuda.forward import stage_ple_rows
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda.forward import stage_ple_rows
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     actual, reference, rows, _ = _pair(tmp_path, prefix=prefix, nested=nested)
     check(actual)
@@ -161,8 +161,8 @@ def test_fp8_table_admission_loading_and_staging_are_bf16_byte_exact(tmp_path, p
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="requires real CUDA model execution")
 @pytest.mark.parametrize("seed", [None, 7], ids=["greedy", "keyed"])
 def test_fp8_table_tiny_logits_and_complete_generation_equal_converted_bf16(tmp_path, seed):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
 
     actual, reference, _, _ = _pair(tmp_path, prefix="model.language_model.", nested=True)
     sampling = None if seed is None else Sampling(seed=seed, top_k=20, top_p=0.95)
@@ -205,7 +205,7 @@ def test_fp8_table_non_scalar_scale_is_rejected_before_row_consumption(tmp_path)
     config = json.loads((actual / "config.json").read_text())
     malformed = _write(tmp_path / "non-scalar", config, entries)
     check(malformed)
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     with pytest.raises(ValueError, match="one n-gram table scale"):
         load(malformed, mtp=True, draft_vocab=128)

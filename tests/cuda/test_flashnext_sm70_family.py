@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import attention, gdn, glue
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import attention, gdn, glue
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 FP16 family")
 
@@ -156,7 +156,7 @@ def test_half_ple_conv_history_is_chunk_equivalent():
 
 
 def _small_weights(include_ple=False, *, hidden=256, lowrank=32, head_dim=128):
-    from tensorfold.families.qwen4_exp.cuda.weight_types import AttnW, Config, GDNW, HC, LayerW, MoEW, PLEW, Weights
+    from providerone.families.qwen4_exp.cuda.weight_types import AttnW, Config, GDNW, HC, LayerW, MoEW, PLEW, Weights
 
     torch.manual_seed(183)
     dims, streams, low, vocab, nk, nv, heads, hk, hd = hidden, 4, lowrank, 512, 2, 6, 3, 1, head_dim
@@ -250,8 +250,8 @@ def _small_weights(include_ple=False, *, hidden=256, lowrank=32, head_dim=128):
 
 @pytest.mark.parametrize("include_ple", [False, True])
 def test_existing_family_forward_prefill_decode_and_snapshot_half_identity(include_ple):
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(include_ple)
     prompt = [4, 17, 3, 99, 33]
@@ -284,8 +284,8 @@ def test_existing_family_forward_prefill_decode_and_snapshot_half_identity(inclu
 
 
 def test_half_prefill_cut_snapshot_can_resume_with_ple_and_gdn():
-    from tensorfold.families.qwen4_exp.cuda.forward import Cut, commit, cut_snapshot, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import Cut, commit, cut_snapshot, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(True)
     tokens = [4, 17, 3, 99, 33]
@@ -307,8 +307,8 @@ def test_half_prefill_cut_snapshot_can_resume_with_ple_and_gdn():
 
 
 def test_native_gdn_large_prompt_and_multiple_kept_prefixes_match_unsplit_chain():
-    from tensorfold.families.qwen4_exp.cuda.forward import Cut, _prefill_chain
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import Cut, _prefill_chain
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights()
     c, rows = w.cfg, 2049
@@ -337,8 +337,8 @@ def test_native_gdn_large_prompt_and_multiple_kept_prefixes_match_unsplit_chain(
 
 
 def test_half_existing_compute_keeps_multiple_request_states_independent():
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, forward, stage
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, compute, forward, stage
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(True)
     left, right = State(w, 16, 8, "fp16"), State(w, 16, 8, "fp16")
@@ -383,7 +383,7 @@ def test_native_half_gdn_empty_rows_and_prelaunch_disjointness():
 
 
 def test_int8_bytes_match_existing_codec_and_half_decode_scalar_oracle():
-    from tensorfold.families.qwen4_exp.cuda.kvcache import quantize_ref
+    from providerone.families.qwen4_exp.cuda.kvcache import quantize_ref
 
     torch.manual_seed(419)
     value = torch.randn((7, 1, 128), device="cuda", dtype=torch.float16)
@@ -398,9 +398,9 @@ def test_int8_bytes_match_existing_codec_and_half_decode_scalar_oracle():
 
 @pytest.mark.parametrize("key,value", [("int8", "int8"), ("fp16", "int8"), ("int8", "fp16")])
 def test_half_integer_kv_forward_prefix_copy_and_state_are_chunk_equivalent(key, value):
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     w = _small_weights(True)
     pair = get_pair("fp16", key, value)
@@ -427,9 +427,9 @@ def test_half_integer_kv_forward_prefix_copy_and_state_are_chunk_equivalent(key,
 @pytest.mark.parametrize("cache", ["fp16", "int8"])
 def test_whole_half_forward_graph_replays_advancing_positions_and_both_gdn_parities(cache):
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.graphs import Graphs
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.graphs import Graphs
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(True)
     graph_state, eager_state = [State(w, 24, 12, cache) for _ in range(2)]

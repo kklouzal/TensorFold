@@ -7,8 +7,8 @@ import math
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
-from tensorfold.families.qwen4_exp.kv_formats import get
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.families.qwen4_exp.kv_formats import get
 from test_rotorquant_wide import MASK, COS, certified_source, scale_interval, wide_index_envelope, wide_matrix
 
 CASES = ((6, "signed-iso128-norm", "rotorquant6-norm"),

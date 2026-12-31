@@ -8,8 +8,8 @@ import struct
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp import host_table
-from tensorfold.families.qwen4_exp.host_table import BF16Table, FP8Table, HostTable, NVFP4Table
+from providerone.families.qwen4_exp import host_table
+from providerone.families.qwen4_exp.host_table import BF16Table, FP8Table, HostTable, NVFP4Table
 
 
 def write(path, tensors):

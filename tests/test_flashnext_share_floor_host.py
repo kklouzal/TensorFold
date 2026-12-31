@@ -11,7 +11,7 @@ import pytest
 
 
 def _decoder():
-    root = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen4_exp/cuda"
+    root = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen4_exp/cuda"
     plan = ast.parse((root / "prompt_plan.py").read_text())
     source = ast.parse((root / "multi.py").read_text())
     methods = {"_pass_rows", "pass_rows_for", "_pieces", "_points", "_keep_at", "_timed", "_pass", "_prepare_pass",
@@ -80,11 +80,11 @@ def test_shared_prompt_row_floors_host():
                                                   (True, False, None), (False, True, None)])
 def test_standalone_pass_preserves_the_selected_calibration_policy(converged, failed, prior):
     pytest.importorskip("torch")
-    from tensorfold.cleanup import raise_failures
-    from tensorfold.families.qwen4_exp.cuda import media_requests, teacher_scoring
+    from providerone.cleanup import raise_failures
+    from providerone.families.qwen4_exp.cuda import media_requests, teacher_scoring
 
     dec, namespace = _decoder()
-    namespace.update(__package__="tensorfold.families.qwen4_exp.cuda", media_requests=media_requests,
+    namespace.update(__package__="providerone.families.qwen4_exp.cuda", media_requests=media_requests,
                      teacher_scoring=teacher_scoring, raise_failures=raise_failures)
     stream = SimpleNamespace(st=object(), prompt=list(range(512)))
     pieces = [(stream, 0, 128), (stream, 128, 384)]

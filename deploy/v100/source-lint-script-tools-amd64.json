@@ -28,6 +28,6 @@
     }
   },
   "resolver_report_sha256": "d68d902896838e568ff6ce4796114d812ee72801e6df7a6d4338d0276747f161",
-  "schema": "tensorfold.v100-source-lint-script-tools",
+  "schema": "providerone.v100-source-lint-script-tools",
   "version": 1
 }

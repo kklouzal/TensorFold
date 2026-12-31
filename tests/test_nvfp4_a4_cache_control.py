@@ -11,11 +11,11 @@ torch = pytest.importorskip("torch")
 from nvfp4_a4_inputs import PREFIX, Context, swiglu
 from test_nvfp4_a4_host_control import oracle_blob
 
-from tensorfold.cuda.expert_cache import HostExpertCache, _layout
-from tensorfold.cuda.nvfp4 import cache_a4
-from tensorfold.cuda.nvfp4.cache_a4 import A4ExpertCache, native_views
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4
-from tensorfold.cuda.nvfp4.host_layout import entry_layout_a4
+from providerone.cuda.expert_cache import HostExpertCache, _layout
+from providerone.cuda.nvfp4 import cache_a4
+from providerone.cuda.nvfp4.cache_a4 import A4ExpertCache, native_views
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4
+from providerone.cuda.nvfp4.host_layout import entry_layout_a4
 
 
 class CPUCache(A4ExpertCache):

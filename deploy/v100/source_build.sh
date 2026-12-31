@@ -4,7 +4,7 @@ set -euo pipefail
 
 tf_state=${TF_SOURCE_STATE:-/work}
 tf_project=${TF_PROJECT_ROOT:-/src}
-tf_prefix=${TF_SOURCE_PREFIX:-/opt/tensorfold-native}
+tf_prefix=${TF_SOURCE_PREFIX:-/opt/providerone-native}
 tf_jobs=${MAX_JOBS:-4}
 if ! [[ "$tf_jobs" =~ ^([1-9]|[1-5][0-9]|6[0-4])$ ]]; then
     echo "source foundation MAX_JOBS must be 1..64" >&2
@@ -161,7 +161,7 @@ if not raw or len(raw) > 16 * 2**20:
 rows = raw.decode("utf-8").splitlines()
 if any(len(row.split("\t")) != 3 or any(not value for value in row.split("\t")) for row in rows):
     raise ValueError("builder package observation requires package/version/architecture columns")
-receipt = {"schema": "tensorfold.v100-builder-package-observation", "version": 1,
+receipt = {"schema": "providerone.v100-builder-package-observation", "version": 1,
     "stage": "export-time package database observation; no pre-build claim",
     "rows": len(rows), "inventory": {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()}}
 temporary = output.with_name(output.name + ".pending")

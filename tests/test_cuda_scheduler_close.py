@@ -8,9 +8,9 @@ from unittest.mock import patch
 
 import pytest
 
-from tensorfold.cuda.memory_gate import NoRoom
+from providerone.cuda.memory_gate import NoRoom
 
-from tensorfold.cuda.scheduler import Scheduler
+from providerone.cuda.scheduler import Scheduler
 
 
 class Idle:

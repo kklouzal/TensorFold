@@ -6,7 +6,7 @@ import pytest
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 
 pytestmark = pytest.mark.torch
 
@@ -173,12 +173,12 @@ def test_invalid_pool_frame_fails_before_any_pooled_mutation(start, live):
                                         "rotorquant-signed64-norm4", "rotorquant-planar4-sm70-v1"])
 def test_every_admitted_sm70_state_uses_the_same_progressive_indexer_contract(format_name):
     from tests.test_sm70_rotorquant_state import model
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = model(8)
     weights.meta.update(full=NS(kv_heads=2), rank=0, execution_provider="sm70", history_layout="unique")
     state = State(weights, 35, 4, format_name)
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
 
     raw, pooled = torch.zeros((35, 128), dtype=torch.float16), state.pooled[0]
     raw[:16].copy_(torch.arange(16 * 128).remainder(23).sub(11).half().reshape(16, 128))

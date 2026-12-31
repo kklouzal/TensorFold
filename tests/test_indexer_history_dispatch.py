@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_native, family_ops
-from tensorfold.families.qwen4_exp.cuda import attention, glue
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryLayer
+from providerone.cuda.sm70 import family_native, family_ops
+from providerone.families.qwen4_exp.cuda import attention, glue
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryLayer
 
 
 @pytest.fixture

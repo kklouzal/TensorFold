@@ -301,7 +301,7 @@ def test_v100_compose_requires_the_worker_plan_and_seccomp(tmp_path):
     if docker is None:
         pytest.skip('requires host Docker Compose')
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith(('TF_', 'TENSORFOLD_', 'MODEL_ROOT', 'GGUF_FILE'))}
+                   if not key.startswith(('TF_', 'PROVIDERONE_', 'MODEL_ROOT', 'GGUF_FILE'))}
     environment.update(MODEL_ROOT='/models', GGUF_FILE='/models/model.gguf')
     required={'TF_GPU_UUIDS':','.join('GPU-00000000-0000-0000-0000-'+str(i+1).zfill(12)for i in range(8)),
               'TF_NUMA_PLAN':'/profiles/plan.json','TF_NUMA_PLAN_SHA256':'a'*64,
@@ -315,11 +315,11 @@ def test_v100_compose_requires_the_worker_plan_and_seccomp(tmp_path):
         assert missing.returncode!=0 and name in missing.stderr
     base=run(command+['config','--format','json'],required)
     assert base.returncode==0,base.stderr
-    service=json.loads(base.stdout)['services']['tensorfold']
+    service=json.loads(base.stdout)['services']['providerone']
     assert service['security_opt']==['seccomp=/profiles/seccomp.json']
     assert service['cpuset']=='0-63' and service['environment']['NCCL_IGNORE_CPU_AFFINITY']=='0'
     assert '--numa-plan' in service['command'] and '--numa-plan-sha256' in service['command']
-    assert any(v['target']=='/run/tensorfold-v100/numa/plan.json' and v['read_only']for v in service['volumes'])
+    assert any(v['target']=='/run/providerone-v100/numa/plan.json' and v['read_only']for v in service['volumes'])
 
 
 def test_worker_adds_only_exact_static_thread_binding_over_archive(baseline):
@@ -329,7 +329,7 @@ def test_worker_adds_only_exact_static_thread_binding_over_archive(baseline):
     assert b['syscalls'][:-1]==a['syscalls']
     assert b['syscalls'][-1]=={'names':['set_mempolicy'],'action':'SCMP_ACT_ALLOW',
                              'args':[{'index':0,'value':32770,'op':'SCMP_CMP_EQ'}]}
-    assert json.loads(worker['manifest.json'])['purpose']=='tensorfold-numa-local-rank-worker'
+    assert json.loads(worker['manifest.json'])['purpose']=='providerone-numa-local-rank-worker'
     assert b['architectures']==a['architectures'] and b['defaultAction']==a['defaultAction']
 
 
@@ -341,7 +341,7 @@ def cap40_source(capture_source,monkeypatch):
         'launcher':{'path':host.VERIFICATION_ENTRY,'bytes':16976,'sha256':'1'*64,
             'source_bytes':8200,'source_sha256':'2'*64,'file_capability_hex':host.VERIFICATION_XATTR},
         'python':{'path':host.VERIFICATION_PYTHON,'bytes':33989216,'sha256':'3'*64},
-        'providers':{'/opt/venv/lib/python3.15/site-packages/tensorfold/_fd_owner.abi3-x86_64-linux-gnu.so':{'bytes':1,'sha256':'4'*64}}}}
+        'providers':{'/opt/venv/lib/python3.15/site-packages/providerone/_fd_owner.abi3-x86_64-linux-gnu.so':{'bytes':1,'sha256':'4'*64}}}}
     info.update(image=authority['image_id'],cap_add=['CAP_CHECKPOINT_RESTORE'],cap_drop=['ALL'],user='1000:1000',
         readonly_root=True,pid_mode='',userns_mode='',network_mode='none',groups=None,mounts=[],tmpfs=None,
         entrypoint=[host.VERIFICATION_ENTRY],command=list(profile.CAP40_CAPTURE_ARGS))
@@ -377,7 +377,7 @@ def test_cap40_role_independently_captures_and_derives_only_worker_rules(cap40_s
     files=profile.render(actual,provenance,purpose='worker',capture_role=profile.CAP40_ROLE)
     record=json.loads(files['manifest.json']);derived=json.loads(files['seccomp.json'])
     assert record['schema_version']==2 and record['capture_role']==profile.CAP40_ROLE
-    assert record['purpose']=='tensorfold-numa-verification-cap40-worker'
+    assert record['purpose']=='providerone-numa-verification-cap40-worker'
     assert derived['syscalls']==baseline['syscalls']+profile.numa_rules(worker=True)
     assert provenance['actual_process']['status']['CapEff']=='0000010000000000'
     assert c.source.secret.encode() not in b''.join(files.values())

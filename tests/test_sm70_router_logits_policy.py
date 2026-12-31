@@ -6,8 +6,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.cuda import moe  # noqa: E402
-from tensorfold.cuda.sm70 import routing_native  # noqa: E402
+from providerone.cuda import moe  # noqa: E402
+from providerone.cuda.sm70 import routing_native  # noqa: E402
 
 
 def operands(monkeypatch):

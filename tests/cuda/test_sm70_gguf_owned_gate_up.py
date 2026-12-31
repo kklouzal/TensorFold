@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gguf_ops
+from providerone.cuda.sm70 import gguf_ops
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='SM70 owned GU component')
 

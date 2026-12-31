@@ -5,7 +5,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler
 
-from tensorfold.cuda.server import Server
+from providerone.cuda.server import Server
 
 
 class _Echo(BaseHTTPRequestHandler):

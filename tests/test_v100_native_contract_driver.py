@@ -28,7 +28,7 @@ def _spawn_import_probe(path, queue):
     import builtins
     original = builtins.__import__
     def guarded(name, *args, **kwargs):
-        if name.split('.')[0] in ('torch', 'pytest', 'tensorfold'):
+        if name.split('.')[0] in ('torch', 'pytest', 'providerone'):
             raise AssertionError('runtime import during spawn module import: ' + name)
         return original(name, *args, **kwargs)
     with mock.patch('builtins.__import__', side_effect=guarded), mock.patch.object(Path, 'open', side_effect=AssertionError('spec IO')):
@@ -43,10 +43,10 @@ class DriverTests(unittest.TestCase):
         # injected runtime, but a new import DURING run remains observable to
         # the production origin guard. doCleanups also covers manual fixtures.
         before = {name: module for name, module in sys.modules.items()
-                  if name == 'tensorfold' or name.startswith('tensorfold.')}
+                  if name == 'providerone' or name.startswith('providerone.')}
         def restore_namespace():
             for name in tuple(sys.modules):
-                if name == 'tensorfold' or name.startswith('tensorfold.'):
+                if name == 'providerone' or name.startswith('providerone.'):
                     sys.modules.pop(name, None)
             sys.modules.update(before)
         self.addCleanup(restore_namespace)
@@ -99,7 +99,7 @@ class DriverTests(unittest.TestCase):
             pytest=types.SimpleNamespace(Module=object(), main=self.pytest_main))
 
     def test_fixture_isolates_preexisting_namespace_and_restores_manual_owner(self):
-        existing = types.ModuleType('tensorfold.preexisting_fixture')
+        existing = types.ModuleType('providerone.preexisting_fixture')
         existing.__file__ = str(self.root/'unrelated.py')
         sys.modules[existing.__name__] = existing
         nested = DriverTests()
@@ -112,7 +112,7 @@ class DriverTests(unittest.TestCase):
         self.assertIs(sys.modules[existing.__name__], existing)
 
     def test_unexpected_import_during_injected_run_still_trips_actual_origin_guard(self):
-        foreign = types.ModuleType('tensorfold.imported_during_run')
+        foreign = types.ModuleType('providerone.imported_during_run')
         foreign.__file__ = str(self.root/'outside-app.py')
         def load():
             sys.modules[foreign.__name__] = foreign
@@ -256,7 +256,7 @@ from pathlib import Path
 from unittest import mock
 original=builtins.__import__
 def guarded(name,*a,**k):
- if name.split('.')[0] in ('torch','pytest','tensorfold'): raise AssertionError(name)
+ if name.split('.')[0] in ('torch','pytest','providerone'): raise AssertionError(name)
  return original(name,*a,**k)
 with mock.patch('builtins.__import__',side_effect=guarded), mock.patch.object(Path,'open',side_effect=AssertionError('IO')):
  n=runpy.run_path(sys.argv[1],run_name='arbitrary_import_name')
@@ -276,7 +276,7 @@ with mock.patch('builtins.__import__',side_effect=guarded), mock.patch.object(Pa
         script = """import builtins,runpy,sys
 original=builtins.__import__
 def guarded(name,*args,**kwargs):
- if name.split('.')[0] in ('torch','pytest','tensorfold'):raise AssertionError('runtime import before schema')
+ if name.split('.')[0] in ('torch','pytest','providerone'):raise AssertionError('runtime import before schema')
  return original(name,*args,**kwargs)
 builtins.__import__=guarded
 sys.argv=sys.argv[1:]
@@ -344,7 +344,7 @@ except ValueError as error:
         self.assertEqual(self.execute(), 0)
         self.assertEqual(sys.path, old)
         result = self.outcome()
-        self.assertEqual(result['schema'], 'tensorfold.native-contract-result-v1')
+        self.assertEqual(result['schema'], 'providerone.native-contract-result-v1')
         self.assertTrue(result['source_after_match'])
         self.assertEqual(result['post_errors'], [])
         self.assertEqual(result['JUnit']['tests'], '1')
@@ -802,7 +802,7 @@ except ValueError as error:
         self.spec['verification_launcher'] = contract
         access = {'uids': [1000] * 4, 'gids': [1000] * 4, 'NoNewPrivs': '0',
                   'caps': {name: '0000010000000000' for name in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb')}}
-        proof = {'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+        proof = {'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                  'mapped_elfs': [{'path': path, **record} for path, record in providers.items()],
                  'missing_required_provider_paths': [], 'missing_required_prefixes': []}
         return access, ({'path': contract['launcher']['path']}, {'path': contract['python']['path']}), proof
@@ -946,7 +946,7 @@ except ValueError as error:
 
     def teacher_client(self):
         c = driver.model_contract
-        return {'schema': 'tensorfold.owned-teacher-client-v1', 'teacher_plan_sha256': 'a'*64,
+        return {'schema': 'providerone.owned-teacher-client-v1', 'teacher_plan_sha256': 'a'*64,
                 'base': 'http://127.0.0.1:8000', 'model': 'diagnostic-fixture', 'expected_service': dict(c.SERVICE),
                 'readiness_timeout_s': 3600, 'whole_timeout_s': 3900, 'socket_timeout_s': 300, 'response_bytes': 1048576}
 
@@ -1296,15 +1296,15 @@ except ValueError as error:
                 'teacher_worker_PID': rank+10, 'teacher_server_instance_id': 'fresh-server-'+str(rank),
                 'teacher_observer': observer}, rank))
             native.append(publish(f'child-native/teacher-closed-rank-{rank}-pid-{rank+10}.json', {
-                'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+                'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                 'rank': rank, 'PID': rank+10, 'tag': 'teacher-closed', 'operation_limits': dict(c.MODEL_OBSERVER_LIMITS),
                 'observer': spec['source_files']['tools/v100_native_contract_driver.py'], 'access_precondition': access,
                 'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'tf_gguf_fixture'}]}, rank))
-        authority = publish('teacher/teacher-authority.json', {'schema': 'tensorfold.owned-teacher-authority-v1',
+        authority = publish('teacher/teacher-authority.json', {'schema': 'providerone.owned-teacher-authority-v1',
             'launch_exit': 0, 'cohort_complete': True, 'mode': 'capture', 'reference_sha256': None, 'teacher_ids': [7, 8],
             'rank_receipts': [{**row, 'file': row['file'].removeprefix('teacher/')} for row in ranks],
             'startup_receipts': [{**row, 'file': row['file'].removeprefix('teacher/')} for row in startups]})
-        report = publish('teacher/teacher-client-report.json', {'schema': 'tensorfold.owned-teacher-client-report-v1',
+        report = publish('teacher/teacher-client-report.json', {'schema': 'providerone.owned-teacher-client-report-v1',
             'complete': True, 'post_attempts': 1, 'mode': 'capture', 'teacher_plan_sha256': 'a'*64,
             'teacher_client_sha256': 'a'*64, 'server_instance_id': 'fresh-server-0', 'token_ids': [7, 8],
             'completion_tokens': 2, 'prompt_tokens': 52, 'cached_tokens': 0, 'drafts': False, 'drafted': 0, 'accepted': 0,
@@ -1357,7 +1357,7 @@ except ValueError as error:
                 'identity': {'profile_sha256': 'b'*64}}
         prepared = {'data': plan, 'input_sha256': operation['teacher_plan']['sha256'],
                     'reference_sha256': 'a'*64, 'teacher_ids': authority['teacher_ids']}
-        completion = {'schema': 'tensorfold.owned-teacher-completion-v1', 'host_result_sha256': 'c'*64,
+        completion = {'schema': 'providerone.owned-teacher-completion-v1', 'host_result_sha256': 'c'*64,
                       'authority_sha256': 'a'*64, 'host_cli_exit': 0, 'operation_gate_sha256': 'e'*64,
                       'review_sha256': 'f'*64, 'terminal_observation_sha256': '0'*64}
         return operation, plan, prepared, authority, completion
@@ -1609,7 +1609,7 @@ except ValueError as error:
         digest = hashlib.sha256(b'[1,2,2,2]').hexdigest()
         cohort = {'id': 7, 'warmup': False, 'level': 1, 'tokens': 2, 'input_tokens': 4,
                   'requests': [{'index': 0, 'prefix': [1], 'input_tokens': 4, 'prompt_sha256': digest}]}
-        plan = {'schema': 'tensorfold.phase-matrix-plan-v1', 'model': client['model'], 'profile': 'q8',
+        plan = {'schema': 'providerone.phase-matrix-plan-v1', 'model': client['model'], 'profile': 'q8',
                 'admin_cap': 24, 'context': 262144, 'levels': [1], 'reps': 1, 'excluded_levels': [],
                 'tokens': 2, 'inputs': [4], 'cohorts': [cohort], 'filler_ids': [2], 'run_identity': '1'*32}
         binding = c.validate_benchmark_operation_plan(operation, plan, client)
@@ -1647,7 +1647,7 @@ except ValueError as error:
                 'tool_sha256': self.spec['source_files']['tools/v100_owned_qualification.py']['sha256'],
                 'runtime_cli_sha256': self.spec['expected_app']['cli.py']['sha256']}, rank))
             ranks.append(publish(f'benchmark/benchmark-rank{rank}/summary.json', {
-                'schema': 'tensorfold.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
+                'schema': 'providerone.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
                 'closed': True, 'finished': True, 'failed': False, 'benchmark_plan_sha256': 'a'*64,
                 'benchmark_client_sha256': 'a'*64, 'run_identity': plan['run_identity'],
                 'server_instance_id': 'server-'+str(rank), 'actual_owned_profile': profile,
@@ -1658,18 +1658,18 @@ except ValueError as error:
                     'observer_tool': self.spec['source_files']['tools/v100_owned_qualification.py']['sha256']},
                 'cohorts': [{'id': 7, 'prompt_hashes': [binding['prompt_sha256']], 'completed': 1, 'level': 1}]}, rank))
             native.append(publish(f'child-native/benchmark-closed-rank-{rank}-pid-{rank+10}.json', {
-                'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+                'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                 'rank': rank, 'PID': rank+10, 'tag': 'benchmark-closed', 'operation_limits': dict(c.MODEL_OBSERVER_LIMITS),
                 'observer': self.spec['source_files']['tools/v100_native_contract_driver.py'],
                 'access_precondition': access, 'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'tf_gguf_fixture'}]}, rank))
         report = publish('benchmark/benchmark-client-report.json', {
-            'schema': 'tensorfold.owned-benchmark-client-report-v1', 'complete': True,
+            'schema': 'providerone.owned-benchmark-client-report-v1', 'complete': True,
             'client_protocol_passed': True, 'matrix_passed': True, 'observed_trace': True,
             'benchmark_plan_sha256': 'a'*64, 'benchmark_client_sha256': 'a'*64,
             'run_identity': plan['run_identity'], 'server_instance_id': 'server-0', 'request_count': 1,
             'matrix_tool_sha256': self.spec['source_files']['tools/bench_concurrent.py']['sha256'],
             'quality_acceptance': False, 'P3_valid': False})
-        matrix = publish('benchmark/matrix-results.json', {'schema': 'tensorfold.phase-matrix-result-v1',
+        matrix = publish('benchmark/matrix-results.json', {'schema': 'providerone.phase-matrix-result-v1',
             'passed': True, 'unrun_cohorts': [], 'plan': plan, 'instance_id': 'server-0',
             'cohorts': [{'cohort': 7, 'passed': True, 'status': 'measured', 'warmup': False}]})
         selection = {'status': 'OBSERVED', 'reason': None, 'run_identity': plan['run_identity'],

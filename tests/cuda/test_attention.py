@@ -9,7 +9,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.kernels import attention as shared  # noqa: E402
+from providerone.cuda.kernels import attention as shared  # noqa: E402
 
 
 def _inputs(w: int, p: int, *, h: int = 24, hk: int = 4, d: int = 256, seed: int = 0):

@@ -15,11 +15,11 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from tensorfold.checkpoint_metadata import read_config
+from providerone.checkpoint_metadata import read_config
 from tests.nvfp4_host_protocol import linear_metadata_class
 
 REPO = Path(__file__).resolve().parents[1]
-PATH = REPO / "src/tensorfold/families/qwen3_5/cuda"
+PATH = REPO / "src/providerone/families/qwen3_5/cuda"
 
 
 class Injected(RuntimeError):
@@ -120,23 +120,23 @@ class OwnershipControls(unittest.TestCase):
             self.modules[name] = value
             return value
 
-        module("tensorfold.families.qwen3_5.cuda.exl3_load", quant_config=lambda _: None, load_exl3=lambda *a: None)
-        module("tensorfold.families.qwen3_5.cuda.nvfp4_load", quantized=lambda _: False, load_nvfp4=lambda *a: None)
-        module("tensorfold.quantization", resolve_affine=lambda *a: None, validate_shapes=lambda *a: None)
-        module("tensorfold.cuda", prompt_precision=types.SimpleNamespace(fp8=lambda: False),
+        module("providerone.families.qwen3_5.cuda.exl3_load", quant_config=lambda _: None, load_exl3=lambda *a: None)
+        module("providerone.families.qwen3_5.cuda.nvfp4_load", quantized=lambda _: False, load_nvfp4=lambda *a: None)
+        module("providerone.quantization", resolve_affine=lambda *a: None, validate_shapes=lambda *a: None)
+        module("providerone.cuda", prompt_precision=types.SimpleNamespace(fp8=lambda: False),
                precision=types.SimpleNamespace(CHECKPOINT="checkpoint", mode=lambda: "checkpoint"))
         module(
-            "tensorfold.cuda.capacity",
+            "providerone.cuda.capacity",
             headers=lambda _: {
                 "model.language_model.embed_tokens.weight": {"dtype": "BF16", "shape": [2, 2]},
                 "model.language_model.norm.weight": {"dtype": "BF16", "shape": [2]},
                 "lm_head.weight": {"dtype": "BF16", "shape": [2, 2]},
             },
         )
-        fmt = module("tensorfold.cuda.nvfp4.format", config_block=lambda _: None, scheme=lambda _: "bf16",
+        fmt = module("providerone.cuda.nvfp4.format", config_block=lambda _: None, scheme=lambda _: "bf16",
                      LinearMetadata=linear_metadata_class())
-        module("tensorfold.cuda.nvfp4", format=fmt)
-        module("tensorfold.cuda.nvfp4.linear", Fp4Linear=object, Fp8Linear=object, Staging=lambda: None)
+        module("providerone.cuda.nvfp4", format=fmt)
+        module("providerone.cuda.nvfp4.linear", Fp4Linear=object, Fp8Linear=object, Staging=lambda: None)
 
         def plain(*a, **kw):
             if outer.failure_mode == "materialize":
@@ -144,7 +144,7 @@ class OwnershipControls(unittest.TestCase):
             return types.SimpleNamespace()
 
         module(
-            "tensorfold.families.qwen3_5.cuda.weights",
+            "providerone.families.qwen3_5.cuda.weights",
             _Tensors=Reader,
             Config=types.SimpleNamespace(read=lambda _: self.cfg),
             GDN=plain,
@@ -181,15 +181,15 @@ class OwnershipControls(unittest.TestCase):
             return types.SimpleNamespace(layers=[])
 
         scope = {
-            "__name__": "tensorfold.families.qwen3_5.cuda.test",
-            "__package__": "tensorfold.families.qwen3_5.cuda",
+            "__name__": "providerone.families.qwen3_5.cuda.test",
+            "__package__": "providerone.families.qwen3_5.cuda",
             "Path": Path,
             "json": json,
             "checkpoint_path": lambda root, name: Path(root) / name,
             "read_metadata_json": lambda path: json.loads(path.read_text()),
             "read_config": read_config,
             "torch": self.torch,
-            "prompt_precision": self.modules["tensorfold.cuda"].prompt_precision,
+            "prompt_precision": self.modules["providerone.cuda"].prompt_precision,
             "_Tensors": self.reader,
             "Config": types.SimpleNamespace(read=lambda _: self.cfg),
             "QLinear": weights,
@@ -209,9 +209,9 @@ class OwnershipControls(unittest.TestCase):
         scope.update(self.transport_globals)
         with patch.dict(sys.modules, self.modules), contextlib.redirect_stdout(__import__("io").StringIO()):
             exec(compile(module, str(path), "exec", flags=__import__("__future__").annotations.compiler_flag), scope)
-            self.modules["tensorfold.families.qwen3_5.cuda.weights"]._close_failed_checkpoint = scope["_close_failed_checkpoint"]
-            self.modules["tensorfold.families.qwen3_5.cuda.weights"]._validate_fp8_prefill = scope["_validate_fp8_prefill"]
-            self.modules["tensorfold.families.qwen3_5.cuda.weights"]._rotary_frequencies = scope["_rotary_frequencies"]
+            self.modules["providerone.families.qwen3_5.cuda.weights"]._close_failed_checkpoint = scope["_close_failed_checkpoint"]
+            self.modules["providerone.families.qwen3_5.cuda.weights"]._validate_fp8_prefill = scope["_validate_fp8_prefill"]
+            self.modules["providerone.families.qwen3_5.cuda.weights"]._rotary_frequencies = scope["_rotary_frequencies"]
             return scope[function.name](self.home, device="cpu")
 
     def test_group_allocation_failure_retains_primary_native_and_reader_statuses(self):

@@ -6,11 +6,11 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, tiny_model
-from tensorfold.families.qwen4_exp.cuda.gguf_prefill import PrefillPlan
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import (
+from providerone.families.qwen4_exp.cuda.gguf_prefill import PrefillPlan
+from providerone.families.qwen4_exp.cuda.gguf_weights import (
     GGUFDense, GGUFExperts, GGUFPacked, load_gguf, weight_byte_plan,
 )
-from tensorfold.gguf_file import FORMATS
+from providerone.gguf_file import FORMATS
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 GGUF prefill")
 

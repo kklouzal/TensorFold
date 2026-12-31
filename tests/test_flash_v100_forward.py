@@ -5,7 +5,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import flash_v100_forward as fa
+from providerone.cuda.sm70 import flash_v100_forward as fa
 
 
 @pytest.fixture

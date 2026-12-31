@@ -18,7 +18,7 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, scalar_reference
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.gguf_file import GGUFCheckpoint
 
 MODEL = Path(os.environ.get("TF_DS41_GGUF", ""))
 GGML_COMMON = Path(os.environ.get("TF_GGML_COMMON_H", ""))
@@ -124,7 +124,7 @@ def reference(raw, kind):
 
 @pytest.fixture(scope="module")
 def ops():
-    from tensorfold.cuda.sm70 import onecat_ds41
+    from providerone.cuda.sm70 import onecat_ds41
 
     onecat_ds41.prepare()
     return onecat_ds41

@@ -3,7 +3,7 @@ no SM70 arithmetic claim."""
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles, WORKSPACE_BYTES
+from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles, WORKSPACE_BYTES
 
 
 def aligned():

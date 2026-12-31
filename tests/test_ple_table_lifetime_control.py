@@ -14,13 +14,13 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-FAMILY = ROOT / "src/tensorfold/families/qwen4_exp"
+FAMILY = ROOT / "src/providerone/families/qwen4_exp"
 spec = importlib.util.spec_from_file_location("ple_table_owner_control", FAMILY / "ple_lifetime.py")
 API = importlib.util.module_from_spec(spec)
-cleanup_spec = importlib.util.spec_from_file_location("ple_cleanup_source", ROOT / "src/tensorfold/cleanup.py")
+cleanup_spec = importlib.util.spec_from_file_location("ple_cleanup_source", ROOT / "src/providerone/cleanup.py")
 CLEANUP = importlib.util.module_from_spec(cleanup_spec)
 cleanup_spec.loader.exec_module(CLEANUP)
-with patch.dict(sys.modules, {"tensorfold.cleanup": CLEANUP}):
+with patch.dict(sys.modules, {"providerone.cleanup": CLEANUP}):
     spec.loader.exec_module(API)
 
 
@@ -456,7 +456,7 @@ class PLETableControl(unittest.TestCase):
         self.assertIs(caught.exception, primary)
         self.assertIs(BaseException.__cause__.__get__(primary), allocation)
         dictionary = BaseException.__dict__["__dict__"].__get__(primary)
-        self.assertEqual(dictionary["_tensorfold_retained_failures"], [cause, cleanup])
+        self.assertEqual(dictionary["_providerone_retained_failures"], [cause, cleanup])
         self.assertEqual(owner.tables, [first, second])
         first.failure = second.failure = None
         owner.close(lambda: None)

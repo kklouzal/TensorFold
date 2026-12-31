@@ -1,7 +1,7 @@
 """Private native batch capture eligibility; no GPU execution evidence."""
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.engine import _native_gdn_capture_request
+from providerone.families.qwen4_exp.cuda.engine import _native_gdn_capture_request
 
 
 @pytest.mark.parametrize('method', ['none', 'mtp'])

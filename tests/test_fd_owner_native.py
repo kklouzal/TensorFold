@@ -21,13 +21,13 @@ import tempfile
 import unittest
 import weakref
 
-from tensorfold import _fd_owner
-from tensorfold._fd_owner import OwnedFD
+from providerone import _fd_owner
+from providerone._fd_owner import OwnedFD
 
 
 class NativeFDControls(unittest.TestCase):
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="tensorfold-native-fd-test-")
+        temporary = tempfile.TemporaryDirectory(prefix="providerone-native-fd-test-")
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.path = self.directory / "owned β file"
@@ -48,7 +48,7 @@ class NativeFDControls(unittest.TestCase):
         self.assertEqual(_fd_owner._limited_api, 0x030F0000)
         source = binary.with_name("_fd_owner.c")
         self.assertEqual(_fd_owner._source_sha256, hashlib.sha256(source.read_bytes()).hexdigest())
-        self.assertEqual(OwnedFD.__module__, "tensorfold._fd_owner")
+        self.assertEqual(OwnedFD.__module__, "providerone._fd_owner")
 
     def test_regular_directory_unicode_and_bytes_owners_are_noninheritable(self):
         for path, flags in ((self.path, os.O_RDONLY), (os.fsencode(self.path), os.O_RDONLY),
@@ -97,7 +97,7 @@ class NativeFDControls(unittest.TestCase):
         descriptor = owner.fileno()
         self.assertFalse(os.get_inheritable(descriptor))
         os.ftruncate(descriptor, 32)
-        from tensorfold.vision.media_frontend import _F_ADD_SEALS, _F_SEAL_GROW, _F_SEAL_SHRINK
+        from providerone.vision.media_frontend import _F_ADD_SEALS, _F_SEAL_GROW, _F_SEAL_SHRINK
         fcntl.fcntl(descriptor, _F_ADD_SEALS, _F_SEAL_GROW | _F_SEAL_SHRINK)
         self.assertEqual(os.write(descriptor, b"owned"), 5)
         with self.assertRaises(OSError):
@@ -296,7 +296,7 @@ class NativeFDControls(unittest.TestCase):
         monitor = sys.monitoring
         tool = next((i for i in range(6) if monitor.get_tool(i) is None), None)
         self.assertIsNotNone(tool, "no free bounded monitoring tool ID")
-        monitor.use_tool_id(tool, "tensorfold-native-fd-before-store")
+        monitor.use_tool_id(tool, "providerone-native-fd-before-store")
         try:
             monitor.register_callback(tool, monitor.events.INSTRUCTION, witness)
             monitor.set_local_events(tool, acquire.__code__, monitor.events.INSTRUCTION)
@@ -407,7 +407,7 @@ class NativeFDControls(unittest.TestCase):
         monitor = sys.monitoring
         tool = next((i for i in range(6) if monitor.get_tool(i) is None), None)
         self.assertIsNotNone(tool)
-        monitor.use_tool_id(tool, "tensorfold-native-open-before-store")
+        monitor.use_tool_id(tool, "providerone-native-open-before-store")
         try:
             monitor.register_callback(tool, monitor.events.INSTRUCTION, witness)
             monitor.set_local_events(tool, acquire.__code__, monitor.events.INSTRUCTION)

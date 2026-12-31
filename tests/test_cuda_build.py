@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import build
+from providerone.cuda import build
 
 NGC_LIST = "8.0 8.6 9.0 10.0 11.0 12.0+PTX"
 HINT = "if no other build is running, a killed build left it: stop this start, delete the lock and start again"
@@ -26,7 +26,7 @@ def _gpu(monkeypatch, capability, name="GPU"):
 
 
 def test_every_cuda_extension_builds_through_the_helper():
-    src = Path(__file__).resolve().parents[1] / "src" / "tensorfold"
+    src = Path(__file__).resolve().parents[1] / "src" / "providerone"
     # This CPU-only pread reader has no GPU architecture or capability policy.
     cpu_reader = src / "families" / "qwen4_exp" / "native_ssd.py"
     assert "with_cuda=False" in cpu_reader.read_text()
@@ -394,7 +394,7 @@ def test_advisory_lock_file_is_never_probed_for_wait_or_stale_advice(ext, monkey
 
 @pytest.mark.torch
 def test_active_advisory_build_waits_in_backend_without_obsolete_hint_or_timer(ext, monkeypatch):
-    """The backend owns the OS lock; TensorFold neither probes it nor advises unlinking it."""
+    """The backend owns the OS lock; ProviderOne neither probes it nor advises unlinking it."""
 
     FileLock = pytest.importorskip("filelock").FileLock
     monkeypatch.setattr(ext.torch, "_jit_compile", lambda: ext.torch.FileLock)
@@ -514,7 +514,7 @@ def test_with_no_toolkit_the_pip_one_beside_torch_builds_and_links(tmp_path, mon
     monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.delenv("TORCH_EXTENSIONS_DIR", raising=False)
     home, torch, ext = _pip_site(tmp_path)
-    links = tmp_path / "ext" / "tensorfold_cudart"
+    links = tmp_path / "ext" / "providerone_cudart"
     assert build.pip_toolkit(ext, torch) == [f"-L{links}"]
     assert ext.CUDA_HOME == str(home) == os.environ["CUDA_HOME"] and os.environ["PATH"].startswith(str(home / "bin"))
     assert (links / "libcudart.so").resolve() == (home / "lib" / "libcudart.so.13").resolve()
@@ -655,7 +655,7 @@ def test_managed_success_has_no_new_transport_dependency(monkeypatch):
     original = builtins.__import__
 
     def guard(name, *args, **kwargs):
-        if name == "tensorfold.cleanup":
+        if name == "providerone.cleanup":
             pytest.fail("successful state read must not import failure transport")
         return original(name, *args, **kwargs)
 
@@ -670,7 +670,7 @@ def test_managed_transport_import_failure_still_keeps_read_primary(monkeypatch):
     allocation = MemoryError("transport import")
 
     def fail(name, *args, **kwargs):
-        if name == "tensorfold.cleanup":
+        if name == "providerone.cleanup":
             raise allocation
         return original(name, *args, **kwargs)
 

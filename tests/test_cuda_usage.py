@@ -58,8 +58,8 @@ def test_include_usage_moves_usage_into_its_own_chunk_before_done(tmp_path, chat
     assert len(silent) == 1 and chunks[-1] is silent[0]
     end = [c for c in chunks if c["choices"]][-1]
     # the spec's null usage before the usage chunk, which carries the stats too (a client pairs them on one frame)
-    assert end["choices"][0]["finish_reason"] and end["tensorfold"] and end["usage"] is None
-    assert silent[0]["tensorfold"] == end["tensorfold"]
+    assert end["choices"][0]["finish_reason"] and end["providerone"] and end["usage"] is None
+    assert silent[0]["providerone"] == end["providerone"]
     assert all(silent[0][key] == end[key] for key in ("id", "object", "created", "model"))
     prompt_tokens = len(engine.prompts[0])
     # a plain completion thinks of its own accord only in the chat lane, and its usage chunk says so
@@ -85,7 +85,7 @@ def test_a_stream_without_the_option_keeps_usage_on_the_finish_chunk(tmp_path, c
 def test_the_done_line_tells_a_thinking_replys_reasoning_tokens(capsys, thinking, shown):
     from types import SimpleNamespace
 
-    from tensorfold.cuda.server import print_done
+    from providerone.cuda.server import print_done
 
     print_done("r", 5, 0, thinking, [1, 2, 3], "stop", {}, SimpleNamespace(first=None, started=None), 2 if thinking else 0)
     assert shown in capsys.readouterr().out

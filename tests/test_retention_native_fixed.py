@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.retention_resources import native_sync_fixed_payload
+from providerone.families.qwen4_exp.cuda.retention_resources import native_sync_fixed_payload
 
 
 def test_fixed_rows_cover_actual_sdk_layout_and_each_protocol_owner():

@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.qsa_selection import POLICY
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.qsa_selection import POLICY
 
 
 @pytest.mark.parametrize("rows", [1, 3, 8])
@@ -56,7 +56,7 @@ def test_actual_target_mtp_selector_is_stable_across_batches_restore_and_logical
 
 
 def test_selection_policy_is_part_of_prefix_compatibility():
-    from tensorfold.families.qwen4_exp.cuda.prefix_policy import identity
+    from providerone.families.qwen4_exp.cuda.prefix_policy import identity
 
     assert POLICY in identity("optimized")
     assert POLICY in identity("reference")

@@ -11,11 +11,11 @@ if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] < 9:
 from test_flashnext_forward import V, _model  # noqa: E402
 from test_flashnext_multi_graphs import PROMPTS, RQ, SAMPLINGS, _prefilled, _replays, _solo, _verify  # noqa: E402
 
-from tensorfold.cuda import pdl  # noqa: E402
-from tensorfold.cuda.kernels import qmm as shared  # noqa: E402
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import qmm  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.cuda import pdl  # noqa: E402
+from providerone.cuda.kernels import qmm as shared  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.families.qwen4_exp.cuda import qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
 
 # tests/cuda/conftest.py restores the process-wide launch policy (pdl.ON) after each test
 

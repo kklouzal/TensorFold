@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f benchmarks/deepseek_v41/tests/test_packed_attn.py
 # (blob 695c9b3f3276d0bc15168e577ec0a95e4f02c893).
-# TensorFold changes: imports (_fill_selected from the vendored kv_store kernels); the script body is one pytest
+# ProviderOne changes: imports (_fill_selected from the vendored kv_store kernels); the script body is one pytest
 # function asserting its own "ALL OK" criterion.
 """Packed compressed rows (hot ring + staging / selected buffer) vs the FP16 paged cache."""
 
@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import tensorfold.families.deepseek_v4.cuda.kernels.attention_ops as ops
-from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
-from tensorfold.families.deepseek_v4.cuda.kernels.kv_store import _fill_selected
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+import providerone.families.deepseek_v4.cuda.kernels.attention_ops as ops
+from providerone.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
+from providerone.families.deepseek_v4.cuda.kernels.kv_store import _fill_selected
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -74,8 +74,8 @@ def test_packed_attention_bit_exact_vs_paged_fp16():
 @pytest.mark.skipif(torch.cuda.is_available() and torch.cuda.get_device_capability() != (7, 0), reason="SM70 native")
 @pytest.mark.parametrize("tokens,ratio", [(9, 2), (137, 1), (137, 2)])
 def test_legacy_cold_working_pages_match_normal_attention(tokens, ratio):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.target import Step, Target
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.target import Step, Target
 
     source = 7
     dev = torch.device("cuda")
@@ -114,10 +114,10 @@ def test_legacy_cold_working_pages_match_normal_attention(tokens, ratio):
 
 @pytest.mark.skipif(torch.cuda.is_available() and torch.cuda.get_device_capability() != (7, 0), reason="SM70 codec")
 def test_rotorquant_rows_reach_their_ring_and_pages():
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as native
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW, ROTOR_ROW, WINDOW_ROW
-    from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
+    from providerone.cuda.sm70 import rotorquant_q4_native as native
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW, ROTOR_ROW, WINDOW_ROW
+    from providerone.families.deepseek_v4.cuda.rotor_cache import RotorCache
 
     device = "cuda"
     gen = torch.Generator(device=device).manual_seed(11)

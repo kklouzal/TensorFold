@@ -17,7 +17,7 @@ RAW = "Write a short Python function that computes the Fibonacci sequence and ex
 
 @pytest.fixture(scope="module")
 def engine():
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
 
     return NemotronEngine(MODEL, context=2032, context_explicit=True)     # 2,048 cache rows
 
@@ -30,7 +30,7 @@ def _ids(text: str) -> list[int]:
 
 @pytest.mark.parametrize("greedy", [False, True])
 def test_drafted_request_equals_serial(engine, greedy):
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     prompt = _ids(RAW)
     sampling = None if greedy else Sampling(1234, 1.0, 20, 0.95)
@@ -43,7 +43,7 @@ def test_drafted_request_equals_serial(engine, greedy):
 
 
 def test_resumed_prompts_equal_fresh(engine):
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     sampling = Sampling(7, 1.0, 20, 0.95)
     first = _ids(RAW)
@@ -61,7 +61,7 @@ def test_resumed_prompts_equal_fresh(engine):
 
 
 def test_app_answers_completion_and_chat(engine):
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     app = App(engine, MODEL, "nemotron-cuda")
     for chat, body in ((False, {"prompt": RAW, "max_tokens": 24, "temperature": 0}),
@@ -81,7 +81,7 @@ def test_ignore_eos_decodes_to_max_tokens_as_serial(engine, greedy):
 
     import dataclasses
 
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     prompt = _ids(RAW)
     sampling = None if greedy else Sampling(99, 1.0, 20, 0.95)

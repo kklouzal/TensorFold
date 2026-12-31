@@ -9,9 +9,9 @@ a bitwise oracle; the Q8/compact bitwise certificates stay in their own tests.
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import paged_attention as operator
-from tensorfold.cuda.sm70 import rotorquant_q4_native as codec_native
-from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import rotate_ref
+from providerone.cuda.sm70 import paged_attention as operator
+from providerone.cuda.sm70 import rotorquant_q4_native as codec_native
+from providerone.families.qwen4_exp.cuda.rotorquant_ref import rotate_ref
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='NativeRN requires actual SM70 component execution')

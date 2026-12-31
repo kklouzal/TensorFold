@@ -1,6 +1,6 @@
 """Root-only Sym8 direct operators. Run --noconftest -x after owned build.
 
-Actual-head mode is explicit via TENSORFOLD_SYM8_MODEL_DIR; original CPU/GPU
+Actual-head mode is explicit via PROVIDERONE_SYM8_MODEL_DIR; original CPU/GPU
 BF16 weight owners exist only as qualified independent test oracles. No speed
 claim. Fatal bad-ID probe is a SEPARATE fresh guarded process, never pytest.
 """
@@ -14,8 +14,8 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from tensorfold.cuda import b16_sym8 as sym
-from tensorfold.families.qwen3_5.cuda.b16 import matmul as reference
+from providerone.cuda import b16_sym8 as sym
+from providerone.families.qwen3_5.cuda.b16 import matmul as reference
 
 SMALL_GEMV_SEED = 81631
 ACTUAL_HEAD_SEED = 81632
@@ -124,7 +124,7 @@ def test_small_gemv_preserves_native_fma_xor_bits_and_rowlaw():
 
 
 def test_actual_hf_head_gemv_lookup_and_cpu_streaming_bit_oracles(record_property):
-    directory = os.environ.get('TENSORFOLD_SYM8_MODEL_DIR')
+    directory = os.environ.get('PROVIDERONE_SYM8_MODEL_DIR')
     if directory is None:
         pytest.skip('explicit actual pinned head oracle required')
     root = Path(directory)

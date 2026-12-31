@@ -9,7 +9,7 @@ from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/qwen3_5/cuda/multi.py'
+SOURCE = ROOT / 'src/providerone/families/qwen3_5/cuda/multi.py'
 TREE = ast.parse(SOURCE.read_bytes())
 
 

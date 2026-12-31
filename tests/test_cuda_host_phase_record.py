@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.cuda import capacity
+from providerone.cuda import capacity
 from test_adaptive_session_capacity import admission as _admission
 
 admission = _admission

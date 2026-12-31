@@ -7,10 +7,10 @@ from modelopt_a4_inputs import PREFIX, Reader, individual_reference, quant_refer
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native activation FP4 requires SM12", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped
-from tensorfold.cuda.moe import MoEBuffers
-from tensorfold.cuda.nvfp4.grouped_a4 import _ext
-from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
+from providerone.cuda import experts as grouped
+from providerone.cuda.moe import MoEBuffers
+from providerone.cuda.nvfp4.grouped_a4 import _ext
+from providerone.cuda.nvfp4.modelopt_experts import load_modelopt_a4
 
 
 class Shape:
@@ -90,9 +90,9 @@ def test_captured_device_plan_replays_different_picks_and_values_without_cpu_rou
 
 @pytest.mark.parametrize("prefill", [False, True])
 def test_mixed_cache_a4_then_w4a16_mtp_then_a4_preserves_complete_fields_and_slots(prefill):
-    from tensorfold.cuda.nvfp4 import experts as nvx
-    from tensorfold.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
-    from tensorfold.families.qwen4_exp.cuda.nvfp4_moe import load_moe_host
+    from providerone.cuda.nvfp4 import experts as nvx
+    from providerone.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
+    from providerone.families.qwen4_exp.cuda.nvfp4_moe import load_moe_host
 
     reader = Reader(width=640, dims=2560)
     cfg = reader.cfg
@@ -138,7 +138,7 @@ def test_mixed_cache_a4_then_w4a16_mtp_then_a4_preserves_complete_fields_and_slo
 def test_direct_alpha_uses_original_scale_without_double_reciprocal():
     import struct
 
-    from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
+    from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
 
     direct = struct.unpack("f", struct.pack("I", 0x3b350913))[0]
     codes = torch.full((1, 1, 32), 0x22, dtype=torch.uint8, device="cuda")
@@ -159,7 +159,7 @@ def test_direct_alpha_uses_original_scale_without_double_reciprocal():
 
 
 def test_direct_activation_quantizer_extremes_ties_underflow_and_signed_zero():
-    from tensorfold.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4
+    from providerone.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4
 
     reader = Reader(count=1, width=64, dims=128)
     bank = load_modelopt_a4(reader, PREFIX, reader.cfg, device="cuda:0")
@@ -191,7 +191,7 @@ def test_direct_activation_quantizer_extremes_ties_underflow_and_signed_zero():
 def test_gpu_load_pack_is_exact_independent_foreign_byte_permutation(n, k):
     from test_nvfp4_a4_host_control import oracle_blob
 
-    from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
+    from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
 
     raw = (torch.arange(n * k // 2, dtype=torch.int64) * 31 % 256).to(torch.uint8).reshape(n, k // 2)
     scales = (torch.arange(n * k // 16, dtype=torch.int64) * 17 % 256).to(torch.uint8).reshape(n, k // 16)
@@ -201,7 +201,7 @@ def test_gpu_load_pack_is_exact_independent_foreign_byte_permutation(n, k):
 
 
 def test_gpu_loader_checks_every_original_scale_before_publication():
-    from tensorfold.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
+    from providerone.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
 
     reader = Reader()
     name = f"{PREFIX}.experts.2.down_proj.weight_scale"
@@ -221,7 +221,7 @@ def test_gpu_loader_checks_every_original_scale_before_publication():
 
 @pytest.mark.parametrize("prefill,rows", [(False, 1), (False, 17), (True, 129)])
 def test_proven_row_shared_input_matches_general_plan_and_individual_reference(prefill, rows):
-    from tensorfold.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4
+    from providerone.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4
 
     reader = Reader(width=640, dims=2560)
     direct = reader.payload[f"{PREFIX}.experts.0.gate_proj.input_scale"].item()
@@ -255,7 +255,7 @@ def test_proven_row_shared_input_matches_general_plan_and_individual_reference(p
 
 
 def test_direct_rn_subnormal_scale_intermediate_is_not_flushed_or_reassociated():
-    from tensorfold.cuda.nvfp4.format import native_calibration
+    from providerone.cuda.nvfp4.format import native_calibration
 
     # Both input scales and the ordinary BF16tiny input are exactly 2^-126;
     # the second row is BF16's smallest subnormal2^-133. The FP32 first
@@ -280,7 +280,7 @@ def test_direct_rn_subnormal_scale_intermediate_is_not_flushed_or_reassociated()
 
 
 def test_legacy_native_tensor_arguments_keep_omitted_boolean_defaults():
-    from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
+    from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
 
     ext = _ext()
     x = torch.ones((1, 64), dtype=torch.bfloat16, device="cuda")
@@ -308,8 +308,8 @@ def test_legacy_native_tensor_arguments_keep_omitted_boolean_defaults():
 
 
 def test_native_local_wire_rejects_bad_ids_without_an_extra_readback_or_borrow(monkeypatch):
-    from tensorfold.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
-    from tensorfold.families.qwen4_exp.cuda.nvfp4_moe import MoEA4
+    from providerone.cuda.nvfp4.modelopt_cache import ModelOptExpertCache
+    from providerone.families.qwen4_exp.cuda.nvfp4_moe import MoEA4
 
     reader = Reader()
     entry = 3 * 64 * 128 * 9 // 16 + 64

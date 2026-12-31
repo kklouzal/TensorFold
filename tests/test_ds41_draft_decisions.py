@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 from ds41_record_reference import frame, record
 
-from tensorfold.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
-from tensorfold.families.deepseek_v4.cuda.draft_detail import GROUP_FIELDS, GROUPS, DraftDetail
+from providerone.cuda.sm70.ds41_reject import BONUSES, FACTORS, RECORD_SHAPE
+from providerone.families.deepseek_v4.cuda.draft_detail import GROUP_FIELDS, GROUPS, DraftDetail
 from tools.ds41_checks import client
 from tools.ds41_checks import draft_decisions as tool
 
@@ -126,7 +126,7 @@ def test_its_layout_is_the_kernels():
     import re
     from pathlib import Path
 
-    header = (Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/sm70/ds41_reject_launch.h").read_text()
+    header = (Path(__file__).resolve().parents[1] / "src/providerone/cuda/sm70/ds41_reject_launch.h").read_text()
     value = lambda name: int(re.search(rf"\b{name} = (\d+)", header)[1])
     factors, bonuses, drafts, bins = (value(name) for name in ("kFactors", "kBonuses", "kDrafts", "kBins"))
     assert (factors, bonuses) == (len(FACTORS), len(BONUSES)) and (drafts, bins) == (tool.DRAFTS, tool.BINS)

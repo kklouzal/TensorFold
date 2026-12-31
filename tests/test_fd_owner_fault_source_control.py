@@ -91,7 +91,7 @@ class Controls(unittest.TestCase):
         for path in (WORKER,):
             tree = ast.parse(path.read_text())
             guards = [node.lineno for node in tree.body if isinstance(node, ast.If)
-                      and "TENSORFOLD_ROOT_REMOTE_QUALIFICATION" in ast.unparse(node.test)]
+                      and "PROVIDERONE_ROOT_REMOTE_QUALIFICATION" in ast.unparse(node.test)]
             self.assertEqual(len(guards), 1)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Import):
@@ -276,7 +276,7 @@ class Controls(unittest.TestCase):
         self.assertIs(caught.exception, primary)
         self.assertIs(BaseException.__cause__.__get__(primary), allocation)
         dictionary = BaseException.__dict__["__dict__"].__get__(primary, type(primary))
-        self.assertEqual(dictionary["_tensorfold_retained_failures"], [cause, context, cleanup])
+        self.assertEqual(dictionary["_providerone_retained_failures"], [cause, context, cleanup])
 
     def test_instruction_callback_arms_requested_integer_errno_without_shadowing(self):
         tree = ast.parse(WORKER.read_text())

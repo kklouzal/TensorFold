@@ -10,8 +10,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cleanup import finish, rollback
-from tensorfold.cuda.engine_lifetime import EngineLifetime
+from providerone.cleanup import finish, rollback
+from providerone.cuda.engine_lifetime import EngineLifetime
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -73,7 +73,7 @@ def communicator(*, init_error=None, release_error=None, fence_error=None):
     namespace = {"threading": threading, "ctypes": ctypes, "torch": runtime, "contextmanager": contextmanager,
                  "rollback": rollback, "_library": lambda: lib,
                  "_UniqueId": lambda: SimpleNamespace(internal=b"x" * 128), "_DTYPES": {"f32": 7}}
-    cls = actual_class("src/tensorfold/cuda/comm.py", "NCCL", namespace)
+    cls = actual_class("src/providerone/cuda/comm.py", "NCCL", namespace)
     distributed = ModuleType("torch.distributed")
     distributed.TCPStore = Store
     return cls, calls, distributed
@@ -169,7 +169,7 @@ class ConstructorLifecycleTests(unittest.TestCase):
                 owner = cls()
                 owner.open(0, 1, "127.0.0.1", 0)
         self.assertIs(caught.exception, primary)
-        owner = primary.__dict__["_tensorfold_retained_owners"][0]
+        owner = primary.__dict__["_providerone_retained_owners"][0]
         self.assertEqual(owner.comm.value, 1234)
         self.assertFalse(owner.retired)
         with self.assertRaises(RuntimeError):
@@ -203,8 +203,8 @@ class ConstructorLifecycleTests(unittest.TestCase):
 
     def test_family_actual_constructor_rollback_retains_owned_resources_on_failed_fence(self):
         for path, name, kwargs in (
-            ("src/tensorfold/families/nemotron_h/cuda/app.py", "NemotronEngine", {}),
-            ("src/tensorfold/families/glm5_next/cuda/engine.py", "GlmEngine", {"rank": 0, "master": "host", "port": 1}),
+            ("src/providerone/families/nemotron_h/cuda/app.py", "NemotronEngine", {}),
+            ("src/providerone/families/glm5_next/cuda/engine.py", "GlmEngine", {"rank": 0, "master": "host", "port": 1}),
         ):
             primary, fence, resource = KeyboardInterrupt(), OSError(), object()
             namespace = {"DRAFTS": 4, "CONFIDENCE": .5, "DEFAULT_POLICY": "auto", "EngineLifetime": EngineLifetime,
@@ -220,7 +220,7 @@ class ConstructorLifecycleTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 cls(Path("model"), **kwargs)
             self.assertIs(caught.exception, primary)
-            owner = primary.__dict__["_tensorfold_retained_owners"][0]
+            owner = primary.__dict__["_providerone_retained_owners"][0]
             self.assertIs(owner.w, resource)
             self.assertEqual(calls, [True])
             self.assertFalse(owner._lifetime.retired)
@@ -231,7 +231,7 @@ class ConstructorLifecycleTests(unittest.TestCase):
     def test_glm_borrowed_communicator_not_aborted_during_constructor_failure(self):
         primary, calls = KeyboardInterrupt(), []
         namespace = {"DEFAULT_POLICY": "auto", "EngineLifetime": EngineLifetime, "rollback": rollback, "finish": finish}
-        cls = actual_class("src/tensorfold/families/glm5_next/cuda/engine.py", "GlmEngine", namespace)
+        cls = actual_class("src/providerone/families/glm5_next/cuda/engine.py", "GlmEngine", namespace)
         borrowed = SimpleNamespace(close=lambda **kwargs: self.fail("borrowed communicator retired"))
         def initialize(owner, *args, **kwargs):
             owner.comm = kwargs["comm"]
@@ -242,14 +242,14 @@ class ConstructorLifecycleTests(unittest.TestCase):
             cls(Path("model"), rank=0, master="host", port=1, comm=borrowed)
         self.assertIs(caught.exception, primary)
         self.assertEqual(calls, ["fence"])
-        self.assertNotIn("_tensorfold_retained_owners", primary.__dict__)
+        self.assertNotIn("_providerone_retained_owners", primary.__dict__)
 
     def test_low_engine_actual_constructor_failure_fences_partial_scratch(self):
         calls, primary = [], KeyboardInterrupt()
         namespace = {"ROWS": 16, "PREFILL_ROWS": 2048, "rollback": rollback,
                      "torch": SimpleNamespace(no_grad=lambda: lambda function: function,
                                               cuda=SimpleNamespace(synchronize=lambda device: calls.append(device)))}
-        cls = actual_class("src/tensorfold/families/nemotron_h/cuda/engine.py", "Engine", namespace)
+        cls = actual_class("src/providerone/families/nemotron_h/cuda/engine.py", "Engine", namespace)
         def initialize(owner, *args, **kwargs):
             owner.device, owner.scratch = "cuda:0", object()
             raise primary
@@ -260,9 +260,9 @@ class ConstructorLifecycleTests(unittest.TestCase):
         self.assertEqual(calls, ["cuda:0"])
 
     def test_canonical_callers_use_the_rollback_owning_factory(self):
-        for relative in ("src/tensorfold/families/nemotron_h/cuda/app.py",
-                         "src/tensorfold/families/glm5_next/cuda/engine.py",
-                         "src/tensorfold/families/qwen4_exp/cuda/engine.py"):
+        for relative in ("src/providerone/families/nemotron_h/cuda/app.py",
+                         "src/providerone/families/glm5_next/cuda/engine.py",
+                         "src/providerone/families/qwen4_exp/cuda/engine.py"):
             tree = ast.parse((ROOT / relative).read_bytes())
             calls = [node for node in ast.walk(tree) if isinstance(node, ast.Call)
                      and isinstance(node.func, ast.Name) and node.func.id == "open_comm"]
@@ -272,7 +272,7 @@ class ConstructorLifecycleTests(unittest.TestCase):
             self.assertEqual(direct, [])
 
     def test_factory_journals_open_before_post_open_failure_and_preserves_failed_retirement(self):
-        path = ROOT / "src/tensorfold/cuda/comm.py"
+        path = ROOT / "src/providerone/cuda/comm.py"
         tree = ast.parse(path.read_bytes())
         function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "open_comm")
         cleanup = OSError("native retirement failed")
@@ -296,7 +296,7 @@ class ConstructorLifecycleTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "different communication") as caught:
             namespace["open_comm"](0, 2, "host", 1)
         self.assertEqual(calls, ["open", ("set", "tf_comm_backend/0"), ("close", True)])
-        self.assertIs(caught.exception.__dict__["_tensorfold_retained_owners"][0], owned)
+        self.assertIs(caught.exception.__dict__["_providerone_retained_owners"][0], owned)
         self.assertIs(caught.exception.__cause__, cleanup)
 
 if __name__ == "__main__":

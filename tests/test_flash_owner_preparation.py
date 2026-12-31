@@ -2,9 +2,9 @@
 from types import SimpleNamespace as NS
 import pytest
 
-from tensorfold.cuda.sm70 import flash_v100_artifact as artifact
-from tensorfold.cuda.sm70.attention_backends import flash_owner_requirements
-from tensorfold.families.qwen4_exp.cuda import owner_preparation as prep, owner_execution as execution
+from providerone.cuda.sm70 import flash_v100_artifact as artifact
+from providerone.cuda.sm70.attention_backends import flash_owner_requirements
+from providerone.families.qwen4_exp.cuda import owner_preparation as prep, owner_execution as execution
 
 
 def specification(**changes):
@@ -52,9 +52,9 @@ def test_new_family_preserves_existing_controls_and_pays_every_actual_role_befor
 
 def test_cold_load_and_all_role_resources_are_charged_before_state_and_retire_in_order(monkeypatch,validated):
     import torch
-    from tensorfold.cuda import capacity
-    from tensorfold.cuda.sm70 import foundation_headers
-    from tensorfold.families.qwen4_exp.cuda import history_owner, execution_identity
+    from providerone.cuda import capacity
+    from providerone.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import history_owner, execution_identity
     events=[];memory={'free':1<<30,'active':0,'reserved':0};created=[]
     artifact_owner=NS(record=lambda:{'profile_sha256':'b'*64})
     def load(value):

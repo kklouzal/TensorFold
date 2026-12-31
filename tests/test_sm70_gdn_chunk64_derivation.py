@@ -11,7 +11,7 @@ import pytest
 from test_sm70_gdn_chunk64_artifact import identity
 from test_sm70_gdn_chunk64_artifact import installed as installed  # noqa: PLC0414 - pytest fixture re-export
 
-from tensorfold.cuda.sm70 import gdn_chunk64_artifact as artifact
+from providerone.cuda.sm70 import gdn_chunk64_artifact as artifact
 
 
 def wheel(path, files, record_mutation=None):

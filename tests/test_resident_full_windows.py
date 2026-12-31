@@ -7,11 +7,11 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.capacity import Weights, make_plan
-from tensorfold.cuda.geometry import indexed_stream_geometry
-from tensorfold.cuda.memory_gate import MemoryGate
-from tensorfold.families.qwen4_exp.ram_experts import check_kv_full_windows
-from tensorfold.families.qwen4_exp.cuda.service_memory import (
+from providerone.cuda.capacity import Weights, make_plan
+from providerone.cuda.geometry import indexed_stream_geometry
+from providerone.cuda.memory_gate import MemoryGate
+from providerone.families.qwen4_exp.ram_experts import check_kv_full_windows
+from providerone.families.qwen4_exp.cuda.service_memory import (
     automatic_graph_bytes,
     cache_resize_overlap,
     context_reservation,
@@ -194,12 +194,12 @@ def test_full_context_capacity_is_a_real_ceiling_not_one_large_window(slots):
 
 
 def test_engine_contract_uses_reservation_for_both_target_and_draft_before_loading():
-    root = Path(os.environ.get("TENSORFOLD_PRIVATE_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
-    tree = ast.parse((root / "src/tensorfold/families/qwen4_exp/cuda/engine.py").read_text())
+    root = Path(os.environ.get("PROVIDERONE_PRIVATE_SOURCE_ROOT", Path(__file__).resolve().parents[1]))
+    tree = ast.parse((root / "src/providerone/families/qwen4_exp/cuda/engine.py").read_text())
     calls = [n for n in ast.walk(tree) if isinstance(n, ast.Call)]
     geometry = next(n for n in calls if isinstance(n.func, ast.Name) and n.func.id == "indexed_stream_geometry")
     assert {k.arg for k in geometry.keywords} >= {"full_windows", "workspace_bytes"}
-    text = (root / "src/tensorfold/families/qwen4_exp/cuda/engine.py").read_text()
+    text = (root / "src/providerone/families/qwen4_exp/cuda/engine.py").read_text()
     assert "total * dspark_cache_copies" in text
     assert "streams - dspark_cache_copies" in text
     assert "max(0, total * dspark_plan.cache_row_bytes - target_copy)" in text

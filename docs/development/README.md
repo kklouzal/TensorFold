@@ -1,6 +1,6 @@
 # Developer guide
 
-Everything you need to work on TensorFold without breaking what works. Written on 2026-12-25; most examples are from
+Everything you need to work on ProviderOne without breaking what works. Written on 2026-12-25; most examples are from
 DeepSeek-V4.1 on eight V100s, where most of the work happens. The rules apply to all models.
 
 ## Pages
@@ -50,7 +50,7 @@ package builds a small C module.
 
 ```bash
 sudo apt-get install -y g++ git
-git clone https://github.com/kklouzal/TensorFold.git && cd TensorFold     # full history: some tools rebuild their texts from it
+git clone https://github.com/kklouzal/ProviderOne.git && cd ProviderOne     # full history: some tools rebuild their texts from it
 python3.15 -m venv .venv && . .venv/bin/activate
 pip install torch --index-url https://download.pytorch.org/whl/cpu
 pip install -e ".[test,vision,tui]"

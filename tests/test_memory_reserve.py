@@ -1,10 +1,10 @@
-"""TENSORFOLD_MEMORY_RESERVE_GIB: what the CUDA startup budget leaves free (default max(4 GiB, a tenth of memory))."""
+"""PROVIDERONE_MEMORY_RESERVE_GIB: what the CUDA startup budget leaves free (default max(4 GiB, a tenth of memory))."""
 
 from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
+from providerone.cuda import capacity
 
 pytestmark = pytest.mark.usefixtures("default_memory_policy")
 
@@ -20,17 +20,17 @@ def test_default_reserve_is_unchanged():
 
 
 def test_override(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "6")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "6")
     assert capacity.reserve_bytes(121 * GIB) == 6 * GIB
     assert capacity.reserve_bytes(121 * GIB, host=True) == 6 * GIB
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", " 2.5 ")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", " 2.5 ")
     assert capacity.reserve_bytes(121 * GIB) == int(2.5 * GIB)
 
 
 @pytest.mark.parametrize("value", ["1", "0", "-3", "200", "nan", "lots"])
 def test_out_of_range_or_not_a_number_refuses(monkeypatch, value):
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", value)
-    with pytest.raises(ValueError, match="TENSORFOLD_MEMORY_RESERVE_GIB"):
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", value)
+    with pytest.raises(ValueError, match="PROVIDERONE_MEMORY_RESERVE_GIB"):
         capacity.reserve_bytes(121 * GIB)
 
 
@@ -44,7 +44,7 @@ def test_available_bytes_uses_the_reserve(monkeypatch):
     monkeypatch.setattr(capacity, "unified", lambda torch: True)
     torch = _cuda(100 * GIB, 121 * GIB)
     assert capacity.available_bytes(torch) == 110 * GIB - 121 * GIB // 10
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "6")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "6")
     assert capacity.available_bytes(torch) == 104 * GIB
     monkeypatch.setattr(capacity, "unified", lambda torch: False)      # a discrete GPU: its own budget
     assert capacity.available_bytes(torch) == 94 * GIB

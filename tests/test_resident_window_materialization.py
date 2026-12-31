@@ -7,20 +7,20 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.memory_gate import MemoryGate
-from tensorfold.families.qwen4_exp.cuda.service_memory import context_reservation, future_service
+from providerone.cuda.memory_gate import MemoryGate
+from providerone.families.qwen4_exp.cuda.service_memory import context_reservation, future_service
 from tests import test_flashnext_absolute_grow_host as _absolute_growth
 
 GIB = 1 << 30
 
 
 def allocation_block():
-    root = os.environ.get("TENSORFOLD_PRIVATE_SOURCE_ROOT")
+    root = os.environ.get("PROVIDERONE_PRIVATE_SOURCE_ROOT")
     if root is not None:
-        file = Path(root) / "src/tensorfold/families/qwen4_exp/cuda/multi.py"
+        file = Path(root) / "src/providerone/families/qwen4_exp/cuda/multi.py"
     else:
         import inspect
-        from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+        from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
         file = Path(inspect.getsourcefile(MultiDecoder))
     cls = next(n for n in ast.parse(file.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "MultiDecoder")

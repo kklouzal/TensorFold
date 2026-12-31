@@ -8,7 +8,7 @@ import pytest
 from tests.test_flashnext_prefix_copy import slot as state_slot
 
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 pytestmark = pytest.mark.torch
 
@@ -23,7 +23,7 @@ def decoder(module, free, kept, keep=8):
 
 
 def test_the_same_prompt_twice_keeps_both_slots(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     old, fresh = [state_slot("bf16", 1024, 0) for _ in range(2)]
     prompt = [1, 2, 3]
     dec = decoder(multi, [fresh], [(prompt, old, {}, None)])
@@ -36,7 +36,7 @@ def test_the_same_prompt_twice_keeps_both_slots(allocations):  # noqa: F811
 
 
 def test_a_displaced_state_shared_or_busy_stays_out_of_the_free_list(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     old, fresh, busy = [state_slot("bf16", 1024, 0) for _ in range(3)]
     dec = decoder(multi, [], [([1], old, {}, None), ([2], old, {}, None), ([3], busy, {}, None)], keep=8)
     dec.streams = {0: SimpleNamespace(st=busy)}
@@ -47,7 +47,7 @@ def test_a_displaced_state_shared_or_busy_stays_out_of_the_free_list(allocations
 
 
 def test_invalid_snapshot_rejects_before_displacing_a_kept_slot(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     old, fresh = [state_slot("bf16", 1024, 0) for _ in range(2)]
     dec = decoder(multi, [], [([1], old, {}, None)])
     kept = list(dec.kept)

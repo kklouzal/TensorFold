@@ -21,9 +21,9 @@ import sys
 
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc_fused, norm, router
-from tensorfold.families.deepseek_v4.cuda.kernels.mhc import _row_projection, fp32_projection
-from tensorfold.families.deepseek_v4.cuda.kernels.mhc_fused import hc_transition
+from providerone.families.deepseek_v4.cuda.kernels import band, mhc_fused, norm, router
+from providerone.families.deepseek_v4.cuda.kernels.mhc import _row_projection, fp32_projection
+from providerone.families.deepseek_v4.cuda.kernels.mhc_fused import hc_transition
 
 dev = torch.device("cuda")
 H, E = 5120, 384

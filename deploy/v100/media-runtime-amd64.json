@@ -49,6 +49,6 @@
     }
   },
   "resolver_report_sha256": "d24909139ea8b9d6f2cf3486bd939b2d3a6615aa0a4901958ca6d3dd51cd312b",
-  "schema": "tensorfold.v100-media-runtime-support",
+  "schema": "providerone.v100-media-runtime-support",
   "version": 1
 }

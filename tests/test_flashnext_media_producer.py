@@ -13,8 +13,8 @@ from test_qwen4_exp_media_plan import NAMES, planner, probe
 from test_qwen4_exp_position_coordinates import policy
 from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
 
-from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
-from tensorfold.families.qwen4_exp.cuda.media_producer import MediaInputProducer, MediaInputSlice, producer_resources
+from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+from providerone.families.qwen4_exp.cuda.media_producer import MediaInputProducer, MediaInputSlice, producer_resources
 
 
 class Encoder:
@@ -151,7 +151,7 @@ class Cohort:
 
 @pytest.mark.parametrize("encoder_rank", [0, 3])
 def test_eight_rank_actual_preparation_contract_and_fixed_encoder_transport(monkeypatch, encoder_rank):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
     group, plan = Cohort(), planned()
     monkeypatch.setattr(cohort, "notify_failure", group.store.abort)
     all_weights = [weights(group.comm(rank)) for rank in range(8)]
@@ -188,7 +188,7 @@ def test_resource_products_and_capability_reject_before_allocating(monkeypatch):
 
 
 def test_different_rank_slices_abort_before_text_media_or_transport(monkeypatch):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
     group, plan = Cohort(), planned()
     monkeypatch.setattr(cohort, "notify_failure", group.store.abort)
     all_weights = [weights(group.comm(rank)) for rank in range(8)]
@@ -212,7 +212,7 @@ def test_different_rank_slices_abort_before_text_media_or_transport(monkeypatch)
 
 
 def test_foreign_process_refusal_never_uses_inherited_cohort(monkeypatch):
-    import tensorfold.families.qwen4_exp.cuda.media_producer as implementation
+    import providerone.families.qwen4_exp.cuda.media_producer as implementation
     w = weights()
     producer = MediaInputProducer.create(w, encoder=Encoder(4), encoder_rank=0, rows=64,
                                          patches=64, cache_rows=0, register=lambda owner: None)

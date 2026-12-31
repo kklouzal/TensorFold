@@ -10,10 +10,10 @@ from prompt_toolkit.input import create_pipe_input
 from prompt_toolkit.output import DummyOutput
 from rich.cells import cell_len
 
-from tensorfold.control.app import ControlApp
-from tensorfold.control.demo import demo_view
-from tensorfold.control.telemetry import Sample
-from tensorfold.control.view import View, Node, console_frame
+from providerone.control.app import ControlApp
+from providerone.control.demo import demo_view
+from providerone.control.telemetry import Sample
+from providerone.control.view import View, Node, console_frame
 
 
 async def until(condition, timeout=4):
@@ -30,14 +30,14 @@ def test_responsive_frame_has_no_overflow(width, height):
     lines = text.splitlines()
     assert len(lines) <= height
     assert max(map(cell_len, lines)) <= width
-    assert "TENSORFOLD" in text
+    assert "PROVIDERONE" in text
 
 
 def test_snapshot_uses_actual_logo_resource():
     from importlib.resources import files
     import json
     pixels = json.loads(
-        files("tensorfold.control.assets").joinpath("logo-pixels.json").read_text())
+        files("providerone.control.assets").joinpath("logo-pixels.json").read_text())
     image = pixels["versions"]["30"]
     crop = pixels["crop"]
     aspect = (crop[2] - crop[0]) / (crop[3] - crop[1])
@@ -46,16 +46,16 @@ def test_snapshot_uses_actual_logo_resource():
     assert all(len(row) == 30 for row in image["pixels"])
     text, _ = console_frame(demo_view(), 144, 42, truecolor=True)
     assert "▀" in text and "DEMO / SIMULATED" in text
-    assert "TensorFold" not in text
+    assert "ProviderOne" not in text
 
 
 def test_logo_falls_back_to_the_wordmark(monkeypatch):
-    from tensorfold.control.view import logo
+    from providerone.control.view import logo
     monkeypatch.delenv("COLORTERM", raising=False)
     monkeypatch.delenv("NO_COLOR", raising=False)
     plain, _ = console_frame(demo_view(), 144, 42)
-    assert "TensorFold" in plain and "▀" not in plain
-    assert logo(16, truecolor=True).plain == "TensorFold"
+    assert "ProviderOne" in plain and "▀" not in plain
+    assert logo(16, truecolor=True).plain == "ProviderOne"
     assert "▀" not in logo(23, truecolor=True).plain
     assert "▀" in logo(30, truecolor=True).plain
 
@@ -63,7 +63,7 @@ def test_logo_falls_back_to_the_wordmark(monkeypatch):
 def test_small_logo_escape_snapshot():
     import io
     from rich.console import Console
-    from tensorfold.control.view import _half_blocks, _logo_table
+    from providerone.control.view import _half_blocks, _logo_table
     image = _logo_table()["versions"]["8"]
     text = _half_blocks(image)
     assert text.plain.count("▀") == image["width"] * (image["height"] // 2)
@@ -90,7 +90,7 @@ def test_real_keyboard_navigation_and_help(monkeypatch):
     def unexpected_sample(_):
         pytest.fail("demo must not poll an endpoint")
 
-    monkeypatch.setattr("tensorfold.control.app.Client.sample", unexpected_sample)
+    monkeypatch.setattr("providerone.control.app.Client.sample", unexpected_sample)
 
     async def body():
         with create_pipe_input() as pipe:
@@ -118,7 +118,7 @@ def test_poll_failure_and_recovery_do_not_retain_fake_rates(monkeypatch):
         samples = iter([Sample(1, True, "ready", counters={"generation": 10}),
                         Sample(2, True, "ready", counters={"generation": 40}),
                         Sample(3, error="offline"), Sample(4, True, "ready", counters={"generation": 90})])
-        monkeypatch.setattr("tensorfold.control.app.Client.sample", lambda _: next(samples))
+        monkeypatch.setattr("providerone.control.app.Client.sample", lambda _: next(samples))
         with create_pipe_input() as pipe:
             ui = ControlApp(urls=["http://127.0.0.1:8080/v1"], input=pipe, output=DummyOutput())
             await ui.refresh()
@@ -150,7 +150,7 @@ def test_selecting_an_endpoint_during_poll_keeps_telemetry_on_the_original_endpo
             assert finish.wait(4)
             return Sample(1, True, "ready", model=client.endpoint)
 
-        monkeypatch.setattr("tensorfold.control.app.Client.sample", delayed)
+        monkeypatch.setattr("providerone.control.app.Client.sample", delayed)
         with create_pipe_input() as pipe:
             ui = ControlApp(urls=["http://127.0.0.1:8080", "http://127.0.0.1:8081"],
                             input=pipe, output=DummyOutput())
@@ -167,10 +167,10 @@ def test_selecting_an_endpoint_during_poll_keeps_telemetry_on_the_original_endpo
 
 
 def test_cards_display_sampled_rates_and_request_counts():
-    from tensorfold.control.telemetry import normalize
+    from providerone.control.telemetry import normalize
 
     sample = normalize(1, {"ok": True, "completion_tokens_total": 100}, {
-        "tensorfold:requests_running": [2], "tensorfold:requests_waiting": [4],
+        "providerone:requests_running": [2], "providerone:requests_waiting": [4],
     })
     node = Node("local", "http://127.0.0.1:8080", sample=sample, rates={"generation": 17.5, "prompt": 6.5})
     text, _ = console_frame(View([node]), 144, 42, color=False)

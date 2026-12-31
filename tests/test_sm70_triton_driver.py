@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.sm70 import triton_driver
+from providerone.cuda.sm70 import triton_driver
 
 
 def _install(monkeypatch, root, *, arch=70, during=None, version='3.9.0'):
@@ -50,8 +50,8 @@ def _install32(monkeypatch, root, **kwargs):
     sys.modules['triton.runtime'].cache = cache
     monkeypatch.setenv(triton_driver.PROFILE_ENV, triton_driver.PROFILE32)
     manifest = root.parent / 'runtime.json'
-    manifest.write_text(json.dumps({'schema': 'tensorfold.v100-source-runtime', 'version': 3,
-        'runtime_profile': {'schema': 'tensorfold.v100-runtime-profile', 'version': 1,
+    manifest.write_text(json.dumps({'schema': 'providerone.v100-source-runtime', 'version': 3,
+        'runtime_profile': {'schema': 'providerone.v100-runtime-profile', 'version': 1,
             'name': triton_driver.PROFILE32, 'changed_distributions': ['triton']},
         'packages': {'triton': {'version': '3.2.0'}}}))
     monkeypatch.setattr(triton_driver, '_RUNTIME_MANIFEST', manifest)
@@ -69,7 +69,7 @@ def test_actual_driver_preparation_holds_shared_lock_and_preserves_cache(monkeyp
     root = tmp_path / 'cache'
     observed = []
     def during():
-        fd = os.open(root / '.tensorfold-driver.lock', os.O_RDWR)
+        fd = os.open(root / '.providerone-driver.lock', os.O_RDWR)
         try:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -105,7 +105,7 @@ def test_existing_primary_survives_preparation_and_lock_is_released(monkeypatch,
 def test_lock_timeout_preserves_other_owner(tmp_path):
     root = tmp_path / 'cache'
     root.mkdir()
-    lock = root / '.tensorfold-driver.lock'
+    lock = root / '.providerone-driver.lock'
     fd = os.open(lock, os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -187,7 +187,7 @@ def test_profile32_compilation_and_launcher_preparation_share_driver_lock(monkey
     calls = []
     monkeypatch.setattr(triton_driver, '_helper_identity', lambda *args: {'driver': 'mapped'})
     def prepare(path, geometry):
-        fd = os.open(root / '.tensorfold-driver.lock', os.O_RDWR)
+        fd = os.open(root / '.providerone-driver.lock', os.O_RDWR)
         try:
             with pytest.raises(BlockingIOError):
                 fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -251,7 +251,7 @@ def test_version_profile_selection_is_explicit_and_not_a_missing_attribute_fallb
 @pytest.mark.parametrize('compiler_options', [{}, {'ptx_version': 83}])
 @pytest.mark.parametrize('matches_factory', [True, False])
 def test_production_fma_warmup_realizes_vendor_launcher_without_invoking_it(monkeypatch, tmp_path, compiler_options, matches_factory):
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda import glue
     import torch
 
     calls = []

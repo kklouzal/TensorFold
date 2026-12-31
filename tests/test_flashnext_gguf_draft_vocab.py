@@ -12,9 +12,9 @@ from gguf_fixture import scalar_reference, tiny_model
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.cuda.direct_read import Reader  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import gguf_weights  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weight_types import draft_token_ids  # noqa: E402
+from providerone.cuda.direct_read import Reader  # noqa: E402
+from providerone.families.qwen4_exp.cuda import gguf_weights  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weight_types import draft_token_ids  # noqa: E402
 
 
 @pytest.fixture
@@ -25,9 +25,9 @@ def checkpoint(tmp_path):
 @pytest.mark.parametrize("selection", ["implicit", "default", None, 0, 9, "selected-ids.txt"])
 def test_family_factory_preserves_engine_default_and_explicit_draft_vocabulary(checkpoint, monkeypatch, selection):
     """Exercise the serving factory boundary that direct engine tests bypass."""
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
-    module = ModuleType("tensorfold.families.qwen4_exp.cuda.engine")
+    module = ModuleType("providerone.families.qwen4_exp.cuda.engine")
     calls, result = [], object()
 
     def construct(directory, **options):
@@ -142,7 +142,7 @@ def test_global_draft_rows_gather_in_bounded_spans_and_match_independent_cpu_for
 
 
 def test_common_loader_passes_selection_and_handshaked_ids_to_gguf(checkpoint, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import weights
+    from providerone.families.qwen4_exp.cuda import weights
 
     ids = np.array([0, 7, 17, 31], dtype=np.int64)
     result, calls = object(), []
@@ -162,7 +162,7 @@ def test_read_only_handshaked_ids_remain_authoritative_without_reopening_the_sel
 
 
 def test_admission_charges_pruned_head_ids_and_stock_mtp_before_loading(checkpoint, tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_admission, sm70_mtp_weights
+    from providerone.families.qwen4_exp.cuda import gguf_admission, sm70_mtp_weights
 
     ids = np.array([0, 2, 4, 6, 9, 17, 18, 22, 29, 31], dtype=np.int64)
     plan = gguf_weights.weight_byte_plan(checkpoint, (3, 8), mtp=True, draft_ids=ids)

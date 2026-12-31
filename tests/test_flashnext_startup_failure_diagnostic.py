@@ -7,9 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import cohort
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.execution_identity import _fatal
+from providerone.cuda import cohort
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.execution_identity import _fatal
 
 
 def capture_writes(monkeypatch):

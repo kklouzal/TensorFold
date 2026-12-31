@@ -8,9 +8,9 @@ import torch
 
 from gguf_fixture import tiny_model
 from test_flashnext_sm70_family import _small_weights
-from tensorfold.cuda import moe
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import gguf_weights
+from providerone.cuda import moe
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import gguf_weights
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 router storage")
 
@@ -64,8 +64,8 @@ def test_router_float_storage_preserves_logits_and_captured_dynamic_inputs(rows,
 
 @pytest.mark.parametrize("cache", ["fp16", "int8"])
 def test_router_float_storage_preserves_full_forward_and_cached_prefix_state(cache, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     monkeypatch.setattr(family_ops, "_NATIVE_ATTENTION", False)

@@ -3,9 +3,9 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_native as native, family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as rq
-from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
+from providerone.cuda.sm70 import attention_native as native, family_ops as ops
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as rq
+from providerone.families.qwen4_exp.cuda.attention import AttnScratch
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 attention")
 SIDES = ((4, 4, 4, 4), (4, 4, 0, 0), (4, 4, 8, 0), (0, 0, 4, 4), (8, 0, 4, 4),

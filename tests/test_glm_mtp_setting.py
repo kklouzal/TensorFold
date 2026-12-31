@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-from tensorfold.cuda import geometry
-from tensorfold.families.glm5_next.cuda.engine import MTP_DEFAULT, mtp_head, without_mtp
+from providerone.cuda import geometry
+from providerone.families.glm5_next.cuda.engine import MTP_DEFAULT, mtp_head, without_mtp
 
 
 def test_the_setting(monkeypatch):

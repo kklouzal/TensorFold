@@ -1,4 +1,4 @@
-"""DeepSeek-V4.1 prompts: TensorFold's renderer against DeepSeek's encoder and toolkit, protected ids, DSML round trips."""
+"""DeepSeek-V4.1 prompts: ProviderOne's renderer against DeepSeek's encoder and toolkit, protected ids, DSML round trips."""
 import copy
 import hashlib
 import json
@@ -8,9 +8,9 @@ from pathlib import Path
 import pytest
 
 from tests import test_prompt_literals as _literal_fixtures
-from tensorfold.families.deepseek_v4.prompts_v41 import DeepSeekV41Tokenizer, render
-from tensorfold.families.deepseek_v4.vendor import encoding_dsv41 as native
-from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+from providerone.families.deepseek_v4.prompts_v41 import DeepSeekV41Tokenizer, render
+from providerone.families.deepseek_v4.vendor import encoding_dsv41 as native
+from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
 tokenizer = _literal_fixtures.tokenizer
 ROOT = Path(__file__).resolve().parents[1]
@@ -34,7 +34,7 @@ def wrapper(tokenizer):
 
 
 def test_vendored_encoder_is_deepseeks_unmodified_file():
-    path = ROOT / 'src/tensorfold/families/deepseek_v4/vendor/encoding_dsv41.py'
+    path = ROOT / 'src/providerone/families/deepseek_v4/vendor/encoding_dsv41.py'
     assert hashlib.sha256(path.read_bytes()).hexdigest() == \
         'bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f'
 
@@ -44,8 +44,8 @@ RECIPE = json.loads((ROOT / 'tests/fixtures/deepseek_v41/recipe_prompts.json').r
 
 def _request(case):
     """A fixture request as the server hands it to the renderer: (messages, options)."""
-    from tensorfold.engine.grammar import shown_format
-    from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate
+    from providerone.engine.grammar import shown_format
+    from providerone.families.deepseek_v4.serving_v41 import V41ChatTemplate
 
     request = case['request']
     return V41ChatTemplate._normalized(request['messages'], False), dict(
@@ -55,7 +55,7 @@ def _request(case):
 
 @pytest.mark.parametrize('case', RECIPE['cases'], ids=lambda case: case['name'])
 def test_prompts_are_those_of_deepseeks_toolkit(tokenizer, case):
-    from tensorfold.families.deepseek_v4.prompts_v41 import render_literals
+    from providerone.families.deepseek_v4.prompts_v41 import render_literals
 
     before = copy.deepcopy(case)
     messages, options = _request(case)
@@ -228,7 +228,7 @@ def _turns(thinking, tools):
 @pytest.mark.parametrize('thinking', [False, True])
 @pytest.mark.parametrize('tools', [None, TOOLS])
 def test_message_points_end_each_message_and_hold_across_turns(tokenizer, thinking, tools):
-    from tensorfold.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
+    from providerone.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
     wrap = wrapper(tokenizer)
     points = message_points(tokenizer.token_to_id)
     header = rerendered_header(tokenizer.token_to_id)
@@ -266,7 +266,7 @@ def test_message_points_end_each_message_and_hold_across_turns(tokenizer, thinki
 def test_rerendered_header_is_where_a_chat_turn_diverges(tokenizer, thinking, tools):
     """A plain chat's next turn shares its prompt up to the exact end, except thinking without tools: the next turn
     re-renders the generation header's <think> as </think>, and ``rerendered_header`` names that n - 1."""
-    from tensorfold.families.deepseek_v4.prompts_v41 import rerendered_header
+    from providerone.families.deepseek_v4.prompts_v41 import rerendered_header
     wrap = wrapper(tokenizer)
     header = rerendered_header(tokenizer.token_to_id)
     first = [{'role': 'system', 'content': 'Be brief.'}, {'role': 'user', 'content': 'Summarize this. ' * 50}]
@@ -283,8 +283,8 @@ def test_rerendered_header_is_where_a_chat_turn_diverges(tokenizer, thinking, to
 @pytest.mark.parametrize('thinking', [False, True])
 def test_single_message_prompts_keep_the_plain_chunks(tokenizer, thinking):
     """A one-message chat prompt (the matrix's) has no message boundary: its chunks stay every prompt_rows rows."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import MIN_CHUNK, chunk_splits
-    from tensorfold.families.deepseek_v4.prompts_v41 import message_points
+    from providerone.families.deepseek_v4.cuda.prefix import MIN_CHUNK, chunk_splits
+    from providerone.families.deepseek_v4.prompts_v41 import message_points
     wrap = wrapper(tokenizer)
     points = message_points(tokenizer.token_to_id)
     for messages in ([{'role': 'user', 'content': 'ordinary text ' * 3000}],
@@ -315,9 +315,9 @@ def _conversation(turns):
 @pytest.mark.parametrize('thinking,drop', [(False, True), (True, True), (True, False)])
 def test_long_conversations_render_deepseeks_text_and_controls(tools, thinking, drop):
     """Text and trusted controls equal DeepSeek's encoder's, whose spans mark the controls it writes itself."""
-    from tensorfold.families.deepseek_v4.literal_prompts_v41 import encode
-    from tensorfold.families.deepseek_v4.prompts_v41 import _prepare
-    from tensorfold.server.prompt_origin import request_values
+    from providerone.families.deepseek_v4.literal_prompts_v41 import encode
+    from providerone.families.deepseek_v4.prompts_v41 import _prepare
+    from providerone.server.prompt_origin import request_values
 
     msgs, thinking, effort = _prepare(_conversation(60), tools, thinking, 'high' if thinking else None)
     mode = 'thinking' if thinking else 'chat'
@@ -331,10 +331,10 @@ def test_long_conversations_render_deepseeks_text_and_controls(tools, thinking, 
 
 
 def test_single_concatenation_refuses_at_the_incremental_budget(monkeypatch):
-    from tensorfold.families.deepseek_v4 import literal_prompts_v41 as literal
-    from tensorfold.families.deepseek_v4.prompts_v41 import _prepare
-    from tensorfold.server import prompt_origin
-    from tensorfold.server.prompt_origin import PromptEncodingError, request_values
+    from providerone.families.deepseek_v4 import literal_prompts_v41 as literal
+    from providerone.families.deepseek_v4.prompts_v41 import _prepare
+    from providerone.server import prompt_origin
+    from providerone.server.prompt_origin import PromptEncodingError, request_values
 
     msgs, _, _ = _prepare(_conversation(4), None, False, None)
     rendered = []

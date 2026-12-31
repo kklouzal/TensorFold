@@ -8,8 +8,8 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("CUDA required", allow_module_level=True)
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels.mu_reindex import select_ranked
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels.mu_reindex import select_ranked
 
 PAGE, BLOCK_SIZE = 68 * 64, 64
 

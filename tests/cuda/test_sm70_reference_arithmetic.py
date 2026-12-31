@@ -4,14 +4,14 @@ import json
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles, prepare
-from tensorfold.families.qwen4_exp.cuda.reference_arithmetic import ReferenceArithmetic
-from tensorfold.families.qwen4_exp.cuda.history_owner import (
+from providerone.cleanup import raise_failures
+from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles, prepare
+from providerone.families.qwen4_exp.cuda.reference_arithmetic import ReferenceArithmetic
+from providerone.families.qwen4_exp.cuda.history_owner import (
     OwnedKVCache, _encode, partial_statistics, normalized_partial,
 )
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='requires actual pinned SM70 arithmetic capture')

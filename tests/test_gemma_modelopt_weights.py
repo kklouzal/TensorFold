@@ -9,9 +9,9 @@ import pytest
 import weakref
 
 from gemma_modelopt_metadata_fixture import fixture
-from tensorfold.checkpoint_quantization import effective_config
-from tensorfold.families.gemma4.cuda.modelopt_weights import validate_headers, storage_bounds, tensor_contract
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.checkpoint_quantization import effective_config
+from providerone.families.gemma4.cuda.modelopt_weights import validate_headers, storage_bounds, tensor_contract
+from providerone.families.gemma4.cuda.weights import Config
 
 
 def test_independent_complete_pinned_header_inventory_matches_all11520_experts_and_bf16_exceptions():
@@ -28,7 +28,7 @@ def test_independent_complete_pinned_header_inventory_matches_all11520_experts_a
             ("weight_scale_2", "F32", []),
         ]:
             headers[name + "." + suffix] = {"dtype": dtype, "shape": shape}
-    from tensorfold.families.gemma4.cuda.vision import vision_shapes
+    from providerone.families.gemma4.cuda.vision import vision_shapes
 
     for name, shape in vision_shapes(raw).items():
         headers["model." + name] = {"dtype": "BF16", "shape": list(shape)}
@@ -113,10 +113,10 @@ def test_native_finite_scratch_charges_bf16_abs_and_three_boolean_owners():
 def test_activation_optin_preserves_other_modelopt_defaults_and_ct_convention(monkeypatch):
     torch = pytest.importorskip("torch")
     pytest.importorskip("triton")
-    base = importlib.import_module("tensorfold.cuda.nvfp4.experts_a4")
-    direct = importlib.import_module("tensorfold.cuda.nvfp4.modelopt_experts")
-    gemma = importlib.import_module("tensorfold.families.gemma4.cuda.nvfp4_experts")
-    wrapper = importlib.import_module("tensorfold.families.gemma4.cuda.modelopt_experts")
+    base = importlib.import_module("providerone.cuda.nvfp4.experts_a4")
+    direct = importlib.import_module("providerone.cuda.nvfp4.modelopt_experts")
+    gemma = importlib.import_module("providerone.families.gemma4.cuda.nvfp4_experts")
+    wrapper = importlib.import_module("providerone.families.gemma4.cuda.modelopt_experts")
     choices = []
 
     def prepared(self, fields, width, dims, *, swiglu, shared_input=False):
@@ -142,11 +142,11 @@ def test_activation_optin_preserves_other_modelopt_defaults_and_ct_convention(mo
 def fake_load(monkeypatch, tmp_path, *, native_error=None, drain_error=None, close_error=None):
     torch = pytest.importorskip("torch")
     pytest.importorskip("triton")
-    loader = importlib.import_module("tensorfold.families.gemma4.cuda.modelopt_weights")
-    common = importlib.import_module("tensorfold.cuda.nvfp4.modelopt_experts")
-    gemma = importlib.import_module("tensorfold.families.gemma4.cuda.nvfp4_experts")
-    checkpoint = importlib.import_module("tensorfold.checkpoint_metadata")
-    direct = importlib.import_module("tensorfold.cuda.direct_read")
+    loader = importlib.import_module("providerone.families.gemma4.cuda.modelopt_weights")
+    common = importlib.import_module("providerone.cuda.nvfp4.modelopt_experts")
+    gemma = importlib.import_module("providerone.families.gemma4.cuda.nvfp4_experts")
+    checkpoint = importlib.import_module("providerone.checkpoint_metadata")
+    direct = importlib.import_module("providerone.cuda.direct_read")
     raw, headers = fixture()
     calls = []
     read_refs = {}
@@ -197,7 +197,7 @@ def fake_load(monkeypatch, tmp_path, *, native_error=None, drain_error=None, clo
                     reader.get_rows(key, 0, headers[key]["shape"][0], device=device)
                 assert reader.get(prefix + ".input_scale").item() == 0.25
                 assert reader.get(prefix + ".weight_scale_2").item() == 2.0
-        from tensorfold.cuda.nvfp4.host_layout import authority_fields_a4
+        from providerone.cuda.nvfp4.host_layout import authority_fields_a4
 
         for index, (shape, dtype) in enumerate(authority_fields_a4(full.experts, full.moe_width, full.hidden)):
             field_owners[index] = torch.ones(shape, dtype=torch.uint8 if dtype == "U8" else torch.float32)
@@ -329,7 +329,7 @@ def test_gapped_multiple_scalar_windows_retain_only_compact_exact_f32_table():
     pytest.importorskip("triton")
     from types import SimpleNamespace
 
-    loader = importlib.import_module("tensorfold.families.gemma4.cuda.modelopt_weights")
+    loader = importlib.import_module("providerone.families.gemma4.cuda.modelopt_weights")
     experts = {f"e.{i}": (64, 64) for i in range(300)}
     names = [name + "." + suffix for name in experts for suffix in ("input_scale", "weight_scale_2")]
     where = {name: (Path("gapped"), index * 4100, 4, "F32", []) for index, name in enumerate(names)}

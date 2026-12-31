@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import onecat_gpu_packing as gpu, onecat_moe_packing as cpu
+from providerone.cuda.sm70 import onecat_gpu_packing as gpu, onecat_moe_packing as cpu
 from tests.test_onecat_moe_packing import raw_rows
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
@@ -204,7 +204,7 @@ def test_IQ4_scale_half_classes_match_pinned_CPU_wire_including_payloads():
                                            (22, 0, torch.int64), (23, 256, torch.int32)])
 @torch.no_grad()
 def test_prefill_union_matches_all_panel_bytes_and_gu_for_late_valid_rows(kind, first, dtype):
-    from tensorfold.cuda.sm70 import onecat_moe_gu as gu
+    from providerone.cuda.sm70 import onecat_moe_gu as gu
 
     device = torch.device('cuda', torch.cuda.current_device())
     producer, consumer = gpu.prepare(device), gu.prepare(device)

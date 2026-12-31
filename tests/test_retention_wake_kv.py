@@ -11,9 +11,9 @@ import pytest
 pytest.importorskip("torch")
 from torch.distributed import DistStoreError, TCPStore
 
-from tensorfold.cleanup import raise_failures
+from providerone.cleanup import raise_failures
 from retention_wake_queue_reference import RetentionWakeRelay as QueueRelay
-from tensorfold.families.qwen4_exp.cuda.retention_wake import TRANSPORT_DOORBELL, TRANSPORT_LEASE, RetentionWakeRelay
+from providerone.families.qwen4_exp.cuda.retention_wake import TRANSPORT_DOORBELL, TRANSPORT_LEASE, RetentionWakeRelay
 
 pytestmark = pytest.mark.torch
 

@@ -25,9 +25,9 @@ else:
     import gemma4_cuda_proposal_qualify as proposal
 
 
-SOURCES = (*proposal.SOURCES, "tensorfold.families.gemma4.cuda.head",
-           "tensorfold.families.gemma4.cuda.graphs", "tensorfold.families.gemma4.cuda.state",
-           "tensorfold.families.gemma4.cuda.forward", "tensorfold.families.qwen3_5.cuda.b16")
+SOURCES = (*proposal.SOURCES, "providerone.families.gemma4.cuda.head",
+           "providerone.families.gemma4.cuda.graphs", "providerone.families.gemma4.cuda.state",
+           "providerone.families.gemma4.cuda.forward", "providerone.families.qwen3_5.cuda.b16")
 SOURCE_KEYS = {"tool", "proposal_helper", "head_helper", "b16.cu", "b16.cpp", *SOURCES}
 TEMPLATE_SHA256 = "ae53464bf3be25802b3a5b37def7fd89667067d7577049b3b2d74c4d8de4c6d4"
 MODES = ("greedy-serial", "greedy-draft", "sampled-serial", "sampled-draft")
@@ -45,7 +45,7 @@ def _hash(value):
 
 def _read(path, limit):
     """Read actual bounded bytes from a retained regular FD, including HF symlink targets."""
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK)
     stream, primary, errors, raw = None, None, [], None
@@ -201,7 +201,7 @@ def _attempt(engine, request, row, report, destination, *, audit=None):
     """The frozen proposal helper cannot dispatch sampled-serial; keep this explicit four-mode boundary."""
     import torch
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     row["status"] = "RUNNING"
     proposal.write_json(destination, report)
@@ -276,7 +276,7 @@ def _inputs(engine):
     """Proof-only counterpart of c36 capture; it observes the prepared request instead of running its own."""
     import torch
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     captured, state = {}, {"graph_calls": 0}
     target, draft, graph = engine.target.project_logits, engine.head.project_logits, engine.graphs.forward
@@ -370,7 +370,7 @@ def qualify(app, cfg_index, plan, items, report, outdir, modules):
              and engine.max_rows == cfg["rows"] and engine.head is not None and engine.head.bits == cfg["bits"]
              and engine.context_window == 262144 and engine.vision is not None and engine.graphs is not None,
              "constructed engine differs from the fixed production launch descriptor")
-    head_module = modules["tensorfold.families.gemma4.cuda.head"]
+    head_module = modules["providerone.families.gemma4.cuda.head"]
     _require(isinstance(engine.w.embed, head_module._RowsHead), "prepared GB10 exact BF16 head required")
     incumbent = engine.w.embed.incumbent
     heads = {n: engine.w.embed if engine.w.embed.reuse_rows == n else head_module.prepare_head(incumbent, reuse_rows=n)
@@ -429,13 +429,13 @@ def _sources(modules):
     result.update(tool=proposal._sha(Path(__file__).read_bytes()),
                   proposal_helper=proposal._sha(Path(proposal.__file__).read_bytes()),
                   head_helper=proposal._sha(Path(head_bench.__file__).read_bytes()))
-    native = Path(modules["tensorfold.families.qwen3_5.cuda.b16"].__file__)
+    native = Path(modules["providerone.families.qwen3_5.cuda.b16"].__file__)
     result.update({name: proposal._sha(native.with_name(name).read_bytes()) for name in ("b16.cu", "b16.cpp")})
     return result
 
 
 def main(argv=None):
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)

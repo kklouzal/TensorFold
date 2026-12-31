@@ -6,7 +6,7 @@ full-model/state/quality qualification remain separate integration gates.
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.forward import candidates
+from providerone.families.qwen4_exp.cuda.forward import candidates
 from tests.test_row_sampling_scratch import fixture
 
 

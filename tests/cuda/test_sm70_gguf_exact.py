@@ -5,12 +5,12 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, scalar_reference
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import (
+from providerone.families.qwen4_exp.cuda.gguf_weights import (
     GGUFPacked,
     GGUFDense,
     GGUFExperts,
 )
-from tensorfold.gguf_file import FORMATS
+from providerone.gguf_file import FORMATS
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 class Slot:
@@ -36,7 +36,7 @@ class Slot:
 
 def owner(count):
     pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     decoder = object.__new__(MultiDecoder)
     decoder.full_resident = True

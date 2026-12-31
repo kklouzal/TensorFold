@@ -1,6 +1,6 @@
 """Root-only exact privateFP8-copy equivalence; target codec/p unchanged.
 
-Actual head optional via TENSORFOLD_SYM8_MODEL_DIR. Raw full GPU BF16 matrix is
+Actual head optional via PROVIDERONE_SYM8_MODEL_DIR. Raw full GPU BF16 matrix is
 explicit test oracle only; production factory materializes bounded chunks.
 """
 import hashlib
@@ -12,9 +12,9 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from tensorfold.cuda.b16_sym8 import pack, to_cuda, TransferStatus, Sym8Table
-from tensorfold.cuda.requant import Head, requantize
-from tensorfold.families.gemma4.cuda.dflash import _packed_fp8_head
+from providerone.cuda.b16_sym8 import pack, to_cuda, TransferStatus, Sym8Table
+from providerone.cuda.requant import Head, requantize
+from providerone.families.gemma4.cuda.dflash import _packed_fp8_head
 
 
 def check(original, seed):
@@ -51,7 +51,7 @@ def test_small_raw_equivalent_fp8_copy_including_zero_rows():
 
 
 def test_actual_pinned_head_fp8_payload_and_logits(record_property):
-    directory = os.environ.get('TENSORFOLD_SYM8_MODEL_DIR')
+    directory = os.environ.get('PROVIDERONE_SYM8_MODEL_DIR')
     if directory is None:
         pytest.skip('explicit actual pinned head oracle required')
     root = Path(directory)

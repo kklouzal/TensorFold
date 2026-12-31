@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tensorfold.engine.call_gate import CallGate
+from providerone.engine.call_gate import CallGate
 
 NL, END, NLNL = 91, 90, 92
 OPEN, BLANK = 93, {NLNL, 94}

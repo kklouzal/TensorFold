@@ -13,14 +13,14 @@ from types import SimpleNamespace as NS
 import numpy as np
 import pytest
 
-from tensorfold.vision import media_frontend
-from tensorfold.vision.media_frontend import MediaExecutor, PreparedReplayMedia
-from tensorfold.vision.media_work import MediaWork
-from tensorfold.vision.replay import MediaCancelled, ReplayStore
+from providerone.vision import media_frontend
+from providerone.vision.media_frontend import MediaExecutor, PreparedReplayMedia
+from providerone.vision.media_work import MediaWork
+from providerone.vision.replay import MediaCancelled, ReplayStore
 from tests.test_media_replay import envelope, image_source, video_source
 
 
-pytestmark = pytest.mark.skipif(not Path("/opt/tensorfold-media-pins/media-install.json").is_file(),
+pytestmark = pytest.mark.skipif(not Path("/opt/providerone-media-pins/media-install.json").is_file(),
                                 reason="requires the pinned source CPU media image")
 PROFILE = "a" * 64
 
@@ -45,7 +45,7 @@ def worker_gate(monkeypatch):
 
     def gated(commands, environments, **kwargs):
         assert threading.current_thread() is not threading.main_thread()
-        assert commands[0][:3] == [sys.executable, "-m", "tensorfold.vision.media_worker"]
+        assert commands[0][:3] == [sys.executable, "-m", "providerone.vision.media_worker"]
         assert environments[0]["CUDA_VISIBLE_DEVICES"] == ""
         assert not environments[0].get("PYTHONPATH")
         calls.append(commands[0][:3])

@@ -13,10 +13,10 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda import sampling as target_sampling
-from tensorfold.engine.call_gate import generate_gated
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+from providerone.cuda import sampling as target_sampling
+from providerone.engine.call_gate import generate_gated
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import ChainPacket, ProbabilityRow
 from tests import test_cuda_geometry
 
 allocations = test_cuda_geometry.allocations
@@ -24,7 +24,7 @@ allocations = test_cuda_geometry.allocations
 
 @pytest.fixture
 def dense(allocations, monkeypatch):
-    decode = importlib.import_module("tensorfold.families.qwen3_5.cuda.decode")
+    decode = importlib.import_module("providerone.families.qwen3_5.cuda.decode")
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     # The CPU stand-in preserves all policy validation; only the actual CUDA device admission is replaced.
     monkeypatch.setattr(target_sampling, "validate_rows",
@@ -89,7 +89,7 @@ def test_output_limit_preserves_the_same_rejection_prefix_and_canonical_q(dense,
 
 
 def test_one_stream_releases_full_probability_rows_before_the_next_extraction(dense, monkeypatch):
-    policy = importlib.import_module("tensorfold.families.qwen3_5.cuda.draft_tree")
+    policy = importlib.import_module("providerone.families.qwen3_5.cuda.draft_tree")
     original, owners = policy.chain_probabilities, []
 
     def tracked(*args, **kwargs):
@@ -106,8 +106,8 @@ def test_one_stream_releases_full_probability_rows_before_the_next_extraction(de
 @pytest.mark.parametrize("rows", [1, 8, 9])
 @pytest.mark.parametrize("stochastic", [False, True])
 def test_no_companion_copy_boundary_uses_serial_or_real_rejection(dense, monkeypatch, rows, stochastic):
-    policy = importlib.import_module("tensorfold.families.qwen3_5.cuda.draft_tree")
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    policy = importlib.import_module("providerone.families.qwen3_5.cuda.draft_tree")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     # A repeated8-token suffix with a full8-token continuation; every token is in the stand-in target vocabulary.
     a, b = [0, 1, 0, 0, 1, 1, 0, 1], [1, 0, 1, 1, 0, 0, 1, 0]
     context = a + b + a
@@ -142,7 +142,7 @@ def test_no_companion_copy_boundary_uses_serial_or_real_rejection(dense, monkeyp
 
 
 def test_one_row_companion_still_extracts_effective_target_for_the_empty_chain_bonus(dense, monkeypatch):
-    policy = importlib.import_module("tensorfold.families.qwen3_5.cuda.draft_tree")
+    policy = importlib.import_module("providerone.families.qwen3_5.cuda.draft_tree")
     calls, original = [], policy.chain_probabilities
 
     def extracted(*args, **kw):
@@ -219,7 +219,7 @@ def test_stop_callback_keeps_the_completed_rejection_prefix(dense):
 
 @pytest.mark.parametrize("sampled,copied", [(False, False), (False, True), (True, False), (True, True)])
 def test_real_multi_mode_selection_never_routes_sampled_producers_to_q_less_tree(allocations, sampled, copied):
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.max_rows, dec.draft = 16, NS(trained=8)
     stream = NS(draft=True, sid=3, sampling=Sampling(6) if sampled else None,
@@ -230,7 +230,7 @@ def test_real_multi_mode_selection_never_routes_sampled_producers_to_q_less_tree
 
 
 def test_dflash_chain_q_uses_actual_predecessor_and_history_without_target_noise(allocations):
-    module = importlib.import_module("tensorfold.families.qwen3_5.cuda.dflash2")
+    module = importlib.import_module("providerone.families.qwen3_5.cuda.dflash2")
     d = module.DFlash2.__new__(module.DFlash2)
     pred = np.arange(32, dtype=np.float64)[:, None] / 8
     succ = np.zeros((32, 1), dtype=np.float64)
@@ -271,7 +271,7 @@ def test_dflash_chain_q_uses_actual_predecessor_and_history_without_target_noise
 
 @pytest.mark.parametrize("tied", [False, True])
 def test_compact_candidate_repair_matches_full_sort_and_retires_launch_owner_once(allocations, tied):
-    module = importlib.import_module("tensorfold.families.qwen3_5.cuda.dflash2")
+    module = importlib.import_module("providerone.families.qwen3_5.cuda.dflash2")
     d = module.DFlash2.__new__(module.DFlash2)
     d.weights = {"candidate_selector.predecessor_codebook": np.zeros((32, 1)),
                  "candidate_selector.successor_codebook": np.zeros((32, 1))}
@@ -307,7 +307,7 @@ def test_compact_candidate_repair_matches_full_sort_and_retires_launch_owner_onc
 
 
 def test_logical_masked_feature_width_depends_only_on_config_and_declared_context_position(allocations):
-    module = importlib.import_module("tensorfold.families.qwen3_5.cuda.dflash2")
+    module = importlib.import_module("providerone.families.qwen3_5.cuda.dflash2")
     d = module.DFlash2.__new__(module.DFlash2)
     d.trained, d.max_position = 8, 100
     d._launch_blocks = lambda snaps, pendings, length, **kw: [(p, snap[3], length) for snap, p in zip(snaps, pendings)]
@@ -320,8 +320,8 @@ def test_logical_masked_feature_width_depends_only_on_config_and_declared_contex
 
 
 def test_sampled_multi_packet_survives_batch_deepest_and_greedy_allocation(dense, monkeypatch):
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
-    from tensorfold.cuda.streams import Stream
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
+    from providerone.cuda.streams import Stream
     from tests.test_qwen27_stream_depth import decoder
 
     outcomes = []
@@ -366,8 +366,8 @@ def test_sampled_multi_packet_survives_batch_deepest_and_greedy_allocation(dense
 
 
 def test_two_rank_split_head_agrees_on_rejection_when_only_rank_zero_has_a_companion(dense, monkeypatch):
-    tp = importlib.import_module("tensorfold.families.qwen3_5.cuda.decode_tp")
-    policy = importlib.import_module("tensorfold.families.qwen3_5.cuda.draft_tree")
+    tp = importlib.import_module("providerone.families.qwen3_5.cuda.decode_tp")
+    policy = importlib.import_module("providerone.families.qwen3_5.cuda.draft_tree")
     broadcasts, sent, extraction, owners = queue.Queue(), [], [], {0: [], 1: []}
     monkeypatch.setattr(tp.dist, "barrier", lambda: None)
     monkeypatch.setattr(tp, "split_sampling_plan", lambda width, device, rank: NS(rank=rank))
@@ -435,11 +435,11 @@ def test_two_rank_split_head_agrees_on_rejection_when_only_rank_zero_has_a_compa
 
 def test_multi_qwen36_sampled_history_identity_and_probability_owner_lifetimes(dense, monkeypatch):
     """Actual Q36 launch/finish and shared Chains; only device block/target math is a CPU provider."""
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
-    qwen36 = importlib.import_module("tensorfold.families.qwen3_5_moe.cuda.dflash")
-    from tensorfold.cuda.speculative import Chains
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.penalties import History, Penalties
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
+    qwen36 = importlib.import_module("providerone.families.qwen3_5_moe.cuda.dflash")
+    from providerone.cuda.speculative import Chains
+    from providerone.cuda.streams import Stream
+    from providerone.engine.penalties import History, Penalties
 
     draft = qwen36.DFlash.__new__(qwen36.DFlash)
     draft.trained, draft.block, draft.window, draft.stop_score = 4, 4, 64, 1e9

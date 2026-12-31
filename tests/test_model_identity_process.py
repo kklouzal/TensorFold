@@ -10,7 +10,7 @@ from unittest.mock import patch
 
 import pytest
 
-from tensorfold.engine import model_identity
+from providerone.engine import model_identity
 
 
 def _inherited_receipt_child(receipt, files):
@@ -57,7 +57,7 @@ def _cold_fork_control():
 
 @pytest.mark.skipif(sys.platform != 'linux', reason='requires the existing owned Linux session/fork harness')
 def test_inherited_model_identity_is_refused_in_an_owned_cold_fork():
-    from tensorfold.cuda.expert_launch import supervise
+    from providerone.cuda.expert_launch import supervise
 
     environment = dict(os.environ)
     environment.update(OMP_NUM_THREADS='1', OPENBLAS_NUM_THREADS='1', MKL_NUM_THREADS='1',

@@ -10,14 +10,14 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.history_owner import (
+from providerone.families.qwen4_exp.cuda.history_owner import (
     HistoryArena, HistoryPageClass, OwnerBuffers, allocate_target_caches,
 )
-from tensorfold.families.qwen4_exp.cuda.history_placement import (
+from providerone.families.qwen4_exp.cuda.history_placement import (
     HistoryPlacement, native_owner_workspace_bytes, owner_workspace_bytes,
 )
-from tensorfold.families.qwen4_exp.cuda.state import State, Buffers, KVNumericError
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.state import State, Buffers, KVNumericError
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tests.test_sm70_rotorquant_state import model
 
 pytestmark = pytest.mark.torch
@@ -248,7 +248,7 @@ def test_ambiguous_generation_publication_cannot_be_erased_by_reset(monkeypatch)
 
 
 def test_generation_poison_survives_diagnostic_allocation_failure(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import state as state_module
+    from providerone.families.qwen4_exp.cuda import state as state_module
 
     weights = _weights()
     state = State(weights, 257, 4, "int8")
@@ -277,7 +277,7 @@ def test_generation_poison_survives_diagnostic_allocation_failure(monkeypatch):
 
 
 def test_generated_descriptor_order_change_fails_before_pointer_table_creation(monkeypatch):
-    from tensorfold.cuda.sm70 import paged_attention_descriptor
+    from providerone.cuda.sm70 import paged_attention_descriptor
 
     workspace = OwnerBuffers(_weights(), 4, NS(idw=2052))
     monkeypatch.setattr(paged_attention_descriptor, "FIELDS", tuple(reversed(paged_attention_descriptor.FIELDS)))
@@ -296,7 +296,7 @@ def test_descriptor_error_is_named_and_rejected_before_state_publication():
 
 
 def test_same_preallocated_native_pipeline_runs_each_phase_in_dependency_order(monkeypatch):
-    from tensorfold.cuda.sm70 import paged_attention
+    from providerone.cuda.sm70 import paged_attention
 
     weights = _weights()
     state = State(weights, 257, 4, "int8")

@@ -1,4 +1,4 @@
-# TensorFold documentation
+# ProviderOne documentation
 
 Pick by what you want to do. Pages in this folder, in `recipes/` and in `development/` describe the present. Dated evidence is kept apart, in
 [`records/`](records/README.md).
@@ -24,7 +24,7 @@ Pick by what you want to do. Pages in this folder, in `recipes/` and in `develop
 | How do I send images and video? | [Image input](vision.md) |
 | How do I watch a server? | [Terminal dashboard](control.md) |
 
-## Change TensorFold
+## Change ProviderOne
 
 | Question | Page |
 | --- | --- |

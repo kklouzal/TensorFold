@@ -13,13 +13,13 @@ import pytest
 import torch
 from test_ds41_index_shard import build
 
-from tensorfold.cuda.sm70.ds41_index_select import Selection
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import candidate_topk, index_topk, index_topk_parallel
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
-from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from providerone.cuda.sm70.ds41_index_select import Selection
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import candidate_topk, index_topk, index_topk_parallel
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
+from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")

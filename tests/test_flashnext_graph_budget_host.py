@@ -10,10 +10,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda import capacity, geometry
-from tensorfold.cuda.memory_gate import MemoryGate, torch_live
-from tensorfold.families.qwen4_exp.cuda.service_memory import (
+from providerone.cleanup import raise_failures
+from providerone.cuda import capacity, geometry
+from providerone.cuda.memory_gate import MemoryGate, torch_live
+from providerone.families.qwen4_exp.cuda.service_memory import (
     automatic_graph_bytes,
     context_reservation,
     failure_frame_values,
@@ -27,7 +27,7 @@ GIB = 1 << 30
 
 
 def source_class(filename, name, methods, namespace):
-    path = ROOT / "src/tensorfold/families/qwen4_exp/cuda" / filename
+    path = ROOT / "src/providerone/families/qwen4_exp/cuda" / filename
     parsed = ast.parse(path.read_text())
     cls = next(node for node in parsed.body if isinstance(node, ast.ClassDef) and node.name == name)
     cls.body = [node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name in methods]
@@ -110,7 +110,7 @@ def test_automatic_ceiling_is_only_live_service_and_header_room(live, future, he
 
 
 def test_unified_floor_and_reusable_allocator_bytes_are_charged_once(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 128 * GIB, "MemAvailable": 30 * GIB})
     torch = NS(cuda=NS(mem_get_info=lambda: (25 * GIB, 128 * GIB),
@@ -124,7 +124,7 @@ def test_unified_floor_and_reusable_allocator_bytes_are_charged_once(monkeypatch
 
 
 def test_owned_private_pool_spare_is_not_general_service_room(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 128 * GIB, "MemAvailable": 20 * GIB})
     torch = NS(cuda=NS(mem_get_info=lambda: (15 * GIB, 128 * GIB),
@@ -246,7 +246,7 @@ def test_no_automatic_room_is_reported_without_capturing_or_changing_cache_room(
 
 
 def test_disabled_or_host_uncapturable_decoder_remains_graph_free():
-    for reason in ("not requested", "TENSORFOLD_MULTI_GRAPH_MIB=0", "host-backed experts"):
+    for reason in ("not requested", "PROVIDERONE_MULTI_GRAPH_MIB=0", "host-backed experts"):
         dec, _, captured = decoder()
         dec.graph_record["reason"] = reason
         dec.capture_graphs()
@@ -365,7 +365,7 @@ def test_other_allocator_backend_uses_physical_room_without_interpreting_empty_n
     assert graphs.private_spare_bytes is None
     assert graphs.allocator_record["accounting"] == "physical-only"
     assert graphs.allocator_record["backend"] == "cudaMallocAsync"
-    path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/multi_graphs.py"
+    path = ROOT / "src/providerone/families/qwen4_exp/cuda/multi_graphs.py"
     function = next(node for node in ast.parse(path.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "service_live_bytes")
     namespace = {"live_bytes": lambda: 123}

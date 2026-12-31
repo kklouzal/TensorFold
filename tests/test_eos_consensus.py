@@ -4,7 +4,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.comm import agree_eos
+from providerone.cuda.comm import agree_eos
 
 
 def participants(stops):

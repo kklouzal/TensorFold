@@ -1,11 +1,11 @@
 # Quantized checkpoints
 
 What weight formats the server reads, how it treats checkpoints with mixed precision, and how to plan an NVFP4 export of Gemma 4
-E4B. TensorFold serves the precision that a checkpoint stores. It never converts weights while loading.
+E4B. ProviderOne serves the precision that a checkpoint stores. It never converts weights while loading.
 
 ```bash
-tensorfold info ./model-8bit
-tensorfold serve ./model-8bit
+providerone info ./model-8bit
+providerone serve ./model-8bit
 ```
 
 [Supported models and formats](fork-reference.md#supported-models-and-formats) lists what each family reads: affine (MLX), EXL3,
@@ -43,8 +43,8 @@ against serial replies, prompts resumed from the cache, streams together, memory
 NVFP4 export would pack. It loads no model, downloads nothing and changes no weights:
 
 ```bash
-tensorfold quantize plan ./gemma4-e4b-bf16
-tensorfold quantize plan ./gemma4-e4b-assistant-bf16
+providerone quantize plan ./gemma4-e4b-bf16
+providerone quantize plan ./gemma4-e4b-assistant-bf16
 ```
 
 The result is JSON with `plan-only` and `execution_implemented=false`: **the public tools do not convert the weights.** What the
@@ -71,5 +71,5 @@ would then depend on how many rows run together.
 - A quantized target has its own output distribution. Exact drafting preserves that one, not the distribution of the BF16
   original. Keep the original as the reference, and write exports to another directory.
 
-FP8 embedding tables (row64, a TensorFold format that is not MXFP8) and the calibration of the assistant exist as components with
+FP8 embedding tables (row64, a ProviderOne format that is not MXFP8) and the calibration of the assistant exist as components with
 CPU tests. `serve` does not use them.

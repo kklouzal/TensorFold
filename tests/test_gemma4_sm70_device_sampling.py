@@ -8,11 +8,11 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import device_sampling as ds
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND
-from tensorfold.families.gemma4.sm70.ops import OP_BATCH
+from providerone.cuda import device_sampling as ds
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.gemma4.sm70 import engine as E
+from providerone.families.gemma4.sm70.graphs import MODE_ROUND
+from providerone.families.gemma4.sm70.ops import OP_BATCH
 
 VOCAB = 262144
 GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the checkpoint's generation_config
@@ -172,7 +172,7 @@ class ChainGrammar:
 def test_collect_verifies_a_grammar_stream_on_its_masked_path(monkeypatch):
     """A grammar stream drafts: its chain is cut where the grammar loses it, each kept row is sampled under its
     path's mask (the serial masked choice), and the complete rows themselves stay the target's scores."""
-    from tensorfold.cuda import sampling
+    from providerone.cuda import sampling
 
     def greedy_rows(logits, positions, policy):         # the host sampler's greedy rule, on CPU rows
         assert policy is None and len(positions) == logits.shape[0] and positions[0] == 13

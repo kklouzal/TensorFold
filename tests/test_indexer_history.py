@@ -5,8 +5,8 @@ import ctypes
 import pytest
 import torch
 
-from tensorfold.cuda.numa_memory import backing_bytes
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
+from providerone.cuda.numa_memory import backing_bytes
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
 
 
 class Target:

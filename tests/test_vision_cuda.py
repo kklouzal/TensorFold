@@ -10,7 +10,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.vision.qwen_cuda import (EncodedVision, broadcast_encoded, capacity_geometry,
+from providerone.vision.qwen_cuda import (EncodedVision, broadcast_encoded, capacity_geometry,
                                        checkpoint_vision, validate_encoded, weight_transform)
 
 
@@ -81,7 +81,7 @@ def test_every_placeholder_has_exactly_one_feature_and_position():
 
 
 def test_vision_memory_is_reserved_only_on_the_tower_rank(tmp_path):
-    from tensorfold.cuda.capacity import Geometry
+    from providerone.cuda.capacity import Geometry
 
     _checkpoint(tmp_path)
     base = lambda text: Geometry(lambda slots: slots * 64, 8)
@@ -96,8 +96,8 @@ def test_vision_memory_is_reserved_only_on_the_tower_rank(tmp_path):
 
 
 def test_offloaded_tower_leaves_the_gpu_budget_but_keeps_a_smaller_workspace(tmp_path):
-    from tensorfold.cuda.capacity import Geometry
-    from tensorfold.vision.qwen_cuda import OFFLOAD_WORKSPACE_BYTES, WORKSPACE_BYTES
+    from providerone.cuda.capacity import Geometry
+    from providerone.vision.qwen_cuda import OFFLOAD_WORKSPACE_BYTES, WORKSPACE_BYTES
 
     _checkpoint(tmp_path)
     base = lambda text: Geometry(lambda slots: slots * 64, 8)
@@ -131,7 +131,7 @@ def test_tp_transports_features_and_negative_offset_bit_for_bit(monkeypatch):
     torch.distributed = distributed
     monkeypatch.setitem(sys.modules, "torch", torch)
     monkeypatch.setitem(sys.modules, "torch.distributed", distributed)
-    monkeypatch.setitem(sys.modules, "tensorfold.families.qwen3_5.cuda.decode_tp", SimpleNamespace(_share=share))
+    monkeypatch.setitem(sys.modules, "providerone.families.qwen3_5.cuda.decode_tp", SimpleNamespace(_share=share))
     features = np.array([[0, 65535], [1, 32768]], dtype=np.uint16)
     positions = np.array([[0, 1, 1, 2], [0, 1, 2, 3], [0, 1, 1, 2]], dtype=np.int32)
     outgoing = EncodedVision((1, 2), features, positions, -1)
@@ -144,7 +144,7 @@ def test_tp_transports_features_and_negative_offset_bit_for_bit(monkeypatch):
 
 
 def _engine():
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     engine = object.__new__(Qwen27Engine)
     engine.vision = SimpleNamespace(encode=lambda prepared, prompt: prepared)
@@ -159,7 +159,7 @@ def test_images_never_reuse_or_pollute_text_prefix_cache(monkeypatch):
     calls = []
     fake = SimpleNamespace(prefill=lambda *args, **kw: (calls.append(kw) or SimpleNamespace(pos=3), 4),
                            draft_decode=lambda *args, **kw: None)
-    monkeypatch.setitem(sys.modules, "tensorfold.families.qwen3_5.cuda.decode", fake)
+    monkeypatch.setitem(sys.modules, "providerone.families.qwen3_5.cuda.decode", fake)
     engine, payload = _engine(), object()
     cache = engine.cache.copy()
     result = engine.generate([1, 2, 3], 1, None, lambda tokens: True, vision=payload)
@@ -168,7 +168,7 @@ def test_images_never_reuse_or_pollute_text_prefix_cache(monkeypatch):
 
 
 def test_image_encoding_is_deferred_to_scheduler_worker(monkeypatch):
-    monkeypatch.setitem(sys.modules, "tensorfold.families.qwen3_5.cuda.decode",
+    monkeypatch.setitem(sys.modules, "providerone.families.qwen3_5.cuda.decode",
                         SimpleNamespace(prefill=None, draft_decode=None))
     engine, payload, calls = _engine(), object(), []
     engine.vision.encode = lambda *args: pytest.fail("HTTP thread invoked the image tower")
@@ -178,7 +178,7 @@ def test_image_encoding_is_deferred_to_scheduler_worker(monkeypatch):
 
 
 def test_state_clone_preserves_image_offset_without_importing_cuda():
-    path = Path(__file__).parents[1] / "src/tensorfold/families/qwen3_5/cuda/decode.py"
+    path = Path(__file__).parents[1] / "src/providerone/families/qwen3_5/cuda/decode.py"
     function = next(node for node in ast.parse(path.read_text()).body
                     if isinstance(node, ast.FunctionDef) and node.name == "clone_state")
     function.returns = None
@@ -201,7 +201,7 @@ def test_a_meta_built_tower_matches_a_normally_built_one_in_the_installed_transf
     from transformers.models.qwen3_5.configuration_qwen3_5 import Qwen3_5VisionConfig
     from transformers.models.qwen3_5.modeling_qwen3_5 import Qwen3_5VisionModel
 
-    from tensorfold.vision.qwen_cuda import rotary_frequencies
+    from providerone.vision.qwen_cuda import rotary_frequencies
 
     raw = {"depth": 1, "hidden_size": 32, "num_heads": 2, "intermediate_size": 64, "patch_size": 4,
            "spatial_merge_size": 2, "temporal_patch_size": 2, "in_channels": 3, "out_hidden_size": 32,

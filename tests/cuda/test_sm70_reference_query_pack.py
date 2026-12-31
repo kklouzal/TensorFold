@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from tests.test_sm70_reference_query_pack import query_slab, oracle
-from tensorfold.families.qwen4_exp.cuda.history_owner import _reference_query_rows
+from providerone.families.qwen4_exp.cuda.history_owner import _reference_query_rows
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='requires the actual pinned SM70 runtime')

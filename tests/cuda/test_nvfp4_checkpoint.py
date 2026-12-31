@@ -9,9 +9,9 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() < (8, 9):
     pytest.skip("the FP8 mma needs an SM 8.9 or newer GPU", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4 import checkpoint
-from tensorfold.cuda.nvfp4 import format as fmt
-from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
+from providerone.cuda.nvfp4 import checkpoint
+from providerone.cuda.nvfp4 import format as fmt
+from providerone.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
 from kernel_inputs import fp4_weight
 
 E2M1 = torch.tensor(fmt.E2M1[:8].tolist(), dtype=torch.float32)
@@ -191,7 +191,7 @@ def test_fp8_lane_is_the_quantized_product_and_rows_are_independent(n, k):
 def test_slices_meet_in_part_with_the_clusters_bits(mode):
     """SM 8.9 has no clusters: K slices add through ``part`` and the reduce, in the clusters' order: the same bits."""
 
-    from tensorfold.cuda.kernels import qmm
+    from providerone.cuda.kernels import qmm
 
     n, k, m = 5120, 17408, 37                                                   # 4 slices (a down projection)
     if mode == checkpoint.A4:
@@ -249,7 +249,7 @@ def _chunked(fn, x):
 def test_fp4_prompt_rows_are_chunk_invariant_and_the_quantized_product(n, k):
     """The prompt GEMM: one K chain a row, so any chunking and every tile give a row the same bits."""
 
-    from tensorfold.cuda.kernels import qmm
+    from providerone.cuda.kernels import qmm
 
     packed, scale, g = fp4_weight(n, k, 7 * n)
     act = 0.0123
@@ -428,7 +428,7 @@ def test_fp8_mma_accumulates_in_full_fp32():
 
 
 def test_token_slices_meet_in_part_with_the_clusters_bits():
-    from tensorfold.cuda.kernels import qmm
+    from providerone.cuda.kernels import qmm
 
     lin, _, _ = _channel_lin(5120, 17408, 7)
     sk = qmm.split_k(lin.n, lin.k)

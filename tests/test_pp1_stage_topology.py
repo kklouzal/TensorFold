@@ -11,7 +11,7 @@ from uuid import UUID
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import stage_topology as stage
+from providerone.families.qwen4_exp.cuda import stage_topology as stage
 
 
 def records():
@@ -183,8 +183,8 @@ def test_missing_device_uuid_is_an_agreed_metadata_refusal(monkeypatch):
 
 
 def test_stage_frames_and_keys_fit_existing_startup_protocol_envelopes():
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import phase_failure_value_bytes
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.execution_identity import phase_failure_value_bytes
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         INITIAL_COHORT_VALUE_BYTES, native_sync_control_payload, native_sync_fixed_payload,
     )
 
@@ -245,7 +245,7 @@ class Store:
 @pytest.mark.parametrize("failure", [None, "capture", "host", "uuid", "publication", "oversize",
                                      "legacy", "mixed", "required-type"])
 def test_all_rank_agreement_refusal_retirement_and_fatal_containment(failure, monkeypatch):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     rows = records()
     if failure == "host":

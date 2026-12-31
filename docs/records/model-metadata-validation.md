@@ -18,8 +18,8 @@ Transformers 5.17.0, Hugging Face Hub 1.24.0 and NCCL 2.30.7.
 
 ## Resource policy
 
-These runs set `TENSORFOLD_MEMORY_RESERVE_GIB=8` and
-`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0`, with absolute memory caps unset. Container
+These runs set `PROVIDERONE_MEMORY_RESERVE_GIB=8` and
+`PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0`, with absolute memory caps unset. Container
 RAM, CPU, PID, memlock and stack limits were removed. Live host cgroup checks
 verified unlimited CPU/RAM/PIDs through the container's ancestor hierarchy;
 an owned Docker update removed an inherited PID ceiling. Host-wide defaults

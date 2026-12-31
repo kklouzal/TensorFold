@@ -27,7 +27,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 # The neutral cleanup boundary imports no runtime/model dependencies.
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / 'src'))
-from tensorfold.cleanup import raise_failures  # noqa: E402
+from providerone.cleanup import raise_failures  # noqa: E402
 
 DOCUMENT_LIMIT = 16 << 20
 CHUNK = 1 << 20
@@ -133,11 +133,11 @@ def load_plan(directory):
         data = read_bytes(directory / name)
         inputs[name] = {'bytes': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
         return data
-    pins = parse_document(raw('source-pins.json'), 'tensorfold.v100-source-foundation')
+    pins = parse_document(raw('source-pins.json'), 'providerone.v100-source-foundation')
     apt_raw = raw('source-apt-amd64.json')
     if hashlib.sha256(apt_raw).hexdigest() != sha(pins['source_apt_bundle_sha256']):
         raise ValueError('APT receipt differs from source pins')
-    apt = parse_document(apt_raw, 'tensorfold.v100-source-apt-bundle')
+    apt = parse_document(apt_raw, 'providerone.v100-source-apt-bundle')
     if (apt['base'] != pins['base'] or type(apt['packages']) is not list
             or not 0 < len(apt['packages']) <= MAX_ARTIFACTS):
         raise ValueError('wrong frozen APT target/count')
@@ -157,7 +157,7 @@ def load_plan(directory):
     for stem, schema, folder in (
         ('build', 'build-tools', 'python-wheels'), ('runtime', 'runtime', 'python-wheels'),
         ('lint', 'lint-tools', 'lint-wheels'), ('lint-script', 'lint-script-tools', 'lint-wheels')):
-        doc = parse_document(raw('source-' + schema + '-amd64.json'), 'tensorfold.v100-source-' + schema,
+        doc = parse_document(raw('source-' + schema + '-amd64.json'), 'providerone.v100-source-' + schema,
                              versions=(1, 2) if stem == 'runtime' else (1,))
         lock = raw('requirements-source-' + stem + '-amd64.lock')
         if hashlib.sha256(lock).hexdigest() != sha(doc['lock_sha256']):
@@ -166,7 +166,7 @@ def load_plan(directory):
         if stem == 'runtime' and doc['version'] == 2:
             fields |= {'source_distributions', 'triton_execution'}
             sources = doc.get('source_distributions', {})
-            if (set(sources) != {'torch', 'tensorfold', 'pyyaml', 'xgrammar'}
+            if (set(sources) != {'torch', 'providerone', 'pyyaml', 'xgrammar'}
                     or sources['torch'].get('source_commit') != pins['sources']['pytorch'].get(
                         'effective_commit', pins['sources']['pytorch']['commit'])
                     or doc.get('triton_execution') != 'SM70 FP32 moe_partial ordered-FMA; protected CUDA12 tools; other kernels unqualified'):
@@ -489,7 +489,7 @@ def stage(items, destination, *, max_total_bytes, timeout_seconds=60, total_seco
                 raise ValueError('cumulative artifact byte cap exceeded')
             verified[item['sha256']] = path, size
             results.append(dict(item, bytes=size, result=status, final_url=final_url))
-        receipt = {'schema': 'tensorfold.v100-source-artifact-staging', 'version': 1,
+        receipt = {'schema': 'providerone.v100-source-artifact-staging', 'version': 1,
                 'inputs': inputs or {}, 'artifacts': results, 'logical_bytes': total,
                 'evidence': 'verified-source-inputs; no SDK or device qualification'}
     except BaseException as error:

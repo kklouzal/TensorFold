@@ -12,13 +12,13 @@ import numpy as np  # noqa: E402
 
 from test_flashnext_forward import V, _model, _rows  # noqa: E402
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import (  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import (  # noqa: E402
     Engine, entry_end, prefill, serial_decode)
-from tensorfold.families.qwen4_exp.cuda.engine import KEEP_SERIAL, FlashNextEngine  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import State  # noqa: E402
+from providerone.families.qwen4_exp.cuda.engine import KEEP_SERIAL, FlashNextEngine  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import State  # noqa: E402
 from prefix_checks import same_bits  # noqa: E402
 
 NL, NL2, THINK, END_THINK = 198, 271, 300, 301     # stand-ins for Qwen's "\n", "\n\n", the think tags

@@ -7,10 +7,10 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-from tensorfold.families.qwen4_exp.cuda import gguf_weights as weights
-from tensorfold.families.qwen4_exp.cuda import owned_experts
-from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatGU, OneCatOwner, _Sink, _key
+from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+from providerone.families.qwen4_exp.cuda import gguf_weights as weights
+from providerone.families.qwen4_exp.cuda import owned_experts
+from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatGU, OneCatOwner, _Sink, _key
 
 
 def prototype(rank=0):
@@ -33,7 +33,7 @@ def prototype(rank=0):
 
 
 def owner():
-    return OneCatOwner(OneCatGU("tensorfold-fp32-epilogue", 4_056_689_664, 1 << 30), "cpu")
+    return OneCatOwner(OneCatGU("providerone-fp32-epilogue", 4_056_689_664, 1 << 30), "cpu")
 
 
 def test_forecast_exact_census_before_any_plane_allocation():
@@ -151,7 +151,7 @@ def test_decode_dispatch_and_original_grouped4_prefill_fallback(monkeypatch):
 def test_mtp4_verification_tiles_without_losing_rows_and_mtp_keeps_original_provider(monkeypatch):
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     _, partition = prototype()
-    spec = OneCatGU("tensorfold-fp32-epilogue", 117_976_064, 1 << 20)
+    spec = OneCatGU("providerone-fp32-epilogue", 117_976_064, 1 << 20)
     # Twenty-four MTP4 requests need 120 target verification rows, not 32.
     plan = owned_experts.Plan(partition, 2560, 11, 120, 4096, True, _gate_up=spec)
     calls = []
@@ -172,9 +172,9 @@ def test_mtp4_verification_tiles_without_losing_rows_and_mtp_keeps_original_prov
     assert [len(rows) for rows in calls] == [32, 32, 32, 24]
     assert [row for panel in calls for row in panel] == list(range(120))
     assert torch.equal(output[:, 0, :], x.float())
-    assert plan.resources(120)['mtp_expert_implementation'] == 'tensorfold-fp32'
+    assert plan.resources(120)['mtp_expert_implementation'] == 'providerone-fp32'
     calls.clear()
-    bank._owned_expert_role = 'tensorfold-fp32-mtp'
+    bank._owned_expert_role = 'providerone-fp32-mtp'
 
     def original(values, selected, **kwargs):
         calls.append((values.shape[0], kwargs['_gate_up'].rows))
@@ -185,11 +185,11 @@ def test_mtp4_verification_tiles_without_losing_rows_and_mtp_keeps_original_prov
     assert calls == [(120, 4)]
 
 
-@pytest.mark.parametrize('prefill_method', ['tensorfold', 'candidate'])
+@pytest.mark.parametrize('prefill_method', ['providerone', 'candidate'])
 def test_q8_panel_scratch_is_paid_once_per_selected_role_and_never_for_mtp(monkeypatch, prefill_method):
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     _, partition = prototype()
-    spec = OneCatGU("tensorfold", 1, 1, down_method="onecat-q8-slots", prefill_method=prefill_method)
+    spec = OneCatGU("providerone", 1, 1, down_method="onecat-q8-slots", prefill_method=prefill_method)
     plan = owned_experts.Plan(partition, 2560, 11, 120, 64, True, _gate_up=spec)
 
     def buffers(rows, role):
@@ -204,7 +204,7 @@ def test_q8_panel_scratch_is_paid_once_per_selected_role_and_never_for_mtp(monke
     assert target.owned_experts.q8.shape == (32 * 11, 5, 36)
     assert target.owned_experts.status.shape == (32,)
     assert mtp.owned_experts.q8 is None and mtp.owned_experts.status is None
-    if prefill_method == 'tensorfold':
+    if prefill_method == 'providerone':
         assert prompt.owned_experts.q8 is None and prompt.owned_experts.status is None
     else:
         assert prompt.owned_experts.q8.shape == (32 * 11, 5, 36)
@@ -225,14 +225,14 @@ def test_q8_panel_scratch_is_paid_once_per_selected_role_and_never_for_mtp(monke
     bank = SimpleNamespace(_owned_expert_plan=plan, implementation=owned_experts.POLICY,
         _owned_expert_role='onecat-target', _onecat_provider=SimpleNamespace(
             run_slots=candidate, prepare_prefill_frame=lambda bank, picks: False),
-        forward_partitioned_native_candidate=lambda *a, **k: calls.append('tensorfold-prefill'))
+        forward_partitioned_native_candidate=lambda *a, **k: calls.append('providerone-prefill'))
     prompt.owned_experts.execute(bank, torch.empty((64, 2560), dtype=torch.float16),
                                 prompt.moe.pick, prompt.moe.y)
-    assert calls == ([32, 32] if prefill_method == 'candidate' else ['tensorfold-prefill'])
+    assert calls == ([32, 32] if prefill_method == 'candidate' else ['providerone-prefill'])
 
 
 def test_prepare_failure_keeps_authentic_primary_through_transport_and_notify(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
+    from providerone.families.qwen4_exp.cuda import execution_identity
 
     prepared = owner()
     primary = ValueError("native preparation primary")

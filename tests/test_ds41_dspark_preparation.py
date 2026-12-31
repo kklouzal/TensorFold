@@ -5,8 +5,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda import dspark_graph, dspark_head, dspark_serving, dspark_weights, speculation
-from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+from providerone.families.deepseek_v4.cuda import dspark_graph, dspark_head, dspark_serving, dspark_weights, speculation
+from providerone.families.deepseek_v4.cuda.weights import Geometry
 
 
 def test_a_head_without_the_small_collectives_is_refused():
@@ -16,7 +16,7 @@ def test_a_head_without_the_small_collectives_is_refused():
 
 
 def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION", "0")     # the head is a stand-in without scores
+    monkeypatch.setenv("PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION", "0")     # the head is a stand-in without scores
     device = torch.device("cpu")
     geometry = Geometry()
     target = SimpleNamespace(g=geometry, w=SimpleNamespace(embed_first=16160, layers=[None] * geometry.layers),

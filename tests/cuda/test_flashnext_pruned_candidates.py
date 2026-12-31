@@ -13,11 +13,11 @@ import torch
 
 
 def _participant(rank, world, port, results):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.families.qwen4_exp.cuda.decode import SamplingShard, choose_gathered, tp_sample_rows
-    from tensorfold.families.qwen4_exp.cuda.forward import candidates
-    from tensorfold.families.qwen4_exp.cuda.state import CAND
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.cuda.comm import NCCL
+    from providerone.families.qwen4_exp.cuda.decode import SamplingShard, choose_gathered, tp_sample_rows
+    from providerone.families.qwen4_exp.cuda.forward import candidates
+    from providerone.families.qwen4_exp.cuda.state import CAND
+    from providerone.engine.exact_sampling import Sampling
 
     owner, failed = NCCL(), False
     try:

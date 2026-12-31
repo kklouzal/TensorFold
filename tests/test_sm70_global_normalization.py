@@ -2,8 +2,8 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.reference_owner_tiles import merge_global_statistics
-from tensorfold.families.qwen4_exp.cuda.history_owner import merge_statistics
+from providerone.cuda.sm70.reference_owner_tiles import merge_global_statistics
+from providerone.families.qwen4_exp.cuda.history_owner import merge_statistics
 
 pytestmark = pytest.mark.torch
 
@@ -153,7 +153,7 @@ def test_invalid_phase_storage_refuses_before_writing(failure):
 
 
 def test_reference_preparation_records_required_batching_and_retires_views():
-    from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles, global_normalization_workspace_bytes
+    from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles, global_normalization_workspace_bytes
 
     received = aligned_workspace(8 * 5, 'cpu')
     local = aligned_workspace(5, 'cpu')
@@ -175,7 +175,7 @@ def test_reference_preparation_records_required_batching_and_retires_views():
 
 def test_selected_reference_owner_cannot_silently_fall_back_without_global_slab():
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda.history_owner import _attention_layer
+    from providerone.families.qwen4_exp.cuda.history_owner import _attention_layer
 
     def forbidden(*args):
         pytest.fail('unprepared normalization entered device or collective work')
@@ -203,9 +203,9 @@ def test_valid_mass_keeps_unrelated_error_and_unset_layer_unchanged():
 
 def test_actual_reference_layer_selects_batch_and_preserves_four_phase_order(monkeypatch):
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda import history_owner as h, compact_indexer
-    from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
-    from tensorfold.cuda.sm70 import reference_owner_tiles as tile_module
+    from providerone.families.qwen4_exp.cuda import history_owner as h, compact_indexer
+    from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+    from providerone.cuda.sm70 import reference_owner_tiles as tile_module
 
     rows, events = 5, []
     def gather(send, recv):

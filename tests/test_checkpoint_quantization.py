@@ -6,7 +6,7 @@ from copy import deepcopy
 
 import pytest
 
-from tensorfold.checkpoint_quantization import LinearQuantization, effective_config
+from providerone.checkpoint_quantization import LinearQuantization, effective_config
 
 
 def side(algo="NVFP4", **kw):
@@ -100,7 +100,7 @@ def test_hostile_regex_is_rejected_before_matching(pattern):
 
 
 def test_safe_regex_subset_matches_independent_regex_for_all_small_names():
-    from tensorfold.checkpoint_quantization import _Pattern
+    from providerone.checkpoint_quantization import _Pattern
 
     patterns = ["re:a", "re:a$", "re:^a.*b$", "re:.*\\.mlp\\..*", "re:..*a.*b", "re:.*$", "re:."]
     names = ["".join(v) for n in range(5) for v in itertools.product("ab.\n", repeat=n)]
@@ -150,7 +150,7 @@ def test_legacy_modelopt_kv_alias_is_reconciled_identically_to_the_sidecar():
 def test_bounded_glob_matcher_agrees_with_stdlib_over_all_small_patterns():
     import fnmatch
 
-    from tensorfold.checkpoint_quantization import _Pattern
+    from providerone.checkpoint_quantization import _Pattern
 
     names = ["".join(v) for n in range(5) for v in itertools.product("ab\n", repeat=n)]
     for size in range(5):

@@ -21,7 +21,7 @@ if not callable(mtq.quantize) or not callable(export_hf_checkpoint):
     raise RuntimeError("producer quantization/export API is unavailable")
 if torch.cuda.is_initialized():
     raise RuntimeError("producer API import initialized CUDA")
-from tensorfold_foundation_runtime import mapped_runtime  # noqa: E402 - supplied by managed foundation activation.
+from providerone_foundation_runtime import mapped_runtime  # noqa: E402 - supplied by managed foundation activation.
 
 state = json.loads(Path(os.environ["TF_FOUNDATION_STATE"]).read_text())
 providers = mapped_runtime(state["runtime"], allow_vision=True)

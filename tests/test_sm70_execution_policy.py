@@ -6,9 +6,9 @@ import torch
 
 @pytest.fixture
 def policy(monkeypatch, tmp_path):
-    from tensorfold.cuda.sm70 import execution_policy as policy, family_ops, routing_native
-    from tensorfold.cuda.sm70 import attention_qualification as qualification
-    from tensorfold.families.qwen4_exp.cuda import dspark_context_graphs, dspark_proposal_graphs, gguf_prefill, gguf_weights, padded_linears
+    from providerone.cuda.sm70 import execution_policy as policy, family_ops, routing_native
+    from providerone.cuda.sm70 import attention_qualification as qualification
+    from providerone.families.qwen4_exp.cuda import dspark_context_graphs, dspark_proposal_graphs, gguf_prefill, gguf_weights, padded_linears
     for owner,name in [(policy,"_SELECTED"),(family_ops,"_NATIVE_FAMILY"),(family_ops,"_NATIVE_ATTENTION"),
                        (routing_native,"_NATIVE_LOGITS"),(padded_linears,"_ENABLED"),
                        (dspark_context_graphs,"_ENABLED"),(dspark_proposal_graphs,"_ENABLED"),
@@ -152,7 +152,7 @@ def test_config_version_binding_refuses_restored_mtime_and_new_missing_file(poli
 
 
 def test_config_read_bound_is_checked_before_open(policy, tmp_path, monkeypatch):
-    from tensorfold import tensor_file
+    from providerone import tensor_file
     monkeypatch.setattr(tensor_file, "MAX_HEADER_BYTES", 8)
     (tmp_path / "user.conf").write_bytes(b"x" * 9)
     monkeypatch.setattr(tensor_file, "_regular_stream", lambda *_a: pytest.fail("oversized config was opened"))
@@ -187,7 +187,7 @@ def test_native_relative_path_buffer_limit_precedes_working_directory_resolution
 
 def test_changed_opened_config_is_refused_before_policy_journal(policy, tmp_path, monkeypatch):
     from contextlib import contextmanager
-    from tensorfold import tensor_file
+    from providerone import tensor_file
     path = tmp_path / "user.conf"
     path.write_text("NCCL_GRAPH_MIXING_SUPPORT=1\n")
     original, changed, records = tensor_file._regular_stream, [], []

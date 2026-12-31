@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.execution_identity import digest
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tools import v100_target_window_teacher as window
 
 GIB = 1 << 30
@@ -48,7 +48,7 @@ def proof(bits=8):
     measured = []
     for index, key in enumerate(keys):
         measured.append({'bytes': 1 << 20, 'pieces': 15 if key[0] == 'verify' else 2,
-            'accounting': {'schema': 'tensorfold.exact-graph-key-v1', 'rank': 0,
+            'accounting': {'schema': 'providerone.exact-graph-key-v1', 'rank': 0,
                 'role': key[0], 'rows': key[1], 'participants': key[2], 'admitted': True,
                 'prior_keys': index, 'prior_bytes': index*(1 << 20), 'physical_delta_bytes': 1 << 20,
                 'budget_bytes': 5*GIB, 'pieces': 15 if key[0] == 'verify' else 2}})
@@ -201,7 +201,7 @@ def test_startup_capacity_is_bound_to_raw_retention_and_cannot_drop_catalogue():
 def test_actual_cold_projection_uses_installed_runtime_boundaries_without_gpu(monkeypatch,bits):
     import torch
 
-    from tensorfold.cuda import capacity, kv_arena
+    from providerone.cuda import capacity, kv_arena
     value, retention = proof(bits); cap = value['capacity']; graph = cap['multi_graphs']
     states = [NS(**{k:v for k,v in state.items()if k != 'slot'}) for state in value['states']]
     graphs = NS(admitted=True, bound=NS(closed=False), pending=[], failure=None,
@@ -251,7 +251,7 @@ def test_public_service_cannot_treat_undeclared_zero_floor_as_legacy():
 
 
 def test_actual_http_service_consumer_requires_the_scoped_complete_capacity_plan():
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
     from tests.test_v100_target_window_contract import inputs
     _, _, client, _ = inputs()
     value, _ = proof(); cap = value['capacity']; catalogue = cap['multi_graphs']['exact_graph_catalogue']
@@ -264,7 +264,7 @@ def test_actual_http_service_consumer_requires_the_scoped_complete_capacity_plan
     families = {k:expected[k] for k in ('kernel_family','graph_family')}
     binding = {'manifest_sha256':'c'*64,'verified_input_files':7,'verified_input_bytes':10,
         'content_passes':1,'hashes_reused_this_binding':0,'shared_immutable_same_host':True}
-    stats = {'object':'tensorfold.stats','capacity_plan':cap,
+    stats = {'object':'providerone.stats','capacity_plan':cap,
         'model':{'id':client['model'],'context_length':262144,'kv_dtype':'int8'},
         'server':{'instance_id':'fixture-instance'},
         'load':{'requests_in_flight':0,'requests_running':0,'requests_waiting':0},
@@ -320,7 +320,7 @@ def test_actual_source37_requested_membership_is_not_capture_sequence():
 def test_shared_content_reader_uses_actual_producer_registration_shape(rank,capacity):
     operation = {'capacity_contract':window.CAPACITY_CONTRACT} if capacity else {}
     binding = {'manifest_sha256':'a'*64,'bytes_read_this_binding':4096}
-    projection = {'schema':'tensorfold.shared-execution-content-projection-v1','issuer_rank':0,
+    projection = {'schema':'providerone.shared-execution-content-projection-v1','issuer_rank':0,
         'local_authority_owned':rank==0,'cohort_content_passes':1,
         'local_payload_bytes_read_this_binding':4096 if rank==0 else 0,
         'cohort_hashes_reused_this_binding':0,'manifest_sha256':'a'*64,'retained_host_bytes':512}

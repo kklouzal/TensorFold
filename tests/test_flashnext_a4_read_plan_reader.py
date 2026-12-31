@@ -8,9 +8,9 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("triton")  # host_experts imports its CUDA kernel modules
 from safetensors.torch import save_file
 
-from tensorfold.cuda.nvfp4.host_experts import _read
-from tensorfold.cuda.nvfp4.modelopt_layout import a4_read_plan
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader
+from providerone.cuda.nvfp4.host_experts import _read
+from providerone.cuda.nvfp4.modelopt_layout import a4_read_plan
+from providerone.families.qwen4_exp.cuda.reader import _Reader
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16, torch.bfloat16])

@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.forward import candidates
-from tensorfold.families.qwen4_exp.cuda.state import CAND
+from providerone.families.qwen4_exp.cuda.forward import candidates
+from providerone.families.qwen4_exp.cuda.state import CAND
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA candidate reduction geometry")
 

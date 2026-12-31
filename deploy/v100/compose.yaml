@@ -6,9 +6,9 @@
 # 262,144-token windows. TF_V100_LAUNCH=reference keeps the Torch reference path for
 # teacher/qualification work only (orders of magnitude slower prompts).
 services:
-  tensorfold:
-    image: ${TENSORFOLD_V100_IMAGE:-tensorfold-v100:verified}
-    container_name: tensorfold-flash-next
+  providerone:
+    image: ${PROVIDERONE_V100_IMAGE:-providerone-v100:verified}
+    container_name: providerone-flash-next
     gpus: all
     cpuset: "${TF_NUMA_CPUSET:?Set TF_NUMA_CPUSET to the sealed plan CPU union}"
     security_opt:
@@ -26,20 +26,20 @@ services:
       - "${TF_BIND_ADDRESS:-127.0.0.1}:${TF_PORT:-8000}:8000"
     volumes:
       - "${MODEL_ROOT:?Set MODEL_ROOT to the existing model directory}:/models:ro"
-      - tensorfold-v100-cache:/cache
-      - "${TF_NUMA_PLAN:?Set TF_NUMA_PLAN to the sealed target-image plan.json}:/run/tensorfold-v100/numa/plan.json:ro"
-      - ./personal_profile.sh:/run/tensorfold-v100/personal_profile.sh:ro
+      - providerone-v100-cache:/cache
+      - "${TF_NUMA_PLAN:?Set TF_NUMA_PLAN to the sealed target-image plan.json}:/run/providerone-v100/numa/plan.json:ro"
+      - ./personal_profile.sh:/run/providerone-v100/personal_profile.sh:ro
     tmpfs:
-      - /run/tensorfold-v100/runtime:size=16m,mode=0700
+      - /run/providerone-v100/runtime:size=16m,mode=0700
     environment:
       PYTHONUNBUFFERED: "1"
       NCCL_IGNORE_CPU_AFFINITY: "0"
       OMP_NUM_THREADS: "1"
       MKL_NUM_THREADS: "1"
       OPENBLAS_NUM_THREADS: "1"
-      TENSORFOLD_NO_UPDATE_CHECK: "1"
-      TENSORFOLD_SM70_PROFILE: "${TF_SM70_PROFILE:-reference}"
-      TENSORFOLD_PREFILL_ROWS: "${TF_PREFILL_ROWS:-}"
+      PROVIDERONE_NO_UPDATE_CHECK: "1"
+      PROVIDERONE_SM70_PROFILE: "${TF_SM70_PROFILE:-reference}"
+      PROVIDERONE_PREFILL_ROWS: "${TF_PREFILL_ROWS:-}"
       TF_GGUF_ASSETS_DIR: /cache/gguf_assets
       TRITON_CACHE_DIR: /cache/triton
       # Required explicitly for the new FIFO profile; leave unset for legacy DSpark.
@@ -64,7 +64,7 @@ services:
       - -c
       - |
         args=("$$@")
-        source /run/tensorfold-v100/personal_profile.sh
+        source /run/providerone-v100/personal_profile.sh
         tf_v100_personal_profile || exit $$?
         : "$${TF_MAX_PENDING_REQUESTS:?Set TF_MAX_PENDING_REQUESTS to a positive finite unfinished-request limit}"
         : "$${TF_MAX_HTTP_CONNECTIONS:?Set TF_MAX_HTTP_CONNECTIONS to a positive finite HTTP connection limit}"
@@ -90,15 +90,15 @@ services:
           reference) ;;
           *) echo "TF_V100_LAUNCH must be production or reference" >&2; exit 2 ;;
         esac
-        export TENSORFOLD_NUMA_RECEIPT_DIR=$$(mktemp -d /cache/numa-ranks.XXXXXXXX)
+        export PROVIDERONE_NUMA_RECEIPT_DIR=$$(mktemp -d /cache/numa-ranks.XXXXXXXX)
         exec /opt/venv/bin/python "$${args[@]}"
-      - tensorfold-v100
+      - providerone-v100
     command:
       - /src/tools/launch_cuda_tp.py
       - --gpus
       - "${TF_GPU_UUIDS:?Set TF_GPU_UUIDS to eight canonical GPU UUIDs in sealed plan rank order}"
       - --numa-plan
-      - /run/tensorfold-v100/numa/plan.json
+      - /run/providerone-v100/numa/plan.json
       - --numa-plan-sha256
       - "${TF_NUMA_PLAN_SHA256:?Set TF_NUMA_PLAN_SHA256 to the sealed plan hash}"
       - --
@@ -150,5 +150,5 @@ services:
         max-size: 20m
         max-file: "3"
 volumes:
-  tensorfold-v100-cache:
-    name: ${TF_CACHE_VOLUME:-tensorfold-v100-cache}
+  providerone-v100-cache:
+    name: ${TF_CACHE_VOLUME:-providerone-v100-cache}

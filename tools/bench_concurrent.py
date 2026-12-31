@@ -50,7 +50,7 @@ import urllib.request
 
 if sys.version_info < (3, 11):
     sys.exit(f"Python 3.11+ is required (this is {sys.version.split()[0]}); "
-             "TensorFold's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/bench_concurrent.py ...")
+             "ProviderOne's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/bench_concurrent.py ...")
 
 if __package__:
     from . import openai_protocol as protocol
@@ -261,7 +261,7 @@ def prepare_matrix(model_dir, model, profile, levels, inputs, tokens, reps):
     filler = tokenizer.encode(MATRIX_TEXT, add_special_tokens=False).ids
     if not filler:
         raise ValueError("benchmark natural text produced no tokens")
-    plan = {"schema": "tensorfold.phase-matrix-plan-v1", "run_identity": run, "model": model,
+    plan = {"schema": "providerone.phase-matrix-plan-v1", "run_identity": run, "model": model,
             "profile": profile, "admin_cap": PROFILE_CAPS[profile], "levels": levels,
             "context": 262144, "tokens": tokens, "reps": reps, "inputs": inputs,
             "tokenizer_sha256": hashlib.sha256(path.read_bytes()).hexdigest(), "filler_ids": filler,
@@ -288,13 +288,13 @@ def prepare_matrix(model_dir, model, profile, levels, inputs, tokens, reps):
 
 
 def load_matrix(path):
-    from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+    from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
     with Path(path).open("rb") as source:
         raw = source.read(MAX_MESSAGE_BYTES + 1)
     if len(raw) > MAX_MESSAGE_BYTES:
         raise ValueError("matrix plan exceeds existing96MiB data envelope")
     plan = json.loads(raw)
-    if (plan.get("schema") != "tensorfold.phase-matrix-plan-v1" or plan.get("profile") not in PROFILE_CAPS
+    if (plan.get("schema") != "providerone.phase-matrix-plan-v1" or plan.get("profile") not in PROFILE_CAPS
             or plan.get("admin_cap") != PROFILE_CAPS[plan["profile"]] or plan.get("context") != 262144
             or type(plan.get("run_identity")) is not str or len(plan["run_identity"]) != 32
             or any(char not in "0123456789abcdef" for char in plan["run_identity"])
@@ -343,7 +343,7 @@ def _run_matrix(args, plan, report, *, read_control=None):
         if read_control is not None:
             read_control.check()
         return client.call(f"control-{next(serial)}", path=path, object_response=True, **control_kwargs)
-    report.update(schema="tensorfold.phase-matrix-result-v1", plan=plan, cohorts=[], passed=False)
+    report.update(schema="providerone.phase-matrix-result-v1", plan=plan, cohorts=[], passed=False)
     write_json(output, report)
     initial = read("/stats")
     effective = qualification.profile(initial)
@@ -409,7 +409,7 @@ def _run_matrix(args, plan, report, *, read_control=None):
                 reply["choices"][0]["message"]["content"] = "".join(pieces) or None
                 finished = time.perf_counter()
                 completion = live.completion(reply, cohort["tokens"])
-                usage, native = reply["usage"], reply["tensorfold"]
+                usage, native = reply["usage"], reply["providerone"]
                 token_sha = hashlib.sha256(",".join(map(str, completion["ids"])).encode()).hexdigest()[:12]
                 if native.get("token_sha") != token_sha:
                     raise ValueError("independent full token-ID SHA mismatch")
@@ -526,7 +526,7 @@ def run_matrix(args, plan, *, read_control=None):
     output = Path(args.output)
     if output.exists() or output.with_suffix(output.suffix + ".raw").exists():
         raise ValueError("matrix output and raw directory must be fresh")
-    report = {"schema": "tensorfold.phase-matrix-result-v1", "plan": plan, "cohorts": [], "passed": False}
+    report = {"schema": "providerone.phase-matrix-result-v1", "plan": plan, "cohorts": [], "passed": False}
     publication_status = [None]
     publication_view = filter(lambda value: value is not None, publication_status)
     try:
@@ -548,7 +548,7 @@ def run_matrix(args, plan, *, read_control=None):
 
 def _repro_reply(live, reply, body):
     completion = live.completion(reply, 128)
-    runtime, usage = reply["tensorfold"], reply["usage"]
+    runtime, usage = reply["providerone"], reply["usage"]
     digest = hashlib.sha256(",".join(map(str, completion["ids"])).encode()).hexdigest()[:12]
     if (runtime.get("token_sha") != digest or len(completion["ids"]) != 128
             or completion["finish"] != "length" or usage["prompt_tokens"] != 64
@@ -573,7 +573,7 @@ def load_repro(path, model):
         raise ValueError("repro DATA exceeds 16MiB")
     data = protocol.object_json(raw)
     data["_source_sha256"] = hashlib.sha256(raw).hexdigest()
-    if data.get("schema") != "tensorfold.raw-completion-repro-input-v1" or len(data.get("cases", [])) != 8:
+    if data.get("schema") != "providerone.raw-completion-repro-input-v1" or len(data.get("cases", [])) != 8:
         raise ValueError("repro requires eight preserved completion cases")
     for index, case in enumerate(data["cases"]):
         body = case["body"]
@@ -611,7 +611,7 @@ def run_repro(args, data):
         _repro_reply(live, case["reference"], case["body"])
     raw.mkdir(parents=True)
     client = live.Client(args.base, raw, timeout=args.timeout, limits=protocol.from_arguments(args))
-    report = {"schema": "tensorfold.raw-completion-repro-result-v1", "diagnostic_only": True,
+    report = {"schema": "providerone.raw-completion-repro-result-v1", "diagnostic_only": True,
               "performance_claim": False, "input_sha256": data["_source_sha256"],
               "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
               "stages": [], "completed": False, "differences": [], "conditional_repeat_required": None}
@@ -634,7 +634,7 @@ def run_repro(args, data):
         return stats, effective
     def stage(name, indices, draft):
         if getattr(args, "router_row_stage", None) is not None:
-            write_json(args.router_row_stage, {"schema": "tensorfold.router-row-stage-v1",
+            write_json(args.router_row_stage, {"schema": "providerone.router-row-stage-v1",
                 "run_identity": args.router_row_run_id, "stage": name})
         before, _ = idle()
         row = {"name": name, "indices": indices, "draft": draft, "requests": [None] * len(indices),

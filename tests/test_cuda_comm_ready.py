@@ -6,7 +6,7 @@ import threading
 pytest.importorskip("torch")
 from torch.distributed import DistStoreError
 
-from tensorfold.cuda.comm import NCCL
+from providerone.cuda.comm import NCCL
 
 
 class Store:

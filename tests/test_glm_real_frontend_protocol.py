@@ -1,6 +1,6 @@
 """Real pinned GLM FRONTEND protocol, with no weights/MLX/GPU/model execution.
 
-Supply TF_GLM5_MODEL (TensorFold/d2b17) and TF_GLM5_TR3_MODEL
+Supply TF_GLM5_MODEL (ProviderOne/d2b17) and TF_GLM5_TR3_MODEL
 (brandonmusic/a5fee; no Mia byte-identity claim). Set
 TF_GLM_REAL_FRONTENDS_REQUIRED=1 for mandatory qualification: missing assets or
 libraries then fail rather than skip. An explicitly supplied wrong asset always
@@ -84,8 +84,8 @@ def frontend(request):
     _dependency("jinja2")
     _dependency("tokenizers")
     transformers = _dependency("transformers")
-    from tensorfold.cuda.chat_template import ChatTemplate
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.chat_template import ChatTemplate
+    from providerone.token_metadata import load_tokenizer
 
     # Real checkpoint loaders, no weights, remote code or network fallback.
     rust = load_tokenizer(folder)
@@ -99,7 +99,7 @@ def frontend(request):
 
 
 def _native(frontend, messages, *, thinking, clear=False, generation=True, tools=None, **kwargs):
-    from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
+    from providerone.families.glm5_next.cuda.app import ThinkingOffTemplate
 
     wrapper = ThinkingOffTemplate(frontend.inner, clear=clear)
     prompt = wrapper.render(messages, tools=tools, enable_thinking=thinking,
@@ -109,7 +109,7 @@ def _native(frontend, messages, *, thinking, clear=False, generation=True, tools
 
 def _hf(frontend, messages, *, thinking, clear=False, generation=True, tools=None):
     from tests.glm_prompt_reference import GlmTokenizer
-    from tensorfold.server.prompt_literals import HFPromptRenderer, render_hf_prompt
+    from providerone.server.prompt_literals import HFPromptRenderer, render_hf_prompt
 
     wrapped = GlmTokenizer(frontend.hf, clear=clear)
     renderer = HFPromptRenderer(wrapped)
@@ -143,7 +143,7 @@ def _controls(frontend):
 @pytest.mark.parametrize("clear", [False, True])
 @pytest.mark.parametrize("generation", [False, True])
 def test_real_tool_history_matches_independent_hf_template_and_ids(frontend, thinking, clear, generation):
-    from tensorfold.server.prompt_literals import RenderedPrompt, encode_hf_prompt
+    from providerone.server.prompt_literals import RenderedPrompt, encode_hf_prompt
 
     expected = _raw_expected(frontend, HISTORY, tools=TOOLS, thinking=thinking, clear=clear,
                              generation=generation)
@@ -168,7 +168,7 @@ def test_real_tool_history_matches_independent_hf_template_and_ids(frontend, thi
 @pytest.mark.parametrize("thinking", [False, True])
 @pytest.mark.parametrize("generation", [False, True])
 def test_real_quoted_controls_are_data_not_generation_or_stop_authority(frontend, thinking, generation):
-    from tensorfold.server.prompt_literals import encode_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt
 
     literal = "LITERAL-BEGIN " + EFFORT+" quoted "+OPENED+" </think> <|endoftext|> LITERAL-END"
     messages = [{"role": "user", "content": literal}]
@@ -191,7 +191,7 @@ def test_real_quoted_controls_are_data_not_generation_or_stop_authority(frontend
 
 
 def test_real_no_generation_user_tail_cannot_close_quoted_thinking_marker(frontend):
-    from tensorfold.server.prompt_literals import encode_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt
 
     messages = [{"role": "user", "content": "Quote the following literally: "+OPENED}]
     wrapper, native = _native(frontend, messages, thinking=False, generation=False)
@@ -203,10 +203,10 @@ def test_real_no_generation_user_tail_cannot_close_quoted_thinking_marker(fronte
 
 
 def test_real_clear_policy_request_override_and_environment_capture(frontend, monkeypatch):
-    from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-    from tensorfold.families.glm5_next.prompts import CLEAR_THINKING
+    from providerone.families.glm5_next.cuda.app import ThinkingOffTemplate
+    from providerone.families.glm5_next.prompts import CLEAR_THINKING
     from tests.glm_prompt_reference import GlmTokenizer
-    from tensorfold.server.prompt_literals import HFPromptRenderer, render_hf_prompt
+    from providerone.server.prompt_literals import HFPromptRenderer, render_hf_prompt
 
     monkeypatch.setenv(CLEAR_THINKING, "1")
     native, shared = ThinkingOffTemplate(frontend.inner), GlmTokenizer(frontend.hf)
@@ -223,8 +223,8 @@ def test_real_clear_policy_request_override_and_environment_capture(frontend, mo
 
 
 def test_real_native_render_and_encode_credit_refusal_propagates(frontend):
-    from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.families.glm5_next.cuda.app import ThinkingOffTemplate
+    from providerone.server.segments import SegmentEncoder
 
     primary = RuntimeError("real frontend credit denied")
 
@@ -247,7 +247,7 @@ def test_real_native_render_and_encode_credit_refusal_propagates(frontend):
 
 def test_real_utf8_literal_heavy_render_ceiling_and_hf_renderer_ownership(frontend):
     from jinja2.exceptions import TemplateError
-    from tensorfold.server.prompt_literals import HFPromptRenderer, PromptEncodingError, encode_hf_prompt
+    from providerone.server.prompt_literals import HFPromptRenderer, PromptEncodingError, encode_hf_prompt
 
     literal = ("🧪 café 汉字 <|user|> "+OPENED+" </think> ")*64
     messages = [{"role": "user", "content": literal}]
@@ -270,7 +270,7 @@ def test_real_utf8_literal_heavy_render_ceiling_and_hf_renderer_ownership(fronte
 
 
 def test_real_generation_and_eos_metadata_do_not_silently_truncate_encoding(frontend):
-    from tensorfold.token_metadata import resolve_eos
+    from providerone.token_metadata import resolve_eos
 
     generation = json.loads((frontend.folder/"generation_config.json").read_text())
     tokenizer_config = json.loads((frontend.folder/"tokenizer_config.json").read_text())

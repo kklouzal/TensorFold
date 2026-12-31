@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import numa_memory as numa
+from providerone.cuda import numa_memory as numa
 
 pytestmark = pytest.mark.skipif(sys.platform != "linux", reason="Linux NUMA allocation contract")
 
@@ -128,7 +128,7 @@ def test_failed_binding_cannot_publish_or_leak_a_mapping(monkeypatch):
 
 
 def test_default_gpu_mode_import_has_no_cuda_initialization():
-    subprocess.run([sys.executable, "-c", "import torch; from tensorfold.cuda import numa_memory; "
+    subprocess.run([sys.executable, "-c", "import torch; from providerone.cuda import numa_memory; "
                     "assert not torch.cuda.is_initialized()"], check=True)
 
 
@@ -180,7 +180,7 @@ def test_restore_failure_preserves_primary_and_reports_cleanup(monkeypatch):
 
 def test_failed_unregister_retains_owner_and_grants_until_explicit_retirement():
     import torch
-    from tensorfold.cuda.expert_pin import PinCleanupError
+    from providerone.cuda.expert_pin import PinCleanupError
 
     selected = target(1)
     charge = numa.backing_bytes(4096, page_size=selected.page_size)

@@ -10,11 +10,11 @@ import __future__
 import ast
 from pathlib import Path
 
-from tensorfold.checkpoint_quantization import LinearQuantization
+from providerone.checkpoint_quantization import LinearQuantization
 
 
 def linear_metadata_class():
-    source = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/nvfp4/format.py"
+    source = Path(__file__).resolve().parents[1] / "src/providerone/cuda/nvfp4/format.py"
     names = {"scheme", "LinearMetadata"}
     nodes = [node for node in ast.parse(source.read_text()).body
              if isinstance(node, (ast.FunctionDef, ast.ClassDef)) and node.name in names]

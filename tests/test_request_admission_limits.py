@@ -8,10 +8,10 @@ import unittest
 from unittest.mock import patch
 import weakref
 
-from tensorfold.cuda.scheduler import Scheduler as CudaScheduler
-from tensorfold.server.errors import CapacityError
-from tensorfold.server.request_limits import RequestLimit, optional_limit
-from tensorfold.serve_options import check_numbers
+from providerone.cuda.scheduler import Scheduler as CudaScheduler
+from providerone.server.errors import CapacityError
+from providerone.server.request_limits import RequestLimit, optional_limit
+from providerone.serve_options import check_numbers
 
 
 def actor(call):
@@ -656,7 +656,7 @@ class CudaLimitTests(unittest.TestCase):
                 self.assertFalse(scheduler._request_boxes)
 
     def test_background_handoff_reuses_box_and_preserves_logical_owners(self):
-        from tensorfold.cuda.streams import Stream
+        from providerone.cuda.streams import Stream
         import queue
 
         decoder = Decoder()

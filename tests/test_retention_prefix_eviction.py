@@ -9,13 +9,13 @@ import pytest
 pytest.importorskip("torch")
 from torch.distributed import HashStore
 
-from tensorfold.cuda.scheduler import AdmissionStatus
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference, RetentionCapacity, make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retained_host import RetentionIntent
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.cuda.scheduler import AdmissionStatus
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+from providerone.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference, RetentionCapacity, make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retained_host import RetentionIntent
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 from test_retained_multi_caller import decoder_for, owner
 
 pytest_plugins = ("test_state_retention",)

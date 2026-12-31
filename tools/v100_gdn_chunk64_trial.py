@@ -113,7 +113,7 @@ def nondefault_stream_trial(args, compiler, progress):
     """
     import torch
 
-    from tensorfold.cuda.sm70.gdn_chunk64 import layout, prepare
+    from providerone.cuda.sm70.gdn_chunk64 import layout, prepare
 
     stream=torch.cuda.Stream(device=args.device)
     default=torch.cuda.default_stream(args.device)
@@ -173,7 +173,7 @@ def nondefault_stream_trial(args, compiler, progress):
 SPAN_STATE_CAPACITY = 131
 SPAN_STATE_LAYERS = 2
 SPAN_STATE_CASES = ((63,31),(64,3),(65,1),(129,63),(129,64),(129,65),(131,65))
-SPAN_STATE_SCHEMA = "tensorfold.gdn-chunk64-spans-state-native-diagnostics-v1"
+SPAN_STATE_SCHEMA = "providerone.gdn-chunk64-spans-state-native-diagnostics-v1"
 
 
 class ObservedCUDAEvent:
@@ -219,7 +219,7 @@ def diagnostic_state(device):
     """
     from types import SimpleNamespace
 
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     cfg = SimpleNamespace(hidden=2560,streams=4,nk=2,nv=6,dk=128,dv=128,conv_kernel=4,
         conv_dim=1280,index_ratio=4,index_dim=128,kv_heads=2,head_dim=256,
@@ -258,10 +258,10 @@ def spans_state_trial(args, compiler, progress):
     """Real CUDA two-layer submissions, exact copies and measured errors only."""
     import torch
 
-    from tensorfold.cuda.sm70 import gdn_chunk64
-    from tensorfold.cuda.sm70.owned_family import prepare as prepare_family
-    from tensorfold.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
-    from tensorfold.families.qwen4_exp.cuda.forward import Cut
+    from providerone.cuda.sm70 import gdn_chunk64
+    from providerone.cuda.sm70.owned_family import prepare as prepare_family
+    from providerone.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
+    from providerone.families.qwen4_exp.cuda.forward import Cut
 
     stream = torch.cuda.Stream(device=args.device)
     default = torch.cuda.default_stream(args.device)
@@ -472,14 +472,14 @@ def validate_spans_state_result(result):
 def run(args, progress):
     progress["phase"]=args.phase
     progress["main_numerical_cases"]="unrun" if args.phase in ("nondefault-stream","spans-state") else "incomplete"
-    from tensorfold.cuda.sm70.gdn_chunk64 import Compiler, layout, prepare
-    from tensorfold.cuda.sm70.gdn_chunk64_artifact import OwnedArtifact
+    from providerone.cuda.sm70.gdn_chunk64 import Compiler, layout, prepare
+    from providerone.cuda.sm70.gdn_chunk64_artifact import OwnedArtifact
     owned=(OwnedArtifact(str(args.owned_tilelang_attestation),args.owned_attestation_bytes,
                          args.owned_attestation_sha256,str(args.owned_tilelang_wheel),args.owned_hash_byte_credit,
                          str(args.owned_native_base_wheel) if args.owned_native_base_wheel is not None else None)
            if args.owned_tilelang_attestation is not None else None)
     compiler=Compiler(args.cuda_home,args.nvcc_sha256,owned)
-    import tensorfold.cuda.sm70.gdn_chunk64 as component
+    import providerone.cuda.sm70.gdn_chunk64 as component
     root=Path(component.__file__).parent
     progress["source_inputs"]={name:hashlib.sha256((root/name).read_bytes()).hexdigest()
                               for name in ("gdn_chunk64.py","gdn_chunk64_artifact.py",
@@ -489,8 +489,8 @@ def run(args, progress):
     torch.cuda.set_device(args.device)
     torch.manual_seed(20261113)
     if args.phase == "spans-state":
-        from tensorfold.cuda.sm70 import gdn_chunk64_half
-        from tensorfold.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
+        from providerone.cuda.sm70 import gdn_chunk64_half
+        from providerone.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
         progress["source_inputs"].update({str(path.relative_to(root.parent.parent.parent)):
             hashlib.sha256(path.read_bytes()).hexdigest() for path in
             (Path(adapter.__file__),Path(gdn_chunk64_half.__file__),root/"gdn_value8.cpp",root/"gdn_value8.cu")})
@@ -574,7 +574,7 @@ def run(args, progress):
     if args.phase=="full":
         progress["main_numerical_cases"]="completed"
     stream_result=nondefault_stream_trial(args,compiler,progress)
-    return {"schema":"tensorfold.gdn-chunk64-native-numerical-trial-v1",
+    return {"schema":"providerone.gdn-chunk64-native-numerical-trial-v1",
             "phase":args.phase,"main_numerical_cases":progress["main_numerical_cases"],
             "quality_acceptance":False,"performance_qualified":False,
             "reason":"Errors reported without invented tolerance; frontend/model/state-cut integration unqualified",
@@ -584,7 +584,7 @@ def run(args, progress):
 
 def normalize_attestation(argv):
     """One shared structural schema, fed only actual verified producer DATA."""
-    from tensorfold.cuda.sm70.gdn_chunk64_artifact import publish, read_attestation
+    from providerone.cuda.sm70.gdn_chunk64_artifact import publish, read_attestation
     parser=argparse.ArgumentParser(description="Normalize owned artifact DATA; no artifact or GPU admission")
     parser.add_argument("--input",type=Path,required=True)
     parser.add_argument("--input-bytes",type=int,required=True)
@@ -635,7 +635,7 @@ def main(argv=None):
     try:
         result=run(args, progress)
     except Exception as exc:
-        result={"schema":SPAN_STATE_SCHEMA if args.phase=="spans-state" else "tensorfold.gdn-chunk64-native-numerical-trial-v1",
+        result={"schema":SPAN_STATE_SCHEMA if args.phase=="spans-state" else "providerone.gdn-chunk64-native-numerical-trial-v1",
                 "phase":args.phase,"main_numerical_cases":progress.get("main_numerical_cases","unrun"),
                 "quality_acceptance":False,"performance_qualified":False,
                 "failure":{"type":type(exc).__name__,"message":str(exc)},

@@ -19,7 +19,7 @@ import time
 import uuid
 from pathlib import Path
 
-from tensorfold.cleanup import error_name, raise_failures
+from providerone.cleanup import error_name, raise_failures
 
 COMPONENT_FILES = frozenset(("gdn_chunk64.py", "gdn_chunk64_artifact.py",
                              "gdn_chunk64_kernels.py", "gdn_chunk64_provenance.json"))
@@ -122,7 +122,7 @@ def selected_data(path, size, sha256):
     # Root selected this immutable, generated DATA by exact bytes; it is not
     # an independently supplied model/request document.
     data = json.loads(raw)
-    if data.get("schema") != "tensorfold.g3-native-data-v2":
+    if data.get("schema") != "providerone.g3-native-data-v2":
         raise ValueError("unsupported native envelope DATA")
     if set(data["component_hashes"]) != COMPONENT_FILES:
         raise ValueError("native envelope needs all four installed component identities")
@@ -162,7 +162,7 @@ def main(argv=None):
         raise RuntimeError("owned native numerical procedure changed")
     if sorted(os.sched_getaffinity(0)) != data["cpuset_cpus"]:
         raise RuntimeError("native CPU affinity differs from its selected plan")
-    import tensorfold.cuda.sm70.gdn_chunk64 as component
+    import providerone.cuda.sm70.gdn_chunk64 as component
 
     root = Path(component.__file__).parent
     for name, expected in data["component_hashes"].items():
@@ -177,7 +177,7 @@ def main(argv=None):
     if actual != data["gpu_uuid"]:
         raise RuntimeError("native logical GPU differs from its selected physical UUID")
     torch.cuda.reset_peak_memory_stats(0)
-    report = {"schema": "tensorfold.g3-native-envelope-v2", "data": data,
+    report = {"schema": "providerone.g3-native-envelope-v2", "data": data,
               "actual_gpu_uuid": actual, "before": snapshot(torch),
               "quality_acceptance": False, "performance_qualified": False}
     out = Path("/output")

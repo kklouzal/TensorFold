@@ -2,34 +2,34 @@ EXPERIMENT ONLY, never merge. Variants of the DeepSeek-V4.1 verify frame take tu
 Made for commit 9fcee292; how to use it: tools/ds41_checks/in_server_ab.md. The original ran on eight V100s on
 2026-12-23 and 2026-12-24. This copy, rebased on 9fcee292, has run on the CPU only.
 
-diff --git a/src/tensorfold/families/deepseek_v4/cuda/ab.py b/src/tensorfold/families/deepseek_v4/cuda/ab.py
+diff --git a/src/providerone/families/deepseek_v4/cuda/ab.py b/src/providerone/families/deepseek_v4/cuda/ab.py
 new file mode 100644
 index 0000000..cf6f91e
 --- /dev/null
-+++ b/src/tensorfold/families/deepseek_v4/cuda/ab.py
++++ b/src/providerone/families/deepseek_v4/cuda/ab.py
 @@ -0,0 +1,79 @@
 +"""EXPERIMENT ONLY, never merge: verify frames of several variants in one server, taking turns by frame number.
 +
-+TENSORFOLD_DS41_AB="base~a~b~a+b" lists the variants. "base" is the server as it is. A variant's name is its features,
++PROVIDERONE_DS41_AB="base~a~b~a+b" lists the variants. "base" is the server as it is. A variant's name is its features,
 +joined by "+": the code under test asks ``on("a")`` while the variant's frames are captured. A variant "rows:TABLE" has
 +no features but another table of row counts (``engine.verify_shapes``).
 +
-+Each variant past the first has captured shapes of its own at the vector widths of TENSORFOLD_DS41_AB_WIDTHS, for one
-+index class: the one that serves rows up to position TENSORFOLD_DS41_AB_END (default: the narrowest class). All other
-+frames are the server's own. A turn lasts TENSORFOLD_DS41_AB_BLOCK frames. Every rank numbers the frames alike, so all
++Each variant past the first has captured shapes of its own at the vector widths of PROVIDERONE_DS41_AB_WIDTHS, for one
++index class: the one that serves rows up to position PROVIDERONE_DS41_AB_END (default: the narrowest class). All other
++frames are the server's own. A turn lasts PROVIDERONE_DS41_AB_BLOCK frames. Every rank numbers the frames alike, so all
 +ranks replay the same variant.
 +
-+Rank 0 appends to TENSORFOLD_DS41_AB_OUT, for each frame: number, variant, width, rows, whether it ran ahead,
++Rank 0 appends to PROVIDERONE_DS41_AB_OUT, for each frame: number, variant, width, rows, whether it ran ahead,
 +milliseconds from the end of the frame before to its own end (device time stamps; -1: not the next frame), and the tokens
 +accepted from it (-1: unknown). It writes 512 frames at a time and keeps the last 512 to 1,023 to itself."""
 +
 +import os
 +
-+VARIANTS = [name.strip() for name in os.environ.get("TENSORFOLD_DS41_AB", "base").split("~")]
-+BLOCK = int(os.environ.get("TENSORFOLD_DS41_AB_BLOCK", "8"))
-+OUT = os.environ.get("TENSORFOLD_DS41_AB_OUT")
-+WIDTHS = tuple(int(width) for width in os.environ.get("TENSORFOLD_DS41_AB_WIDTHS", "1,2,4,8").split(","))
-+END = int(os.environ.get("TENSORFOLD_DS41_AB_END", "1"))
++VARIANTS = [name.strip() for name in os.environ.get("PROVIDERONE_DS41_AB", "base").split("~")]
++BLOCK = int(os.environ.get("PROVIDERONE_DS41_AB_BLOCK", "8"))
++OUT = os.environ.get("PROVIDERONE_DS41_AB_OUT")
++WIDTHS = tuple(int(width) for width in os.environ.get("PROVIDERONE_DS41_AB_WIDTHS", "1,2,4,8").split(","))
++END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 +VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
 +WRITE = 512
 +current = VARIANTS[0]
@@ -39,7 +39,7 @@ index 0000000..cf6f91e
 +    """The shapes built and captured from now on belong to ``variant``."""
 +    global current
 +    current = variant
-+    os.environ["TENSORFOLD_DS41_AB_ON"] = "" if variant.startswith("rows:") else variant    # for native code: getenv
++    os.environ["PROVIDERONE_DS41_AB_ON"] = "" if variant.startswith("rows:") else variant    # for native code: getenv
 +
 +
 +def on(feature: str) -> bool:
@@ -87,13 +87,13 @@ index 0000000..cf6f91e
 +
 +
 +log = Log() if OUT else None
-diff --git a/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py b/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
+diff --git a/src/providerone/families/deepseek_v4/cuda/dspark_graph.py b/src/providerone/families/deepseek_v4/cuda/dspark_graph.py
 index 671a3db..e252376 100644
---- a/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
-+++ b/src/tensorfold/families/deepseek_v4/cuda/dspark_graph.py
+--- a/src/providerone/families/deepseek_v4/cuda/dspark_graph.py
++++ b/src/providerone/families/deepseek_v4/cuda/dspark_graph.py
 @@ -13,6 +13,7 @@ import torch
- from tensorfold.cuda.sm70 import ds41_round
- from tensorfold.cuda.tp_rows import compact_packet
+ from providerone.cuda.sm70 import ds41_round
+ from providerone.cuda.tp_rows import compact_packet
 
 +from . import ab    # experiment only
  from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
@@ -142,7 +142,7 @@ index 671a3db..e252376 100644
 +                shape.capture(pool, stream, outer)
 +            torch.cuda.synchronize()
 +            if self.shape.engine.rank == 0:
-+                print(f"[tensorfold] A/B variant {variant} {ab.current}: {len(own)} shapes, "
++                print(f"[providerone] A/B variant {variant} {ab.current}: {len(own)} shapes, "
 +                      f"{(free - torch.cuda.mem_get_info()[0]) >> 20} MiB", flush=True)
 +        ab.choose(ab.VARIANTS[0])
          torch.cuda.synchronize()
@@ -167,10 +167,10 @@ index 671a3db..e252376 100644
          self.pending = sequence, tuple(entry.slot for entry in entries)
          self.pending_shape = shape
          self._pending_positions = {entry.slot: entry.position for entry in entries}
-diff --git a/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py b/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
+diff --git a/src/providerone/families/deepseek_v4/cuda/dspark_serving.py b/src/providerone/families/deepseek_v4/cuda/dspark_serving.py
 index e9ffced..639463a 100644
---- a/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
-+++ b/src/tensorfold/families/deepseek_v4/cuda/dspark_serving.py
+--- a/src/providerone/families/deepseek_v4/cuda/dspark_serving.py
++++ b/src/providerone/families/deepseek_v4/cuda/dspark_serving.py
 @@ -57,7 +57,25 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                    menu=menu, copies=copies, posted=posted)
          for bucket, depth, tokens, menu in widths
@@ -198,10 +198,10 @@ index e9ffced..639463a 100644
 
 
  def decide(choices, anchor, proposed, room, eos):
-diff --git a/src/tensorfold/families/deepseek_v4/cuda/engine.py b/src/tensorfold/families/deepseek_v4/cuda/engine.py
+diff --git a/src/providerone/families/deepseek_v4/cuda/engine.py b/src/providerone/families/deepseek_v4/cuda/engine.py
 index 29266b7..9f9f1e5 100644
---- a/src/tensorfold/families/deepseek_v4/cuda/engine.py
-+++ b/src/tensorfold/families/deepseek_v4/cuda/engine.py
+--- a/src/providerone/families/deepseek_v4/cuda/engine.py
++++ b/src/providerone/families/deepseek_v4/cuda/engine.py
 @@ -113,7 +113,9 @@ def draft_graph_bytes(shapes, context):
          at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
          forwards += each * (len(classes) - at_long)

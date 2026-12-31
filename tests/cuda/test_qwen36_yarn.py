@@ -12,12 +12,12 @@ if not torch.cuda.is_available():
 
 from test_qwen36_moe import MIXED, PROMPTS, SAMPLED, SAMPLINGS, _drain, _model, _serial
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen3_5.cuda import glue
-from tensorfold.families.qwen3_5_moe.cuda import decode
-from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
-from tensorfold.families.qwen3_5_moe.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.rope import RopeParameters
+from providerone.cuda.streams import Stream
+from providerone.families.qwen3_5.cuda import glue
+from providerone.families.qwen3_5_moe.cuda import decode
+from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
+from providerone.families.qwen3_5_moe.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.rope import RopeParameters
 
 # --yarn-factor 4 over test_qwen36_moe's geometry (head_dim 128, partial rotary 0.25: its 32 rotary dims)
 POLICY = RopeParameters.from_config({"text_config": {

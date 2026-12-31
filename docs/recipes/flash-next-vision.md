@@ -10,8 +10,8 @@ or more, and a checkpoint that includes the vision tower, processor files and vi
 ## Start
 
 ```bash
-TENSORFOLD_IMAGE_TOKENS=16384 TENSORFOLD_VIDEO_TOKENS=16384 \
-  tensorfold serve /models/flash-next --backend cuda --vision --parallel 4 \
+PROVIDERONE_IMAGE_TOKENS=16384 PROVIDERONE_VIDEO_TOKENS=16384 \
+  providerone serve /models/flash-next --backend cuda --vision --parallel 4 \
   --vision-max-images 50 --name Qwen3.8-Flash-Next --port 8888
 ```
 
@@ -50,14 +50,14 @@ with urlopen(request) as response:
 
 `--vision-max-images` counts images across the entire submitted history. Flash Next's image frontend
 allows 10 MiB encoded per image and 64 MiB total, up to 8,192 pixels per dimension,
-16,777,216 decoded pixels per image and 134,217,728 total. `TENSORFOLD_IMAGE_TOKENS` sets the shared
+16,777,216 decoded pixels per image and 134,217,728 total. `PROVIDERONE_IMAGE_TOKENS` sets the shared
 image-token cap from 4,096 to 16,384 (default 16,384); each image remains capped at 4,096 visual tokens. More images share that
 budget and can receive less detail. The tower processes bounded runs rather than encoding the entire
 image history in one call.
 
 Video input accepts up to two clips, 64 MiB encoded per clip and 96 MiB total, with source dimensions
 up to 8,192 and duration up to one hour. Frames are sampled at a target of two per second, with at most
-256 spread over the clip; at least two decodable frames are required. `TENSORFOLD_VIDEO_TOKENS`
+256 spread over the clip; at least two decodable frames are required. `PROVIDERONE_VIDEO_TOKENS`
 controls the per-clip resize target (default 16,384), rather than a strict token ceiling. CUDA also
 checks a separate request limit of 262,144 video patches and encodes bounded frame groups. HTTP body
 limits apply after data-URL encoding. Audio is not transcribed.
@@ -74,8 +74,8 @@ A floating-point tower in the indexed checkpoint is discovered normally. EXL3 pa
 quantized sidecar need a one-time CPU conversion, stored outside the original model snapshot:
 
 ```bash
-python -m tensorfold.vision.exl3_convert /models/vision_k6.safetensors /cache/vision-f16-v3.safetensors
-TENSORFOLD_VISION_WEIGHTS=/cache/vision-f16-v3.safetensors tensorfold serve /models --vision --parallel 2
+python -m providerone.vision.exl3_convert /models/vision_k6.safetensors /cache/vision-f16-v3.safetensors
+PROVIDERONE_VISION_WEIGHTS=/cache/vision-f16-v3.safetensors providerone serve /models --vision --parallel 2
 ```
 
 The converter decodes represented EXL3 weights, transposes matrices and combines split Q/K/V. It records the
@@ -87,7 +87,7 @@ features and quality for the checkpoint in use. The original weights stay unchan
 ## Memory and what was tested
 
 Admission counts an external tower separately, including its expanded resident bytes. It reserves 4 GiB of
-image workspace by default; `TENSORFOLD_VISION_WORKSPACE_MIB` sets a measured override from 0 to 16384 MiB.
+image workspace by default; `PROVIDERONE_VISION_WORKSPACE_MIB` sets a measured override from 0 to 16384 MiB.
 Image/video requests cannot use yieldable background lanes. Distributed vision and serial-only Flash Next
 vision serving are not supported by this port. An earlier GB10 deployment recognized multiple images and
 MP4 clips; see its [recorded scope](../../deploy/gb10/README.md). General video understanding was not tested. After a

@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import SM70Provider
+from providerone.cuda.sm70 import SM70Provider
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70-only provider")
 

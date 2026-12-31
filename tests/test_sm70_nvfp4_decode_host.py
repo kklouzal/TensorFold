@@ -37,7 +37,7 @@ int main() {
 }
 ''')
     executable = directory / "probe"
-    root = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/sm70"
+    root = Path(__file__).resolve().parents[1] / "src/providerone/cuda/sm70"
     subprocess.run([compiler, "-std=c++17", "-O3", "-ffp-contract=off", "-fno-fast-math", "-I", str(root),
                     str(source), "-o", str(executable)], check=True, capture_output=True)
     return executable

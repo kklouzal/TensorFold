@@ -16,10 +16,10 @@ import pytest
 pytest.importorskip("torch")
 from torch.distributed import TCPStore
 
-from tensorfold.engine.model_identity import canonical_runtime_json
-from tensorfold.families.qwen4_exp.cuda.execution_identity import _retire_store
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetainedCatalog
-from tensorfold.families.qwen4_exp.cuda.retained_parts import PartSpec, manifest_bound
+from providerone.engine.model_identity import canonical_runtime_json
+from providerone.families.qwen4_exp.cuda.execution_identity import _retire_store
+from providerone.families.qwen4_exp.cuda.retained_catalog import RetainedCatalog
+from providerone.families.qwen4_exp.cuda.retained_parts import PartSpec, manifest_bound
 
 
 def test_descriptor_table_larger_than_one_packet_uses_bounded_retired_fragments():

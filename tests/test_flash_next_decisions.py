@@ -1,7 +1,7 @@
 """/v1/decisions on Flash Next CUDA: the label collector and selected serial question scoring (no GPU needed)."""
 
-from tensorfold.cuda import server
-from tensorfold.engine.probabilities import LabelProbabilities
+from providerone.cuda import server
+from providerone.engine.probabilities import LabelProbabilities
 from tests.test_cuda_server_errors import app_for
 
 

@@ -69,7 +69,7 @@ def routes(m, experts, generator, local_share=0.5):
 
 @pytest.fixture(scope="module")
 def lat():
-    from tensorfold.cuda.sm70 import ds41_lattice_moe
+    from providerone.cuda.sm70 import ds41_lattice_moe
 
     ds41_lattice_moe.prepare()
     return ds41_lattice_moe

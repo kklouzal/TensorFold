@@ -3,8 +3,8 @@ import threading
 
 import pytest
 
-from tensorfold.cuda.turns import Turns
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda.turns import Turns
+from providerone.server.cancellation import RequestCancelled
 
 
 def test_wait_tick_does_not_hold_queue_lock_and_can_cancel(monkeypatch):

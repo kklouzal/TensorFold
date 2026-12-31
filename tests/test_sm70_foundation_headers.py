@@ -10,8 +10,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda import build
-from tensorfold.cuda.sm70 import foundation_headers as headers
+from providerone.cuda import build
+from providerone.cuda.sm70 import foundation_headers as headers
 
 
 @pytest.fixture
@@ -24,7 +24,7 @@ def packet(tmp_path, monkeypatch):
     manifest = tmp_path / "foundation.json"
 
     def publish():
-        value = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+        value = {"schema": "providerone.v100-source-foundation-install", "version": 2,
                  "runtime_policy": "torch2141-build-host-v1",
                  "include_roots": roots, "artifacts": [
                      {"path": str(path), "bytes": path.stat().st_size,
@@ -100,7 +100,7 @@ def test_changed_header_during_build_never_publishes_the_loaded_module(packet, m
 
 
 def test_header_mutation_refuses_final_preparation_adoption_before_state_binding(packet):
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     from tests.test_owner_preparation import specification
 
     prepared = OwnerPreparation(specification(), role_rows={"decode": 4, "prefill": 4}, manifest_sha256="a" * 64)
@@ -202,7 +202,7 @@ def test_cpp_jit_ignored_flag_variables_are_not_blanket_banned(packet, monkeypat
 @pytest.mark.parametrize("entry", ["provider", "gguf"])
 def test_selected_environment_refuses_before_existing_nvcc_metadata_probes(packet, monkeypatch, entry):
     import torch
-    from tensorfold.cuda.sm70 import provider, gguf_ops
+    from providerone.cuda.sm70 import provider, gguf_ops
 
     function = provider._native if entry == "provider" else gguf_ops.extension
     function.cache_clear()
@@ -222,7 +222,7 @@ def test_actual_nvcc_prepend_shadow_is_refused_by_cached_and_prepared_authority(
     nvcc = shutil.which("nvcc") or "/usr/local/cuda/bin/nvcc"
     if not Path(nvcc).is_file() or "release 12.9" not in subprocess.check_output([nvcc, "--version"], text=True):
         pytest.skip("requires the pinned CUDA12.9 compiler; no device execution")
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     from tests.test_owner_preparation import specification
 
     packet.files[0].write_text("#define TF_SELECTED_CHOICE 1\n")

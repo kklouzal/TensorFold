@@ -146,7 +146,7 @@ def tiny_model(path, *, linear_heads=(8, 16), linear_head_dim=32, experts=2, lay
     }
     ngram = None
     if ple_layer is not None:
-        from tensorfold.families.qwen4_exp.cuda.ngram import NGram
+        from providerone.families.qwen4_exp.cuda.ngram import NGram
 
         if type(ple_layer) is not int or not 0 <= ple_layer < layers:
             raise ValueError("fixture PLE layer is outside its block inventory")

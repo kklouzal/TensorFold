@@ -17,12 +17,12 @@ if not torch.cuda.is_available():
 from test_flashnext_forward import _model  # noqa: E402
 from test_flashnext_vision import _image  # noqa: E402
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import attention, glue  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.rope import RopeParameters  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention, glue  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.rope import RopeParameters  # noqa: E402
 
 
 def _policy():

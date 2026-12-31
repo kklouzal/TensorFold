@@ -1,12 +1,12 @@
-"""Actual GPU operator checks for TensorFold's separate CT numerical policy."""
+"""Actual GPU operator checks for ProviderOne's separate CT numerical policy."""
 
 from types import SimpleNamespace
 
 import torch
 
-from tensorfold.families.gemma4.cuda import glue
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target, ct_rms_norm, rms_norm
-from tensorfold.families.gemma4.cuda.nvfp4_weights import _Router
+from providerone.families.gemma4.cuda import glue
+from providerone.families.gemma4.cuda.forward import Gemma4Target, ct_rms_norm, rms_norm
+from providerone.families.gemma4.cuda.nvfp4_weights import _Router
 from test_gemma_cuda_target import config
 
 

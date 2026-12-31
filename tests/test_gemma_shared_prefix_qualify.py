@@ -161,7 +161,7 @@ def test_raw_public_tapes_and_actual_output_continuation_have_exact_geometry():
             cached = {"raw-A-first": 0, "raw-B": 4000, "raw-A-repeat": 24000,
                       "raw-A-output-continuation": 24001}[name]
             return {"message": {"content": '{"ok":true}'}, "finish": "stop",
-                    "tensorfold": {"token_ids": [99]}, "prompt": len(body["prompt"]), "cached": cached}
+                    "providerone": {"token_ids": [99]}, "prompt": len(body["prompt"]), "cached": cached}
         def feature(self, value, name):
             q.require(value, name)
     client = Raw()
@@ -193,8 +193,8 @@ def test_common_quality_failure_is_never_a_baseline_waiver():
 
 
 def test_actual_output_ids_are_required_for_deterministic_raw_comparison():
-    a = {"message": {"content": "same"}, "finish": "stop", "tensorfold": {"token_ids": [1]}}
-    b = {**a, "tensorfold": {"token_ids": [2]}}
+    a = {"message": {"content": "same"}, "finish": "stop", "providerone": {"token_ids": [1]}}
+    b = {**a, "providerone": {"token_ids": [2]}}
     with pytest.raises(ValueError, match="IDs"):
         q.same(a, b)
 
@@ -396,7 +396,7 @@ def canonical_scenario(*, response_cached=100, bad_prefix=False, auto_cached=190
             if name.startswith("response-next"):
                 cached = response_cached
             return {"message": {"content": content, "tool_calls": calls}, "finish": "stop",
-                    "tensorfold": stats, "cached": cached, "prompt": prompt, "response": {"id": "resp_actual"}}
+                    "providerone": stats, "cached": cached, "prompt": prompt, "response": {"id": "resp_actual"}}
     user = {"role": "user", "content": "public"}
     requests = {"cache-A-first": {"messages": [user]}, "cache-A-extended": {"messages": [user]},
                 "clock-call-stream": {"messages": [user], "tools": tools,

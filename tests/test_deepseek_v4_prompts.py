@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from tensorfold.families.deepseek_v4.prompts import DeepSeekTokenizer, render
-from tensorfold.server.text import hide_tool_calls
-from tensorfold.server.tools import parse_tool_calls_from_content
+from providerone.families.deepseek_v4.prompts import DeepSeekTokenizer, render
+from providerone.server.text import hide_tool_calls
+from providerone.server.tools import parse_tool_calls_from_content
 
 FIXTURES = Path(__file__).parent / "fixtures" / "deepseek_v4"
 
@@ -86,7 +86,7 @@ def test_reply_markers_are_prompt_resume_points():
     """History renders without the reply prefix, whose marker identifies a follow-up's resume point."""
 
     import numpy as np
-    from tensorfold.engine.prefill_plan import PrefillPlan, message_markers
+    from providerone.engine.prefill_plan import PrefillPlan, message_markers
 
     tok = DeepSeekTokenizer(SpecialEncoder())
     talk = [{"role": "user", "content": "x" * 300}]

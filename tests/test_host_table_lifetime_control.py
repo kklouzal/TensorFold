@@ -26,7 +26,7 @@ from unittest.mock import patch
 from snapshot_fd_transport import TransportOwner, substitute_owners
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src/tensorfold/families/qwen4_exp/host_table.py"
+SOURCE = ROOT / "src/providerone/families/qwen4_exp/host_table.py"
 
 
 def stdlib_module(name, relative):
@@ -36,11 +36,11 @@ def stdlib_module(name, relative):
     return module
 
 
-CLEANUP = stdlib_module("mapped_control_cleanup", "src/tensorfold/cleanup.py")
-with patch.dict(sys.modules, {"tensorfold.cleanup": CLEANUP}):
-    LIFE = stdlib_module("mapped_control_lifetime", "src/tensorfold/families/qwen4_exp/table_lifetime.py")
-HEADER = stdlib_module("mapped_control_header", "src/tensorfold/tensor_file.py")
-CORE = stdlib_module("mapped_control_file_core", "src/tensorfold/file_io.py")
+CLEANUP = stdlib_module("mapped_control_cleanup", "src/providerone/cleanup.py")
+with patch.dict(sys.modules, {"providerone.cleanup": CLEANUP}):
+    LIFE = stdlib_module("mapped_control_lifetime", "src/providerone/families/qwen4_exp/table_lifetime.py")
+HEADER = stdlib_module("mapped_control_header", "src/providerone/tensor_file.py")
+CORE = stdlib_module("mapped_control_file_core", "src/providerone/file_io.py")
 CORE._owned_slot = TransportOwner  # explicitly labeled test substitute
 KINDS = {"U32": 4, "BF16": 2, "U8": 1, "F8_E4M3": 1}
 
@@ -274,7 +274,7 @@ class HostTableControl(unittest.TestCase):
             self.assertIs(caught.exception, primary)
             statuses = BaseException.__cause__.__get__(primary).exceptions
             self.assertTrue(all(any(actual is expected for actual in statuses) for expected in (native, context, cleanup)))
-            self.assertIn(table, BaseException.__dict__["__dict__"].__get__(primary)["_tensorfold_retained_owners"])
+            self.assertIn(table, BaseException.__dict__["__dict__"].__get__(primary)["_providerone_retained_owners"])
             self.assertFalse(table._life.closed)
         finally:
             table.close = original
@@ -552,7 +552,7 @@ class HostTableControl(unittest.TestCase):
                 owner = table._unpublished_file[0]
                 self.assertIs(owner._scope.live_owners[0], owners[0])
                 namespace = BaseException.__dict__["__dict__"].__get__(cleanup)
-                self.assertIs(dict.__getitem__(namespace, "_tensorfold_host_file_scope"), owner._scope)
+                self.assertIs(dict.__getitem__(namespace, "_providerone_host_file_scope"), owner._scope)
                 refused[0] = False
                 table.close()
                 self.assertTrue(owners[0].closed and table._life.closed)
@@ -855,7 +855,7 @@ class HostTableControl(unittest.TestCase):
                 raise primary
             namespace = definitions("_ssd_table", extra={"SSDTable": lambda _: table,
                                                                     "ReadAhead": failed})
-            with patch.dict(os.environ, {"TENSORFOLD_SSD_NATIVE_THREADS": ""}):
+            with patch.dict(os.environ, {"PROVIDERONE_SSD_NATIVE_THREADS": ""}):
                 with self.assertRaises(MemoryError) as caught:
                     namespace["_ssd_table"]([])
             self.assertIs(caught.exception, primary)

@@ -362,10 +362,10 @@ class Contracts(unittest.TestCase):
 
     def test_selected_linear_observer_calls_real_alias_once_and_restores(self):
         modules = {}
-        for name in ("tensorfold", "tensorfold.families", "tensorfold.families.qwen4_exp", "tensorfold.families.qwen4_exp.cuda"):
+        for name in ("providerone", "providerone.families", "providerone.families.qwen4_exp", "providerone.families.qwen4_exp.cuda"):
             modules[name] = ModuleType(name)
             modules[name].__path__ = []
-        package = modules["tensorfold.families.qwen4_exp.cuda"]
+        package = modules["providerone.families.qwen4_exp.cuda"]
         calls, captured, output, matrix = [], [], object(), object()
         def real(*args, **kwargs):
             calls.append((args, kwargs))
@@ -423,12 +423,12 @@ class Contracts(unittest.TestCase):
     def test_setup_failure_restores_policies_and_retains_uncertain_owners(self):
         primary, cleanup = RuntimeError("fixture construction"), OSError("device retirement")
         modules = {}
-        names = ["tensorfold", "tensorfold.families", "tensorfold.families.qwen4_exp", "tensorfold.families.qwen4_exp.cuda",
-                 "tensorfold.cuda", "tensorfold.cuda.sm70", "tensorfold.cuda.sm70.software_binding",
-                 "tensorfold.families.qwen4_exp.cuda.multi", "tensorfold.families.qwen4_exp.cuda.multi_graphs",
-                 "tensorfold.families.qwen4_exp.cuda.decode", "tensorfold.families.qwen4_exp.cuda.state",
-                 "tensorfold.families.qwen4_exp.cuda.forward", "tensorfold.families.qwen4_exp.cuda.mtp",
-                 "tensorfold.families.qwen4_exp.cuda.padded_linears", "tensorfold.cuda.sm70.family_ops",
+        names = ["providerone", "providerone.families", "providerone.families.qwen4_exp", "providerone.families.qwen4_exp.cuda",
+                 "providerone.cuda", "providerone.cuda.sm70", "providerone.cuda.sm70.software_binding",
+                 "providerone.families.qwen4_exp.cuda.multi", "providerone.families.qwen4_exp.cuda.multi_graphs",
+                 "providerone.families.qwen4_exp.cuda.decode", "providerone.families.qwen4_exp.cuda.state",
+                 "providerone.families.qwen4_exp.cuda.forward", "providerone.families.qwen4_exp.cuda.mtp",
+                 "providerone.families.qwen4_exp.cuda.padded_linears", "providerone.cuda.sm70.family_ops",
                  "test_flashnext_sm70_mtp", "test_sm70_gguf_prepared", "test_flashnext_sm70_bound_graphs", "test_flashnext_sm70_family"]
         for name in names:
             modules[name] = ModuleType(name)
@@ -437,11 +437,11 @@ class Contracts(unittest.TestCase):
             if "." in name:
                 parent, attr = name.rsplit(".", 1)
                 setattr(modules[parent], attr, module)
-        modules["tensorfold"].__file__ = "/test/site-packages/tensorfold/__init__.py"
-        modules["tensorfold.cuda.sm70.software_binding"].issue_source_binding = lambda **kwargs: NS(record=lambda: {})
-        family = modules["tensorfold.cuda.sm70.family_ops"]
+        modules["providerone"].__file__ = "/test/site-packages/providerone/__init__.py"
+        modules["providerone.cuda.sm70.software_binding"].issue_source_binding = lambda **kwargs: NS(record=lambda: {})
+        family = modules["providerone.cuda.sm70.family_ops"]
         family._NATIVE_FAMILY, family._NATIVE_ATTENTION = False, True
-        padded = modules["tensorfold.families.qwen4_exp.cuda.padded_linears"]
+        padded = modules["providerone.families.qwen4_exp.cuda.padded_linears"]
         padded._ENABLED = False
         def fail():
             raise primary
@@ -452,7 +452,7 @@ class Contracts(unittest.TestCase):
         for module, attributes in (("multi", ("MultiDecoder", "_slot")), ("multi_graphs", ("RoundGraphs",)),
                                    ("decode", ("prefill",)), ("state", ("Buffers",)), ("forward", ("_kv_check",))):
             for attr in attributes:
-                setattr(modules["tensorfold.families.qwen4_exp.cuda." + module], attr, lambda *a, **k: None)
+                setattr(modules["providerone.families.qwen4_exp.cuda." + module], attr, lambda *a, **k: None)
         runtime = ModuleType("torch")
         runtime.__version__ = "test-runtime"
         runtime.version = NS(git_version="05adb434bd30d298eb408a72420b0496ee05f8e3", cuda="12.9")
@@ -556,7 +556,7 @@ class Contracts(unittest.TestCase):
         cells = {name: observation() for name in ("A", "A_repeat", "B", "C", "D")}
         for name in ("B", "C", "D"):
             cells[name]["attention_output"]["sha256"] = "b" * 64
-        report = {"schema": "tensorfold.mtp-four-cell-diagnostic-v1", "case": "reference", "image_id_declared": "sha256:" + "a" * 64,
+        report = {"schema": "providerone.mtp-four-cell-diagnostic-v1", "case": "reference", "image_id_declared": "sha256:" + "a" * 64,
                 "source_commit_declared": "b" * 40, "qualification": False, "P3_valid": False, "completed": True,
                 "failed": False, "retirement_verified": True, "error_types": [], "instrumented_strict_failure_observed": True,
                 "original_anchor": {"strict_failure_observed": True, "tensor_storage_read": False, "source_function": "_qualify_mtp",
@@ -600,15 +600,15 @@ class Contracts(unittest.TestCase):
         self.assertIsNone(parse({}))
         environment = dict(zip(entry["ENV"].values(), ("reference", "/evidence/rounding-reference", "sha256:" + "a" * 64, "b" * 40)))
         self.assertEqual(parse(environment)[:2], ["--case", "reference"])
-        for key, value in (("TENSORFOLD_MTP_ROUNDING_OUT", "/evidence-other/unsafe"),
-                           ("TENSORFOLD_MTP_ROUNDING_IMAGE", "tag:latest"),
-                           ("TENSORFOLD_MTP_ROUNDING_CASE", "unknown")):
+        for key, value in (("PROVIDERONE_MTP_ROUNDING_OUT", "/evidence-other/unsafe"),
+                           ("PROVIDERONE_MTP_ROUNDING_IMAGE", "tag:latest"),
+                           ("PROVIDERONE_MTP_ROUNDING_CASE", "unknown")):
             with self.subTest(key=key), self.assertRaises(ValueError):
                 parse({**environment, key: value})
         with self.assertRaises(ValueError):
-            parse({"TENSORFOLD_MTP_ROUNDING_CASE": "reference"})
+            parse({"PROVIDERONE_MTP_ROUNDING_CASE": "reference"})
         report = self.complete_report()
-        self.assertEqual(diag.validate_report(report, case="reference", image_id=environment["TENSORFOLD_MTP_ROUNDING_IMAGE"],
+        self.assertEqual(diag.validate_report(report, case="reference", image_id=environment["PROVIDERONE_MTP_ROUNDING_IMAGE"],
                                              source_commit="b" * 40), "CONDITIONAL_MECHANISM_DIAGNOSTIC_ONLY")
 
     def test_entry_rejects_unreproduced_missing_cells_retirement_and_origin_failure(self):

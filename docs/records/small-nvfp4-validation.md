@@ -4,7 +4,7 @@ A dense ModelOpt checkpoint on one RTX PRO 2000 Blackwell (16 GB): output, API a
 Outcome: it works, but strict tool calls are refused for its template. The stop string that requests needed here is no longer
 needed ([later test](model-metadata-validation.md)). Guide: [checkpoint metadata](../model-metadata.md).
 
-The installed TensorFold container ran **surogate/Qwen3.5-9B-NVFP4**, revision
+The installed ProviderOne container ran **surogate/Qwen3.5-9B-NVFP4**, revision
 `3410fbc4f4075661f58f6b222d05b6dde646b8c1`, on the single RTX PRO 2000
 Blackwell/SM120 host. Its complete 9,361,048,680-byte weight file matched the
 publisher's pinned LFS SHA256. This is a real ModelOpt export of a dense model.
@@ -66,7 +66,7 @@ explicit policy, exact integer output, seeded repeat/serial-request identity,
 ordinary SSE framing and usage, strict JSON-schema output, and four concurrent
 HTTP requests versus their solo token sequences were verified.
 
-This checkpoint uses JSON tool-call markup. TensorFold's current strict
+This checkpoint uses JSON tool-call markup. ProviderOne's current strict
 function-tool compiler requires Qwen XML markup, so it correctly refused a
 required strict tool and the unchanged 31-tool Harness catalog with HTTP 400.
 Their strict flags were never relaxed. Positive strict function-call/Harness

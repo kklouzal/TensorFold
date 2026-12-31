@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/qwen4_exp/read_ahead.py'
-spec = importlib.util.spec_from_file_location('read_ahead_close_cleanup_source', ROOT / 'src/tensorfold/cleanup.py')
+SOURCE = ROOT / 'src/providerone/families/qwen4_exp/read_ahead.py'
+spec = importlib.util.spec_from_file_location('read_ahead_close_cleanup_source', ROOT / 'src/providerone/cleanup.py')
 CLEANUP = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(CLEANUP)
 tree = ast.parse(SOURCE.read_text())

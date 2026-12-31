@@ -7,8 +7,8 @@ from tools import v100_owned_qualification as tool
 
 
 def arguments(**changes):
-    values = dict(onecat_gu_method=None, onecat_down_method="tensorfold", onecat_iq2_source="active-frame",
-                  onecat_prefill_method="tensorfold",
+    values = dict(onecat_gu_method=None, onecat_down_method="providerone", onecat_iq2_source="active-frame",
+                  onecat_prefill_method="providerone",
                   onecat_device_budget_bytes=None,
                   onecat_global_host_bytes=None, grouped_gate_up_rows=None,
                   prepared_feature_receipts=False)
@@ -48,9 +48,9 @@ def test_target_down_selection_is_explicit_and_independent_of_gu(monkeypatch):
     calls = []
     monkeypatch.setattr(tool, "_onecat_qualification_module", lambda: NS(
         create_capability=lambda method, **kwargs: calls.append((method, kwargs))))
-    tool._onecat_capability_from_args(arguments(onecat_gu_method="tensorfold",
+    tool._onecat_capability_from_args(arguments(onecat_gu_method="providerone",
         onecat_down_method="onecat-q8-slots", onecat_device_budget_bytes=1, onecat_global_host_bytes=2))
-    assert calls == [("tensorfold", {"device_budget_bytes": 1, "global_host_bytes": 2,
+    assert calls == [("providerone", {"device_budget_bytes": 1, "global_host_bytes": 2,
                                      "down_method": "onecat-q8-slots"})]
     with pytest.raises(ValueError, match="explicit private method"):
         tool._onecat_capability_from_args(arguments(onecat_down_method="onecat-q8-slots"))
@@ -60,9 +60,9 @@ def test_raw_iq2_source_is_forwarded_without_changing_down_selection(monkeypatch
     calls = []
     monkeypatch.setattr(tool, "_onecat_qualification_module", lambda: NS(
         create_capability=lambda method, **kwargs: calls.append((method, kwargs))))
-    tool._onecat_capability_from_args(arguments(onecat_gu_method="tensorfold-fp32-epilogue",
+    tool._onecat_capability_from_args(arguments(onecat_gu_method="providerone-fp32-epilogue",
         onecat_iq2_source="raw", onecat_device_budget_bytes=1, onecat_global_host_bytes=2))
-    assert calls == [("tensorfold-fp32-epilogue", {"device_budget_bytes": 1, "global_host_bytes": 2,
+    assert calls == [("providerone-fp32-epilogue", {"device_budget_bytes": 1, "global_host_bytes": 2,
                                                 "iq2_source": "raw"})]
     with pytest.raises(ValueError, match="explicit private method"):
         tool._onecat_capability_from_args(arguments(onecat_iq2_source="raw"))
@@ -72,9 +72,9 @@ def test_prefill_selection_is_independent_and_requires_explicit_capability(monke
     calls = []
     monkeypatch.setattr(tool, "_onecat_qualification_module", lambda: NS(
         create_capability=lambda method, **kwargs: calls.append((method, kwargs))))
-    tool._onecat_capability_from_args(arguments(onecat_gu_method="tensorfold-fp32-epilogue",
+    tool._onecat_capability_from_args(arguments(onecat_gu_method="providerone-fp32-epilogue",
         onecat_prefill_method="candidate", onecat_device_budget_bytes=1, onecat_global_host_bytes=2))
-    assert calls == [("tensorfold-fp32-epilogue", {"device_budget_bytes": 1, "global_host_bytes": 2,
+    assert calls == [("providerone-fp32-epilogue", {"device_budget_bytes": 1, "global_host_bytes": 2,
                                                 "prefill_method": "candidate"})]
     with pytest.raises(ValueError, match="explicit private method"):
         tool._onecat_capability_from_args(arguments(onecat_prefill_method="candidate"))

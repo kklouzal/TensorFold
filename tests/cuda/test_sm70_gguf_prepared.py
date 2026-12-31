@@ -7,10 +7,10 @@ import pytest
 import torch
 
 from test_flashnext_sm70_family import _small_weights
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.cuda.sm70.gguf_ops import dense32
-from tensorfold.families.qwen4_exp.cuda import padded_linears
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+from providerone.cuda.sm70 import family_ops
+from providerone.cuda.sm70.gguf_ops import dense32
+from providerone.families.qwen4_exp.cuda import padded_linears
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 M32 owned staging")
 
@@ -110,8 +110,8 @@ def dense_fixture(w):
 
 @pytest.mark.parametrize("cache", ["fp16", "int8"])
 def test_prepared_existing_forward_partial_commit_prefix_copy_and_full_state(cache, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     monkeypatch.setattr(family_ops, "_NATIVE_ATTENTION", False)

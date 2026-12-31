@@ -18,7 +18,7 @@ pytestmark = pytest.mark.skipif(
 )
 
 if os.environ.get("TRITON_INTERPRET", "0") == "1":
-    from tensorfold.families.deepseek_v4.cuda import collectives as C
+    from providerone.families.deepseek_v4.cuda import collectives as C
 
 
 @pytest.mark.parametrize("dtype", [torch.float16, torch.float32])
@@ -150,7 +150,7 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
     c = C.Collectives(_Nccl())
     monkeypatch.setattr(c, "_all_reduce", lambda total: total.mul_(8.0))
     assert c.path(a.numel(), 5120) == "nccl"
-    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
+    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
     assert torch.equal(c.sum_half_pair(a, b), c.sum_half(add_halves(a, b)))
 
 

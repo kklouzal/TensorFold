@@ -6,7 +6,7 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.families.qwen4_exp.cuda.kvquant import h32, quant_groups_4, quant_groups_8
+from providerone.families.qwen4_exp.cuda.kvquant import h32, quant_groups_4, quant_groups_8
 
 @triton.jit
 def _attn_prep(P, POS0, QW, KW, IW, INV, Q, KC, VC, KS, VS, IQ, IKC, eps,

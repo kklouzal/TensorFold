@@ -5,9 +5,9 @@ import json
 
 import pytest
 
-from tensorfold.engine import grammar
-from tensorfold.server import strict_tools as st
-from tensorfold.server.errors import RequestError
+from providerone.engine import grammar
+from providerone.server import strict_tools as st
+from providerone.server.errors import RequestError
 
 
 @pytest.fixture(scope="module")
@@ -65,7 +65,7 @@ def test_shared_compiler_refuses_hostile_schema_graphs_and_regex_nesting(grammar
 
 @pytest.mark.parametrize("low,high", [(0, 0), (0, 2), (2, 2)])
 def test_unique_bounds_refs_and_constraint_marker_data_are_preserved(grammars, low, high):
-    enum = ["__tensorfold_constraint__0", "b"]
+    enum = ["__providerone_constraint__0", "b"]
     schema = {"type": "array", "uniqueItems": True, "minItems": low, "maxItems": high,
               "$defs": {"choice": {"type": "string", "enum": enum}},
               "items": {"$ref": "#/properties/value/$defs/choice"}}
@@ -146,7 +146,7 @@ def test_unique_substitutions_do_not_collide_with_user_definition_names(grammars
         "keys": {"type": "array", "items": {"type": "string", "enum": ["a", "b"]}, "uniqueItems": True}},
         "required": ["other", "keys"], "additionalProperties": False,
         "$defs": {"tf_helpers_0_0_root": {"type": "integer"}},
-        "description": "__tensorfold_constraint_0_ __tensorfold_constraint_1_"}
+        "description": "__providerone_constraint_0_ __providerone_constraint_1_"}
     plan = _plan(schema)
     compiled = grammars.compile(plan.spec)
     for value, expected in (({"other": 3, "keys": ["b", "a"]}, True),

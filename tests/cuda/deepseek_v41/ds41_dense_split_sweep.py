@@ -2,7 +2,7 @@
 
 The GPU steps need no checkpoint mount:
 
-  python ds41_dense_split_sweep.py extract OUT_DIR             (CPU; reads the model directory TENSORFOLD_DS41_MODEL)
+  python ds41_dense_split_sweep.py extract OUT_DIR             (CPU; reads the model directory PROVIDERONE_DS41_MODEL)
   python ds41_dense_split_sweep.py sweep OUT_DIR OUT.json [GROUP ...]  (one V100)
   python ds41_dense_split_sweep.py ab OUT_DIR OUT.json [ROUNDS]        (one V100)
   python ds41_dense_split_sweep.py synth OUT.json                      (one V100; random codes)
@@ -31,7 +31,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
+MODEL = Path(os.environ.get("PROVIDERONE_DS41_MODEL", "")) / "config.json"       # the served model directory
 LAYERS = tuple(range(6))
 # group -> (tensors, slice kind, layers)
 SPECS = {
@@ -54,7 +54,7 @@ def tensor(name, layer):
 
 
 def extract(out_dir):
-    from tensorfold.families.deepseek_v4.cuda.weights import Shards
+    from providerone.families.deepseek_v4.cuda.weights import Shards
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     config = json.loads(MODEL.read_text())
@@ -132,7 +132,7 @@ def timed(fn, reps=15, calls=24):
 def build_groups(data_dir, op, scratch):
     """(groups per layer copy, FP16 dmv13 weights of the first copy, ggml FP32 weights of the first copy)."""
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     from test_ds41_dense import dmv13_weights, ggml_fp32
     meta = json.loads((Path(data_dir) / "meta.json").read_text())["tensors"]
     names, _, layers = SPECS[op]
@@ -181,7 +181,7 @@ def accuracy(group, x, refs):
 
 def sweep(data_dir, out_path, only=()):
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     dense.prepare()
     device = torch.device("cuda")
     report = {"device": torch.cuda.get_device_name(), "rows": ROWS, "ops": {}}
@@ -229,7 +229,7 @@ def sweep(data_dir, out_path, only=()):
 def ab(data_dir, out_path, rounds=2):
     """Legacy vs the Group's own shape (and that shape with tp 1 for 1-tile passes), A B C C B A per round."""
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     dense.prepare()
     device = torch.device("cuda")
     report = {"device": torch.cuda.get_device_name(), "rows": ROWS, "rounds": rounds, "ops": {}}
@@ -284,7 +284,7 @@ def ab(data_dir, out_path, rounds=2):
 def synth(out_path):
     """tp 1 vs 2 and warps 4 vs 8 at split 1 over tile counts (random codes; copies cycled past the L2)."""
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     from test_ds41_dense import _q5k_rows, _q8_rows
     dense.prepare()
     rng = np.random.default_rng(0)
@@ -348,7 +348,7 @@ def row_plans(rows, tp):
 
 def tiles(out_path, rounds=2):
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     from test_ds41_dense import _q5k_rows, _q8_rows
     native = dense.prepare()
     rng = np.random.default_rng(0)

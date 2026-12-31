@@ -38,7 +38,7 @@ numerical pass. Complete component evidence requires the separately retained,
 source-bound main-case and split results as well as an actual stream proof;
 a stream-only process exit cannot replace either numerical or quality gates.
 
-The private candidate in `tensorfold.cuda.sm70.gdn_chunk64` owns a minimal
+The private candidate in `providerone.cuda.sm70.gdn_chunk64` owns a minimal
 prefill component around three original FlashQLA SM70 TileLang generators.
 It has no engine hook, CLI serving flag, automatic selection or dependency
 installation. Source implementation is separate from protected-SDK compilation,
@@ -181,7 +181,7 @@ supplied. Package contents exclude wheel `RECORD` and runtime bytecode; package
 extra/missing files and symlinks are refused. The exact protected FFI wheel,
 256-member inventory and core remain fixed to the observed 0.1.16 foundation.
 
-The closed schema `tensorfold.g3-owned-tilelang-attestation-v1` has exactly:
+The closed schema `providerone.g3-owned-tilelang-attestation-v1` has exactly:
 
 - `source_pins`: actual TileLang, TVM, build-header FFI, DLPack, libbacktrace,
   CUTLASS and composable-kernel commits.
@@ -196,7 +196,7 @@ The closed schema `tensorfold.g3-owned-tilelang-attestation-v1` has exactly:
   TileLang-first and FFI/Torch-first receipt identities.
 - `schema` and `qualification: artifact-identity-only`.
 
-Attestation `tensorfold.g3-owned-tilelang-attestation-v2` retains those eight
+Attestation `providerone.g3-owned-tilelang-attestation-v2` retains those eight
 fields and adds one closed `derivation` object. Top-level `source_pins` and
 `build` continue to identify the native708bc2d/a8d1a61 build and its archive;
 `tilelang` and the audit/import `evidence` identify the resulting derived

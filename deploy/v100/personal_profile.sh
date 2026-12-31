@@ -90,7 +90,7 @@ _tf_v100_manifest() {
 # GGUF/drafter headers; nothing prepared is cached on disk.
 tf_v100_production_launch() {
   local i split=-1 target='' drafter='' packet rows base
-  local runtime=/run/tensorfold-v100/runtime
+  local runtime=/run/providerone-v100/runtime
   local packets=/src/deploy/v100/execution-profiles
   [[ ${TF_THINKING:-on} == on || ${TF_THINKING:-on} == off ]] ||
     _tf_v100_refuse 'TF_THINKING must be on or off' || return
@@ -137,5 +137,5 @@ tf_v100_production_launch() {
   args+=(--queue-timeout-s "${TF_QUEUE_TIMEOUT_S:-900}")
   # Host-RAM prefix tier: empty = the server default (on, 64 GiB across ranks); 0 turns it off; other values explicit.
   [[ -z ${TF_PREFIX_HOST_BYTES:-} ]] || args+=(--prefix-host-bytes "$TF_PREFIX_HOST_BYTES")
-  export TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1 TF_SMALL_GATHER_BYTES=262144
+  export PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1 TF_SMALL_GATHER_BYTES=262144
 }

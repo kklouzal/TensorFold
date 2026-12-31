@@ -4,7 +4,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda.nvfp4.checkpoint import FILL, WIDE, lane_tile  # noqa: E402
+from providerone.cuda.nvfp4.checkpoint import FILL, WIDE, lane_tile  # noqa: E402
 
 # the 27B's projections: (n, K slices) as qmm.split_k gives them
 SHAPES = {"qkv": (10240, 2), "z": (6144, 2), "out": (5120, 4), "q": (12288, 1), "k": (1024, 8), "gate": (17408, 1),

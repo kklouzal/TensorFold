@@ -14,9 +14,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import ds41_round
-from tensorfold.cuda.tp_rows import compact_packet
-from tensorfold.engine.exact_sampling import uniform
+from providerone.cuda.sm70 import ds41_round
+from providerone.cuda.tp_rows import compact_packet
+from providerone.engine.exact_sampling import uniform
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
@@ -203,7 +203,7 @@ def test_acceptance_matches_the_host_rule():
 
 def speculation(slots=5, layers=7, max_rows=8, words=132, seed=0):
     """A stand-in for speculation.Speculation's tensors: random kept rows and rings."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
+    from providerone.families.deepseek_v4.cuda.kernels import mu_state
 
     g = torch.Generator(device="cuda").manual_seed(seed)
     normal = lambda *s: torch.randn(*s, generator=g, device="cuda")

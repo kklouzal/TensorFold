@@ -54,7 +54,7 @@ def sources(tmp_path, monkeypatch):
     sha = write(
         identity,
         {
-            "schema": "tensorfold.sc117-quality-input-identity-v1",
+            "schema": "providerone.sc117-quality-input-identity-v1",
             "target": {"revision": "target", "recipe": "IQ3_S", "files": [file]},
             "mtp": {"revision": "mtp", "recipe": "Q8", "files": [file]},
             "frontend": {"files": [{"file": "tokenizer.json", "bytes": 3, "sha256": "b" * 64}]},
@@ -68,7 +68,7 @@ def original_frontend(messages):
 
 
 def fake_binding():
-    return {'schema': 'tensorfold.quality-frontend-execution-binding-v1', 'scope': 'test-only fake; not actual frontend proof'}
+    return {'schema': 'providerone.quality-frontend-execution-binding-v1', 'scope': 'test-only fake; not actual frontend proof'}
 
 
 def fake_fit(frontend, index, target, model, reply, *, multi=False):
@@ -203,9 +203,9 @@ def test_frozen_nonmulti_message_matches_original_generator_structure():
 
 @pytest.fixture
 def frontend_binding(tmp_path, monkeypatch):
-    import tensorfold
+    import providerone
     root = tmp_path / 'binding'
-    package = root / 'tensorfold'
+    package = root / 'providerone'
     package.mkdir(parents=True)
     init = package / '__init__.py'
     source = package / 'frontend.py'
@@ -213,18 +213,18 @@ def frontend_binding(tmp_path, monkeypatch):
     init.write_bytes(b'# package input\n')
     source.write_bytes(b'# actually loaded frontend input\n')
     native.write_bytes(b'independent native fixture bytes')
-    frontend = types.ModuleType('tensorfold.frontend')
+    frontend = types.ModuleType('providerone.frontend')
     frontend.__file__ = str(source)
     tokenizer = types.ModuleType('tokenizers.tokenizers')
     tokenizer.__file__ = str(native)
-    monkeypatch.setattr(tensorfold, '__file__', str(init))
-    modules = {'tensorfold': tensorfold, 'tensorfold.frontend': frontend, 'tokenizers.tokenizers': tokenizer}
+    monkeypatch.setattr(providerone, '__file__', str(init))
+    modules = {'providerone': providerone, 'providerone.frontend': frontend, 'tokenizers.tokenizers': tokenizer}
     monkeypatch.setattr(data, 'sys', types.SimpleNamespace(modules=modules, platform='linux'))
     monkeypatch.setattr(data.platform, 'machine', lambda: 'x86_64')
     versions = {'tokenizers': '0.23.3', 'jinja2': '3.1.6', 'markupsafe': '3.0.4'}
     monkeypatch.setattr(data.importlib.metadata, 'version', versions.__getitem__)
-    records = {'tensorfold': {'file': 'tensorfold/__init__.py', 'sha256': data.digest(init.read_bytes())},
-               'tensorfold.frontend': {'file': 'tensorfold/frontend.py', 'sha256': data.digest(source.read_bytes())}}
+    records = {'providerone': {'file': 'providerone/__init__.py', 'sha256': data.digest(init.read_bytes())},
+               'providerone.frontend': {'file': 'providerone/frontend.py', 'sha256': data.digest(source.read_bytes())}}
     expected = {**versions, 'platform': 'linux', 'machine': 'x86_64', 'native_binary_sha256': data.digest(native.read_bytes()),
                 'loaded_source_modules': records,
                 'loaded_frontend_source_sha256': data.digest(data.canonical({v['file']: v['sha256'] for v in records.values()}))}
@@ -255,16 +255,16 @@ def test_frontend_binding_refuses_stale_unknown_or_missing_claim(frontend_bindin
     elif bad == 'missing':
         del modules['tokenizers.tokenizers']
     else:
-        unknown = types.ModuleType('tensorfold.unknown')
+        unknown = types.ModuleType('providerone.unknown')
         unknown.__file__ = str(source)
-        modules['tensorfold.unknown'] = unknown
+        modules['providerone.unknown'] = unknown
     with pytest.raises(ValueError):
         data.validate_frontend_binding(expected)
 
 
 def test_declared_but_unloaded_module_is_not_force_imported(frontend_binding, monkeypatch):
     expected, _, _, _ = frontend_binding
-    expected['loaded_source_modules']['tensorfold.never_load'] = {'file': 'tensorfold/never_load.py', 'sha256': '0' * 64}
+    expected['loaded_source_modules']['providerone.never_load'] = {'file': 'providerone/never_load.py', 'sha256': '0' * 64}
     monkeypatch.setattr(data.importlib, 'import_module', lambda *args, **kwargs: pytest.fail('must not manufacture imports'))
     with pytest.raises(ValueError, match='actually loaded'):
         data.validate_frontend_binding(expected)
@@ -324,7 +324,7 @@ def test_directory_retirement_preserves_primary_and_close_under_exhaustion(monke
 
 
 def test_capture_identity_measures_current_binding_without_touching_base(frontend_binding, tmp_path):
-    from tensorfold.offline_quantization.text_corpus import _write_new
+    from providerone.offline_quantization.text_corpus import _write_new
     expected, _, _, _ = frontend_binding
     assets = tmp_path / 'assets'
     assets.mkdir()

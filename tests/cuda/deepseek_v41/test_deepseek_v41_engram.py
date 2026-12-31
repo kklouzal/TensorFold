@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/models/test_deepseek_v41_engram.py (blob ce5d139035df536a9ce4fabf5caac0c38283f854);
-# TensorFold changes: imports only (EngramHashState oracle vendored as v41_engram_oracle.py).
+# ProviderOne changes: imports only (EngramHashState oracle vendored as v41_engram_oracle.py).
 """Bitwise hash semantics, speculative prefix commit and graph replay."""
 
 import copy
@@ -10,7 +10,7 @@ import pytest
 import torch
 from v41_engram_oracle import EngramHashState
 
-from tensorfold.families.deepseek_v4.cuda.kernels.engram import (
+from providerone.families.deepseek_v4.cuda.kernels.engram import (
     V41EngramHashState,
     apply_engram_gate,
 )

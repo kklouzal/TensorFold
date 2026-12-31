@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server.authentication import KeyStore
-from tensorfold.server.http import Server
+from providerone.cuda.http import make_handler as cuda_handler
+from providerone.server.authentication import KeyStore
+from providerone.server.http import Server
 
 
 @contextmanager
@@ -61,7 +61,7 @@ def test_gated_health_has_no_model_details():
                                  "/alternative/chat/completions", "/alternative/decisions", "/alternative/models",
                                  "/v1/embeddings", "/embeddings", "/v1/rerank", "/rerank", "/v1/reranking", "/reranking"])
 def test_every_inference_route_refuses_before_parsing(path):
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     with serving(KeyStore(["fixture-key"])) as (_, port):
         code, headers, body = request(port, path, method="POST", body=b"not json")
@@ -72,7 +72,7 @@ def test_every_inference_route_refuses_before_parsing(path):
 
 @pytest.mark.parametrize("path", ["/v1/messages", "/v1/messages/count_tokens", "/v1/messages/count_tokens?x=1"])
 def test_message_routes_use_their_authentication_error_shape(path):
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     with serving(KeyStore(["fixture-key"])) as (_, port):
         code, headers, body = request(port, path, {"x-api-key": "fixture-wrong"}, "POST", b"{}")
@@ -83,7 +83,7 @@ def test_message_routes_use_their_authentication_error_shape(path):
 
 @pytest.mark.parametrize("header", ["Authorization", "x-api-key"])
 def test_valid_keys_and_labels_reach_the_route(header, tmp_path, capsys):
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     path = tmp_path / "keys"
     path.write_text("client: fixture-key\n")
@@ -98,7 +98,7 @@ def test_valid_keys_and_labels_reach_the_route(header, tmp_path, capsys):
 
 
 def test_metrics_can_open_and_no_keys_preserve_open_routes():
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     for policy in (None, KeyStore(), KeyStore(["fixture-key"], metrics_open=True)):
         with serving(policy) as (_, port):
@@ -108,7 +108,7 @@ def test_metrics_can_open_and_no_keys_preserve_open_routes():
 
 
 def test_options_is_unaffected():
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     with serving() as (_, port):
         before = request(port, "/v1/models", method="OPTIONS")
@@ -122,7 +122,7 @@ def test_options_is_unaffected():
 def test_rotation_changes_access_on_an_existing_server(reload_kind, tmp_path):
     import os
     import signal
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     now = [0.0]
     path = tmp_path / "keys"
@@ -141,7 +141,7 @@ def test_rotation_changes_access_on_an_existing_server(reload_kind, tmp_path):
 
 
 def test_rotation_retires_label_metrics_and_keeps_all_reply_totals(tmp_path):
-    from tensorfold.server import metrics
+    from providerone.server import metrics
 
     path = tmp_path / "keys"
     path.write_text("first: fixture-first\n")
@@ -164,7 +164,7 @@ def test_rotation_retires_label_metrics_and_keeps_all_reply_totals(tmp_path):
 
 
 def test_a_pooled_connection_does_not_inherit_authentication():
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     with serving(KeyStore(["fixture-key"])) as (_, port):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)
@@ -183,8 +183,8 @@ def test_a_pooled_connection_does_not_inherit_authentication():
 
 @pytest.mark.parametrize("path", ["/v1/chat/completions", "/v1/responses", "/v1/messages"])
 def test_authenticated_replies_and_translated_handlers_count_once(path, tmp_path):
-    from tensorfold.server.authentication import KeyStore
-    from tensorfold.server import metrics
+    from providerone.server.authentication import KeyStore
+    from providerone.server import metrics
     from tests.test_cuda_server_disconnect import PacedEngine, app_for
 
     app = app_for(tmp_path, PacedEngine())
@@ -207,7 +207,7 @@ def test_authenticated_replies_and_translated_handlers_count_once(path, tmp_path
 
 
 def test_authentication_refuses_before_expect_continue():
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
 
     with serving(KeyStore(["fixture-key"])) as (_, port):
         connection = http.client.HTTPConnection("127.0.0.1", port, timeout=3)

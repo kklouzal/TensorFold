@@ -6,12 +6,12 @@ How to serve the dense E4B model with text, image, video and audio input. The GB
 **Today's GB10 image cannot run this model.** Its engine accepts only the exact stack it was checked with: Torch commit `ef46daf1` (CUDA 13.4),
 Transformers 5.17.0 and Triton `3.9.0+gitfc8d31a5`. The GB10 image moved to newer versions on 2026-11-11 (commit `501e5735`), and startup now stops
 with "Gemma E2B requires the protected GB10 CUDA image". To run it, build the image from a checkout of commit `bb7d945b`, or check the engine with
-the new versions and update [`e2b_runtime.py`](../../src/tensorfold/families/gemma4/cuda/e2b_runtime.py).
+the new versions and update [`e2b_runtime.py`](../../src/providerone/families/gemma4/cuda/e2b_runtime.py).
 
 | | |
 | --- | --- |
 | GPU | the GB10 (SM 12.1). Startup refuses every other GPU. |
-| Weights | the original BF16 checkpoint, or a ModelOpt NVFP4 export of it with TensorFold's quantization manifest |
+| Weights | the original BF16 checkpoint, or a ModelOpt NVFP4 export of it with ProviderOne's quantization manifest |
 | Drafter | Google's E4B assistant or an EAGLE3 head, both BF16. None is chosen automatically. |
 | Requests | one at a time (`--parallel 1`) |
 | Context | 131,072 tokens |
@@ -34,7 +34,7 @@ the speed of both drafters were never measured.
 Inside a matching GB10 image, after its CUDA entrypoint ([GB10 guide](../../deploy/gb10/README.md)):
 
 ```sh
-tensorfold serve /models/e4b --backend cuda --precision checkpoint --name gemma4-e4b \
+providerone serve /models/e4b --backend cuda --precision checkpoint --name gemma4-e4b \
   --drafter /models/e4b-assistant --drafter-bits 16 --draft-rows 4 \
   --parallel 1 --context 131072 --kv-dtype bf16 --vision --thinking --thinking-budget 0 \
   --host 0.0.0.0 --port 8888
@@ -44,7 +44,7 @@ tensorfold serve /models/e4b --backend cuda --precision checkpoint --name gemma4
 | --- | --- |
 | `--draft-rows` with the assistant | 2 to 8, default 7. The GB10 used 4 (three proposals). |
 | `--draft-rows` with EAGLE3 | 2 to 4, default 4 |
-| Memory, as deployed | `TENSORFOLD_CUDA_MEMORY_LIMIT_GB=32`, `TENSORFOLD_MEMORY_RESERVE_GIB=16`, 20 GiB of CPU memory for the container |
+| Memory, as deployed | `PROVIDERONE_CUDA_MEMORY_LIMIT_GB=32`, `PROVIDERONE_MEMORY_RESERVE_GIB=16`, 20 GiB of CPU memory for the container |
 
 ## Behavior to know
 
@@ -58,11 +58,11 @@ tensorfold serve /models/e4b --backend cuda --precision checkpoint --name gemma4
 ## NVFP4 weights
 
 The engine accepts a complete export with `quant_method=modelopt`, `quant_algo=NVFP4`, static calibration of weights and activations, all
-258 active attention and MLP projections packed, and the file `tensorfold_quantization_manifest.json`. It checks every hash in the
+258 active attention and MLP projections packed, and the file `providerone_quantization_manifest.json`. It checks every hash in the
 manifest before serving. Embeddings, the tied head, vision, audio, norms and KV stay BF16. FP8 projections, quantized tables and quantized KV
 are refused. Use `--precision checkpoint`.
 
-`tensorfold quantize plan ./original-e4b-bf16` prints which tensors such an export packs. It does not convert the weights; the public tools have no
+`providerone quantize plan ./original-e4b-bf16` prints which tensors such an export packs. It does not convert the weights; the public tools have no
 converter ([quantization guide](../quantization.md#offline-nvfp4-planning)).
 
 ## Measured on a GB10

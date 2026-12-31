@@ -1,13 +1,13 @@
 # Terminal dashboard
 
-`tensorfold tui` (the "control room") shows the speed, load and memory of running TensorFold servers in a terminal. It only
+`providerone tui` (the "control room") shows the speed, load and memory of running ProviderOne servers in a terminal. It only
 reads their HTTP endpoints.
 Install the optional terminal dependencies in the same Python environment as
-the TensorFold CLI.
+the ProviderOne CLI.
 
 ```sh
 python -m pip install '.[tui]'
-tensorfold tui --url http://127.0.0.1:8080
+providerone tui --url http://127.0.0.1:8080
 ```
 
 Pass `--url` more than once to monitor multiple endpoints. The dashboard polls
@@ -18,7 +18,7 @@ that should receive that token. Use HTTPS when monitoring outside a trusted
 local network.
 
 ```sh
-tensorfold tui --url https://inference.example.invalid/v1 --token-env TENSORFOLD_API_KEY
+providerone tui --url https://inference.example.invalid/v1 --token-env PROVIDERONE_API_KEY
 ```
 
 Use **j**, **k**, or the arrow keys to select an endpoint, **Space** to pause or
@@ -34,8 +34,8 @@ single frame, pass `--snapshot` with a path ending in `.svg`, `.html`, or
 high. `--color` is `auto` (default), `truecolor`, `256` or `mono`, for the display and for snapshots.
 
 ```sh
-tensorfold tui --demo
-tensorfold tui --demo --snapshot preview.svg --width 144 --height 42
+providerone tui --demo
+providerone tui --demo --snapshot preview.svg --width 144 --height 42
 ```
 
 With the terminal and test extras installed, run

@@ -10,9 +10,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda import forward as target, gdn  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
+from providerone.families.qwen4_exp.cuda import forward as target, gdn  # noqa: E402
+from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
 
 
 def cpu_weights(monkeypatch):
@@ -70,7 +70,7 @@ def test_pending_safe_hook_leaves_target_logits_and_committed_state_byte_identic
                     assert pending is not None
                     mode, branch, weights_, inject = pending
                     materialized, pss = before.clone(), torch.empty_like(sums)
-                    from tensorfold.families.qwen4_exp.cuda import glue
+                    from providerone.families.qwen4_exp.cuda import glue
                     glue.hc_writeback(before, materialized, pss, 4, mode,
                                       y=branch if mode == 2 else None, wts=weights_,
                                       branch=None if mode == 2 else branch, inject=inject[:count])

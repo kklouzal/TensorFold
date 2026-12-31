@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging, issue_text_indexer_coordinates
-from tensorfold.families.qwen4_exp.cuda.history_placement import coordinate_source_host_bytes, compact_stage_bytes
+from providerone.families.qwen4_exp.cuda.compact_indexer import Staging, issue_text_indexer_coordinates
+from providerone.families.qwen4_exp.cuda.history_placement import coordinate_source_host_bytes, compact_stage_bytes
 from test_qwen4_exp_position_coordinates import policy
 
 
@@ -61,7 +61,7 @@ def test_owned_target_mtp_and_prefill_coordinates_are_already_in_compact_staging
 
 @pytest.mark.parametrize('mtp', [False,True])
 def test_persistent_host_stage_forecast_matches_all_actual_role_payloads(mtp):
-    from tensorfold.families.qwen4_exp.cuda.history_placement import coordinate_stage_host_bytes
+    from providerone.families.qwen4_exp.cuda.history_placement import coordinate_stage_host_bytes
     decode,prefill=5,32
     roles=[Staging(decode,13,'cpu',mtp=False,host_coordinates=True),
            Staging(prefill,13,'cpu',mtp=mtp,host_coordinates=True)]

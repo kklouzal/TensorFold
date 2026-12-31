@@ -4,7 +4,7 @@ from dataclasses import FrozenInstanceError
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
 
 @pytest.mark.parametrize("etp", [8, 4, 2])
@@ -40,7 +40,7 @@ def checkpoint(tmp_path_factory):
 @pytest.mark.parametrize("etp", [8, 4, 2])
 @pytest.mark.parametrize("rank", range(8))
 def test_actual_target_packed_plan_keeps_nonexpert_and_shared_tp8(checkpoint, etp, rank):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
 
     weights, planner = model_plan(checkpoint, (rank, 8), expert_tensor_parallel_size=etp)
     part = ExpertPartition(8, rank, 8, 640, etp)
@@ -69,7 +69,7 @@ def test_actual_target_packed_plan_keeps_nonexpert_and_shared_tp8(checkpoint, et
 def test_owned_reference_routes_global_ids_and_clears_empty_groups(etp, monkeypatch):
     """Actual routing body, exact power-of-two CPU arithmetic; not CUDA BMM evidence."""
     import torch
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     original_bmm = torch.bmm
 
@@ -141,9 +141,9 @@ def test_owned_reference_routes_global_ids_and_clears_empty_groups(etp, monkeypa
 def test_actual_mtp_import_uses_identical_partition_and_packed_source_bytes(tmp_path, etp, rank):
     import torch
     from test_flashnext_gguf_mtp import fixture, _owned
-    from tensorfold.families.qwen4_exp.cuda import gguf_mtp_weights as mtp
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
-    from tensorfold.gguf_file import PackedTensor
+    from providerone.families.qwen4_exp.cuda import gguf_mtp_weights as mtp
+    from providerone.families.qwen4_exp.gguf import decode_rows
+    from providerone.gguf_file import PackedTensor
 
     target, path, source = fixture(tmp_path, rank=rank, experts=8, etp=etp)
     part = ExpertPartition(8, rank, 8, 64, etp)
@@ -169,7 +169,7 @@ def test_actual_mtp_import_uses_identical_partition_and_packed_source_bytes(tmp_
 def test_state_recovery_identity_refuses_a_different_expert_reduction_degree():
     from types import SimpleNamespace
     from test_sm70_rotorquant_state import model
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     states = {}
     for etp in (8, 4, 2):
@@ -194,7 +194,7 @@ def test_state_recovery_identity_refuses_a_different_expert_reduction_degree():
 @pytest.mark.torch
 def test_equal_routed_width_does_not_make_prefill_providers_interchangeable(checkpoint, monkeypatch):
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda import gguf_prefill, gguf_weights
+    from providerone.families.qwen4_exp.cuda import gguf_prefill, gguf_weights
 
     legacy = gguf_prefill.choose(width=160, dims=256, rows=32, slots=2, budget_bytes=1 << 30)
     partitioned = gguf_prefill.choose(width=160, dims=256, rows=32, slots=2,
@@ -233,7 +233,7 @@ def test_equal_routed_width_does_not_make_prefill_providers_interchangeable(chec
 @pytest.mark.torch
 @pytest.mark.parametrize("etp", [8, 2])
 def test_owned_native_candidate_never_selects_for_another_degree(checkpoint, etp):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts, model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts, model_plan
 
     weights, _ = model_plan(checkpoint, (0, 8), expert_tensor_parallel_size=etp)
     plan = weights.layers[0].moe.experts

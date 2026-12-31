@@ -10,7 +10,7 @@ pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp",
                     reason="requires the pinned Qwen4Exp vision provider")
 
 from gguf_fixture import write  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.families.qwen4_exp.cuda.mmproj_weights import (  # noqa: E402 - optional backend guard
+from providerone.families.qwen4_exp.cuda.mmproj_weights import (  # noqa: E402 - optional backend guard
     VisionLayout, load_cpu_vision_model, plan_mmproj, read_vision_weights,
 )
 

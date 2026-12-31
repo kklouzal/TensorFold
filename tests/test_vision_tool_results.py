@@ -18,7 +18,7 @@ import pytest
 pytest.importorskip("jinja2")
 Image = pytest.importorskip("PIL.Image")
 
-from tensorfold.vision.images import split_images
+from providerone.vision.images import split_images
 
 FILES = ("tokenizer_config.json", "chat_template.jinja")
 CHECKPOINTS = [                    # each repo and its image frontend's marker
@@ -29,7 +29,7 @@ CHECKPOINTS = [                    # each repo and its image frontend's marker
 
 
 def _checkpoint(repo):
-    from tensorfold import hub
+    from providerone import hub
 
     try:
         found = hub.cached(repo)
@@ -63,7 +63,7 @@ def test_a_tool_result_s_image_renders_inside_its_tool_response(repo, marker, th
     checkpoint = _checkpoint(repo)
     if checkpoint is None:
         pytest.skip(f"needs {repo}'s template files in the Hugging Face cache (see this file's docstring)")
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     template, sources = split_images(_session())
     assert len(sources) == 2

@@ -1,4 +1,4 @@
-"""A host stand-in for ``tensorfold.cuda.kv_arena.Arena`` (tests that run qwen3_5's cache policy on CPU tensors).
+"""A host stand-in for ``providerone.cuda.kv_arena.Arena`` (tests that run qwen3_5's cache policy on CPU tensors).
 
 It keeps the arena contract the policy relies on: a capacity, rows mapped exactly as asked (granularity one row),
 ``extra`` bytes, an owner, and views that hold the arena alive; each ``view`` registers the arena under its address,
@@ -44,7 +44,7 @@ class HostArena:
             self.buf = grown
 
     def view(self) -> torch.Tensor:
-        from tensorfold.cuda import kv_arena
+        from providerone.cuda import kv_arena
 
         out = self.buf[:]
         out._arena = self                     # the view holds the arena alive, as a real arena's views do
@@ -56,7 +56,7 @@ class HostArena:
 def install(monkeypatch) -> None:
     """Route ``kv_arena.Arena`` to the host stand-in, with a fresh arena registry, for the calling test."""
 
-    from tensorfold.cuda import kv_arena
+    from providerone.cuda import kv_arena
 
     monkeypatch.setattr(kv_arena, "_ARENAS", weakref.WeakValueDictionary())
     monkeypatch.setattr(kv_arena, "Arena", HostArena)

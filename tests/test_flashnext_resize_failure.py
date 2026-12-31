@@ -26,7 +26,7 @@ def attached_bytes(st):
 def test_partial_layers_remain_charged_and_cannot_be_reset_or_published(allocations, monkeypatch, dtype, failed_row):
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, dtype)
     before, version = attached_bytes(st), st.version
     cache = st.kc[0]
@@ -73,7 +73,7 @@ def test_partial_layers_remain_charged_and_cannot_be_reset_or_published(allocati
 def test_failed_recovery_stays_poisoned_and_reports_its_actual_attached_storage(allocations, monkeypatch):
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, "int4")
     original, victim = state.kvcache.KVCache.resized, st.kc[1]
     failure = OSError("controlled second-layer replacement failure")
@@ -106,7 +106,7 @@ def test_failed_recovery_stays_poisoned_and_reports_its_actual_attached_storage(
 def test_failed_stream_fence_keeps_all_attached_owners_before_retry(allocations, monkeypatch):
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, "bf16")
     st._poison_resize(MemoryError("controlled grow failure"))
     before = attached_bytes(st)
@@ -133,7 +133,7 @@ def test_failed_stream_fence_keeps_all_attached_owners_before_retry(allocations,
 def test_interrupted_final_bookkeeping_cannot_publish_a_clean_resize(allocations, recovery):
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, "int4")
     if recovery:
         st._poison_resize(MemoryError("controlled grow failure"))
@@ -164,7 +164,7 @@ def test_diagnostic_failure_preserves_resize_primary_and_unconditional_poison(al
     import traceback
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, "bf16")
     primary, secondary = OSError("original resize failure"), MemoryError("diagnostic preparation failure")
 

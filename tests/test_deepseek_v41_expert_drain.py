@@ -5,7 +5,7 @@ import pytest
 
 def decoder_at_boundary(monkeypatch):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
 
     events = []
     device = object()
@@ -64,7 +64,7 @@ def test_rebalance_refuses_active_work_before_fencing(monkeypatch, owner):
 
 
 def _engine_closing(decoder, events):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     engine = object.__new__(DS41Engine)
     engine.decoder, engine.pipes = decoder, SimpleNamespace(broken=None)

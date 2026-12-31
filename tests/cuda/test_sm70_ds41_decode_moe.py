@@ -19,7 +19,7 @@ from test_sm70_onecat_ds41 import (  # noqa: F401
 
 @pytest.fixture(scope="module")
 def ops():
-    from tensorfold.cuda.sm70 import ds41_decode_moe, onecat_ds41
+    from providerone.cuda.sm70 import ds41_decode_moe, onecat_ds41
 
     onecat_ds41.prepare()
     return ds41_decode_moe, ds41_decode_moe.Workspace("cuda"), onecat_ds41
@@ -47,7 +47,7 @@ def pack_down_fragments(down, kind, left):
 def ordered(banks, gate_kind, down_kind, left):
     """GGUF rows (gate, up, down) as weights.Loader leaves them on the device: gate and up, and an ETP4 rank's down fragments,
     in the planes' order; wider shards' down rows as they are."""
-    from tensorfold.cuda.sm70.ds41_expert_planes import planes
+    from providerone.cuda.sm70.ds41_expert_planes import planes
 
     gate, up, down = banks
     if gate.shape[1] == 576:
@@ -400,7 +400,7 @@ def test_host_down_fragment_export_matches_independent_packer(ops, kind, size):
 @pytest.mark.parametrize("kind,rank", [(16, 0), (17, 3), (29, 1)])
 def test_expert_planes_hold_the_gguf_fields(kind, rank):
     """ds41_expert_planes against its header's text: every field of a few rows, found where the text puts it."""
-    from tensorfold.cuda.sm70.ds41_expert_planes import planes, store
+    from providerone.cuda.sm70.ds41_expert_planes import planes, store
 
     (gate, _, down), _, left = Carriers(kind).rank(rank)
     size, group_bytes = BYTES[kind], 4 if kind == 29 else 8

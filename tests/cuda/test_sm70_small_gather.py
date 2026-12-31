@@ -28,7 +28,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.cuda import small_gather
+from providerone.cuda import small_gather
 
 ROOT = Path(__file__).resolve().parents[2]
 WORKER = Path(__file__).with_name("small_gather_worker.py")

@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import descriptor_upload as upload
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+from providerone.families.qwen4_exp.cuda import descriptor_upload as upload
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 from tests.test_native_owner_adapter import _weights
 
 
@@ -174,7 +174,7 @@ def test_manifest_requires_explicit_versioned_trial_and_omission_is_unchanged():
 
 @pytest.mark.parametrize('policy', [None, upload.POLICY])
 def test_real_owner_keeps_gpu_slab_addresses_generations_and_inactive_tails(policy):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
     weights = _weights()
     state = State(weights, 257, 4, 'int8')
     owner = OwnerBuffers(weights, 8, NS(idw=2052))

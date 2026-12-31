@@ -10,8 +10,8 @@ pytest.importorskip("triton")
 from nvfp4_a4_inputs import PREFIX, Context, swiglu
 from test_nvfp4_a4_host_control import Cache
 
-from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
-from tensorfold.cuda.nvfp4.host_experts import _original_projection, load_host_experts_a4
+from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
+from providerone.cuda.nvfp4.host_experts import _original_projection, load_host_experts_a4
 
 
 def test_modelopt_original_payload_requests_pack_device_but_global_conversion_stays_cpu():
@@ -40,7 +40,7 @@ def test_modelopt_original_payload_requests_pack_device_but_global_conversion_st
 
 
 def test_ct_cpu_packing_failure_preserves_primary_and_never_publishes_partial_bank(monkeypatch):
-    from tensorfold.cuda.nvfp4 import experts_a4
+    from providerone.cuda.nvfp4 import experts_a4
 
     ctx, cache = Context(), Cache()
     primary = KeyboardInterrupt("packing interrupted")

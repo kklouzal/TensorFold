@@ -11,7 +11,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs a C
 
 
 def test_staging_copies_exact_bytes(tmp_path):
-    from tensorfold.families.deepseek_v4.cuda.staging import Staging
+    from providerone.families.deepseek_v4.cuda.staging import Staging
     rng = np.random.default_rng(7)
     data = rng.integers(0, 256, 24 << 20, dtype=np.uint8)
     path = tmp_path / "blob.bin"

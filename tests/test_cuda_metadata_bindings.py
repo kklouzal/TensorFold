@@ -7,7 +7,7 @@ import pytest
 import torch
 from jinja2 import TemplateSyntaxError
 
-from tensorfold.cuda.chat_template import prepare_chat_template
+from providerone.cuda.chat_template import prepare_chat_template
 
 FAMILIES = [
     ("qwen3_5", "cuda.engine", "Qwen27Engine", {}),
@@ -23,8 +23,8 @@ FAMILIES = [
                                      {"chat_template_file": "operator.jinja"}])
 def test_factory_forwards_each_metadata_control_without_silently_swallowing_it(
         tmp_path, monkeypatch, family, relative, classname, options, metadata):
-    package = importlib.import_module(f"tensorfold.families.{family}")
-    backend = importlib.import_module(f"tensorfold.families.{family}.{relative}")
+    package = importlib.import_module(f"providerone.families.{family}")
+    backend = importlib.import_module(f"providerone.families.{family}.{relative}")
     (tmp_path / "config.json").write_text(json.dumps({"model_type": family}))
     monkeypatch.setattr(backend, classname, lambda *args, **kwargs: kwargs)
     result = package.cuda_engine(tmp_path, no_drafts=True, **options, **metadata)
@@ -35,7 +35,7 @@ def test_factory_forwards_each_metadata_control_without_silently_swallowing_it(
 @pytest.mark.parametrize("family,relative,classname,options", FAMILIES)
 def test_invalid_selected_template_is_compiled_and_refused_before_device_setup(
         tmp_path, monkeypatch, family, relative, classname, options):
-    backend = importlib.import_module(f"tensorfold.families.{family}.{relative}")
+    backend = importlib.import_module(f"providerone.families.{family}.{relative}")
     bad = tmp_path / "bad.jinja"
     bad.write_text("{% if")
     def unexpected(*args, **kwargs):
@@ -66,7 +66,7 @@ def test_present_invalid_tokenizer_cannot_bypass_early_template_admission(
         outside = tmp_path.parent / f"{tmp_path.name}-outside.json"
         outside.write_text("{}")
         path.symlink_to(outside)
-    backend = importlib.import_module(f"tensorfold.families.{family}.{relative}")
+    backend = importlib.import_module(f"providerone.families.{family}.{relative}")
     def unexpected(*args, **kwargs):
         pytest.fail("invalid tokenizer reached CUDA device setup")
     monkeypatch.setattr(torch.cuda, "set_device", unexpected)
@@ -114,14 +114,14 @@ def test_absent_tokenizer_does_not_hide_invalid_model_root(tmp_path):
 ])
 def test_cheap_invalid_options_refuse_before_template_or_device_work(
         tmp_path, monkeypatch, family, relative, classname, options):
-    import tensorfold.cuda.chat_template as templates
+    import providerone.cuda.chat_template as templates
 
     def unexpected(*args, **kwargs):
         pytest.fail("invalid launch options reached template metadata or CUDA device setup")
     monkeypatch.setattr(templates, "prepare_chat_template", unexpected)
     monkeypatch.setattr(torch.cuda, "set_device", unexpected)
     monkeypatch.setattr(torch.cuda, "synchronize", unexpected)
-    backend = importlib.import_module(f"tensorfold.families.{family}.{relative}")
+    backend = importlib.import_module(f"providerone.families.{family}.{relative}")
     constructor = getattr(backend, classname)
     missing = tmp_path / "unavailable-checkpoint"
     args = (missing, None) if family == "qwen3_5" else (missing,)

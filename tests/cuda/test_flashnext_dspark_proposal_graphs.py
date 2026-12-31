@@ -4,10 +4,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights
-from tensorfold.families.qwen4_exp.cuda.dspark_proposal_graphs import ProposalWorkspace, proposal_body
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights
+from providerone.families.qwen4_exp.cuda.dspark_proposal_graphs import ProposalWorkspace, proposal_body
+from providerone.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native DSpark proposal capture")
 
@@ -22,7 +22,7 @@ def provider():
     embedding = torch.randn(c.vocab, c.hidden, device="cuda", generator=gen).half() * 0.1
     head = torch.randn(c.vocab, c.hidden, device="cuda", generator=gen).half() * 0.05
     target = NS(hidden=c.hidden, vocab=c.vocab, layers=c.target_layers, streams=4)
-    from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
+    from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
     dense_head = Dense(head)
     p = DSparkCUDA(DeviceWeights(c, arrays, "EXPLICIT-5LAYER-SYNTHETIC-DRAFT"), target=target,
                    embed=lambda ids: embedding.index_select(0, ids), head=lambda x, s: dense_head.matmul(x, f32=True),
@@ -131,10 +131,10 @@ def test_native_nonfinite_status_is_sticky_safe_ids_prevent_bad_markov_lookup_an
 @pytest.mark.parametrize("cache", ("fp16", "int8"))
 def test_existing_bound_owner_admits_proposals_reuses_hot_keys_then_retires_all_borrowed_cache_graphs(cache, monkeypatch):
     from test_flashnext_dspark_runtime import attach, weights
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import dspark_proposal_graphs as module, forward
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import dspark_proposal_graphs as module, forward
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     # Keep this short-context ownership fixture on the original Torch operator.
@@ -177,7 +177,7 @@ def test_existing_bound_owner_admits_proposals_reuses_hot_keys_then_retires_all_
         # Short blocks and stochastic/learned confidence retain the normal
         # authority; probing eligibility must not run a graph or publish state.
         assert proposals.draft(state, 19, 1, None, 0) is None
-        from tensorfold.engine.exact_sampling import Sampling
+        from providerone.engine.exact_sampling import Sampling
         assert proposals.draft(state, 19, 2, Sampling(1), 0) is None
         assert proposals.draft(state, 19, 2, None, 0.5) is None
         with pytest.raises(ValueError, match="must retire"):

@@ -30,7 +30,7 @@ WIDE_PARTS = ((1, 1), (3, 1), (5, 2), (13, 1), (16, 1))
 
 
 def run_ranks(*mode, world=8):
-    from tensorfold.cuda import small_gather
+    from providerone.cuda import small_gather
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -72,7 +72,7 @@ class Frame:
     def __init__(self, comm, rank, selection, made, rows, index_class, ratio, kind, lengths, seed):
         from test_ds41_index_scores_grid import operands, positions_of
 
-        from tensorfold.families.deepseek_v4.cuda.kernels import index_shard
+        from providerone.families.deepseek_v4.cuda.kernels import index_shard
 
         self.shard, self.comm, self.rank, self.selection = index_shard, comm, rank, selection
         self.layout, self.cache = made
@@ -84,7 +84,7 @@ class Frame:
 
     def run(self, one, pool=None, most=None, least=None):
         """``one``: False, the four launches; True, the whole form; "wide", wide rows, whatever form the width takes."""
-        from tensorfold.cuda.sm70 import ds41_indexer
+        from providerone.cuda.sm70 import ds41_indexer
 
         hierarchy = None if self.kind == "rows" else (self.pool if pool is None else pool, 8, self.kind == "publish")
         keep = ds41_indexer.admitted, ds41_indexer.select
@@ -111,8 +111,8 @@ def lengths_of(rows, most, seed):
 def check(comm, rank):
     from test_ds41_index_scores_grid import KEYS, keys_for
 
-    from tensorfold.cuda.sm70 import ds41_indexer
-    from tensorfold.cuda.sm70.ds41_index_select import Selection
+    from providerone.cuda.sm70 import ds41_indexer
+    from providerone.cuda.sm70.ds41_index_select import Selection
 
     errors, cases, calls, selection = [], 0, 0, Selection("cuda")
     for mode in KEYS:
@@ -200,9 +200,9 @@ def bench(comm, rank, wide=False):
     from ds41_planes import planes
     from test_ds41_index_scores_grid import keys_for
 
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_indexer
-    from tensorfold.cuda.sm70.ds41_index_select import Selection
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_indexer
+    from providerone.cuda.sm70.ds41_index_select import Selection
 
     selection, scratch, found = Selection("cuda"), dense.Scratch("cuda", 0), []
     reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
@@ -283,8 +283,8 @@ def bench(comm, rank, wide=False):
 
 
 def rank_main(rank, world, port, mode):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
+    from providerone.cuda.comm import NCCL
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import GATHER_BYTES
 
     comm = NCCL()
     comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120), gather128=GATHER_BYTES)

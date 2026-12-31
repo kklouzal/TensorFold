@@ -1,4 +1,4 @@
-"""TensorFold's generic EXL3 format module (``cuda/exl3/format.py``) on the CPU: the decoder against a bit-by-bit one
+"""ProviderOne's generic EXL3 format module (``cuda/exl3/format.py``) on the CPU: the decoder against a bit-by-bit one
 written from the format description for every codebook and width, the codebooks against their definitions, the
 layer's weight against its rotated forward, tensor-group parsing and the checkpoint inspector on a synthetic
 checkpoint. No GPU and no torch needed.
@@ -14,8 +14,8 @@ import struct
 import numpy as np
 import pytest
 
-from tensorfold.cuda.exl3 import format as fmt
-from tensorfold.cuda.exl3 import inspect as exl3_inspect
+from providerone.cuda.exl3 import format as fmt
+from providerone.cuda.exl3 import inspect as exl3_inspect
 
 WIDTHS = [(cb, b) for cb in fmt.CODEBOOKS for b in fmt.BITS if float(b).is_integer() or cb == "mul1"]
 

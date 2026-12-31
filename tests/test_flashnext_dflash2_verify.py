@@ -8,9 +8,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.engine.exact_sampling import Sampling, uniform  # noqa: E402
-from tensorfold.engine.rejection import ACCEPT, ChainPacket, ProbabilityRow  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.dflash2_verify import bind_packet, verify_batch  # noqa: E402
+from providerone.engine.exact_sampling import Sampling, uniform  # noqa: E402
+from providerone.engine.rejection import ACCEPT, ChainPacket, ProbabilityRow  # noqa: E402
+from providerone.families.qwen4_exp.cuda.dflash2_verify import bind_packet, verify_batch  # noqa: E402
 
 
 def state(position=7):
@@ -24,7 +24,7 @@ def point(token):
 
 
 def test_stochastic_verification_uses_actual_conditional_q_and_target_rows(monkeypatch):
-    from tensorfold.cuda import sampling as sampler
+    from providerone.cuda import sampling as sampler
 
     st = state()
     p, q = ProbabilityRow([0, 1], [.1, .9]), ProbabilityRow([0, 1], [.9, .1])
@@ -47,7 +47,7 @@ def test_stochastic_verification_uses_actual_conditional_q_and_target_rows(monke
 
 @pytest.mark.parametrize("room,path,outputs", [(1, (0,), (1,)), (2, (0, 1), (1, 2))])
 def test_greedy_bonus_and_last_allowed_pending_anchor(monkeypatch, room, path, outputs):
-    from tensorfold.cuda import sampling as sampler
+    from providerone.cuda import sampling as sampler
 
     st = state()
     packet = bind_packet(st, ChainPacket((1,), (point(1),), 8))
@@ -58,7 +58,7 @@ def test_greedy_bonus_and_last_allowed_pending_anchor(monkeypatch, room, path, o
 
 
 def test_grammar_pruned_descendants_keep_original_q_and_are_unreachable(monkeypatch):
-    from tensorfold.cuda import sampling as sampler
+    from providerone.cuda import sampling as sampler
 
     st = state()
     original = ChainPacket((0, 1, 2), (point(0), point(1), point(2)), 8)
@@ -71,7 +71,7 @@ def test_grammar_pruned_descendants_keep_original_q_and_are_unreachable(monkeypa
 
 @pytest.mark.parametrize("mutation", ["slot", "profile", "rows", "position", "unbound", "other_window", "closed_window"])
 def test_bad_or_retired_batch_fails_before_any_target_collective(monkeypatch, mutation):
-    from tensorfold.cuda import sampling as sampler
+    from providerone.cuda import sampling as sampler
 
     st = state()
     packet = bind_packet(st, ChainPacket((1,), (point(1),), 8))
@@ -100,8 +100,8 @@ def test_empty_batch_does_not_require_or_touch_collective_owner():
 
 
 def actual_window_state():
-    from tensorfold.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
-    from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DraftWindow
+    from providerone.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
+    from providerone.families.qwen4_exp.cuda.dflash2_runtime import DraftWindow
     from test_flashnext_dflash2 import small_config
 
     window = DraftWindow(DFlash2Config.from_dict(small_config()), tp=(0, 1), context=64, device="cpu", generation=1)
@@ -111,7 +111,7 @@ def actual_window_state():
 
 @pytest.mark.parametrize("terminal", ["closed", "poisoned"])
 def test_actual_window_terminal_state_invalidates_previously_bound_packet_before_sampling(monkeypatch, terminal):
-    from tensorfold.cuda import sampling as sampler
+    from providerone.cuda import sampling as sampler
 
     st = actual_window_state()
     packet = bind_packet(st, ChainPacket((1,), (point(1),), 8))
@@ -124,9 +124,9 @@ def test_actual_window_terminal_state_invalidates_previously_bound_packet_before
 
 
 def test_actual_pending_feature_transaction_stays_live_through_verification(monkeypatch):
-    from tensorfold.cuda import sampling as sampler
-    from tensorfold.families.qwen4_exp.cuda.dflash2_features import FeatureFrame
-    from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import PendingFeatures
+    from providerone.cuda import sampling as sampler
+    from providerone.families.qwen4_exp.cuda.dflash2_features import FeatureFrame
+    from providerone.families.qwen4_exp.cuda.dflash2_runtime import PendingFeatures
 
     st = actual_window_state()
     window = st.dflash2

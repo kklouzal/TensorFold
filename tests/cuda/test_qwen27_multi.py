@@ -8,15 +8,15 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.scheduler import Scheduler  # noqa: E402
-from tensorfold.cuda.streams import PrefixCache, Stream, accept  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.forward import (State, commit, commit_streams, multi_tree_forward,  # noqa: E402
+from providerone.cuda.scheduler import Scheduler  # noqa: E402
+from providerone.cuda.streams import PrefixCache, Stream, accept  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import prefill, serial_decode  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import (State, commit, commit_streams, multi_tree_forward,  # noqa: E402
                                                         tree_forward)
-from tensorfold.families.qwen3_5.cuda.draft_tree import allocate  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.multi import MultiDecoder, private, viewed  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.families.qwen3_5.cuda.draft_tree import allocate  # noqa: E402
+from providerone.families.qwen3_5.cuda.multi import MultiDecoder, private, viewed  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
 from qwen_engine_checks import points_after  # noqa: E402
 
 from qwen_tree_oracle import V, _Oracle  # noqa: E402
@@ -124,8 +124,8 @@ def test_decoder_streams_equal_serial(serial_too, curve):
 def test_penalized_streams_equal_their_serial_decodes():
     """Lanes with and without penalties share rounds: each penalized stream's rows follow its own reply and path,
     its first token included, and every stream keeps its serial tokens."""
-    from tensorfold.engine.penalties import History, Penalties
-    from tensorfold.families.qwen3_5.cuda.decode import draft_decode
+    from providerone.engine.penalties import History, Penalties
+    from providerone.families.qwen3_5.cuda.decode import draft_decode
 
     w = _model()
     penalties = [Penalties(presence=1.2, frequency=0.5, repetition=1.3), None, Penalties(repetition=0.8),
@@ -195,7 +195,7 @@ def test_a_failed_prompt_end_copy_fails_only_its_request(monkeypatch):
             raise torch.OutOfMemoryError("CUDA out of memory (simulated at the prompt-end entry)")
         return viewed(st)
 
-    monkeypatch.setattr("tensorfold.families.qwen3_5.cuda.multi.viewed", failing)
+    monkeypatch.setattr("providerone.families.qwen3_5.cuda.multi.viewed", failing)
     dec = _Oracle(w, refs, seed=5)
     sched = Scheduler(dec, max_streams=3)
     sched.start()
@@ -297,8 +297,8 @@ def test_commit_streams_equals_each_stream_alone():
 def test_prompts_resume_a_shared_start_and_equal_fresh(monkeypatch, step):
     """A prompt resuming another's kept state at a message start decodes a fresh prefill's tokens, prefill steps interleaved or not."""
 
-    from tensorfold.cuda import markers
-    from tensorfold.families.qwen3_5.cuda import multi
+    from providerone.cuda import markers
+    from providerone.families.qwen3_5.cuda import multi
 
     monkeypatch.setattr(multi, "STEP", step)
     monkeypatch.setattr(multi, "MIN_GAP", 2)
@@ -329,7 +329,7 @@ def test_prompts_resume_a_shared_start_and_equal_fresh(monkeypatch, step):
 def test_streams_keep_decoding_while_a_prompt_prefills(monkeypatch):
     """With streams decoding, a queued prompt prefills STEP rows a round and the others keep taking tokens."""
 
-    from tensorfold.families.qwen3_5.cuda import multi
+    from providerone.families.qwen3_5.cuda import multi
 
     monkeypatch.setattr(multi, "STEP", 2)
     w = _model()

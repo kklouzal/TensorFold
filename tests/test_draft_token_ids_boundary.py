@@ -12,7 +12,7 @@ from types import SimpleNamespace
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/qwen4_exp/cuda/weight_types.py'
+SOURCE = ROOT / 'src/providerone/families/qwen4_exp/cuda/weight_types.py'
 
 
 def api(*, namespace=False):

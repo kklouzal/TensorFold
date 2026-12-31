@@ -21,10 +21,10 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def controls():
-    spec = importlib.util.spec_from_file_location('read_cleanup_actual_transport', ROOT / 'src/tensorfold/cleanup.py')
+    spec = importlib.util.spec_from_file_location('read_cleanup_actual_transport', ROOT / 'src/providerone/cleanup.py')
     cleanup = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(cleanup)
-    direct = ROOT / 'src/tensorfold/cuda/direct_read.py'
+    direct = ROOT / 'src/providerone/cuda/direct_read.py'
     selected = [node for node in ast.parse(direct.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                 and node.name in ('ReadAhead', 'in_background')]
@@ -33,7 +33,7 @@ def controls():
     exec(compile(ast.fix_missing_locations(ast.Module([
         ast.ImportFrom(module='__future__', names=[ast.alias(name='annotations')], level=0), *selected], [])),
         str(direct), 'exec'), scope)
-    host = ROOT / 'src/tensorfold/cuda/exl3/host_experts.py'
+    host = ROOT / 'src/providerone/cuda/exl3/host_experts.py'
     selected = [node for node in ast.parse(host.read_bytes()).body
                 if isinstance(node, (ast.FunctionDef, ast.ClassDef))
                 and node.name in ('CompactReadSession', '_finish_reads', '_joint_payloads')]
@@ -57,7 +57,7 @@ def statuses(error):
             pending.extend(current.exceptions)
         pending.extend((BaseException.__cause__.__get__(current), BaseException.__context__.__get__(current)))
         data = BaseException.__dict__['__dict__'].__get__(current)
-        retained = dict.get(data, '_tensorfold_retained_failures', ())
+        retained = dict.get(data, '_providerone_retained_failures', ())
         pending.extend(retained)
     return seen
 
@@ -66,7 +66,7 @@ class Controls(unittest.TestCase):
     def setUp(self):
         original = builtins.__import__
         def guard(name, *args, **kwargs):
-            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'tensorfold', 'cuda', 'cupy', 'ctypes'}:
+            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'providerone', 'cuda', 'cupy', 'ctypes'}:
                 raise AssertionError('SDK/native import forbidden in source controls')
             return original(name, *args, **kwargs)
         owner = patch.object(builtins, '__import__', guard)

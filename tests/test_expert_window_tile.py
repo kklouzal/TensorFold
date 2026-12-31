@@ -8,7 +8,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import experts  # noqa: E402
+from providerone.cuda import experts  # noqa: E402
 
 
 def test_only_the_measured_chip_takes_items_of_16(monkeypatch):

@@ -1,9 +1,9 @@
-# TensorFold reference
+# ProviderOne reference
 
 [Project overview](../README.md) · [Documentation index](README.md)
 
-The reference for building TensorFold, choosing its flags and running it: container builds, supported models, every option of
-`tensorfold serve`, experts in system memory, context length, KV cache formats, client behavior and operation. The
+The reference for building ProviderOne, choosing its flags and running it: container builds, supported models, every option of
+`providerone serve`, experts in system memory, context length, KV cache formats, client behavior and operation. The
 [recipes](recipes/README.md) hold the tested command for each model, the [API reference](api.md) the requests a client can send.
 Measurements are in the [measurement archive](records/measurement-archive.md). Run commands from the root of the checkout unless a
 section names another directory.
@@ -80,18 +80,18 @@ the configuration.
 ### 1. Clone and build
 
 ```bash
-git clone --branch python-0.6 https://github.com/kklouzal/TensorFold.git
-cd TensorFold || exit
+git clone --branch python-0.6 https://github.com/kklouzal/ProviderOne.git
+cd ProviderOne || exit
 git rev-parse HEAD
 ```
 
 [Prepare the pinned inputs](../deploy/gb10/foundation.md#prepare-the-tracked-selected-inputs) with `TF_BUILD_ARCH=amd64` (or
 `arm64` on an ARM64 builder). That block copies the pin files, downloads the interpreter and two native packages and checks their
 SHA-256. Keep its variables in the same shell. Then build the `runtime` target with the [build
-command](../deploy/gb10/foundation.md#build-and-audit), tagged `tensorfold-fork:local`, and note the image ID:
+command](../deploy/gb10/foundation.md#build-and-audit), tagged `providerone-fork:local`, and note the image ID:
 
 ```bash
-docker image inspect tensorfold-fork:local --format '{{.Id}}'
+docker image inspect providerone-fork:local --format '{{.Id}}'
 ```
 
 `TF_BUILD_JOBS` comes from the builder's CPU count (`nproc`); set it yourself for a remote builder. `SOURCE_REVISION` is only a
@@ -101,7 +101,7 @@ Check that the container sees the GPU. If `--gpus all` picks the wrong device on
 [explicit UUID or CDI selection](../deploy/discrete-gpu/README.md).
 
 ```bash
-docker run --rm --gpus all --entrypoint python3 tensorfold-fork:local \
+docker run --rm --gpus all --entrypoint python3 providerone-fork:local \
   /opt/harness/cuda_entrypoint.py python3 -c \
   'import torch; print(torch.__version__); print(torch.cuda.get_device_name(0)); print(torch.cuda.get_device_capability(0)); print(torch.cuda.mem_get_info())'
 ```
@@ -112,13 +112,13 @@ The checkpoint of this example takes about **62.8 GB** on disk, its mapped n-gra
 command needs network access and no GPU. Use absolute host paths.
 
 ```bash
-TF_MODELS=/absolute/path/to/tensorfold-models
-TF_CACHE=/absolute/path/to/tensorfold-kernel-cache
+TF_MODELS=/absolute/path/to/providerone-models
+TF_CACHE=/absolute/path/to/providerone-kernel-cache
 mkdir -p "$TF_MODELS" "$TF_CACHE"
 
 docker run --rm --entrypoint python3 \
   --mount "type=bind,src=$TF_MODELS,dst=/models" \
-  tensorfold-fork:local -c \
+  providerone-fork:local -c \
   'from huggingface_hub import snapshot_download; snapshot_download(repo_id="turboderp/Qwen3.8-Flash-Next-exl3", revision="65c895314393431c09050b2e04e250836b3a6eb4", local_dir="/models/Qwen3.8-Flash-Next-exl3")'
 ```
 
@@ -128,20 +128,20 @@ change model files while a server uses them.
 ### 3. Launch
 
 ```bash
-docker run -d --name tensorfold-local --gpus all \
+docker run -d --name providerone-local --gpus all \
   --memory 56000000000 --memory-swap 56000000000 --pids-limit 512 \
   -p 127.0.0.1:8080:8080 \
   -e MAX_JOBS="$TF_BUILD_JOBS" -e HF_HUB_OFFLINE=1 \
-  -e TENSORFOLD_NO_UPDATE_CHECK=1 \
+  -e PROVIDERONE_NO_UPDATE_CHECK=1 \
   --mount "type=bind,src=$TF_MODELS/Qwen3.8-Flash-Next-exl3,dst=/model,readonly" \
   --mount "type=bind,src=$TF_CACHE,dst=/cache" \
-  tensorfold-fork:local serve /model --name local \
+  providerone-fork:local serve /model --name local \
   --host 0.0.0.0 --port 8080 --thinking-budget 0 \
   --parallel 4 --context 2048 --max-tokens 128 --vram-experts auto --kv-dtype int8 \
   --mtp-drafts 4 --mtp-confidence 0.5 --yarn-factor 2 \
   --max-http-connections 32 --max-pending-requests 8 --no-thinking
 
-docker logs --tail 100 -f tensorfold-local
+docker logs --tail 100 -f providerone-local
 ```
 
 | Setting | Why |
@@ -154,7 +154,7 @@ docker logs --tail 100 -f tensorfold-local
 | `-p 127.0.0.1:8080:8080` | The server listens on all interfaces inside the container; this publishes it on loopback only. Set [API keys](api.md#api-keys) before you open it to a network. |
 
 - The image's entrypoint takes only `serve MODEL ...`. Use a [source installation](#source-installation) for the other
-  subcommands. It also checks that the installed package is TensorFold **0.6.6**.
+  subcommands. It also checks that the installed package is ProviderOne **0.6.6**.
 - The container runs as root. For `--user`, the model must be readable and `/cache` writable for that user; running without root
   is not tested in general.
 - Keep `/cache` between restarts, or every start compiles the kernels again.
@@ -187,7 +187,7 @@ Use an environment with the CUDA, Torch, Triton and compiler versions of your de
 python3.15 -m venv .venv
 . .venv/bin/activate
 python -m pip install -e '.[grammar,vision]'
-tensorfold models
+providerone models
 ```
 
 `grammar` adds structured output, `vision` image and video input. Continue with the [runbook](../RUNBOOK.md) and the
@@ -216,7 +216,7 @@ tested combinations.
 | GLM-5.3-Flash ([recipe](recipes/glm-5.3-flash.md)) | `TensorFold/GLM-5.3-Flash-MLX-4bit-MTP`; experimental: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw` | Two GPUs with `--tp 2`; `--tp 4` is accepted | MTP; optional `incoai/GLM-5.3-Flash-DFlash2` (non-commercial license) |
 | Nemotron 3.5 Lightning ([recipe](recipes/nemotron-3.5.md)) | `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit` | One GPU, or two with `--tp 2` | Included MTP |
 
-The `TensorFold/` repositories were named `Vontra/` before October 2026. Old names redirect on Hugging Face, and downloads made
+The `ProviderOne/` repositories were named `Vontra/` before October 2026. Old names redirect on Hugging Face, and downloads made
 under them are still found.
 
 What the weight readers accept (more in [quantized checkpoints](quantization.md)):
@@ -270,7 +270,7 @@ Flash Next (with several streams), Gemma 4 `--tp 8` and DeepSeek-V4.1 record the
 replay them. `--no-graphs` turns that off.
 
 - Flash Next takes the memory for graphs from what is left after one complete context window, snapshots, workspace and the memory
-  floor. `TENSORFOLD_MULTI_GRAPH_MIB` sets a limit in MiB instead; `0` captures nothing. The startup log names the budget and why
+  floor. `PROVIDERONE_MULTI_GRAPH_MIB` sets a limit in MiB instead; `0` captures nothing. The startup log names the budget and why
   capturing stopped.
 - A round with a prompt pass, an image or the RotorQuant7 lookup decoder, and a round outside the budget, runs without a graph and
   gives the same bits. With `--vram-experts` nothing is captured.
@@ -278,7 +278,7 @@ replay them. `--no-graphs` turns that off.
 
 ## Configuration
 
-`tensorfold serve --help` prints every option of your version. In these tables:
+`providerone serve --help` prints every option of your version. In these tables:
 
 - "Unset" means that the feature is off or that the engine decides.
 - An option that a model or GPU does not support stops the start with a message. It is never ignored silently.
@@ -334,7 +334,7 @@ The limits count requests and connections, not bytes. Flash Next on eight V100s 
 | `--mtp-drafts N` | The most drafts a round. Flash Next 4, Nemotron 3, DeepSeek-V4.1 DSpark always 5. `0` starts without drafting. |
 | `--mtp-confidence P` | Flash Next `0.70`, Nemotron `0.20`. Stops a chain of drafts before one that is less likely than P. |
 | `--dspark-fixed-depth N` | Unset: DeepSeek-V4.1 chooses the depth from the number of streams. 1 to 5 fixes it, for calibration. Not with `--mtp-drafts`. |
-| `--prefill-rows N` | Tokens of one prompt pass. Flash Next: 256 to 16,384, default 1,024 on V100, else the engine's plan; it wins over `TENSORFOLD_PREFILL_ROWS`. Gemma 4 `--tp 8`: a multiple of 256 up to 1,024, default 1,024. Effect on V100: [prompt-piece size](../deploy/v100/README.md#prefill-rows-prompt-piece-size). |
+| `--prefill-rows N` | Tokens of one prompt pass. Flash Next: 256 to 16,384, default 1,024 on V100, else the engine's plan; it wins over `PROVIDERONE_PREFILL_ROWS`. Gemma 4 `--tp 8`: a multiple of 256 up to 1,024, default 1,024. Effect on V100: [prompt-piece size](../deploy/v100/README.md#prefill-rows-prompt-piece-size). |
 | `--prefill-fp8`, `--no-prefill-fp8` | BF16 prompts. FP8 prompts are faster and less precise ([prompt precision](recipes/cuda.md#prompt-precision)). |
 | `--precision checkpoint\|full` | `checkpoint`: an NVFP4 model runs in its own number formats where the GPU has them. `full` uses BF16 activations with the same weights ([NVFP4 precision](recipes/cuda.md#nvfp4-precision)). |
 | `--tp N` | `1`. GPUs that share the model: 1, 2, 4 or 8, depending on the [family](#gpus-and-streams). One process for each GPU, with the same model and settings. |
@@ -442,18 +442,18 @@ The [recipe](recipes/deepseek-v41-v100.md) explains how.
 
 | Variable | Effect |
 | --- | --- |
-| `TENSORFOLD_API_KEY` | An API key, like `--api-key`. |
-| `TENSORFOLD_NO_UPDATE_CHECK=1` | Like `--no-update-check`. |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | Memory that admission leaves free: host memory, or GPU memory on a discrete card. At least 2. Default: a tenth, at least 4 GiB. |
-| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | The same for a discrete card's GPU memory only; `0` is allowed. |
-| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | The most GPU memory to use, in GiB. |
-| `TENSORFOLD_MULTI_GRAPH_MIB` | Memory for [captured rounds](#captured-decode-rounds) of Flash Next. Unset: automatic. `0`: none. |
-| `TENSORFOLD_PREFILL_ROWS` | Like `--prefill-rows` for Flash Next. |
-| `TENSORFOLD_SM70_PROFILE` | `reference` (default) or `optimized` kernels for Flash Next on V100. `optimized` needs the pinned eight-GPU geometry. |
-| `TENSORFOLD_PACKED_EXPERT_CACHE`, `TENSORFOLD_PACKED_EXPERT_CACHE_BYTES` | A directory and its quota for [packed experts](components/packed-expert-cache.md) of affine models. Both are needed; off by default. |
-| `TENSORFOLD_FAILURE_CAPTURE_DIR` | A directory for requests whose reply [ended inside its reasoning](api.md#context-and-errors), media removed: at most 32 files and 256 MiB. It holds users' text. |
-| `TENSORFOLD_IMAGE_TOKENS`, `TENSORFOLD_VIDEO_TOKENS` | Flash Next's image and video token limits, 16,384 each ([images](recipes/flash-next-vision.md)). |
-| `TENSORFOLD_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
+| `PROVIDERONE_API_KEY` | An API key, like `--api-key`. |
+| `PROVIDERONE_NO_UPDATE_CHECK=1` | Like `--no-update-check`. |
+| `PROVIDERONE_MEMORY_RESERVE_GIB` | Memory that admission leaves free: host memory, or GPU memory on a discrete card. At least 2. Default: a tenth, at least 4 GiB. |
+| `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB` | The same for a discrete card's GPU memory only; `0` is allowed. |
+| `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` | The most GPU memory to use, in GiB. |
+| `PROVIDERONE_MULTI_GRAPH_MIB` | Memory for [captured rounds](#captured-decode-rounds) of Flash Next. Unset: automatic. `0`: none. |
+| `PROVIDERONE_PREFILL_ROWS` | Like `--prefill-rows` for Flash Next. |
+| `PROVIDERONE_SM70_PROFILE` | `reference` (default) or `optimized` kernels for Flash Next on V100. `optimized` needs the pinned eight-GPU geometry. |
+| `PROVIDERONE_PACKED_EXPERT_CACHE`, `PROVIDERONE_PACKED_EXPERT_CACHE_BYTES` | A directory and its quota for [packed experts](components/packed-expert-cache.md) of affine models. Both are needed; off by default. |
+| `PROVIDERONE_FAILURE_CAPTURE_DIR` | A directory for requests whose reply [ended inside its reasoning](api.md#context-and-errors), media removed: at most 32 files and 256 MiB. It holds users' text. |
+| `PROVIDERONE_IMAGE_TOKENS`, `PROVIDERONE_VIDEO_TOKENS` | Flash Next's image and video token limits, 16,384 each ([images](recipes/flash-next-vision.md)). |
+| `PROVIDERONE_SOURCE_REVISION` | The revision that `/stats` reports. The container build sets it. |
 | `OMP_NUM_THREADS` | CPU threads of each process. `tools/launch_cuda_tp.py` sets 1 for its ranks if it is unset. |
 | `TF_NCCL_LIB` | The path of `libnccl.so.2`. Unset: the active Python's package, then Torch's copy, then the system. |
 | `TF_SMALL_GATHER_BYTES` | Several GPUs with NVLink: all-gathers up to this many bytes a rank use a kernel of their own instead of NCCL. A multiple of 8 up to 262144. DeepSeek-V4.1, Gemma 4 on V100 and Flash Next's V100 profile set 262144; otherwise NCCL does everything. Every rank needs the same value. |
@@ -469,14 +469,14 @@ are in the [archive](records/measurement-archive.md#small-all-gathers-on-eight-v
 
 | Command | Does |
 | --- | --- |
-| `tensorfold MODEL ...` | The same as `tensorfold serve MODEL ...` |
-| `tensorfold pull MODEL [DRAFTER ...]` | Downloads checkpoints without a server |
-| `tensorfold models` | Lists the families and their example checkpoints |
-| `tensorfold info MODEL` | Names the family that serves a checkpoint. Reads its configuration, not its weights |
-| `tensorfold quantize plan MODEL` | Plans an [NVFP4 export](quantization.md#offline-nvfp4-planning) of a local Gemma 4 E4B checkpoint |
-| `tensorfold tui` | The [terminal dashboard](control.md) |
-| `tensorfold update --check` | Looks for a release of this fork; see [Update](#update) |
-| `tensorfold --version` | Prints the version |
+| `providerone MODEL ...` | The same as `providerone serve MODEL ...` |
+| `providerone pull MODEL [DRAFTER ...]` | Downloads checkpoints without a server |
+| `providerone models` | Lists the families and their example checkpoints |
+| `providerone info MODEL` | Names the family that serves a checkpoint. Reads its configuration, not its weights |
+| `providerone quantize plan MODEL` | Plans an [NVFP4 export](quantization.md#offline-nvfp4-planning) of a local Gemma 4 E4B checkpoint |
+| `providerone tui` | The [terminal dashboard](control.md) |
+| `providerone update --check` | Looks for a release of this fork; see [Update](#update) |
+| `providerone --version` | Prints the version |
 
 ## RAM-backed expert cache
 
@@ -513,7 +513,7 @@ flowchart LR
   refuses the flag. Qwen3.6 CT NVFP4 turns it on by itself when the model does not fit; its limits are in the
   [recipe](recipes/qwen3.6-moe.md#original-ct-nvfp4-and-dflash-v1).
 
-On a host that serves nothing else, `TENSORFOLD_MEMORY_RESERVE_GIB=8` with `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` keeps 8 GiB of
+On a host that serves nothing else, `PROVIDERONE_MEMORY_RESERVE_GIB=8` with `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0` keeps 8 GiB of
 system memory free and gives the GPU's optional reserve, the 512 MiB margin included, to the cache. Leave the absolute limits
 unset and remove the container's CPU and memory limits as well ([memory budget](recipes/cuda.md#requests-and-memory)).
 
@@ -598,7 +598,7 @@ Examples for Flash Next:
 
 All 256 pairs of keys and values can be selected; not every pair has a measurement of quality or speed. More: the [Flash Next
 recipe](recipes/qwen3.8-flash-next.md#kv-cache), [RotorQuant on V100](records/measurement-archive.md#rotorquant-kv-on-v100-sm70),
-the [reference implementation](../src/tensorfold/families/qwen4_exp/cuda/rotorquant_ref.py) and the [origin of the
+the [reference implementation](../src/providerone/families/qwen4_exp/cuda/rotorquant_ref.py) and the [origin of the
 method](../THIRD_PARTY_NOTICES.md).
 
 ## API and client behavior
@@ -618,7 +618,7 @@ field and error. What an operator should know:
 - **Structured output and strict tools** hold with drafts too. A schema the server cannot enforce is refused with HTTP 400, never
   ignored ([strict function tools](api.md#strict-function-tools)).
 
-The containers for GB10 and x86 start the server through [`tensorfold_harness.py`](../deploy/gb10/tensorfold_harness.py). It adds
+The containers for GB10 and x86 start the server through [`providerone_harness.py`](../deploy/gb10/providerone_harness.py). It adds
 what the Harness client needs to `/v1/tokenize`: the reasoning levels, a fingerprint of the chat template and the origin of the
 loaded code. It counts prompts beyond the served context too, up to 96 MiB of text.
 
@@ -630,11 +630,11 @@ loaded code. It counts prompts beyond the served context too, up to 96 MiB of te
 curl -fsS http://127.0.0.1:8080/health
 curl -fsS http://127.0.0.1:8080/metrics
 curl -fsS http://127.0.0.1:8080/stats
-docker logs --tail 100 tensorfold-local
-docker inspect tensorfold-local --format '{{json .State}}'
+docker logs --tail 100 providerone-local
+docker inspect providerone-local --format '{{json .State}}'
 
-docker stop --timeout 120 tensorfold-local
-docker start tensorfold-local
+docker stop --timeout 120 providerone-local
+docker start providerone-local
 ```
 
 - A stop lets running requests finish for up to 45 seconds (`--shutdown-drain-s`). A killed container loses them, and the chats
@@ -666,12 +666,12 @@ serial run does not. Look at the exit status and at some replies before you trus
 ### Verification and development
 
 The `verification` target of the [Dockerfile](../deploy/gb10/Dockerfile) adds pytest, the tests and the tools to the image. Build
-it with the [build command](../deploy/gb10/foundation.md#build-and-audit) and the tag `tensorfold-fork:verification`, then for
+it with the [build command](../deploy/gb10/foundation.md#build-and-audit) and the tag `providerone-fork:verification`, then for
 example:
 
 ```bash
 docker run --rm --network none -e NVIDIA_VISIBLE_DEVICES=void --entrypoint python3 \
-  tensorfold-fork:verification /opt/tensorfold-pins/foundation_guard.py run -- \
+  providerone-fork:verification /opt/providerone-pins/foundation_guard.py run -- \
   python3 -m pytest -o pythonpath=tests -q tests/test_http_service_limits.py
 ```
 
@@ -684,20 +684,20 @@ A container is updated by building an image from a newer commit and replacing th
 the old image until the new one answered: going back means starting the old one again. Never patch installed packages in a running
 container.
 
-`tensorfold update --check` looks for a published release of this fork; `tensorfold update` installs it into an environment of
+`providerone update --check` looks for a published release of this fork; `providerone update` installs it into an environment of
 your own. It refuses a managed image and a checkout with changes. Merging upstream's changes is described in
 [CONTRIBUTING.md](../CONTRIBUTING.md#pulling-upstream-changes).
 
 ## License
 
-TensorFold is under Apache-2.0 since 0.6.0: [LICENSE](../LICENSE), [NOTICE](../NOTICE), [third-party
+ProviderOne is under Apache-2.0 since 0.6.0: [LICENSE](../LICENSE), [NOTICE](../NOTICE), [third-party
 notices](../THIRD_PARTY_NOTICES.md). Earlier code keeps its [MIT notice](../LICENSES/MIT.txt). Model weights, drafters and adopted
 components keep their own terms. The 1Cat expert components for SM70 carry their Apache-2.0 license and notice in the package
 data; keep both when you redistribute them.
 
 ## Contributors
 
-Thank you to everyone who has sent TensorFold a pull request, a measurement or a bug report:
+Thank you to everyone who has sent ProviderOne a pull request, a measurement or a bug report:
 
 [@0mao0](https://github.com/0mao0),
 [@321sssrt-bit](https://github.com/321sssrt-bit),

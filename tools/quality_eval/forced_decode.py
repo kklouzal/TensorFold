@@ -99,7 +99,7 @@ def rows_documents(args) -> list[tuple]:
 # ---------------------------------------------------------------- one rank
 
 def open_engine(args):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     return DS41Engine(Path(args.model), rank=args.rank, tp=RANKS, master="127.0.0.1", master_port=args.master_port,
                       context=CONTEXT, parallel=PARALLEL, serve=False, prefix_host_bytes=0, kv_dtype=args.kv_dtype,
@@ -154,7 +154,7 @@ def run_rank(engine, args) -> None:
     """Rank 0 of ``run``."""
     import itertools
 
-    from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
+    from providerone.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
 
     documents, scores, began = run_documents(args), Scores(), time.time()
     for number, (_, _, prompt, forced) in enumerate(documents):
@@ -193,7 +193,7 @@ def rows_rank(engine, args) -> None:
     import numpy as np
     import torch
 
-    from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
+    from providerone.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
 
     documents, rules, began = rows_documents(args), SPLIT_RULES if args.split else RULES, time.time()
     scores, fills = {slot: Scores() for slot in rules}, []          # fills: (prompt tokens, slot, seconds)

@@ -1,0 +1,202 @@
+"""GLM-5.3-Flash's 4-bit and BF16 dense matmuls; the same groups and K slices at any row count keep each row's bits."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import torch
+import triton
+import triton.language as tl
+
+from providerone.cuda.kernels import qmm as shared
+from providerone.cuda.kernels.affine import quantize4 as affine_quantize4
+from providerone.cuda.kernels.qmm_tiles import k_split_rule
+from providerone.cuda.kernels.b16 import B16, make_b16  # EXL3 checkpoints keep every non-expert weight in BF16
+from providerone.cuda.kernels.slice_sum import slice_sum
+
+BN = 64                   # columns per stored tile
+GS = 64                   # inputs per quantization group
+
+
+@dataclass
+class Q4:
+    """A 4-bit group-64 matrix [n, k] packed for the shared lane matmul (``shared.pack``)."""
+
+    weight: torch.Tensor
+    scales: torch.Tensor
+    biases: torch.Tensor
+    n: int
+    k: int
+    gs: int = GS
+
+    def nbytes(self) -> int:
+        return sum(t.numel() * t.element_size() for t in (self.weight, self.scales, self.biases))
+
+
+def as_i32(w: torch.Tensor) -> torch.Tensor:
+    return w.view(torch.int32) if w.dtype != torch.int32 else w
+
+
+def make_q4(weight: torch.Tensor, scales: torch.Tensor, biases: torch.Tensor) -> Q4:
+    """From MLX arrays: weight (N, K/8) uint32/int32, scales/biases (N, K/64) bf16."""
+
+    w = as_i32(weight)
+    n, k8 = w.shape
+    if scales.shape != (n, k8 // 8):
+        raise ValueError(f"group-64 scales expected ({n}, {k8 // 8}), got {tuple(scales.shape)}")
+    p = shared.pack(w, scales, biases, GS)
+    return Q4(p.weight, p.scales, p.biases, n, k8 * 8)
+
+
+def stack_q4(parts: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor]]) -> Q4:
+    """Rows of several MLX (weight, scales, biases) with the same K, stacked in order, then tiled."""
+
+    return make_q4(torch.cat([as_i32(p[0]) for p in parts]), torch.cat([p[1] for p in parts]),
+                   torch.cat([p[2] for p in parts]))
+
+
+def dequantize(words: torch.Tensor, scales: torch.Tensor, biases: torch.Tensor) -> torch.Tensor:
+    """Reference: MLX (..., N, K/8) words -> (..., N, K) fp32 values s * q + b."""
+
+    k8 = words.shape[-1]
+    w = as_i32(words).to(torch.int64) & 0xFFFFFFFF
+    shifts = torch.arange(8, device=words.device, dtype=torch.int64) * 4
+    q = ((w[..., None] >> shifts) & 0xF).reshape(*words.shape[:-1], k8 * 8).to(torch.float32)
+    s = scales.to(torch.float32).repeat_interleave(GS, dim=-1)
+    b = biases.to(torch.float32).repeat_interleave(GS, dim=-1)
+    return q * s + b
+
+
+# K split rule for shapes without a table entry: split until the column tiles times slices reach this many programs
+SPLIT_TARGET = 192
+
+
+# Per-shape K slices determine arithmetic equally for every row; group-step, warp, and stage settings preserve bits.
+SHAPE_SK: dict[str, int] = {"12576x4096": 4, "4096x4096": 2, "2048x4096": 4, "8192x1536": 4, "8192x512": 4,
+                            "4096x8192": 8}
+
+
+# K slices of a shape without a SHAPE_SK entry (``matmul`` reads the table first): from the shape alone, until
+# column tiles times slices reach SPLIT_TARGET; changing the target changes every row equally
+split_k = k_split_rule(BN, GS, 8, SPLIT_TARGET, 8)
+
+
+def bucket(m: int) -> int:
+    for b in (16, 32, 64, 128):
+        if m <= b:
+            return b
+    raise ValueError(f"at most 128 rows, got {m}")
+
+
+@triton.jit
+def _group_sums(X, XS, x_stride, K: tl.constexpr, GB: tl.constexpr):
+    m = tl.program_id(0)
+    gb = tl.program_id(1)
+    KG: tl.constexpr = K // 64
+    g = gb * GB + tl.arange(0, GB)
+    k = tl.arange(0, 64)
+    ok = g < KG
+    x = tl.load(X + m * x_stride + g[:, None] * 64 + k[None, :], mask=ok[:, None], other=0.0).to(tl.float32)
+    tl.store(XS + m * KG + g, tl.sum(x, axis=1), mask=ok)
+
+
+def group_sums(x: torch.Tensor, out: torch.Tensor | None = None) -> torch.Tensor:
+    """(M, K) bf16 (rows may be strided) -> (M, K/64) fp32 sums of each 64-input group."""
+
+    m, k = x.shape
+    kg = k // GS
+    if out is None:
+        out = torch.empty((m, kg), dtype=torch.float32, device=x.device)
+    _group_sums[(m, triton.cdiv(kg, 16))](x, out, x.stride(0), K=k, GB=16, num_warps=2)
+    return out
+
+
+def quantize4(w: torch.Tensor, chunk: int = 8192) -> Q4:
+    """Quantize bf16 weights to tiled affine 4-bit groups of 64 for drafting only, never verification."""
+
+    return make_q4(*affine_quantize4(w, chunk))
+
+
+def stack_b16(parts: list[torch.Tensor]) -> B16:
+    """Rows of several BF16 matrices with the same K, stacked in order."""
+
+    return make_b16(torch.cat([p.to(torch.bfloat16) for p in parts]))
+
+
+# BF16 matmuls: columns and K per step; the K slices come from ``split_k`` as for Q4 (fixed by the shape)
+B16_BN, B16_BK = 64, 64
+
+
+@triton.jit
+def _bmm(X, W, OUT, PART, M, x_stride, N: tl.constexpr, K: tl.constexpr, SK: tl.constexpr, BM: tl.constexpr,
+         BLOCK_N: tl.constexpr, BK: tl.constexpr, F32: tl.constexpr):
+    """Multiply bf16 rows over a fixed K slice in order with fp32 sums, independently of other rows."""
+
+    PER: tl.constexpr = K // SK
+    pid_n = tl.program_id(1)
+    pid_s = tl.program_id(2)
+    rm = tl.program_id(0) * BM + tl.arange(0, BM)
+    rn = pid_n * BLOCK_N + tl.arange(0, BLOCK_N)
+    rk = tl.arange(0, BK)
+    m_ok = rm < M
+    n_ok = rn < N
+    acc = tl.zeros((BM, BLOCK_N), dtype=tl.float32)
+    for k0 in range(pid_s * PER, pid_s * PER + PER, BK):
+        x = tl.load(X + rm[:, None] * x_stride + (k0 + rk)[None, :], mask=m_ok[:, None], other=0.0)
+        w = tl.load(W + rn[:, None].to(tl.int64) * K + (k0 + rk)[None, :], mask=n_ok[:, None], other=0.0)
+        acc = acc + tl.dot(x, tl.trans(w))
+    out_mask = m_ok[:, None] & n_ok[None, :]
+    if SK == 1:
+        if F32:
+            tl.store(OUT + rm[:, None] * N + rn[None, :], acc, mask=out_mask)
+        else:
+            tl.store(OUT + rm[:, None] * N + rn[None, :], acc.to(tl.bfloat16), mask=out_mask)
+    else:
+        tl.store(PART + (pid_s * M + rm[:, None]) * N + rn[None, :], acc, mask=out_mask)
+
+
+# (warps, stages) for the BF16 matmul by row bucket: no choice changes bits
+B16_CONFIG = {16: (4, 3), 32: (4, 3), 64: (4, 2), 128: (8, 2)}
+
+
+def matmul(x: torch.Tensor, q: Q4 | B16, xs: torch.Tensor | None = None, *, out: torch.Tensor | None = None,
+           f32: bool = False, part: torch.Tensor | None = None) -> torch.Tensor:
+    """Multiply strided bf16 x by Q4 or BF16 q.T, returning bf16 or unrounded fp32 with f32; BF16 weights ignore xs."""
+
+    if isinstance(q, B16):
+        return _matmul_b16(x, q, out=out, f32=f32, part=part)
+    if x.shape[1] != q.k or x.stride(1) != 1 or x.dtype != torch.bfloat16:
+        raise ValueError(f"matmul: x {tuple(x.shape)} {x.dtype} does not match K={q.k}")
+    if out is not None and (out.shape != (x.shape[0], q.n) or not out.is_contiguous()):
+        raise ValueError(f"matmul: out {tuple(out.shape)} must be a contiguous ({x.shape[0]}, {q.n})")
+    sk = SHAPE_SK.get(f"{q.n}x{q.k}") or split_k(q.n, q.k)
+    return shared.matmul(x, q, group_sums(x) if xs is None else xs, sk=sk, f32=f32, out=out)
+
+
+# K slices of a BF16 matmul: like ``split_k``, fixed by the shape, in units of B16_BK
+b16_split_k = k_split_rule(B16_BN, B16_BK, 8, SPLIT_TARGET, 4)
+
+
+def _matmul_b16(x: torch.Tensor, q: B16, *, out: torch.Tensor | None, f32: bool,
+                part: torch.Tensor | None) -> torch.Tensor:
+    m, k = x.shape
+    if k != q.k or x.stride(1) != 1 or x.dtype != torch.bfloat16 or k % B16_BK:
+        raise ValueError(f"matmul: x {tuple(x.shape)} {x.dtype} does not match K={q.k}")
+    bm = bucket(min(m, 128))              # a prompt chunk runs as 128-row blocks: no bucket changes a row's bits
+    warps, stages = B16_CONFIG[bm]
+    sk = b16_split_k(q.n, q.k)
+    if out is None:
+        out = torch.empty((m, q.n), dtype=torch.float32 if f32 else torch.bfloat16, device=x.device)
+    elif out.shape != (m, q.n) or not out.is_contiguous():
+        raise ValueError(f"matmul: out {tuple(out.shape)} must be a contiguous ({m}, {q.n})")
+    if sk > 1:
+        need = sk * m * q.n
+        if part is None or part.numel() < need:
+            part = torch.empty((need,), dtype=torch.float32, device=x.device)
+    grid = (triton.cdiv(m, bm), triton.cdiv(q.n, B16_BN), sk)
+    _bmm[grid](x, q.weight, out, part if sk > 1 else out, m, x.stride(0), N=q.n, K=k, SK=sk, BM=bm,
+               BLOCK_N=B16_BN, BK=B16_BK, F32=f32, num_warps=warps, num_stages=stages)
+    if sk > 1:
+        total = m * q.n
+        slice_sum[(triton.cdiv(total, 1024),)](part, out, total, SK=sk, BLOCK=1024, F32=f32, num_warps=4)
+    return out

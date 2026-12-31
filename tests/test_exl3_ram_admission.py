@@ -8,9 +8,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
-from tensorfold.cuda.geometry import indexed_weights
-from tensorfold.families.qwen4_exp import ram_experts
+from providerone.cuda import capacity
+from providerone.cuda.geometry import indexed_weights
+from providerone.families.qwen4_exp import ram_experts
 from test_cuda_geometry import allocations, bytes_in  # noqa: F401 (pytest fixture registration)
 
 
@@ -106,8 +106,8 @@ def test_large_exl3_cells_budget_rounded_staging_beside_live_loading_temporary(t
 
 
 def test_exl3_pin_plan_uses_complete_compact_banks_and_remaining_workspace(tmp_path, monkeypatch):
-    from tensorfold.cuda import expert_pin
-    from tensorfold.families.qwen4_exp import expert_authority
+    from providerone.cuda import expert_pin
+    from providerone.families.qwen4_exp import expert_authority
 
     text, _ = checkpoint(tmp_path)
     plan = ram_experts.layout(tmp_path, 0.001)
@@ -130,14 +130,14 @@ def test_exl3_pin_plan_uses_complete_compact_banks_and_remaining_workspace(tmp_p
 
 
 def test_disabled_expert_pinning_requires_no_allocation_or_runtime_discovery():
-    from tensorfold.families.qwen4_exp import expert_authority
+    from providerone.families.qwen4_exp import expert_authority
 
     assert expert_authority.pin_policy(None, None, "off") is None
 
 
 @pytest.mark.parametrize("mode,future", [("invalid", 0), ("on", 0), ("auto", 0), ("off", -1)])
 def test_exl3_pin_controls_fail_before_checkpoint_read(tmp_path, mode, future):
-    from tensorfold.families.qwen4_exp.cuda.exl3 import load
+    from providerone.families.qwen4_exp.cuda.exl3 import load
 
     with pytest.raises(ValueError, match="expert pinning|workspace"):
         load(tmp_path / "does-not-exist", vram_experts_pin=mode, _pin_future_bytes=future)
@@ -205,11 +205,11 @@ def test_bad_configured_layer_width_and_mixed_codebooks_fail_before_payload(tmp_
 @pytest.mark.parametrize("dims,width,rows,slots,count", [(2560, 640, 1024, 9, 513), (384, 128, 17, 3, 8)])
 def test_native_exl3_member_storage_and_count_are_in_the_memory_budget(
         monkeypatch, allocations, dims, width, rows, slots, count):  # noqa: F811 (pytest fixture)
-    from tensorfold.cuda import geometry
+    from providerone.cuda import geometry
 
     arrays, fake = allocations
-    experts = importlib.import_module("tensorfold.cuda.exl3.experts")
-    mm = importlib.import_module("tensorfold.families.qwen4_exp.cuda.exl3_mm")
+    experts = importlib.import_module("providerone.cuda.exl3.experts")
+    mm = importlib.import_module("providerone.families.qwen4_exp.cuda.exl3_mm")
     monkeypatch.setattr(experts, "torch", fake)
     ex = SimpleNamespace(dims=dims, width=width, count=count)
     scratch = experts.Scratch(ex, rows, slots, device="cpu")

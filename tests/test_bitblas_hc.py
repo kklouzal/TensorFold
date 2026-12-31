@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip('torch')
 
-from tensorfold.families.qwen4_exp.cuda import bitblas_hc as hc
+from providerone.families.qwen4_exp.cuda import bitblas_hc as hc
 
 TEXT = {'hidden_size': 2560, 'num_hidden_layers': 48, 'hc_count': 4, 'hc_lowrank': 320}
 
@@ -146,7 +146,7 @@ def test_bad_sealed_manifest_is_journalled_before_any_cuda_effect(monkeypatch):
 
 
 def test_owner_receipt_uses_strict_json_lists_for_native_geometry():
-    from tensorfold.engine.model_identity import canonical_runtime_json
+    from providerone.engine.model_identity import canonical_runtime_json
     owner=hc.Owner()
     owner.selection=selection(('decode',));owner.resources=hc.forecast(owner.selection,TEXT,{'decode':40})
     owner.bound_weights=False;owner.adopted=False;owner._frames={}
@@ -169,7 +169,7 @@ def test_binding_residency_preserves_absolute_admission_and_noise_refusal(active
 
 @pytest.mark.parametrize('roles',[('decode',),('prefill',),('decode','prefill')])
 def test_real_typed_factory_preserves_explicit_HC_role_and_forecast(roles):
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import _dense_backend
+    from providerone.families.qwen4_exp.cuda.owner_preparation import _dense_backend
 
     backend,selected=_dense_backend(selection(roles).as_dict())
     assert backend is hc and type(selected) is hc.Selection and selected.roles==roles

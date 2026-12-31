@@ -325,8 +325,8 @@ def test_resource_helper_pays_two_trees_and_owned_source_bytes(monkeypatch):
 
 def test_worker_admits_and_publishes_prepared_marker_through_existing_callback(monkeypatch, tmp_path):
     import os
-    from tensorfold import cli
-    from tensorfold.cuda.cohort import FAILURE_FD_ENV
+    from providerone import cli
+    from providerone.cuda.cohort import FAILURE_FD_ENV
     from tools import bench_concurrent
     engine = Engine()
     seen = []

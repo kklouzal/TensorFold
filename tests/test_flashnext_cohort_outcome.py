@@ -41,8 +41,8 @@ class _State:
 
 
 def _rank(rank, cohort, refuse, monkeypatch_gather):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     m = object.__new__(MultiDecoder)
     m.w = SimpleNamespace(comm=SimpleNamespace(rank=rank, world=cohort.world, all_gather=None))
@@ -60,7 +60,7 @@ def _rank(rank, cohort, refuse, monkeypatch_gather):
 
 @pytest.mark.parametrize("refusing", [(), (1,), (0, 1)])
 def test_cancel_snapshot_outcome_is_agreed_by_every_rank(monkeypatch, refusing):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     world = 2
     cohort = _Cohort(world)
@@ -100,7 +100,7 @@ def test_cancel_snapshot_outcome_is_agreed_by_every_rank(monkeypatch, refusing):
 
 
 def test_single_rank_cancel_keeps_its_local_refusal(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     monkeypatch.setattr(multi, "gather_ints", lambda *args, **kwargs: pytest.fail("no collective without a cohort"))
     m, s = _rank(0, _Cohort(1), True, None)
@@ -110,7 +110,7 @@ def test_single_rank_cancel_keeps_its_local_refusal(monkeypatch):
 
 
 def _decoder(world, poisoned=None):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     m = object.__new__(MultiDecoder)
     m.w = SimpleNamespace(comm=None if world is None else SimpleNamespace(rank=0, world=world, all_gather=None))
@@ -120,8 +120,8 @@ def _decoder(world, poisoned=None):
 
 
 def test_tp_containment_keeps_only_cohort_held_outcomes():
-    from tensorfold.cuda.streams import mark_cohort_agreed
-    from tensorfold.engine.grammar import GrammarError
+    from providerone.cuda.streams import mark_cohort_agreed
+    from providerone.engine.grammar import GrammarError
 
     poisoned = []
     m = _decoder(2, poisoned)
@@ -138,9 +138,9 @@ def test_tp_containment_keeps_only_cohort_held_outcomes():
 def test_tp_kv_check_raises_a_cohort_agreed_failure_on_every_rank():
     import torch
 
-    from tensorfold.cuda.streams import cohort_agreed
-    from tensorfold.families.qwen4_exp.cuda.forward import _kv_check
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.cuda.streams import cohort_agreed
+    from providerone.families.qwen4_exp.cuda.forward import _kv_check
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     class St:
         kv_status, kv_key_dtype, kv_value_dtype, pos, _kv_error = torch.zeros(2, dtype=torch.int32), "q", "q", 9, None

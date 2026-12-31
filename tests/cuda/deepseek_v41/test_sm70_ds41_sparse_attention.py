@@ -23,7 +23,7 @@ def build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, dev="cuda"
 
     Earlier positions of each request are in its pages (compressed rows from random latents) and its slot ring;
     top-512 positions are random distinct live rows per token (all live rows below 512, -1 padded)."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
 
     g = torch.Generator(device=dev).manual_seed(seed)
     layout = pk.PackedLayout(SOURCES, BLOCK)
@@ -74,18 +74,18 @@ def build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, dev="cuda"
 
 
 def reference(args, kw):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
     return pk.attend(*args, **kw)
 
 
 def fused(args, kw, **extra):
-    from tensorfold.cuda.sm70 import ds41_sparse_attention as sa
+    from providerone.cuda.sm70 import ds41_sparse_attention as sa
     return sa.attend(*args, **kw, **extra)
 
 
 def encode_rotor_rows(rows):
     """The pages' packed rows [..., 272] of FP16 rows [..., 512] and their FP16 values."""
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as codec
+    from providerone.cuda.sm70 import rotorquant_q4_native as codec
 
     matrix = rows.reshape(-1, 1, 512)
     n = matrix.shape[0]
@@ -106,7 +106,7 @@ def window_codes(wire):
 
 def encode_window_rows(rows):
     """The window's packed rows [..., 528] of FP16 rows [..., 512] and their FP16 values."""
-    from tensorfold.cuda.sm70.ds41_query import pack_window
+    from providerone.cuda.sm70.ds41_query import pack_window
 
     matrix, status = rows.reshape(-1, 512), torch.tensor([0, -2], dtype=torch.int32, device=rows.device)
     wire = pack_window(matrix, torch.ones(len(matrix), dtype=torch.bool, device=rows.device), status=status, layer=0)
@@ -162,7 +162,7 @@ def test_fused_rotor_window_matches_explicit_decode_on_replay():
 
 @pytest.mark.parametrize("source", [2, 20])
 def test_fused_rotor_paged_latent_matches_single_selected_key(source):
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
 
     args, legacy = build([(62, 4), (126, 4), (0, 2)], source=source, seed=81)
     query, positions, step, req_slot, ring, window, sink = args
@@ -210,9 +210,9 @@ def test_fused_rotor_paged_latent_matches_single_selected_key(source):
 @pytest.mark.parametrize("start", [0, 193])
 @pytest.mark.parametrize("source", [None, 2, 20])
 def test_h64_prefill_decoded_current_matches_packed_reader(start, source, monkeypatch):
-    from tensorfold.cuda.sm70 import ds41_sparse_attention as sa
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_sparse_attention as sa
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     tokens = 1024
     args, kw = build([(start, tokens)], source=source or 2, compressed=source is not None, seed=93)
@@ -280,9 +280,9 @@ def test_h64_prefill_decoded_current_matches_packed_reader(start, source, monkey
     ([(127, 1), (128, 1), (16384, 1), (0, 1)], False)])
 @pytest.mark.parametrize("fp8_group", [128, 32])
 def test_decode_window_ring_store_matches_post_attention_commit(requests, compressed, fp8_group):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
 
     args, kw = build(requests, compressed=compressed, seed=120)
     query, positions, step, req_slot, initial, value, sink = args
@@ -327,10 +327,10 @@ def test_decode_window_ring_store_matches_post_attention_commit(requests, compre
     [(1, False, 1e-20, 128), (8, True, 1e-20, 128), (32, True, 1e-20, 128), (64, False, 1e-6, 128),
      (1, False, 1e-20, 32), (32, True, 1e-20, 32)])
 def test_decode_window_rms_matches_separate_launch(rows, compressed, eps, fp8_group):
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import RING
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
 
     device = "cuda"
     rng = torch.Generator(device=device).manual_seed(407)
@@ -382,7 +382,7 @@ def test_decode_window_rms_matches_separate_launch(rows, compressed, eps, fp8_gr
 
 def oracle(args, kw, rows):
     """FP64 attention of token ``rows`` over the reference's gathered FP16 keys (exact decodes of the pages)."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
     query, positions, step, req_slot, ring, window, sink = args
     width = pk.WINDOW + (512 if kw else 0)
     out = []
@@ -444,8 +444,8 @@ def test_fused_matches_patch87_and_oracle(name, requests, source, compressed, qs
 def rotor_build(requests, *, source=2, compressed=True, qscale=2.0, seed=0, layer_scale=0.3):
     """``build`` with RotorQuant H64 rings, window rows and pages. Also returns each token's keys as the exact FP64
     products code * scale or centroid * scale, [T, W, 512], and its unused keys, [T, W]."""
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
 
     args, kw = build(requests, source=source, compressed=compressed, qscale=qscale, seed=seed)
     query, positions, step, req_slot, ring, window, sink = args
@@ -589,9 +589,9 @@ def turned_exactly(rows, cs):
 def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, source, compressed):
     """The output chain inside split_values against ``rotate_rope_qdq`` of its FP16 output, positions within the RoPE
     table and past it: error against the unquantized FP64 rows, and values quantized unlike the FP64 rows'."""
-    from tensorfold.cuda.sm70.ds41_query import rope_rows
-    from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.cuda.sm70.ds41_query import rope_rows
+    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
 
     table = rope_table(4096, device="cuda")
     status = torch.tensor([0, -2], dtype=torch.int32, device="cuda")
@@ -777,9 +777,9 @@ def bench_decode_graphs(out_path):
     """Decode-size steps (one-token requests, RotorQuant) of a compressed and a window-only layer inside CUDA graphs:
     us per call of one CTA per token, the split kernels, those with the output chain inside (turned), and that chain's
     own launch (chain)."""
-    from tensorfold.cuda.sm70.ds41_query import rope_rows
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
+    from providerone.cuda.sm70.ds41_query import rope_rows
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.kernels.rotor_rope import rotate_rope_qdq
 
     rows = []
     table, status = rope_table(16384, device="cuda"), torch.tensor([0, -2], dtype=torch.int32, device="cuda")

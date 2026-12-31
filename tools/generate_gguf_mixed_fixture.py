@@ -3,7 +3,7 @@
 Supply the original ggml-quants.c and ggml-common.h from the revision below.
 They are read-only reference inputs, never installed or edited. The small C shim
 only supplies the documented half conversion and exports the selected routines.
-No TensorFold decoder or codebook participates in the oracle.
+No ProviderOne decoder or codebook participates in the oracle.
 """
 
 import argparse

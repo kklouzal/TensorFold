@@ -23,7 +23,7 @@
       "sha256": "415f34e72e319e5592ac3ebb9712d8d093182f4fbefab835341084cc6b88e3fc"
     },
     "harness_launcher": {
-      "file": "tensorfold_harness.py",
+      "file": "providerone_harness.py",
       "sha256": "a9069f3b03ec78701e857c2b4428b602e45cf1fc223cb289402bb046b66d89a7"
     }
   },
@@ -35,10 +35,10 @@
     "repository": "TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP",
     "revision": "2b170fa6309d5d1ee380b35636075fac7945f286"
   },
-  "runtime_base_digest": "ghcr.io/miaai-lab/qwen3.8-flash-next-single-dgx-spark-tensorfold@sha256:667693ccd7eea95d365ee5a17eed97067e13deb131a6e61fbbbbe6f69d0ebc69",
+  "runtime_base_digest": "ghcr.io/miaai-lab/qwen3.8-flash-next-single-dgx-spark-providerone@sha256:667693ccd7eea95d365ee5a17eed97067e13deb131a6e61fbbbbe6f69d0ebc69",
   "deployed_image_id": "sha256:67d8a210ff82ffdd1263e6d0a63577ec37d189ee145ff7bd5e3aff53588b19e1",
   "dependency_pins": {
-    "tensorfold": "0.6.1",
+    "providerone": "0.6.1",
     "xgrammar": "0.2.8",
     "torch": "2.13.0a0+9186a08b2c.nv26.7.59513937",
     "triton": "3.7.1+gitf797708c.nv26.7",

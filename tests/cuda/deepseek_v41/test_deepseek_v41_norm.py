@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/models/test_deepseek_v41_norm.py (blob 295961d36bbf1dd65a2e7b8f3bddc8f8ce3197bf).
-# TensorFold changes: vendored imports and wide row and validation coverage.
+# ProviderOne changes: vendored imports and wide row and validation coverage.
 """Fused V4.1 RMS preserves FP32 arithmetic and the FP16 store boundary."""
 
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
+from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

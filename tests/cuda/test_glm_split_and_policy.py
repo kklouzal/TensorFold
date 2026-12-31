@@ -10,8 +10,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.glm5_next.cuda import split
-from tensorfold.families.glm5_next.cuda.engine import _f64_ints, _ints_f64, decode_policy, encode_policy
+from providerone.families.glm5_next.cuda import split
+from providerone.families.glm5_next.cuda.engine import _f64_ints, _ints_f64, decode_policy, encode_policy
 
 L = "model.language_model."
 TENSORS = {           # name: (dtype, shape); the split rule each one takes is in the name
@@ -198,7 +198,7 @@ def test_policies_and_the_request_header():
 
 
 def test_family_serves_on_cuda_and_requires_multiple_ranks(tmp_path):
-    from tensorfold.families import glm5_next
+    from providerone.families import glm5_next
 
     assert glm5_next.MODEL_TYPES == ("glm5_next",)
     assert not hasattr(glm5_next, "load")
@@ -217,7 +217,7 @@ def test_requests_past_the_context_get_a_400_before_streaming(tmp_path):
 
     from tokenizers import Tokenizer, models, pre_tokenizers
 
-    from tensorfold.families.glm5_next.cuda.app import GlmApp
+    from providerone.families.glm5_next.cuda.app import GlmApp
     from tests.test_cuda_admission import http_server
 
     words = ["[UNK]", "<|user|>", "<|assistant|>", "<think>", "</think>"] + [f"w{i}" for i in range(50)]
@@ -271,7 +271,7 @@ def test_requests_past_the_context_get_a_400_before_streaming(tmp_path):
 
 
 def test_check_accepts_mlx_4bit_and_mias_exl3_only(tmp_path):
-    from tensorfold.families import glm5_next
+    from providerone.families import glm5_next
 
     assert glm5_next.QUANT_METHODS == ("mlx", "exl3")
     cases = {

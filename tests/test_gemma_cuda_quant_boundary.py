@@ -12,7 +12,7 @@ import pytest
 
 from gemma_cuda_quant_reference import decode_bytes, pack_codes
 
-ROOT = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/gemma4/cuda'
+ROOT = Path(__file__).resolve().parents[1] / 'src/providerone/families/gemma4/cuda'
 
 
 class Array(np.ndarray):

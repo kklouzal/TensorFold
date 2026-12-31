@@ -9,7 +9,7 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import health
+from providerone.cuda import health
 from tests.test_cuda_server_disconnect import MESSAGES, PacedEngine, app_for, post, serving
 
 WAIT = 10
@@ -41,7 +41,7 @@ def test_health_counts_live_tokens_and_folds_the_engine_s_stats_when_a_request_e
     app.context_window = 262144
     with serving(app) as port:
         before = health_of(port)
-        assert before["ok"] is True and before["backend"] == "tensorfold" and "streams" not in before
+        assert before["ok"] is True and before["backend"] == "providerone" and "streams" not in before
         assert before["busy"] is False and before["requests_running"] == 0 and before["requests_total"] == 0
         assert before["context_length"] == 262144
         reply = {}
@@ -97,7 +97,7 @@ def test_a_bare_app_still_answers(tmp_path):
 
 
 def test_a_concurrent_stream_reports_its_drafted_rows_and_kept_drafts():
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
     s = Stream([1, 2], 10, None)
     s.take([5])                               # the prefill's first token
@@ -110,13 +110,13 @@ def test_a_concurrent_stream_reports_its_drafted_rows_and_kept_drafts():
 
 
 def _outcomes(app):
-    from tensorfold.server import metrics
+    from providerone.server import metrics
     counters = metrics.of(app)
     return {k: v for k, v in counters.outcomes.items() if v}, counters.disconnects
 
 
 def test_a_failure_after_the_reply_was_made_counts_as_an_error(tmp_path, monkeypatch):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     def broken(*args, **kwargs):
         raise RuntimeError("the done line failed")
@@ -131,7 +131,7 @@ def test_a_failure_after_the_reply_was_made_counts_as_an_error(tmp_path, monkeyp
 
 
 def test_a_reply_whose_final_write_the_client_cut_is_an_abort_and_a_disconnection(tmp_path):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     app = app_for(tmp_path, StatsEngine())
     handler = server.make_handler(app)
@@ -160,8 +160,8 @@ def test_a_delivered_reply_counts_its_finish_reason(tmp_path):
 
 
 def test_delivery_settles_once_and_keeps_the_request_live_until_then():
-    from tensorfold.server import metrics
-    from tensorfold.server.cancellation import RequestCancelled
+    from providerone.server import metrics
+    from providerone.server.cancellation import RequestCancelled
 
     app = SimpleNamespace()
     tracker = health.of(app)

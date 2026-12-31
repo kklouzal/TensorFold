@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as F  # noqa: F401
 from mu_testlib import DEVICE, qdq  # noqa: F401
 
-from tensorfold.families.deepseek_v4.cuda.kernels import (
+from providerone.families.deepseek_v4.cuda.kernels import (
     attention_ops,
     compression,
     engram,

@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from expert_cache_oracle import ScalarPolicy, same_tensor_bits
-from tensorfold.cuda.expert_cache import HostExpertCache, _HALVE, _Policy, _VECTOR_MIN_CAPACITY, entry_bytes_for
+from providerone.cuda.expert_cache import HostExpertCache, _HALVE, _Policy, _VECTOR_MIN_CAPACITY, entry_bytes_for
 
 
 def test_tensor_bit_oracle_distinguishes_zero_sign_and_nan_payloads():

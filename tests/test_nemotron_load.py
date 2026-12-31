@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tensorfold.families import nemotron_h
+from providerone.families import nemotron_h
 
 
 @pytest.mark.parametrize("quant,named", [

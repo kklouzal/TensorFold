@@ -25,10 +25,10 @@ def data():
         return {'path': '/operator/' + path, 'bytes': 1, 'sha256': 'c' * 64}
     operation.update(case_authority=file('case.json'), execution_manifest=file('profile.json'),
                      prepared_execution=spec, teacher_scope=prepared.SCOPE, selector=prepared.selectors()[0])
-    case = {'schema': 'tensorfold.prepared-expert-teacher-case-v1', 'vocab': 248320, 'context': 262144,
+    case = {'schema': 'providerone.prepared-expert-teacher-case-v1', 'vocab': 248320, 'context': 262144,
             'input_ids': [1, 2, 3], 'max_frames': 64,
             'identity': {'case_id': 'explicit_fixture', 'model_sha256': 'a'*64, 'frontend_sha256': 'b'*64}}
-    plan = {'schema': 'tensorfold.owned-teacher-plan-v1', 'mode': 'capture', 'vocab': case['vocab'],
+    plan = {'schema': 'providerone.owned-teacher-plan-v1', 'mode': 'capture', 'vocab': case['vocab'],
             'context': case['context'], 'input_ids': case['input_ids'], 'max_frames': 64, 'reference': None,
             'read_timeout_s': 30, 'identity': {**case['identity'], 'run_id': 'fixture', 'profile_sha256': 'c'*64}}
     client = DriverTests().teacher_client()
@@ -54,7 +54,7 @@ def result(operation):
              'content_binding_complete': True, 'content_binding': ref('model-content-binding.json'),
              'parent_cuda_uninitialized': True, 'model_result': model, 'primary_error': None, 'post_errors': [],
              'scope': 'CPU schema fixture only'}
-    return {'schema': 'tensorfold.native-contract-host-result-v1', 'report_complete': True,
+    return {'schema': 'providerone.native-contract-host-result-v1', 'report_complete': True,
             'source_match': True, 'health_match': True, 'primary_error': None, 'cleanup_errors': [], 'attach_exit': 0,
             'container': {'Image': inner['image_id_declared'], 'State': {'Status': 'exited', 'Running': False,
                 'Pid': 0, 'ExitCode': 0, 'OOMKilled': False}}, 'inner': inner}
@@ -195,8 +195,8 @@ def test_host_prepared_dispatch_binds_flat_case_profile_and_new_contract_source(
         (owner.operator/'spec.json').write_text(json.dumps(inner))
         spec['inputs'][1] = file_record(owner.operator/'spec.json')
         spec['argv'][5], spec['argv'][7] = spec['inputs'][1]['sha256'], str(spec['inputs'][1]['bytes'])
-        spec['environment'].update(TENSORFOLD_PREFILL_ROWS='256', TENSORFOLD_SM70_PROFILE='reference',
-                                   TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN='grouped-v1')
+        spec['environment'].update(PROVIDERONE_PREFILL_ROWS='256', PROVIDERONE_SM70_PROFILE='reference',
+                                   PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN='grouped-v1')
         assert host.validate_data(spec)['mode'] == prepared.MODE
     finally:
         owner.doCleanups()

@@ -9,7 +9,7 @@ clamp boundaries, signed zeros, infinities and NaN.
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.activations import swiglu
+from providerone.families.deepseek_v4.cuda.kernels.activations import swiglu
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

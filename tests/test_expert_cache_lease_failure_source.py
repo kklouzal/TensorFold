@@ -28,14 +28,14 @@ def load():
 
     with patch.object(builtins, "__import__", guard):
         cleanup = {}
-        exec(compile((ROOT / "src/tensorfold/cleanup.py").read_text(), "actual_cleanup", "exec"), cleanup)
+        exec(compile((ROOT / "src/providerone/cleanup.py").read_text(), "actual_cleanup", "exec"), cleanup)
         ns = {"contextmanager": contextmanager, "raise_failures": cleanup["raise_failures"],
               "chain_state": cleanup["chain_state"], "restore_chain": cleanup["restore_chain"]}
-        source = ast.parse((ROOT / "src/tensorfold/cuda/expert_cache.py").read_text())
+        source = ast.parse((ROOT / "src/providerone/cuda/expert_cache.py").read_text())
         host = next(n for n in source.body if isinstance(n, ast.ClassDef) and n.name == "HostExpertCache")
         functions = [n for n in source.body if isinstance(n, ast.FunctionDef) and n.name == "_integer"]
         host.body = [n for n in host.body if isinstance(n, ast.FunctionDef) and n.name in {"lease", "_usable"}]
-        source = ast.parse((ROOT / "src/tensorfold/cuda/exl3/host_experts.py").read_text())
+        source = ast.parse((ROOT / "src/providerone/cuda/exl3/host_experts.py").read_text())
         exl = next(n for n in source.body if isinstance(n, ast.ClassDef) and n.name == "Exl3HostExpertCache")
         exl.body = [n for n in exl.body if isinstance(n, ast.FunctionDef) and n.name == "lease"]
         module = ast.Module(

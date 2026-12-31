@@ -4,7 +4,7 @@ import struct
 
 import pytest
 
-from tensorfold.cuda.nvfp4.modelopt_layout import (a4_bank, plan_workspace_bytes, runtime_workspace_bytes,
+from providerone.cuda.nvfp4.modelopt_layout import (a4_bank, plan_workspace_bytes, runtime_workspace_bytes,
                                                   window_workspace_bytes)
 
 PREFIX = "model.language_model.layers.0.mlp"
@@ -79,8 +79,8 @@ def test_host_authority_preserves_all_original_direct_scalars_and_payloads():
         pytest.skip("GPU-assisted loader byte packing requires CUDA; metadata/rollback controls remain CPU")
     from modelopt_a4_inputs import Reader
 
-    from tensorfold.cuda.nvfp4.experts_a4 import pack_projection_a4
-    from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
+    from providerone.cuda.nvfp4.experts_a4 import pack_projection_a4
+    from providerone.cuda.nvfp4.modelopt_experts import load_modelopt_a4
 
     class Cache:
         device = torch.device("cuda:0")
@@ -113,7 +113,7 @@ def test_invalid_global_calibration_never_publishes_or_reads_projection_payload(
     torch = pytest.importorskip("torch")
     from modelopt_a4_inputs import Reader
 
-    from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
+    from providerone.cuda.nvfp4.modelopt_experts import load_modelopt_a4
 
     reader = Reader()
     name = PREFIX + ".experts.0.gate_proj."
@@ -138,9 +138,9 @@ def test_real_cache_registration_admits_only_the_two_exact_complete_layouts():
     torch = pytest.importorskip("torch")
     import threading
 
-    from tensorfold.cuda.expert_cache import HostExpertCache, _Policy, entry_bytes_for
-    from tensorfold.cuda.nvfp4.host_layout import authority_fields_modelopt
-    from tensorfold.cuda.nvfp4.modelopt_cache import ModelOptExpertCache, _formats
+    from providerone.cuda.expert_cache import HostExpertCache, _Policy, entry_bytes_for
+    from providerone.cuda.nvfp4.host_layout import authority_fields_modelopt
+    from providerone.cuda.nvfp4.modelopt_cache import ModelOptExpertCache, _formats
 
     def fields(native):
         dtypes = {"U8": torch.uint8, "I32": torch.int32, "F32": torch.float32}
@@ -179,14 +179,14 @@ def test_real_cache_registration_admits_only_the_two_exact_complete_layouts():
     ([["full", True], ["full", False]], False, "explicit-full"),
     ([["checkpoint", False]], False, "non-native-full")])
 def test_expert_group_resolves_one_uniform_math_before_layout(policies, native, reason):
-    from tensorfold.cuda.nvfp4.modelopt_layout import expert_group_policy
+    from providerone.cuda.nvfp4.modelopt_layout import expert_group_policy
     assert expert_group_policy(policies) == (native, reason)
 
 
 @pytest.mark.parametrize("policies", [[], [["checkpoint", True], ["full", True]], [["checkpoint", 1]],
                                        [["invalid", True]], [["checkpoint"]]])
 def test_invalid_or_conflicting_rank_math_is_refused(policies):
-    from tensorfold.cuda.nvfp4.modelopt_layout import expert_group_policy
+    from providerone.cuda.nvfp4.modelopt_layout import expert_group_policy
     with pytest.raises(ValueError):
         expert_group_policy(policies)
 
@@ -201,8 +201,8 @@ def test_nonnative_checkpoint_declarations_are_validated_before_capability_dispa
 
 
 def test_mixed_bank_layout_uses_exact_allocation_order_and_native_host_transform_bound(monkeypatch):
-    from tensorfold.cuda.read_budget import reader_host_bytes
-    from tensorfold.families.qwen4_exp import ram_experts
+    from providerone.cuda.read_budget import reader_host_bytes
+    from providerone.families.qwen4_exp import ram_experts
 
     width, dims, count, layers = 640, 2560, 3, 12
     header = {}
@@ -246,9 +246,9 @@ def test_independent_activation_oracle_saturates_finite_overflow_and_defines_nan
 
 
 def test_gpu_load_logical_reduction_and_control_peak_is_dominated_by_layer_staging():
-    from tensorfold.cuda.capacity import _estimate_weights_from_headers
-    from tensorfold.cuda.geometry import indexed_weights
-    from tensorfold.cuda.nvfp4.modelopt_layout import loading_device_bytes, resident_loading_host_bytes
+    from providerone.cuda.capacity import _estimate_weights_from_headers
+    from providerone.cuda.geometry import indexed_weights
+    from providerone.cuda.nvfp4.modelopt_layout import loading_device_bytes, resident_loading_host_bytes
 
     for width, dims, experts in ((64, 64, 1), (640, 2560, 3), (640, 2560, 512)):
         header = infos(experts, width, dims)
@@ -265,7 +265,7 @@ def test_gpu_load_logical_reduction_and_control_peak_is_dominated_by_layer_stagi
 
 def test_common_input_proof_checks_every_expert_and_projection_by_exact_bits():
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda.nvfp4.experts_a4 import uniform_input_bits
+    from providerone.cuda.nvfp4.experts_a4 import uniform_input_bits
 
     values = torch.full((512, 2), .001964750699698925, dtype=torch.float32)
     assert uniform_input_bits(values)

@@ -7,12 +7,12 @@ import time
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
-from tensorfold.cuda.memory_gate import NoRoom
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
+from providerone.cuda.memory_gate import NoRoom
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
 
 
 class Store:
@@ -188,7 +188,7 @@ def test_leader_execution_epoch_and_fair_order_override_private_peer_controls(co
 
 
 def test_worker_boundary_settings_reach_every_rank_before_admit_finish_and_manifest(cohort):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     proposal_reads = [0] * 8
     for peer in cohort:
@@ -240,7 +240,7 @@ def test_worker_boundary_settings_reach_every_rank_before_admit_finish_and_manif
 
 
 def test_new_round_profile_prefill_quota_does_not_reuse_the_previous_effective_quota(cohort):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     for peer in cohort:
         decoder = peer.decoder
@@ -305,7 +305,7 @@ def test_uncertain_migration_failure_never_enters_normal_ack_join():
 
 
 def test_fatal_control_notifies_supervisor_once_and_keeps_the_first_error(monkeypatch):
-    from tensorfold.cuda import cohort as containment
+    from providerone.cuda import cohort as containment
 
     sent = []
     monkeypatch.setattr(containment, "notify_failure", lambda: sent.append(True))
@@ -317,7 +317,7 @@ def test_fatal_control_notifies_supervisor_once_and_keeps_the_first_error(monkey
 
 
 def test_failure_notification_does_not_replace_the_original_control_failure(monkeypatch):
-    from tensorfold.cuda import cohort as containment
+    from providerone.cuda import cohort as containment
 
     primary, secondary = RuntimeError("native control failed"), OSError("supervisor notification failed")
 
@@ -332,7 +332,7 @@ def test_failure_notification_does_not_replace_the_original_control_failure(monk
 
 
 def test_only_the_leader_calls_stop_policies_and_all_peers_keep_the_same_prefix(cohort):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     calls = []
     for peer in cohort:
@@ -367,7 +367,7 @@ def test_only_the_leader_calls_stop_policies_and_all_peers_keep_the_same_prefix(
 
 
 def test_control_arriving_during_long_prefill_applies_before_the_next_global_chunk(cohort):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     for peer in cohort:
         decoder = peer.decoder
@@ -707,7 +707,7 @@ def test_real_scheduler_noroom_catches_release_rpc_frames_before_live_retry(coho
         pass
     root = cohort[0]
     if policy == 'fifo':
-        from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+        from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
         store = root.comm.store
         def wait(keys, duration):
             assert duration in (timedelta(hours=1), timedelta(seconds=60), timedelta(seconds=ERROR_AGREEMENT_S))
@@ -830,7 +830,7 @@ def test_control_pipes_carry_operations_without_store_keys():
 
 
 def test_a_command_can_hold_each_piped_peers_own_bytes():
-    from tensorfold.cuda.control_pipes import ControlPipes
+    from providerone.cuda.control_pipes import ControlPipes
 
     store = BatchStore()
     leader, *peers = [ControlPipes(store, rank, 3, timeout_s=3600, max_frame=300_000) for rank in range(3)]
@@ -872,7 +872,7 @@ def test_departed_piped_peer_poisons_the_leader_instead_of_waiting():
 
 
 def test_peer_without_the_leader_directory_keeps_the_store_protocol(monkeypatch):
-    from tensorfold.cuda import control_pipes
+    from providerone.cuda import control_pipes
 
     store = BatchStore()
     leader = TensorParallelDecoder(Decoder(0, 2, store, pipes=True), SimpleNamespace(_abort_comm=False))

@@ -191,7 +191,7 @@ print(json.dumps(result))
             files[name] = {"status": "ok", "output_utf8": data.decode("utf-8")}
         except OSError as error:
             files[name] = {"status": "unavailable", "error": type(error).__name__ + ": " + str(error)}
-    return {"schema": "tensorfold.v100-platform", "schema_version": 1, "evidence": "inventory-only",
+    return {"schema": "providerone.v100-platform", "schema_version": 1, "evidence": "inventory-only",
             "captured_unix_s": time.time(), "host": platform.node(), "platform": platform.platform(),
             "python": sys.version, "source": source, "devices": devices, "commands": facts, "files": files,
             "source_worktree": capture(["git", "status", "--porcelain"], timeout=timeout, limit=65536),
@@ -203,8 +203,8 @@ print(json.dumps(result))
 
 
 def profile(stats):
-    if not isinstance(stats, dict) or stats.get("object") != "tensorfold.stats":
-        raise ValueError("ordinary public TensorFold stats required")
+    if not isinstance(stats, dict) or stats.get("object") != "providerone.stats":
+        raise ValueError("ordinary public ProviderOne stats required")
     plan = stats.get("capacity_plan") or {}
     solved = plan.get("session_capacity") or {}
     capacity = positive(solved.get("resident_capacity"), "computed resident capacity")
@@ -245,7 +245,7 @@ def matrix(stats, *, max_cases=100000):
     # Every step is represented; thresholds never truncate a non-threshold or
     # above-32 endpoint. Other axes are explicit gates, not a Cartesian-product
     # claim that a short-prompt HTTP run exercised state retention.
-    return {"schema": "tensorfold.v100-adaptive-matrix", "schema_version": 1,
+    return {"schema": "providerone.v100-adaptive-matrix", "schema_version": 1,
             "evidence": "test-plan-unrun", "profile": effective,
             "concurrency": list(range(1, capacity + 1)),
             "contexts": sorted({min(context, 4096), min(context, 65536), context}),
@@ -311,7 +311,7 @@ def transfers(*, payload_bytes=16 << 20, reps=16):
                     source_device, destination_device, peer)
             del destination
         del source
-    return {"schema": "tensorfold.v100-transfer-diagnostic", "schema_version": 1,
+    return {"schema": "providerone.v100-transfer-diagnostic", "schema_version": 1,
             "evidence": "isolated-copy-measurement", "captured_unix_s": time.time(),
             "torch": torch.__version__, "cuda_runtime": torch.version.cuda,
             "visible_devices": count, "rows": rows,
@@ -400,7 +400,7 @@ def benchmark(args):
             raise ValueError("stats response exceeds byte limit")
         return protocol.object_json(raw)
 
-    report = {"schema": "tensorfold.v100-adaptive-benchmark", "schema_version": 1,
+    report = {"schema": "providerone.v100-adaptive-benchmark", "schema_version": 1,
               "evidence": "short-prompt-sse-workload", "complete": False, "passed": False,
               "cells": [], "warmup_requests": [],
               "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),

@@ -44,7 +44,7 @@ def test_fixed_operation_input_is_closed_bounded_and_duplicate_free(tmp_path):
     import json
 
     from tools.v100_owned_qualification import _ragged_input
-    data = {'schema': 'tensorfold.native-ragged-replay-input-v2', 'key': [28, 8],
+    data = {'schema': 'providerone.native-ragged-replay-input-v2', 'key': [28, 8],
             'layouts': [list(counts) for counts in LAYOUTS], 'slots': 10,
             'maximum_context_rows': 10, 'comparison': 'bit-exact', 'mtp_single_row_groups': list(MTP_SINGLE_ROW_GROUPS)}
     path = tmp_path / 'input.json'
@@ -69,14 +69,14 @@ def accounting_inputs(monkeypatch):
     """Controlled metadata schema only; never GPU/model/replay proof."""
     import copy
 
-    for name in ('TENSORFOLD_MEMORY_RESERVE_GIB', 'TENSORFOLD_CUDA_MEMORY_RESERVE_GIB',
-                 'TENSORFOLD_CUDA_MEMORY_LIMIT_GB', 'TENSORFOLD_MULTI_GRAPH_MIB'):
+    for name in ('PROVIDERONE_MEMORY_RESERVE_GIB', 'PROVIDERONE_CUDA_MEMORY_RESERVE_GIB',
+                 'PROVIDERONE_CUDA_MEMORY_LIMIT_GB', 'PROVIDERONE_MULTI_GRAPH_MIB'):
         monkeypatch.delenv(name, raising=False)
     keys = [['verify', n, 1] for n in (1, 2, 3, 4, 5)] + [['mtp', n, 1] for n in (1, 2, 3, 4, 5)]
     keys += [[role, n * width, n] for n in (2, 4, 8, 16, 24) for width in (1, 5) for role in ('verify', 'mtp')]
     keys += [['verify', 28, 8], ['mtp', 28, 8], *[['mtp', n, n] for n in MTP_SINGLE_ROW_GROUPS]]
     measured = [{'bytes': 1, 'pieces': 2, 'accounting': {
-        'schema': 'tensorfold.exact-graph-key-v1', 'rank': 0, 'role': role, 'rows': rows, 'participants': count,
+        'schema': 'providerone.exact-graph-key-v1', 'rank': 0, 'role': role, 'rows': rows, 'participants': count,
         'pieces': 2, 'prior_keys': i, 'prior_bytes': i, 'physical_delta_bytes': 1,
         'allocated_delta_bytes': 0, 'reserved_delta_bytes': 0, 'budget_bytes': 100, 'admitted': True}}
         for i, (role, rows, count) in enumerate(keys)]
@@ -187,16 +187,16 @@ def test_accounting_metadata_is_paid_in_pre_engine_host_credit(tmp_path, monkeyp
     import json
     from types import SimpleNamespace
 
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Config
+    from providerone.families.qwen4_exp.cuda.weight_types import Config
     from tools.v100_owned_qualification import _history_resources, _ragged_resources
     cfg = SimpleNamespace(layer_types=['linear'] * 36 + ['attention'] * 12, layers=48,
         nv=48, nk=16, dv=128, dk=128, conv_kernel=4, ple_kernel=4, ngram_size=3,
         streams=4, hidden=2560, head_dim=256, index_dim=128, index_ratio=4, vocab=262144)
     monkeypatch.setattr(Config, 'read', lambda _path: cfg)
-    for name in ('TENSORFOLD_MEMORY_RESERVE_GIB', 'TENSORFOLD_CUDA_MEMORY_RESERVE_GIB',
-                 'TENSORFOLD_CUDA_MEMORY_LIMIT_GB', 'TENSORFOLD_MULTI_GRAPH_MIB'):
+    for name in ('PROVIDERONE_MEMORY_RESERVE_GIB', 'PROVIDERONE_CUDA_MEMORY_RESERVE_GIB',
+                 'PROVIDERONE_CUDA_MEMORY_LIMIT_GB', 'PROVIDERONE_MULTI_GRAPH_MIB'):
         monkeypatch.delenv(name, raising=False)
-    data = {'schema': 'tensorfold.native-ragged-replay-input-v2', 'key': [28, 8],
+    data = {'schema': 'providerone.native-ragged-replay-input-v2', 'key': [28, 8],
             'layouts': [list(counts) for counts in LAYOUTS], 'slots': 10,
             'maximum_context_rows': 10, 'comparison': 'bit-exact', 'mtp_single_row_groups': list(MTP_SINGLE_ROW_GROUPS)}
     path = tmp_path / 'input.json'
@@ -211,7 +211,7 @@ def test_accounting_metadata_is_paid_in_pre_engine_host_credit(tmp_path, monkeyp
     assert paid['accounting_host_bytes'] == 2 * expected['per_rank_payload_bytes'] + paid['accounting_eager_encoding_bytes']
     assert paid['global_host_obligation_bytes'] == 8 * paid['per_rank_payload_bytes']
     assert paid['per_rank_payload_bytes'] > 3 * paid['snapshot_payload_bytes'] + paid['accounting_host_bytes']
-    monkeypatch.setenv('TENSORFOLD_CUDA_MEMORY_RESERVE_GIB', '0')
+    monkeypatch.setenv('PROVIDERONE_CUDA_MEMORY_RESERVE_GIB', '0')
     with pytest.raises(ValueError, match='unchanged default'):
         _ragged_resources(args, cli, path)
 

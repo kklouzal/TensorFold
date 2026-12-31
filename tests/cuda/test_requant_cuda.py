@@ -1,9 +1,9 @@
-"""Requantized copies on CUDA (tensorfold.cuda.requant): products within E4M3 error, heads shared, sizes as counted."""
+"""Requantized copies on CUDA (providerone.cuda.requant): products within E4M3 error, heads shared, sizes as counted."""
 
 import pytest
 import torch
 
-from tensorfold.cuda.requant import Head, nvfp4_rows, prefix, requant_rows, requantize, resident_bytes, staging_bytes
+from providerone.cuda.requant import Head, nvfp4_rows, prefix, requant_rows, requantize, resident_bytes, staging_bytes
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
@@ -161,7 +161,7 @@ def test_nvfp4_build_stays_within_its_staging_estimate():
 
 def test_expert_quantize_is_the_shared_recipe_per_expert():
     """``nvfp4.experts.quantize`` (Flash Next drafts) = ``nvfp4_rows`` per expert = the previous whole-tensor recipe."""
-    from tensorfold.cuda.nvfp4 import experts as nvx
+    from providerone.cuda.nvfp4 import experts as nvx
     from tests.test_requant import _recipe_oracle
 
     gen = torch.Generator(device="cuda").manual_seed(21)
@@ -179,8 +179,8 @@ def test_expert_quantize_is_the_shared_recipe_per_expert():
 
 @pytest.mark.parametrize('rows', [1, 2, 3, 4])
 def test_native_a8_proposal_head_actual_hidden_width_owns_fp32_and_preserves_weight_words(rows):
-    from tensorfold.cuda.requant import TokenFp8Head
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.requant import TokenFp8Head
+    from providerone.cuda.nvfp4 import checkpoint
     from tests.cuda.test_nvfp4_checkpoint import _channel_lin, _err, _token_ref, _token_rows
 
     # Reuse independent token-quantizer/product oracles; no new numerical margin.
@@ -203,9 +203,9 @@ def test_native_a8_proposal_head_actual_hidden_width_owns_fp32_and_preserves_wei
 
 @pytest.mark.parametrize('bad', [float('nan'), float('inf'), -float('inf')])
 def test_native_a8_head_nonfinite_source_cannot_publish_a_valid_proposal(bad):
-    from tensorfold.cuda.requant import TokenFp8Head
-    from tensorfold.cuda.speculative import Chains
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.cuda.requant import TokenFp8Head
+    from providerone.cuda.speculative import Chains
+    from providerone.engine.exact_sampling import Sampling
     source=Head(requantize(torch.ones((128,2816),device='cuda',dtype=torch.bfloat16),'fp8'),'fp8',softcap=30.0)
     x=torch.ones((1,2816),device='cuda',dtype=torch.bfloat16);x[0,0]=bad
     logits=TokenFp8Head(source)(x)

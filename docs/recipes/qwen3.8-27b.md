@@ -4,8 +4,8 @@ How to serve the dense Qwen3.5 and Qwen3.8 models on one or two NVIDIA GPUs. The
 separate DFlash2 model.
 
 ```bash
-tensorfold pull TensorFold/Qwen3.8-27B-MLX-4bit z-lab/Qwen3.8-27B-DFlash2
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --name bench
+providerone pull TensorFold/Qwen3.8-27B-MLX-4bit z-lab/Qwen3.8-27B-DFlash2
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --name bench
 ```
 
 The server uses DFlash2 by itself once it is pulled. Without a drafter it does not start, unless you pass `--no-drafts`.
@@ -35,18 +35,18 @@ Use the [CUDA container setup](../../RUNBOOK.md#dgx-spark) for any of them. What
 The command at the top serves one GPU. For two, pull the model and drafter on both machines, then start rank 1 before rank 0:
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
 ```
 
 One and two GPUs each have their own serial reference: replies can differ in the last bits between them. For developers:
-[kernel map](../../src/tensorfold/families/qwen3_5/cuda/README.md).
+[kernel map](../../src/providerone/families/qwen3_5/cuda/README.md).
 
 ### NVFP4 checkpoints
 
 ```bash
-tensorfold pull nvidia/Qwen3.8-27B-NVFP4 z-lab/Qwen3.8-27B-DFlash2
-tensorfold serve nvidia/Qwen3.8-27B-NVFP4 --host 0.0.0.0 --port 8080
+providerone pull nvidia/Qwen3.8-27B-NVFP4 z-lab/Qwen3.8-27B-DFlash2
+providerone serve nvidia/Qwen3.8-27B-NVFP4 --host 0.0.0.0 --port 8080
 ```
 
 The engine reads NVIDIA's ModelOpt export as it ships, compressed-tensors NVFP4 and FP8 exports, and mixed ModelOpt exports such as
@@ -95,12 +95,12 @@ leave decoded text unchanged):
 
 ```bash
 TOKENIZER=$(python3 -c "from huggingface_hub import hf_hub_download as get; print(get('Qwen/Qwen3.8-27B', 'tokenizer.json', revision='1d4bf0f2ff6012fd82039f2fa52739d0dd7c60c0'))")
-tensorfold serve AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED --tokenizer "$TOKENIZER"
+providerone serve AEON-7/Qwen3.8-27B-AEON-ULTIMATE-UNCENSORED-NVFP4-MIXED --tokenizer "$TOKENIZER"
 ```
 
 With the upstream tokenizer, the default precision and DFlash2, on one DGX Spark (GB10), 2026-10-19: 512-token greedy replies decoded at 76.4 (code), 30.5
 (chat), 81.1 (JSON) and 11.1 (Hindi) tok/s in the engine at an 8,192-token context, against 11.2-12.2 without drafts, and at 31-53 tok/s through
-`tensorfold serve` with short and 4,096-token prompts. Prompts ran at about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. Tool use, recall
+`providerone serve` with short and 4,096-token prompts. Prompts ran at about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. Tool use, recall
 and output quality against a reference were not tested
 ([conditions](../records/optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19)).
 
@@ -111,11 +111,11 @@ The engine reads turboderp's EXL3 packs (`turboderp/Qwen3.8-27B-exl3`, a branch 
 
 ```bash
 python -c "from huggingface_hub import snapshot_download as d; d('turboderp/Qwen3.8-27B-exl3', revision='3.00bpw', local_dir='qwen27b-exl3-3.00bpw')"
-tensorfold pull z-lab/Qwen3.8-27B-DFlash2
-tensorfold serve qwen27b-exl3-3.00bpw --host 0.0.0.0 --port 8080
+providerone pull z-lab/Qwen3.8-27B-DFlash2
+providerone serve qwen27b-exl3-3.00bpw --host 0.0.0.0 --port 8080
 ```
 
-Measured on one DGX Spark (GB10) through `tensorfold serve`, the 3.00bpw pack against the MLX 4-bit checkpoint on
+Measured on one DGX Spark (GB10) through `providerone serve`, the 3.00bpw pack against the MLX 4-bit checkpoint on
 the same engine and box, the [public benchmark command](README.md#measurements), medians of 15 runs a cell:
 
 | Cell | EXL3 3.00bpw | MLX 4-bit | vLLM MTP=3 |
@@ -135,7 +135,7 @@ measured here.
 ## Several requests
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --parallel 16 --context 8192 --name bench
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --parallel 16 --context 8192 --name bench
 ```
 
 `--parallel N` decodes up to N requests in shared rounds: each stream verifies its own DFlash2 tree in one
@@ -145,20 +145,20 @@ there. Each stream's caches reserve addresses for its prompt and reply once, at 
 then, one GPU a step at a time while memory lasts, in place ([cache memory](cuda.md#cache-memory)).
 
 On one DGX Spark, with the workload from issue #38 (48 chat requests of 3,000 to 5,100 tokens sharing a
-2,900-token system prompt, up to 512 tokens each, greedy, all sent at once), TensorFold serves 161.7 tok/s at
+2,900-token system prompt, up to 512 tokens each, greedy, all sent at once), ProviderOne serves 161.7 tok/s at
 16 in flight with a 25.4 GiB peak (nvidia-smi). vLLM with `nvidia/Qwen3.8-27B-NVFP4`, MTP=3, prefix caching
-and `--max-num-seqs 16` serves 132.1 tok/s at 51.7 GiB on the same Spark. At 8 and 4 in flight TensorFold
+and `--max-num-seqs 16` serves 132.1 tok/s at 51.7 GiB on the same Spark. At 8 and 4 in flight ProviderOne
 serves 147.5 and 112.0 tok/s. `tools/shared_prefix_prompts.py` builds the workload and
 `tools/shared_prefix_load.py` sends it (`--concurrency`, `--mem` for the memory peak).
 
 ## Context and YaRN
 
-The checkpoints declare 262,144 positions of default RoPE, and `tensorfold serve` admits that by default. On CUDA,
+The checkpoints declare 262,144 positions of default RoPE, and `providerone serve` admits that by default. On CUDA,
 `--yarn-factor F` extends the text RoPE with static YaRN to F times the native positions; the upstream card's
 1,000,000-token reach is `--yarn-factor 4` (1,048,576 positions):
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --yarn-factor 4 --context 1048576
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --yarn-factor 4 --context 1048576
 ```
 
 - YaRN applies to every prompt and decode path, for MLX, EXL3 and NVFP4 checkpoints. Both ranks of `--tp 2` need the same factor.
@@ -171,7 +171,7 @@ tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --yarn-factor 4 --context 10485
 
 ## Structured output
 
-With `pip install 'tensorfold[grammar]'` (xgrammar), serving on one or two GPUs enforces `response_format` and the
+With `pip install 'providerone[grammar]'` (xgrammar), serving on one or two GPUs enforces `response_format` and the
 `guided_*` fields: target rows are masked by their paths' grammar before sampling. The rules under
 [replies and sampling](#replies-and-sampling) apply. See [the API reference](../api.md#structured-output).
 

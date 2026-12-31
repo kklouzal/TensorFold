@@ -37,8 +37,8 @@ def test_parallel_startup_is_admitted_before_any_load(tmp_path, fake_runtime, fa
 @pytest.mark.parametrize("family,world", [("linear", 1), ("linear", 2), ("indexed", 1)])
 def test_parallel_window_that_cannot_fit_every_stream_is_refused_before_loading(tmp_path, monkeypatch, fake_runtime,  # noqa: F811
                                                                                 family, world):
-    from tensorfold.cuda.geometry import indexed_stream_geometry, multi_graph_request, stream_geometry
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
+    from providerone.cuda.geometry import indexed_stream_geometry, multi_graph_request, stream_geometry
+    from providerone.families.qwen4_exp.cuda.prompt_plan import POINTS
     checkpoint(tmp_path, small_config(), WEIGHTS)
     calls, capacity = fake_runtime
     # one GPU: the window is what one stream reaches beside the others' first rows; two ranks: every stream's;
@@ -67,11 +67,11 @@ def test_parallel_window_that_cannot_fit_every_stream_is_refused_before_loading(
 def test_concurrent_admission_plans_graph_memory_only_where_rounds_are_captured(tmp_path, monkeypatch,
                                                                               fake_runtime,  # noqa: F811
                                                                               vram_experts, graphs, planned):
-    """Flash Next's concurrent decoder plans TENSORFOLD_MULTI_GRAPH_MIB only when it can capture its rounds: experts
+    """Flash Next's concurrent decoder plans PROVIDERONE_MULTI_GRAPH_MIB only when it can capture its rounds: experts
     read through a host cache (--vram-experts) decline capture, so admission keeps that memory for the caches."""
 
-    from tensorfold.cuda import geometry
-    from tensorfold.families.qwen4_exp import ram_experts
+    from providerone.cuda import geometry
+    from providerone.families.qwen4_exp import ram_experts
 
     class Planned(Exception):
         pass
@@ -97,7 +97,7 @@ def test_concurrent_admission_plans_graph_memory_only_where_rounds_are_captured(
 
 
 def test_stream_geometry_counts_every_stream_and_kept_prompt_end():
-    from tensorfold.cuda.geometry import draft_geometry, indexed_stream_geometry, stream_geometry
+    from providerone.cuda.geometry import draft_geometry, indexed_stream_geometry, stream_geometry
     text = small_config()
     for make in (lambda n, keep: stream_geometry(text, 1, n, keep),
                  lambda n, keep: indexed_stream_geometry(text, n, 4, keep, mtp=True)):
@@ -118,10 +118,10 @@ def test_stream_geometry_counts_every_stream_and_kept_prompt_end():
 def test_flash_parallel_decoder_allocations_are_budgeted(monkeypatch, allocations, streams, kv_dtype,  # noqa: F811
                                                          bits, prefill_rows):
     arrays, fake = allocations
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     for mod in (state, state.gdn_mod, state.attn_mod, state.moe_mod, state.kvcache):
         monkeypatch.setattr(mod, "torch", fake)
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     # Record the round's replay scratch too, and let the production owner walk
     # recognize allocation-only tensors rather than silently counting zero.
     monkeypatch.setattr(multi.gdn_multi, "torch", fake)
@@ -140,8 +140,8 @@ def test_flash_parallel_decoder_allocations_are_budgeted(monkeypatch, allocation
                               mtp=SimpleNamespace(), meta={"world": 1}, head=SimpleNamespace(n=1024), comm=None,
                               draft_ids=None, x3=None, positions=None)  # Unbound positions; grouped Q4, no EXL3/HC owners.
     slots, depth, keep = 65536, 3, 8
-    from tensorfold.cuda.geometry import indexed_prompt_bytes, indexed_stream_geometry, kv_bytes
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import CUTS, POINTS
+    from providerone.cuda.geometry import indexed_prompt_bytes, indexed_stream_geometry, kv_bytes
+    from providerone.families.qwen4_exp.cuda.prompt_plan import CUTS, POINTS
     assert POINTS == CUTS + 1                    # a piece ends at the point past CUTS, kept too
     workspace = indexed_prompt_bytes(text, prefill_rows)
     dec = multi.MultiDecoder(weights, slots=streams, capacity=slots, depth=depth, keep=keep,
@@ -172,7 +172,7 @@ def test_flash_parallel_decoder_allocations_are_budgeted(monkeypatch, allocation
 def handshake(monkeypatch, path, rank, **kw):
     """The settings row a rank sends in the two-rank handshake (the constructor stops right after sending it)."""
     import torch.distributed as dist
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     class Sent(Exception):
         pass
@@ -197,7 +197,7 @@ def test_two_ranks_with_different_streams_or_context_refuse_to_start(tmp_path, m
                                                                      peer):
     import torch
     import torch.distributed as dist
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     checkpoint(tmp_path, small_config(), WEIGHTS)
     calls, _ = fake_runtime
@@ -221,8 +221,8 @@ def test_two_ranks_with_different_prompt_precision_refuse_to_start(tmp_path, mon
 
     import torch
     import torch.distributed as dist
-    from tensorfold.cuda import prompt_precision
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.cuda import prompt_precision
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     checkpoint(tmp_path, small_config(), WEIGHTS)
     calls, _ = fake_runtime

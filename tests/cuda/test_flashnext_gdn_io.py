@@ -8,7 +8,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.cuda import gdn, gdn_io  # noqa: E402
+from providerone.families.qwen4_exp.cuda import gdn, gdn_io  # noqa: E402
 from kernel_inputs import gdn_inputs  # noqa: E402
 
 DEV = "cuda"
@@ -57,10 +57,10 @@ def test_front_takes_each_rows_own_stream():
         assert torch.equal(x, torch.cat([a, b]))
 
 
-@pytest.mark.skipif(importlib.util.find_spec("tensorfold.cuda.kernels") is None,
-                    reason="needs the shared recurrence (tensorfold.cuda.kernels.gdn)")
+@pytest.mark.skipif(importlib.util.find_spec("providerone.cuda.kernels") is None,
+                    reason="needs the shared recurrence (providerone.cuda.kernels.gdn)")
 def test_front_recurrence_back_give_the_chain_kernels_layer():
-    from tensorfold.cuda.kernels import gdn as shared
+    from providerone.cuda.kernels import gdn as shared
 
     rows = 6
     p, cs, cw, state, a_log, dt, nw = gdn_inputs(rows, 6)
@@ -73,10 +73,10 @@ def test_front_recurrence_back_give_the_chain_kernels_layer():
     assert torch.equal(got, out) and torch.equal(got_xs, xs)
 
 
-@pytest.mark.skipif(importlib.util.find_spec("tensorfold.cuda.kernels") is None,
-                    reason="needs the shared recurrence (tensorfold.cuda.kernels.gdn)")
+@pytest.mark.skipif(importlib.util.find_spec("providerone.cuda.kernels") is None,
+                    reason="needs the shared recurrence (providerone.cuda.kernels.gdn)")
 def test_shared_replay_gives_the_chain_kernels_states():
-    from tensorfold.cuda.kernels import gdn as shared
+    from providerone.cuda.kernels import gdn as shared
 
     rows, keep = 6, 4
     p, cs, cw, state, a_log, dt, nw = gdn_inputs(rows, 7)

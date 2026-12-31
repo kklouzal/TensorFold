@@ -16,7 +16,7 @@ import pytest
 torch = pytest.importorskip("torch")
 HAS_CUDA = importlib.util.find_spec("triton") is not None and torch.cuda.is_available()
 
-from tensorfold.families.qwen4_exp.cuda import nvfp4  # noqa: E402
+from providerone.families.qwen4_exp.cuda import nvfp4  # noqa: E402
 
 
 def _block_scale(n: int, k: int, g: torch.Generator):
@@ -48,7 +48,7 @@ def test_dequantize_is_modelopts_formula():
 
     import numpy as np
 
-    from tensorfold.cuda.nvfp4 import format as fmt
+    from providerone.cuda.nvfp4 import format as fmt
 
     words, scale, _, _ = fake_layer(64, 128, seed=3)
     scale2 = 0.0123
@@ -197,6 +197,6 @@ def test_a_packed_table_holds_the_checkpoints_own_bytes():
 def test_the_nvfp4_experts_are_capturable():
     """The NVFP4 MoE step keeps its plan on the device (the grouped kernel), so decode graphs capture it."""
 
-    from tensorfold.families.qwen4_exp.cuda import nvfp4_moe
+    from providerone.families.qwen4_exp.cuda import nvfp4_moe
 
     assert nvfp4_moe.MoE4.capturable is True

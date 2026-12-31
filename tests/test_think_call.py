@@ -9,8 +9,8 @@ from typing import Any
 
 import pytest
 
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server.text import CHANNEL_MARKERS, split_thinking
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server.text import CHANNEL_MARKERS, split_thinking
 
 CALL = "<tool_call>\n<function=terminal>\n<parameter=command>\nls\n</parameter>\n</function>\n</tool_call>"
 REASONING = "The user wants the files listed. I will run ls.\n"
@@ -51,7 +51,7 @@ def events(text: str) -> list[dict[str, Any]]:
 def test_the_cuda_server_returns_the_call(tmp_path, call):
     import re
 
-    from tensorfold.cuda import server
+    from providerone.cuda import server
     from tests.test_cuda_admission import http_server, post as cuda_post
 
     special = {"<tool_call>": 1000, "</tool_call>": 1001}

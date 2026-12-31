@@ -11,10 +11,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import decode, forward, multi
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import decode, forward, multi
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_indexer_history import Allocator, data
 from tests.test_sm70_rotorquant_state import model
 

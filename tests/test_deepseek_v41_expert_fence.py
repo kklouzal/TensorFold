@@ -30,7 +30,7 @@ def _fenceable(monkeypatch):
     step, announce = d.e.step, d.e.announce
 
     def recorded_step(entries, ids, logits_rows, flags=0, **options):
-        from tensorfold.families.deepseek_v4.cuda import engine as E
+        from providerone.families.deepseek_v4.cuda import engine as E
         launches.append(("decode" if flags & E.F_COMPACT else "chunk", list(entries)))
         return step(entries, ids, logits_rows, flags, **options)
 
@@ -121,7 +121,7 @@ def test_a_stream_cancelled_while_fenced_leaves_and_the_others_continue(monkeypa
 
 
 def test_a_dspark_fence_settles_the_vector_in_flight_first(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     d = object.__new__(FixedDraftDecoder)
     order = []
@@ -157,7 +157,7 @@ class _Live:
 
 
 def _engine(decoder, live=None):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     engine = object.__new__(DS41Engine)
     engine.decoder, engine.expert_live = decoder, live or _Live()
@@ -354,9 +354,9 @@ def test_a_client_leaving_during_the_hold_ends_its_request_and_admission_resumes
 # ------------------------------------------------------------------------------------------- apply: captures
 @pytest.mark.parametrize("combine", (False, True))
 def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monkeypatch, combine):
-    from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
-    from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import placement_digest
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import local_expert_layout, plan_expert_transfers
+    from providerone.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
+    from providerone.families.deepseek_v4.cuda.expert_rebalance_wire import placement_digest
+    from providerone.families.deepseek_v4.cuda.expert_transfer import local_expert_layout, plan_expert_transfers
 
     monkeypatch.setattr(torch.cuda, "current_stream", lambda _device: SimpleNamespace(synchronize=lambda: None))
     group = 192                                                            # 384 experts, ETP4: two groups
@@ -408,7 +408,7 @@ def test_live_placements_keep_the_captures_unless_the_combine_path_changes(monke
 
 
 def test_the_developer_trigger_swaps_layer_zero_until_its_epoch(tmp_path):
-    from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
+    from providerone.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
 
     history = ExpertBalanceState(tmp_path / "expert-load.json", checkpoint="fixture", etp=4, layers=2, experts=8,
                                  half_life_routes=4)

@@ -7,13 +7,13 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.compact_indexer import (
+from providerone.families.qwen4_exp.cuda.compact_indexer import (
     CoordinateWindow, Staging, issue_text_indexer_coordinates,
     stage_target_indexer_frame, stage_mtp_indexer_frame, stage_text_indexer_frame,
     validate_target_indexer_frame, validate_mtp_indexer_frame,
 )
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
-from tensorfold.families.qwen4_exp.cuda.input_preparation import InputPreparationContext
+from providerone.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
+from providerone.families.qwen4_exp.cuda.input_preparation import InputPreparationContext
 from test_qwen4_exp_position_coordinates import policy
 
 
@@ -47,7 +47,7 @@ def prepared(*, mtp=False, profile_identity="1" * 64, context_identity=None, hos
 @pytest.mark.parametrize("mtp", [False, True])
 @pytest.mark.parametrize("route", ["issued", "text", "clear"])
 def test_foreign_full_profile_is_refused_before_frame_or_text_writes(monkeypatch, mtp, route):
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
 
     buffers, position, states, windows, segments = prepared(mtp=mtp, context_identity="1" * 64)
     stage = stage_mtp_indexer_frame if mtp else stage_target_indexer_frame
@@ -78,9 +78,9 @@ def test_foreign_full_profile_is_refused_before_frame_or_text_writes(monkeypatch
 
 @pytest.mark.parametrize("route", ["target", "mtp", "compute", "mixed", "mtp_compute"])
 def test_foreign_full_profile_is_rejected_before_proofs_or_persistent_compute(monkeypatch, route):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import forward
-    from tensorfold.families.qwen4_exp.cuda import mtp as method, position_coordinates as issuer
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import mtp as method, position_coordinates as issuer
 
     is_mtp = route in ("mtp", "mtp_compute")
     buffers, _position, _states, windows, segments = prepared(mtp=is_mtp, context_identity="1" * 64)
@@ -134,7 +134,7 @@ def test_actual_multiple_state_proofs_bind_final_shared_versions_under_inference
 
 
 def test_failed_second_copy_revokes_old_frame_and_publishes_no_candidate(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
 
     buffers, _position, _states, windows, segments = prepared()
     stage_target_indexer_frame(buffers, segments, windows)
@@ -162,9 +162,9 @@ def test_failed_second_copy_revokes_old_frame_and_publishes_no_candidate(monkeyp
 
 @pytest.mark.parametrize("partial", [False, True])
 def test_unretired_frame_failure_keeps_primary_and_uses_existing_cohort_marker(monkeypatch, partial):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     buffers, _position, states, windows, segments = prepared()
     primary, retirement, notified = MemoryError("partial coordinate copy"), ValueError("coordinate event"), []
@@ -203,7 +203,7 @@ def test_unretired_frame_failure_keeps_primary_and_uses_existing_cohort_marker(m
 
 @pytest.mark.parametrize("changed", ["values", "profile", "generation", "epoch"])
 def test_invalid_frame_is_rejected_before_target_or_mixed_persistent_work(monkeypatch, changed):
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import forward
 
     buffers, _position, states, windows, segments = prepared()
     stage_target_indexer_frame(buffers, segments, windows)
@@ -248,7 +248,7 @@ def test_actual_frame_error_stays_primary_when_cohort_notification_fails(mtp, ch
 
 
 def test_native_writer_increments_the_actual_shared_frame_counter_before_submission(monkeypatch):
-    from tensorfold.cuda.sm70 import compact_indexer as native
+    from providerone.cuda.sm70 import compact_indexer as native
 
     buffers, _position, _states, windows, segments = prepared()
     stage_target_indexer_frame(buffers, segments, windows)
@@ -285,7 +285,7 @@ def test_plain_text_domain_uses_live_rows_and_known_host_delta_without_a_device_
 
 
 def test_state_snapshot_identity_contains_the_actual_position_profile_epoch():
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_native_owner_adapter import _weights
 
     def make(epoch):
@@ -303,9 +303,9 @@ def test_state_snapshot_identity_contains_the_actual_position_profile_epoch():
 
 @pytest.mark.parametrize("mtp", [False, True])
 def test_owner_attention_and_pooling_use_the_selected_role_operands(monkeypatch, mtp):
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda.history_owner import prepare
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda.history_owner import prepare
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_native_owner_adapter import _weights
 
     weights = _weights(4 if mtp else 0)
@@ -342,7 +342,7 @@ def test_owner_attention_and_pooling_use_the_selected_role_operands(monkeypatch,
 
 @pytest.mark.parametrize('mtp', [False, True])
 def test_paid_host_text_stage_reuses_storage_and_publishes_current_full_batch(monkeypatch, mtp):
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
     b, p, states, _, segments = prepared(mtp=mtp, host_coordinates=True)
     stage = b.compact_indexer_stage
     host = stage._host[int(mtp)]
@@ -423,7 +423,7 @@ def test_invalid_host_recipe_stops_before_final_device_frame_write():
 
 
 def test_copy_failure_remains_primary_when_host_completion_record_also_fails(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
     b, _p, _states, _, segments = prepared(host_coordinates=True)
     primary,secondary=ValueError('copy failed'),RuntimeError('event failed')
     monkeypatch.setattr(issuer,'copy_coordinate_batch',lambda *a,**k:(_ for _ in ()).throw(primary))
@@ -441,8 +441,8 @@ def test_copy_failure_remains_primary_when_host_completion_record_also_fails(mon
 
 @pytest.mark.parametrize('mtp,boundary', [(False,False),(True,False),(True,True)])
 def test_actual_target_and_mtp_host_staging_preserve_ids_and_boundary_coordinates(mtp,boundary):
-    from tensorfold.families.qwen4_exp.cuda import forward
-    from tensorfold.families.qwen4_exp.cuda import mtp as method
+    from providerone.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import mtp as method
     b,p,states,windows,segments=prepared(mtp=mtp,host_coordinates=True)
     b.staged=NS(synchronize=lambda:None,record=lambda:None)
     b.ids_host,b.ids=torch.zeros(4,dtype=torch.int32),torch.zeros(4,dtype=torch.int32)
@@ -468,7 +468,7 @@ def test_actual_target_and_mtp_host_staging_preserve_ids_and_boundary_coordinate
 
 @pytest.mark.parametrize("mtp", [False, True])
 def test_unpaid_text_frame_writes_storage_directly_and_binds_final_proofs(monkeypatch, mtp):
-    from tensorfold.families.qwen4_exp.cuda import position_coordinates as issuer
+    from providerone.families.qwen4_exp.cuda import position_coordinates as issuer
 
     b, p, states, _windows, segments = prepared(mtp=mtp)
     monkeypatch.setattr(issuer, "issue_coordinates",

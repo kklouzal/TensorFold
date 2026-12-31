@@ -23,8 +23,8 @@ import tempfile
 PACKAGES = {"git", "git-man", "liberror-perl", "libcurl3t64-gnutls", "libssh-4",
             "librtmp1", "libbrotli1", "libpsl5t64", "libnghttp2-14", "libgssapi-krb5-2",
             "libkrb5-3", "libkeyutils1", "libk5crypto3", "libkrb5support0"}
-GUARD = "/opt/tensorfold-pins/foundation_guard.py"
-DEFAULT_STATE = Path("/opt/tensorfold-calibration/git-state.json")
+GUARD = "/opt/providerone-pins/foundation_guard.py"
+DEFAULT_STATE = Path("/opt/providerone-calibration/git-state.json")
 FILTERS = [("path-exclude", "/usr/share/man/*"),
            ("path-exclude", "/usr/share/locale/*/LC_MESSAGES/*.mo"),
            ("path-exclude", "/usr/share/doc/*"),
@@ -113,7 +113,7 @@ def inspect_deb(path):
     """No extraction onto the host/target root; temporary container files only."""
     control = dict(Parser().parsestr(run("dpkg-deb", "--field", str(path))).items())
     scripts, payload = {}, []
-    from tensorfold_foundation_runtime import elf, provider_kind
+    from providerone_foundation_runtime import elf, provider_kind
     for flag in ("--ctrl-tarfile", "--fsys-tarfile"):
         with tempfile.TemporaryFile() as output:
             subprocess.run(["dpkg-deb", flag, str(path)], check=True, stdout=output)
@@ -309,7 +309,7 @@ def main():
     parser.add_argument("--metadata", type=Path)
     parser.add_argument("--debs", type=Path)
     parser.add_argument("--acquisition", type=Path)
-    parser.add_argument("--manifest", type=Path, default=Path("/opt/tensorfold-calibration/git-inputs/manifest.json"))
+    parser.add_argument("--manifest", type=Path, default=Path("/opt/providerone-calibration/git-inputs/manifest.json"))
     parser.add_argument("--state", type=Path, default=DEFAULT_STATE)
     args = parser.parse_args()
     if args.command == "plan":

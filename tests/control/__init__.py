@@ -1,1 +1,1 @@
-"""Control-plane tests, isolated from TensorFold's model and kernel suites."""
+"""Control-plane tests, isolated from ProviderOne's model and kernel suites."""

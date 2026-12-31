@@ -4,10 +4,10 @@ from __future__ import annotations
 
 import torch
 
-from tensorfold.cuda import experts as grouped
-from tensorfold.families.nemotron_h.cuda.weights import MTP, Attention, Block, Config, Mamba, MoE, Weights
-from tensorfold.families.qwen3_5.cuda.qmm_fast import tile
-from tensorfold.families.qwen3_5.cuda.weights import QLinear
+from providerone.cuda import experts as grouped
+from providerone.families.nemotron_h.cuda.weights import MTP, Attention, Block, Config, Mamba, MoE, Weights
+from providerone.families.qwen3_5.cuda.qmm_fast import tile
+from providerone.families.qwen3_5.cuda.weights import QLinear
 
 
 def tiny_config(pattern: str = "ME*EME", heads: int = 16, kv_heads: int = 1) -> Config:

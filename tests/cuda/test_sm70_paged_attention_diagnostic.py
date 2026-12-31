@@ -14,9 +14,9 @@ import torch
 
 from tests.paged_attention_diagnostic import differences, tensor_sha
 from tests.cuda.test_sm70_paged_attention import shard, statistics, sm70  # noqa: F401
-from tensorfold.cuda.sm70 import paged_attention as operator
-from tensorfold.families.qwen4_exp import kv_formats
-from tensorfold.families.qwen4_exp.cuda import history_owner as oracle
+from providerone.cuda.sm70 import paged_attention as operator
+from providerone.families.qwen4_exp import kv_formats
+from providerone.families.qwen4_exp.cuda import history_owner as oracle
 
 
 def cache_for(state, pair):
@@ -31,14 +31,14 @@ def cache_for(state, pair):
 def source_identity():
     root = Path(__file__).resolve().parents[2]
     names = [__file__, oracle.__file__, operator.__file__,
-             root / "src/tensorfold/cuda/sm70/paged_attention.cu",
-             root / "src/tensorfold/cuda/sm70/paged_attention_descriptor.cuh",
-             root / "src/tensorfold/cuda/sm70/paged_attention_device.cuh",
-             root / "src/tensorfold/cuda/sm70/packed_kv_decode.cuh",
-             root / "src/tensorfold/cuda/sm70/paged_attention_bindings.cpp",
-             root / "src/tensorfold/cuda/sm70/paged_attention_descriptor.py",
-             root / "src/tensorfold/cuda/sm70/rotorquant_q4.cuh",
-             root / "src/tensorfold/cuda/sm70/rotorquant_q4_tables.cuh",
+             root / "src/providerone/cuda/sm70/paged_attention.cu",
+             root / "src/providerone/cuda/sm70/paged_attention_descriptor.cuh",
+             root / "src/providerone/cuda/sm70/paged_attention_device.cuh",
+             root / "src/providerone/cuda/sm70/packed_kv_decode.cuh",
+             root / "src/providerone/cuda/sm70/paged_attention_bindings.cpp",
+             root / "src/providerone/cuda/sm70/paged_attention_descriptor.py",
+             root / "src/providerone/cuda/sm70/rotorquant_q4.cuh",
+             root / "src/providerone/cuda/sm70/rotorquant_q4_tables.cuh",
              oracle.ops.__file__, kv_formats.__file__,
              root / "tests/paged_attention_diagnostic.py"]
     return {str(Path(name).relative_to(root)): hashlib.sha256(Path(name).read_bytes()).hexdigest()

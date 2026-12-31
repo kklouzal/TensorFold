@@ -2,8 +2,8 @@
 import pytest
 import torch
 
-from tensorfold.cuda import b16_lossless_mma as mma
-from tensorfold.cuda.b16_lossless import pack
+from providerone.cuda import b16_lossless_mma as mma
+from providerone.cuda.b16_lossless import pack
 
 
 def test_import_and_cpu_boundary_never_initialize_cuda():

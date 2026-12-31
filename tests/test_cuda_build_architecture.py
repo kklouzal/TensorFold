@@ -14,7 +14,7 @@ from pathlib import Path
 import json, sys, time
 import torch
 from torch.utils import cpp_extension as ext
-from tensorfold.cuda import build
+from providerone.cuda import build
 root, target = Path(sys.argv[1]), int(sys.argv[2])
 torch.cuda.get_device_capability = lambda: (8, 9) if target == 89 else (12, 0)
 build._toolkit = lambda: []

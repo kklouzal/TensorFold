@@ -8,11 +8,11 @@ import pytest
 
 from gemma_cuda_target_metadata_test import inventory, tiny_config
 from test_gemma_cuda_dflash_metadata import config as draft_config
-from tensorfold.cuda import capacity as common
-from tensorfold.families.gemma4.cuda import capacity, state
-from tensorfold.families.gemma4.dflash_metadata import DraftConfig
-from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
-from tensorfold.engine.prefix_blocks import PrefixBlocks
+from providerone.cuda import capacity as common
+from providerone.families.gemma4.cuda import capacity, state
+from providerone.families.gemma4.dflash_metadata import DraftConfig
+from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
+from providerone.engine.prefix_blocks import PrefixBlocks
 
 
 def valid_credit(extra=1):
@@ -27,7 +27,7 @@ def valid_credit(extra=1):
 def profile_credit(extra=1):
     # Configured Gemma archives additionally own their actual group-policy
     # metadata. Keep the generic empty-store boundary tests separate below.
-    from tensorfold.engine.prefix_blocks import retention_config_charge
+    from providerone.engine.prefix_blocks import retention_config_charge
     return valid_credit(0) + retention_config_charge({'target_full': None, 'target_window': 1}) + extra
 
 
@@ -35,12 +35,12 @@ def profile_credit(extra=1):
 def scenario(monkeypatch, tmp_path):
     raw = tiny_config()
     runtime = ModuleType('torch')
-    metadata = ModuleType('tensorfold.checkpoint_metadata')
+    metadata = ModuleType('providerone.checkpoint_metadata')
     draft_dir = tmp_path/'draft'
     selected = {'spark': False, 'budget': None, 'host_budget': None}
     metadata.read_config = lambda path: ({'model_type': 'gemma4_assistant'} if selected['spark'] and Path(path)==draft_dir else raw)
     monkeypatch.setitem(sys.modules,'torch',runtime)
-    monkeypatch.setitem(sys.modules,'tensorfold.checkpoint_metadata',metadata)
+    monkeypatch.setitem(sys.modules,'providerone.checkpoint_metadata',metadata)
     monkeypatch.setattr(common,'headers',lambda path: {name:{'dtype':v[3],'shape':v[4]} for name,v in inventory(raw)[1].items()})
     monkeypatch.setattr(common,'unified',lambda torch: False)
     monkeypatch.setattr(common,'admit_host_commitment',lambda n: None)
@@ -122,7 +122,7 @@ def test_dflash_archive_replaces_all_target_and_companion_snapshot_credit(scenar
     cfg = inventory(raw)[0]
     draft = DraftConfig.from_dict({**draft_config(),'num_target_layers':cfg.layers,'vocab_size':cfg.vocab,
                                   'dflash_config':{'target_layer_ids':[0,1],'mask_token_id':4}})
-    from tensorfold.families.gemma4 import dflash_metadata
+    from providerone.families.gemma4 import dflash_metadata
     headers = {n:{'dtype':'BF16','shape':s} for n,s in draft.shapes().items()}
     monkeypatch.setattr(dflash_metadata,'checked_headers',lambda path:(draft,headers))
     plain = capacity.admit(path,128,True,drafter_dir=directory,keep=3)
@@ -147,7 +147,7 @@ def test_spark_live_is_independent_and_snapshot_archive_counts_once(scenario,mon
                             +['sliding_attention']*5+['full_attention'])
     selected['spark'] = True
     spark = SparkulatorConfig()
-    from tensorfold.families.gemma4 import sparkulator_metadata
+    from providerone.families.gemma4 import sparkulator_metadata
     monkeypatch.setattr(sparkulator_metadata,'checked_headers',lambda path:(spark,{}))
     cfg = inventory(raw)[0]
     base = capacity.admit(path,32768,True,drafter_dir=directory,streams=2,keep=3)
@@ -210,7 +210,7 @@ def test_smallest_configured_profile_credit_reaches_real_header_geometry(scenari
 
 def test_none_and_disabled_zero_do_not_call_positive_store_validator(scenario,monkeypatch):
     _,_,_,path,_ = scenario
-    import tensorfold.engine.prefix_blocks as blocks
+    import providerone.engine.prefix_blocks as blocks
     def refused(_):
         raise AssertionError('disabled/default changed to explicit positive validation')
     monkeypatch.setattr(blocks,'validate_prefix_budget',refused)

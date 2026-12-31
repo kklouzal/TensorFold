@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/kernels/test_deepseek_v41_mhc.py (blob 5433ae3df0a6ac4367ae4aaafcd70699bd71ac78);
-# TensorFold changes: imports only.
+# ProviderOne changes: imports only.
 """Bounded V4.1 FP16 sublayer checks, without a resident FP32 model."""
 
 import pytest
 import torch
 import torch.nn.functional as F
 
-from tensorfold.cuda.sm70.ds41_gate import MAX_ROWS as GATE_ROWS
-from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
+from providerone.cuda.sm70.ds41_gate import MAX_ROWS as GATE_ROWS
+from providerone.families.deepseek_v4.cuda.kernels.mhc import (
     _row_projection,
     collapse_hc,
     expand_hc,

@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import build
-from tensorfold.cuda.sm70 import family_native, provider, rotorquant_q4_tables, source_cache
+from providerone.cuda import build
+from providerone.cuda.sm70 import family_native, provider, rotorquant_q4_tables, source_cache
 
 
 @pytest.fixture

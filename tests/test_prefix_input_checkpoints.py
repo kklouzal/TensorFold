@@ -1,7 +1,7 @@
 """Observed EOF checkpoints versus replaceable prefill progress; no model proof."""
 import pytest
 
-from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity
+from providerone.engine.prefix_blocks import PrefixBlocks, PrefixCapacity
 
 WINDOWS = {'full': None, 'window': 2}
 

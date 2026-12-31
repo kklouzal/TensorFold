@@ -35,10 +35,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "cuda"))
 
 import torch
 
-from tensorfold.cuda import expert_cache, experts as grouped
-from tensorfold.families.qwen4_exp.cuda import forward as fwd
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
-from tensorfold.families.qwen4_exp.cuda.weights import LayerW
+from providerone.cuda import expert_cache, experts as grouped
+from providerone.families.qwen4_exp.cuda import forward as fwd
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.families.qwen4_exp.cuda.weights import LayerW
 import test_flashnext_forward as fixture
 from expert_cache_oracle import ScalarPolicy, same_tensor_bits
 
@@ -153,7 +153,7 @@ def _candidate(path: Path | None, class_name: str):
         source = Path(expert_cache.__file__).resolve()
         return expert_cache._Policy, {str(source): hashlib.sha256(source.read_bytes()).hexdigest()}
     path = path.resolve()
-    spec = importlib.util.spec_from_file_location("tensorfold_expert_policy_candidate", path)
+    spec = importlib.util.spec_from_file_location("providerone_expert_policy_candidate", path)
     if spec is None or spec.loader is None:
         raise RuntimeError("cannot load the requested candidate module")
     module = importlib.util.module_from_spec(spec)
@@ -207,7 +207,7 @@ def main() -> int:
     output = {"torch": torch.__version__, "cuda": torch.version.cuda, "gpu": torch.cuda.get_device_name(),
               "cpu_threads": torch.get_num_threads(), "repeats": args.repeats,
               "slots": args.slots, "baseline_class": f"{scalar.__module__}.{scalar.__name__}",
-              "candidate_class": "tensorfold.cuda.expert_cache._Policy" if args.candidate is None else args.candidate_class,
+              "candidate_class": "providerone.cuda.expert_cache._Policy" if args.candidate is None else args.candidate_class,
               "model": {"routed_experts": 512, "shared_per_layer": 1, "layers": 6,
                         "layer_types": ["linear", "attention"] * 3, "mtp": False,
                         "seed": 19, "extra_layer_seed": 29, "hidden": fixture.D, "expert_width": fixture.W},

@@ -10,9 +10,9 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped
-from tensorfold.cuda.nvfp4 import experts as nvx
-from tensorfold.cuda.nvfp4 import format as fmt
+from providerone.cuda import experts as grouped
+from providerone.cuda.nvfp4 import experts as nvx
+from providerone.cuda.nvfp4 import format as fmt
 
 E, D, NI, TOP = 6, 256, 128, 3
 

@@ -10,7 +10,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402 - skip missing Torch before importing its sampler
+from providerone.engine.exact_sampling import Sampling  # noqa: E402 - skip missing Torch before importing its sampler
 
 
 @pytest.fixture
@@ -26,9 +26,9 @@ def sampler(monkeypatch):
     monkeypatch.setitem(sys.modules, "triton", triton)
     monkeypatch.setitem(sys.modules, "triton.language", lang)
     monkeypatch.setitem(sys.modules, "triton.language.core", core)
-    monkeypatch.delitem(sys.modules, "tensorfold.families.nemotron_h.cuda.sampler", raising=False)
-    yield importlib.import_module("tensorfold.families.nemotron_h.cuda.sampler")
-    sys.modules.pop("tensorfold.families.nemotron_h.cuda.sampler", None)
+    monkeypatch.delitem(sys.modules, "providerone.families.nemotron_h.cuda.sampler", raising=False)
+    yield importlib.import_module("providerone.families.nemotron_h.cuda.sampler")
+    sys.modules.pop("providerone.families.nemotron_h.cuda.sampler", None)
 
 
 def reference(row, pos, seed, temp, top_p, mod, min_p=0.0):
@@ -93,7 +93,7 @@ def test_top_k_off_cuts_min_p_as_the_rule_does(sampler, top_p, min_p):
 
 
 def test_nemotron_torch_nucleus_endpoint_witness_keeps_masked_support(sampler):
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     seed = 4199689772251414973
     logits = torch.tensor([[-float("inf"), 0.], [-690., 0.]], dtype=torch.float64)

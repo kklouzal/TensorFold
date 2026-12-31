@@ -5,14 +5,14 @@ import pytest
 import torch
 
 from test_onecat_runtime_bridge import prototype
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFPacked
-from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatGU
-from tensorfold.families.qwen4_exp.cuda.onecat_frame_experts import OneCatFrameOwner, POLICY
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFPacked
+from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatGU
+from providerone.families.qwen4_exp.cuda.onecat_frame_experts import OneCatFrameOwner, POLICY
 
 
 def prepared():
     # CPU metadata/lifecycle fixtures intentionally do not call native prepare.
-    return OneCatFrameOwner(OneCatGU("tensorfold-fp32-epilogue", 117_976_064, 1 << 20), "cpu")
+    return OneCatFrameOwner(OneCatGU("providerone-fp32-epilogue", 117_976_064, 1 << 20), "cpu")
 
 
 def test_frame_forecast_replaces_48_copies_without_allocating_before_admission():
@@ -76,9 +76,9 @@ def test_shared_frame_views_exact_allocation_raw_binding_and_no_false_hashes(mon
     assert len(fences) == 1 and owner.complete
     owner.adopt(owner.spec)
     record = owner.record()
-    from tensorfold.engine.model_identity import canonical_runtime_json
+    from providerone.engine.model_identity import canonical_runtime_json
     canonical_runtime_json(record, max_bytes=4 << 20)
-    assert record["schema"] == "tensorfold.onecat-active-frame-owner-v1"
+    assert record["schema"] == "providerone.onecat-active-frame-owner-v1"
     assert record["frame"]["bytes"] == 117_964_800
     assert len(record["raw_bindings"]) == 48
     assert "source_planes" not in record and "source_planes_sha256" not in record
@@ -96,7 +96,7 @@ def test_frame_never_installs_cpu_loader_sink():
 
 
 def test_existing_trusted_payload_accepts_frame_selector_without_public_parser():
-    from tensorfold.cli import _OwnedExpertQualification
+    from providerone.cli import _OwnedExpertQualification
 
     spec = OneCatGU("onecat-half-epilogue", 117_976_064, 1 << 20)
     capability = _OwnedExpertQualification(lambda engine: None, grouped_gate_up=spec)
@@ -107,12 +107,12 @@ def test_existing_trusted_payload_accepts_frame_selector_without_public_parser()
                                       {"expert_tensor_parallel_size": 8}, {"adaptive_sessions": False},
                                       {"dspark_model_dir": "unused"}, {"dflash2_model_dir": "unused"}])
 def test_engine_trial_rejects_unsupported_region_before_initialization(monkeypatch, override):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     monkeypatch.setattr(FlashNextEngine, "_initialize", lambda *a, **k: pytest.fail("initialized unsupported region"))
     arguments = dict(depth=0, tp=8, expert_tensor_parallel_size=4, adaptive_sessions=True,
                      execution_profile_manifest="unused", _owned_expert_native=True,
-                     _owned_expert_gate_up=OneCatGU("tensorfold-fp32-epilogue", 117_976_064, 1 << 20))
+                     _owned_expert_gate_up=OneCatGU("providerone-fp32-epilogue", 117_976_064, 1 << 20))
     arguments.update(override)
     with pytest.raises(ValueError, match="1Cat qualification"):
         FlashNextEngine("unused", **arguments)
@@ -120,11 +120,11 @@ def test_engine_trial_rejects_unsupported_region_before_initialization(monkeypat
 
 @pytest.mark.parametrize('depth', [0, 4, 15])
 def test_stock_mtp_and_graph_request_reach_owned_initialization_without_semantic_substitution(monkeypatch, depth):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     observed = []
     monkeypatch.setattr(FlashNextEngine, '_initialize', lambda self, model, **options: observed.append(options))
-    selection = OneCatGU('tensorfold-fp32-epilogue', 117_976_064, 1 << 20)
+    selection = OneCatGU('providerone-fp32-epilogue', 117_976_064, 1 << 20)
     engine = FlashNextEngine('unused', depth=depth, graphs=True, tp=8, expert_tensor_parallel_size=4,
         adaptive_sessions=True, execution_profile_manifest='unused', _owned_expert_native=True,
         _owned_expert_gate_up=selection)
@@ -132,15 +132,15 @@ def test_stock_mtp_and_graph_request_reach_owned_initialization_without_semantic
     assert observed[0]['depth'] == depth and observed[0]['graphs'] is True
 
 
-def test_tensorfold_gu_has_no_packing_residency_and_explicit_down_selection():
+def test_providerone_gu_has_no_packing_residency_and_explicit_down_selection():
     proto, _ = prototype()
-    spec = OneCatGU('tensorfold', 1, 1 << 20, down_method='onecat-q8-slots')
+    spec = OneCatGU('providerone', 1, 1 << 20, down_method='onecat-q8-slots')
     owner = OneCatFrameOwner(spec, 'cpu')
     profile = owner.forecast(proto, 32 << 20)
     assert profile['additional_device_bytes'] == profile['frame_slab_bytes'] == profile['shared_lookup_bytes'] == 0
     assert profile['tables'] == []
-    assert profile['down_format_policy'] == {'20': 'onecat-q8-slots', '42': 'tensorfold'}
-    assert profile['mtp_provider'] == 'tensorfold-fp32-mtp'
+    assert profile['down_format_policy'] == {'20': 'onecat-q8-slots', '42': 'providerone'}
+    assert profile['mtp_provider'] == 'providerone-fp32-mtp'
     assert spec.identity[-2:] == ('down', 'onecat-q8-slots')
     assert owner.frame is None and owner.packer is None
 
@@ -148,29 +148,29 @@ def test_tensorfold_gu_has_no_packing_residency_and_explicit_down_selection():
 def test_down_selector_rejects_implicit_or_unknown_methods():
     for method in (None, True, 'guess'):
         with pytest.raises(ValueError, match='down method'):
-            OneCatGU('tensorfold', 1, 1, down_method=method)
+            OneCatGU('providerone', 1, 1, down_method=method)
 
 
 def test_raw_iq2_source_is_explicit_and_keeps_non_iq2_frame_admission():
     proto, _ = prototype()
-    spec = OneCatGU('tensorfold-fp32-epilogue', 117_976_064, 1 << 20, iq2_source='raw')
+    spec = OneCatGU('providerone-fp32-epilogue', 117_976_064, 1 << 20, iq2_source='raw')
     owner = OneCatFrameOwner(spec, 'cpu')
     profile = owner.forecast(proto, 32 << 20)
     assert spec.identity[-2:] == ('iq2-source', 'raw')
     assert profile['iq2_source'] == 'raw'
     # IQ4_XS still determines the one shared frame's maximum extent.
     assert profile['additional_device_bytes'] == 117_976_064
-    for method, source in [('tensorfold', 'raw'), ('onecat-half-epilogue', 'guess'), ('onecat-half-epilogue', True)]:
+    for method, source in [('providerone', 'raw'), ('onecat-half-epilogue', 'guess'), ('onecat-half-epilogue', True)]:
         with pytest.raises(ValueError, match='IQ2 source'):
             OneCatGU(method, 1, 1, iq2_source=source)
 
 
 @pytest.mark.parametrize('method,source,expected', [
-    ('tensorfold', 'active-frame', ['tf-gu', 'shared', 'q8-down']),
-    ('tensorfold-fp32-epilogue', 'active-frame', ['pack', 'onecat-gu', 'shared', 'q8-down']),
-    ('tensorfold-fp32-epilogue', 'raw', ['raw-gu', 'shared', 'q8-down'])])
+    ('providerone', 'active-frame', ['tf-gu', 'shared', 'q8-down']),
+    ('providerone-fp32-epilogue', 'active-frame', ['pack', 'onecat-gu', 'shared', 'q8-down']),
+    ('providerone-fp32-epilogue', 'raw', ['raw-gu', 'shared', 'q8-down'])])
 def test_independent_gu_down_dispatch_does_not_execute_superseded_work(method, source, expected):
-    from tensorfold.families.qwen4_exp.cuda.onecat_experts import _Bank, _Lease
+    from providerone.families.qwen4_exp.cuda.onecat_experts import _Bank, _Lease
 
     calls = []
     marker = object()
@@ -203,9 +203,9 @@ def test_independent_gu_down_dispatch_does_not_execute_superseded_work(method, s
 
 def test_candidate_prefill_is_independent_explicit_and_bound_to_profile():
     proto, _ = prototype()
-    original = OneCatGU('tensorfold-fp32-epilogue', 117_976_064, 1 << 20)
-    selected = OneCatGU('tensorfold-fp32-epilogue', 117_976_064, 1 << 20, prefill_method='candidate')
-    assert original.prefill_method == 'tensorfold'
+    original = OneCatGU('providerone-fp32-epilogue', 117_976_064, 1 << 20)
+    selected = OneCatGU('providerone-fp32-epilogue', 117_976_064, 1 << 20, prefill_method='candidate')
+    assert original.prefill_method == 'providerone'
     assert selected.identity == original.identity + ('prefill', 'candidate')
     owner = OneCatFrameOwner(selected, 'cpu')
     profile = owner.forecast(proto, 32 << 20)
@@ -216,11 +216,11 @@ def test_candidate_prefill_is_independent_explicit_and_bound_to_profile():
     assert raw.identity[-6:] == ('down', 'onecat-q8-slots', 'iq2-source', 'raw', 'prefill', 'candidate')
     for value in (None, True, 'auto'):
         with pytest.raises(ValueError, match='prefill method'):
-            OneCatGU('tensorfold', 1, 1, prefill_method=value)
+            OneCatGU('providerone', 1, 1, prefill_method=value)
 
 
 def test_union_frame_is_prepared_once_and_consumed_without_persistent_state():
-    from tensorfold.families.qwen4_exp.cuda.onecat_experts import _Bank, _Lease
+    from providerone.families.qwen4_exp.cuda.onecat_experts import _Bank, _Lease
 
     calls = []
     marker = object()
@@ -232,7 +232,7 @@ def test_union_frame_is_prepared_once_and_consumed_without_persistent_state():
     view = SimpleNamespace(codes=object(), scales=object(), kind=18)
     lease = _Lease()
     lease.enabled = True
-    spec = OneCatGU('tensorfold-fp32-epilogue', 1, 1, prefill_method='candidate')
+    spec = OneCatGU('providerone-fp32-epilogue', 1, 1, prefill_method='candidate')
     provider = _Bank(spec, lease, SimpleNamespace(gate_up=operation('gu')), SimpleNamespace(run=operation('down')),
                      view, view, object(), bank.partition, bank,
                      packer=SimpleNamespace(pack_union=operation('union'), pack_active=operation('active')))

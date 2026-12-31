@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone"
 
 
 def function(path, name, namespace):
@@ -57,14 +57,14 @@ precision = types.SimpleNamespace(fp8=lambda: False,
 same_settings = function("families/qwen4_exp/cuda/engine.py", "_same_settings",
                          {"prompt_precision": precision, "json": __import__("json")})
 prefill_rows = function("cuda/geometry.py", "indexed_prefill_rows", {
-    "PREFILL_ROWS_ENV": "TENSORFOLD_PREFILL_ROWS", "SM70_PREFILL_ROWS": 1024,
-    "prefill_rows_value": function("cuda/geometry.py", "prefill_rows_value", {"PREFILL_ROWS_ENV": "TENSORFOLD_PREFILL_ROWS"})})
+    "PREFILL_ROWS_ENV": "PROVIDERONE_PREFILL_ROWS", "SM70_PREFILL_ROWS": 1024,
+    "prefill_rows_value": function("cuda/geometry.py", "prefill_rows_value", {"PREFILL_ROWS_ENV": "PROVIDERONE_PREFILL_ROWS"})})
 
 
 def engine(value, peers=None):
     with patch.dict("os.environ", {}, clear=True):
         if value is not None:
-            with patch.dict("os.environ", {"TENSORFOLD_PREFILL_ROWS": value}):
+            with patch.dict("os.environ", {"PROVIDERONE_PREFILL_ROWS": value}):
                 rows = prefill_rows()
         else:
             rows = prefill_rows()

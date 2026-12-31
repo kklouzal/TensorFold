@@ -8,15 +8,15 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped  # noqa: E402
-from tensorfold.cuda.moe import Routed  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import draft_decode, prefill as serial_prefill  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.qmm_fast import tile  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda import decode  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda.mtp import Head  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda.weights import MTP  # noqa: E402
+from providerone.cuda import experts as grouped  # noqa: E402
+from providerone.cuda.moe import Routed  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import draft_decode, prefill as serial_prefill  # noqa: E402
+from providerone.families.qwen3_5.cuda.qmm_fast import tile  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda import decode  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda.mtp import Head  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda.weights import MTP  # noqa: E402
 from qwen_engine_checks import points_after  # noqa: E402
 
 V, D, E, WIDTH, TOP = 256, 256, 16, 64, 4
@@ -104,7 +104,7 @@ def test_mtp_decode_equals_serial(monkeypatch, oracle):
 
 
 def test_prefill_chunks_give_the_same_state_and_head_cache(monkeypatch, fp8):
-    from tensorfold.families.qwen3_5.cuda import prefill as prefill_mod
+    from providerone.families.qwen3_5.cuda import prefill as prefill_mod
 
     w, head = _model()
     assert w.fast_prefill                                               # the FP8 prompt path exists for --prefill-fp8
@@ -140,7 +140,7 @@ def test_a_prompt_resumed_at_a_kept_start_equals_fresh(fp8):
 def test_graph_replays_equal_eager_rounds(sampling):
     """Rounds replayed as CUDA graphs in fixed buffers give the eager rounds' tokens, request after request."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     w, head = _model()
     runner = Graphs(w, head, 128)
@@ -164,7 +164,7 @@ def test_graphs_recapture_after_the_buffers_grow(expandable, sampling):
 
     import os
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import BUCKET, Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import BUCKET, Graphs
 
     w, head = _model(vocab=1 << 20)          # two chain widths' logits map the pool's expandable segment twice
     runner = Graphs(w, head, 4 * BUCKET)
@@ -191,7 +191,7 @@ def test_a_long_prompt_absorbs_through_the_prefill_kernel_and_decodes_serially()
     want = _serial(w, prompt, None, 24)
     st, mc, first, carry = decode.prefill(w, head, prompt, None)
     assert mc.pos == len(prompt) - 1
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     res = decode.mtp_decode(w, head, st, mc, carry, first, 24, None, depth=3, confidence=0.0,
                             runner=Graphs(w, head, 400))
@@ -201,7 +201,7 @@ def test_a_long_prompt_absorbs_through_the_prefill_kernel_and_decodes_serially()
 def test_ignore_eos_decodes_past_end_tokens_as_serial_does():
     """``stop_eos=False`` (ignore_eos) runs drafted rounds through an end token to the count, as serial rounds do."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     w, head = _model()
     prompt = PROMPTS[0]
@@ -222,11 +222,11 @@ def test_ignore_eos_decodes_past_end_tokens_as_serial_does():
 from contextlib import contextmanager  # noqa: E402
 import threading  # noqa: E402
 
-from tensorfold.cuda.scheduler import Scheduler  # noqa: E402
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.forward import multi_tree_forward, tree_forward  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda import multi  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.cuda.scheduler import Scheduler  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import multi_tree_forward, tree_forward  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda import multi  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda.multi import MultiDecoder  # noqa: E402
 
 LONG = [3 + (i * 7) % 200 for i in range(300)]       # repeats itself: copied continuations, and a wide head chunk
 MIXED = [PROMPTS[1], PROMPTS[0], list(range(20, 60)), PROMPTS[2], LONG]
@@ -261,7 +261,7 @@ def _drain(dec):
 def test_a_private_head_cache_preserves_its_attention_origin_and_absorbed_rows():
     """Resuming copies the retained rows into private buffers in the same attention arena."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.mtp import Cache
+    from providerone.families.qwen3_5_moe.cuda.mtp import Cache
 
     w, _ = _model()
     cache = Cache(w, 4)
@@ -350,7 +350,7 @@ def test_a_stream_that_ignores_end_tokens_decodes_past_them_beside_one_that_stop
     """``stop_eos=False`` is per request: that stream decodes through an end token (together, then alone in the
     graphs) while one beside it stops there, each equal to its serial reply."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     w, head = _model()
     prompt = PROMPTS[0]
@@ -459,7 +459,7 @@ def test_prompts_resume_a_kept_start_and_equal_fresh(monkeypatch, step):
     """A prompt resuming another's state kept at a message start, or at a finished prompt's end, decodes a fresh
     prefill's tokens, prefill steps interleaved or not; a serial request resumes nothing."""
 
-    from tensorfold.cuda import markers
+    from providerone.cuda import markers
 
     monkeypatch.setattr(multi, "STEP", step)
     monkeypatch.setattr(multi, "MIN_GAP", 2)
@@ -520,7 +520,7 @@ def test_a_stopped_stream_and_a_failed_prompt_end_copy_end_only_their_own(monkey
     """A client that stops reading ends its stream after that round; a prompt-end copy that runs out of memory fails
     its request; the other requests get their serial tokens and the scheduler goes on."""
 
-    from tensorfold.families.qwen3_5.cuda.multi import kept
+    from providerone.families.qwen3_5.cuda.multi import kept
 
     w, head = _model()
     doomed = [2, 9, 4, 4, 1, 8, 8]                    # no other prompt has its length: only its copy fails
@@ -589,7 +589,7 @@ def test_a_stream_alone_replays_the_one_stream_graphs(sampling):
     """A stream decoding alone takes the solo engine's rounds in its graphs; another joins (both decode eagerly, the
     first still in the graphs' buffers) and leaves; the first goes on in the graphs. All emit serial tokens."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     w, head = _model()
     runner = Graphs(w, head, 1024)
@@ -622,7 +622,7 @@ def test_a_stream_alone_grows_the_graph_buffers_while_others_run(expandable, sam
     """A long stream alone grows the graphs' buffers past 8,192 rows (recapturing into a new pool, which expandable
     segments need); a short one joins, decodes beside it and leaves; the long one goes on in the new graphs."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import BUCKET, Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import BUCKET, Graphs
 
     w, head = _model(vocab=1 << 20)          # two chain widths' logits map the pool's expandable segment twice
     runner = Graphs(w, head, 4 * BUCKET)
@@ -660,7 +660,7 @@ def test_constrained_streams_together_equal_solo_and_serial(kind):
     masks each row by its path: beside plain streams, and alone in the one-stream graphs, a constrained stream emits
     its serial constrained tokens, which the grammar takes."""
 
-    from tensorfold.families.qwen3_5_moe.cuda.graphs import Graphs
+    from providerone.families.qwen3_5_moe.cuda.graphs import Graphs
 
     pytest.importorskip("xgrammar")
     from toy_grammar import toy, toy_tools

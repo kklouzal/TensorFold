@@ -2,8 +2,8 @@
 import pytest
 import torch
 
-from tensorfold.cuda.numa_memory import HostAllocator, configure_gpu_numa
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
+from providerone.cuda.numa_memory import HostAllocator, configure_gpu_numa
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan, HistorySession
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA RAM indexer owner")
 

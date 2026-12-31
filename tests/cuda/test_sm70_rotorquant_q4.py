@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import rotorquant_q4_native as native
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.cuda.sm70 import rotorquant_q4_native as native
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 native Q4 codec")
@@ -263,7 +263,7 @@ def test_codec11_fatal_mode_traps_on_graph_replay(operation, fault):
     program = """
 import sys
 import torch
-from tensorfold.cuda.sm70 import rotorquant_q4_native as native
+from providerone.cuda.sm70 import rotorquant_q4_native as native
 
 operation, fault = sys.argv[1:]
 native.extension()

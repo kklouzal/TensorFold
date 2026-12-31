@@ -394,14 +394,14 @@ class Output(unittest.TestCase):
                     owner['stream'].close()
                     original_close(owner['descriptor'])
 
-    def test_direct_and_package_clients_remain_stdlib_only_without_tensorfold(self):
+    def test_direct_and_package_clients_remain_stdlib_only_without_providerone(self):
         script = r'''
 import builtins, importlib, json, pathlib, sys, tempfile
 root, mode = pathlib.Path(sys.argv[1]), sys.argv[2]
 original = builtins.__import__
 def guarded(name, *args, **kwargs):
-    if name == 'tensorfold' or name.startswith('tensorfold.'):
-        raise AssertionError('standalone publisher imported TensorFold')
+    if name == 'providerone' or name.startswith('providerone.'):
+        raise AssertionError('standalone publisher imported ProviderOne')
     return original(name, *args, **kwargs)
 builtins.__import__ = guarded
 sys.path.insert(0, str(root if mode == 'package' else root / 'tools'))
@@ -420,7 +420,7 @@ with tempfile.TemporaryDirectory() as directory:
 assert pathlib.Path(writer.__file__).resolve() == root / 'tools/benchmark_output.py'
 provider = sys.modules[writer.raise_failures.__module__]
 assert pathlib.Path(provider.__file__).resolve() == root / 'tools/worker_lifetime.py'
-assert not any(name == 'tensorfold' or name.startswith('tensorfold.') for name in sys.modules)
+assert not any(name == 'providerone' or name.startswith('providerone.') for name in sys.modules)
 print('stdlib-only-' + mode)
 '''
         for mode in ('direct', 'package'):

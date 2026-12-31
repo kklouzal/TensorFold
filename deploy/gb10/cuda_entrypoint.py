@@ -90,7 +90,7 @@ def main() -> int:  # noqa: RET503 - successful os.execve never returns.
             raise ValueError("invalid protected foundation environment")
         environment.update(values)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        print(f"TensorFold CUDA startup refused: {error}", file=sys.stderr)
+        print(f"ProviderOne CUDA startup refused: {error}", file=sys.stderr)
         return 1
     # NVIDIA's entrypoint may transform loader variables. Check actual providers
     # after it has executed, immediately before the final application exec.

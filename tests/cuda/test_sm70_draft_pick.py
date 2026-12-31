@@ -14,8 +14,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.decode import choose_gathered
-from tensorfold.families.qwen4_exp.cuda.state import CAND
+from providerone.families.qwen4_exp.cuda.decode import choose_gathered
+from providerone.families.qwen4_exp.cuda.state import CAND
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="needs an SM70 GPU")
@@ -42,7 +42,7 @@ def packet(rows, widths, rng, *, ties=False):
 
 
 def device_choice(host, widths, rows):
-    from tensorfold.families.qwen4_exp.cuda.draft_pick import DraftPick
+    from providerone.families.qwen4_exp.cuda.draft_pick import DraftPick
 
     w = NS(meta={"world": WORLD}, device=torch.device("cuda"))
     pick = DraftPick(w, NS(widths=widths), 32)
@@ -114,7 +114,7 @@ def test_faults_raise_the_host_error_in_host_precedence(fault):
 def test_take_requires_its_queued_packet_and_rows():
     rng = np.random.default_rng(3)
     widths = [5000] * WORLD
-    from tensorfold.families.qwen4_exp.cuda.draft_pick import DraftPick
+    from providerone.families.qwen4_exp.cuda.draft_pick import DraftPick
 
     pick = DraftPick(NS(meta={"world": WORLD}, device=torch.device("cuda")), NS(widths=widths), 32)
     cand = torch.from_numpy(packet(2, widths, rng).reshape(-1).copy()).cuda()

@@ -7,8 +7,8 @@ from unittest.mock import patch
 
 import pytest
 
-from tensorfold.cuda import capacity, kv_arena
-from tensorfold.cuda.memory_gate import MemoryGate, torch_live
+from providerone.cuda import capacity, kv_arena
+from providerone.cuda.memory_gate import MemoryGate, torch_live
 
 GIB = capacity.GIB
 
@@ -61,7 +61,7 @@ class CudaLiveBudgetTests(unittest.TestCase):
 
     def test_the_unified_floor_still_caps_physical_room(self):
         os.environ[capacity.LIMIT_ENV] = "100"
-        os.environ["TENSORFOLD_MEMORY_RESERVE_GIB"] = "10"
+        os.environ["PROVIDERONE_MEMORY_RESERVE_GIB"] = "10"
         torch, _ = device(free=20, allocated=40, reserved=45, integrated=True)
         with patch.object(capacity, "_meminfo", return_value={"MemTotal": 128 * GIB, "MemAvailable": 35 * GIB}):
             self.assertEqual(capacity.available_bytes(torch), 25 * GIB)
@@ -99,7 +99,7 @@ def test_unreleased_arena_mappings_cannot_fund_generic_torch_allocations(monkeyp
     monkeypatch.setattr(kv_arena, "mapped_bytes", lambda: mapped["bytes"])
     monkeypatch.setattr(kv_arena, "pending_bytes", lambda: pytest.fail("queued bytes are not reusable Torch blocks"))
     monkeypatch.setattr(kv_arena, "reap", lambda: pytest.fail("sampling live memory must not wait/reap"))
-    monkeypatch.setattr("tensorfold.cuda.memory_gate.cuda_limit_bytes", lambda: 60 * GIB if limited else None)
+    monkeypatch.setattr("providerone.cuda.memory_gate.cuda_limit_bytes", lambda: 60 * GIB if limited else None)
     room = torch_live(torch, lambda runtime: counters.free, unavailable_spare_bytes=exclude,
                       owner=object() if exclude else None)
     assert room() == (3 if exclude else 8) * GIB

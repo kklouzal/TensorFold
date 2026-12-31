@@ -8,7 +8,7 @@ from tools import v100_owned_qualification as owned
 
 
 def fixture(monkeypatch, tmp_path, *, fault=None):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     monkeypatch.setattr(owned, '_history_resources', lambda *a: {
         'per_rank_payload_bytes': 65536, 'global_host_obligation_bytes': 8*65536,
         'receipt_bytes_limit': 1 << 20, 'materialized_credit_bytes': 0})

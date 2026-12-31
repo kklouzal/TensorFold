@@ -7,8 +7,8 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import build, capacity, precision
-from tensorfold.families import qwen4_exp
+from providerone.cuda import build, capacity, precision
+from providerone.families import qwen4_exp
 
 
 def _fake_torch(monkeypatch, capability, *, available=True, name="Test CUDA GPU"):
@@ -24,13 +24,13 @@ def test_flash_next_delegates_admitted_bf16_devices_to_format_specific_engine(tm
     """The family wrapper must preserve the engine's declared 8.9+ format paths; this does not run those kernels."""
 
     _fake_torch(monkeypatch, capability)
-    package = ModuleType("tensorfold.cuda.exl3")
+    package = ModuleType("providerone.cuda.exl3")
     package.__path__ = []
-    format_module = ModuleType("tensorfold.cuda.exl3.format")
+    format_module = ModuleType("providerone.cuda.exl3.format")
     format_module.is_exl3 = lambda path: False
     monkeypatch.setitem(sys.modules, package.__name__, package)
     monkeypatch.setitem(sys.modules, format_module.__name__, format_module)
-    engine_module = ModuleType("tensorfold.families.qwen4_exp.cuda.engine")
+    engine_module = ModuleType("providerone.families.qwen4_exp.cuda.engine")
     calls, result = [], object()
 
     def engine(path, **kwargs):
@@ -88,9 +88,9 @@ def test_explicit_cluster_floor_preserves_flags_on_supported_generations(monkeyp
 def test_unselected_environment_override_cannot_change_the_supported_envelope(monkeypatch, raw):
     """A fresh import preserves the fork's fixed floor even when an upstream-only variable is inherited."""
 
-    monkeypatch.setenv("TENSORFOLD_MIN_CAPABILITY", raw)
+    monkeypatch.setenv("PROVIDERONE_MIN_CAPABILITY", raw)
     path = Path(build.__file__)
-    spec = importlib.util.spec_from_file_location("tensorfold_build_capability_probe", path)
+    spec = importlib.util.spec_from_file_location("providerone_build_capability_probe", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     _fake_torch(monkeypatch, (8, 9))

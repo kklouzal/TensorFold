@@ -3,7 +3,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowLinear, E2BRowPolicy, install_row_linears  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_rows import E2BRowLinear, E2BRowPolicy, install_row_linears  # noqa: E402 - optional runtime admitted above
 
 
 def test_install_borrows_loaded_parameters_and_keeps_prompt_native():
@@ -18,7 +18,7 @@ def test_install_borrows_loaded_parameters_and_keeps_prompt_native():
 
 
 def test_decode_projection_invokes_fixed_row_provider_and_preserves_shape(monkeypatch):
-    import tensorfold.cuda.moe as moe
+    import providerone.cuda.moe as moe
     calls = []
     native = torch.nn.Linear(32, 64, bias=False, dtype=torch.bfloat16)
     policy = E2BRowPolicy("route")

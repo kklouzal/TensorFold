@@ -48,7 +48,7 @@ def test_teacher_decoding_mode(tmp_path, monkeypatch, serial, drafted):
 
 
 def test_serial_quality_rejects_backend_without_draft_control(tmp_path):
-    with pytest.raises(SystemExit, match="requires the TensorFold scoring backend"):
+    with pytest.raises(SystemExit, match="requires the ProviderOne scoring backend"):
         quality_eval.main(["score", "--backend", "vllm", "--serial-decode",
                            "--tokens", str(tmp_path / "unused.json"), "--out", str(tmp_path / "scores.json")])
 

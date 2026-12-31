@@ -11,7 +11,7 @@ import unittest
 import weakref
 
 spec = importlib.util.spec_from_file_location(
-    "owned_thread_work", Path(__file__).parents[1] / "src/tensorfold/thread_work.py"
+    "owned_thread_work", Path(__file__).parents[1] / "src/providerone/thread_work.py"
 )
 source = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(source)

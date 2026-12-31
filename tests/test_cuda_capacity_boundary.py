@@ -8,10 +8,10 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-import tensorfold.tensor_file as metadata_contract
+import providerone.tensor_file as metadata_contract
 
-from tensorfold.cuda import capacity
-from tensorfold.tensor_file import checkpoint_path, read_metadata_json, read_header
+from providerone.cuda import capacity
+from providerone.tensor_file import checkpoint_path, read_metadata_json, read_header
 
 
 def write_tensor(path, entries, payload=b""):

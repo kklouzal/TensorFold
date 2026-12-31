@@ -5,16 +5,16 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda import capacity
-from tensorfold.cuda.capacity import Geometry, Weights, fit_short_window
-from tensorfold.cuda.geometry import indexed_stream_geometry
-from tensorfold.cuda.memory_gate import MemoryGate, NoRoom
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
-from tensorfold.families.qwen4_exp.cuda.service_memory import (
+from providerone.cuda import capacity
+from providerone.cuda.capacity import Geometry, Weights, fit_short_window
+from providerone.cuda.geometry import indexed_stream_geometry
+from providerone.cuda.memory_gate import MemoryGate, NoRoom
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+from providerone.families.qwen4_exp.cuda.service_memory import (
     MIXED_SESSION_POLICY, context_reservation, full_window_headroom_required, materialized_graph_room,
     mixed_slot_capacities)
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 GIB = 1 << 30
 
@@ -38,7 +38,7 @@ def test_short_window_solver_returns_the_largest_fitting_granule_below_the_full_
 
 @pytest.fixture
 def admission(monkeypatch):
-    from tensorfold.cuda import build
+    from providerone.cuda import build
 
     monkeypatch.setattr(build, "refuse_old_gpu", lambda *a: None)
     monkeypatch.setattr(capacity, "floor", lambda p: (7, 0))
@@ -325,7 +325,7 @@ def test_short_window_destination_copies_only_rows_within_its_own_storage():
 def test_mixed_decoder_queues_a_request_no_free_window_holds():
     pytest.importorskip("torch")
     pytest.importorskip("triton")
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
     from tests.test_flashnext_prefix_fork import decoder
 
     dec, source, spare, prefix, _, _ = decoder(busy=True)
@@ -342,7 +342,7 @@ def test_mixed_decoder_queues_a_request_no_free_window_holds():
 def _window_scheduler(limits, bypass_limit):
     import threading
 
-    from tensorfold.cuda.scheduler import Scheduler
+    from providerone.cuda.scheduler import Scheduler
     from tests.test_cuda_fifo_admission import Decoder
 
     class WindowDecoder(Decoder):
@@ -440,7 +440,7 @@ def test_uniform_slots_keep_strict_fifo():
 def test_decoder_reports_window_waits_and_one_short_pool_turnover_as_the_bypass_bound():
     pytest.importorskip("torch")
     pytest.importorskip("triton")
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     full, short = Slot("full", 1000), Slot("short", 300)
     dec = object.__new__(MultiDecoder)

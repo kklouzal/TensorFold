@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='SM70 native selector')
@@ -17,7 +17,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
 
 @pytest.fixture
 def native(monkeypatch):
-    from tensorfold.cuda.sm70.family_native import extension
+    from providerone.cuda.sm70.family_native import extension
 
     return extension()
 

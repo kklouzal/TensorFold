@@ -1,0 +1,84 @@
+"""GLM-5.3-Flash (model_type ``glm5_next``): distributed CUDA inference."""
+
+from __future__ import annotations
+
+from pathlib import Path
+from typing import Any
+
+MODEL_TYPES = ("glm5_next",)
+TITLE = "GLM-5.3-Flash"
+# Affine weights in groups of 64 with MTP, or EXL3 routed experts with BF16 elsewhere.
+MODELS = ("TensorFold/GLM-5.3-Flash-MLX-4bit-MTP", "Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw")
+DRAFTER = "incoai/GLM-5.3-Flash-DFlash2"
+QUANT_METHODS = ("mlx", "exl3")
+CUDA_TP4 = True                    # --tp 4: the CUDA engine splits over four ranks
+# the EXL3 variant the CUDA kernels read (4-bit trellis, the "mcg" codebook, routed experts only)
+EXL3_VARIANT = {"bits": 4, "codebook": "mcg", "scope": "glm53_routed_experts_only"}
+
+
+def check_activation_dtype(config: dict[str, Any]) -> None:
+    dtype = config.get("providerone_activation_dtype")
+    if dtype not in (None, "bfloat16"):
+        raise ValueError(f"providerone_activation_dtype {dtype!r} is unsupported; GLM CUDA requires bfloat16")
+
+
+def check(model_dir: str | Path) -> None:
+    """Validate the affine or EXL3 checkpoint metadata before loading."""
+
+    from providerone.families import OWN_MODEL_HELP, describe_quantization, quant_method, quantization, read_config
+
+    config = read_config(model_dir)
+    check_activation_dtype(config)
+    method = quant_method(config)
+    if method == "exl3":
+        found = config.get("quantization_config") or config.get("quantization") or {}
+        got = {k: found.get(k) for k in EXL3_VARIANT}
+        if {k: (int(v) if k == "bits" and v is not None else v) for k, v in got.items()} != EXL3_VARIANT:
+            raise ValueError(f"GLM-5.3-Flash's CUDA engine reads EXL3 checkpoints with 4-bit mcg-codebook routed "
+                             f"experts and BF16 elsewhere ({MODELS[1]}); this one has "
+                             + ", ".join(f"{k} {v}" for k, v in got.items()) + f". {OWN_MODEL_HELP}")
+        print("[providerone] EXL3 support is experimental: replies are exact, but the MLX checkpoint "
+              f"({MODELS[0]}) is tested more and runs faster (docs/recipes/glm-5.3-flash.md)", flush=True)
+    elif quantization(config) != CUDA_QUANTIZATION:
+        raise ValueError(f"GLM-5.3-Flash's CUDA engine reads MLX affine 4-bit weights in groups of 64 "
+                         f"({MODELS[0]}) or EXL3 ({MODELS[1]}); this checkpoint has "
+                         f"{describe_quantization(config)}. {OWN_MODEL_HELP}")
+    print("[providerone] GLM-5.3-Flash runs on two NVIDIA GPUs with 128 GB each (two DGX Sparks): pull it on both "
+          "and serve with --tp 2 (or a 4-rank build) on both (docs/recipes/glm-5.3-flash.md)", flush=True)
+
+
+# the CUDA engine's kernels read MLX affine weights of this (bits, group size); EXL3 checkpoints are checked above
+CUDA_QUANTIZATION = (4, 64)
+
+
+def cuda_engine(model_dir: str | Path, *, drafter: str = "", tp: int = 1, rank: int = 0, master: str = "",
+                master_port: int = 29551, no_drafts: bool = False, mtp_drafts: int | None = None, **options: Any):
+    """Build the two-rank engine with adaptive drafting, reusable prompt state, or serial decoding when drafts are disabled."""
+
+    if int(tp) not in (2, 4):
+        raise ValueError("GLM-5.3-Flash needs two GPUs, one per machine: run the same `providerone serve` command "
+                         "with --tp 2/4 --rank R --master ADDRESS on both (non-zero ranks first)")
+    if not master:
+        raise ValueError("--tp 2/4 needs --master: rank 0's address on the link between the ranks")
+    from .cuda.engine import DEFAULT_POLICY, DFLASH_POLICY, GlmEngine
+
+    if mtp_drafts is None:
+        policy = DEFAULT_POLICY
+    elif int(mtp_drafts) == 0 and drafter and not no_drafts:
+        policy = DFLASH_POLICY          # no MTP drafts: every round still verifies DFlash2's drafts
+    else:
+        policy = str(int(mtp_drafts))
+    return GlmEngine(Path(model_dir), rank=int(rank), master=master, port=int(master_port), policy=policy,
+                     drafter=Path(drafter) if drafter and not no_drafts else None,
+                     context=options.get("context"), context_explicit=options.get("context_explicit"),
+                     serial_only=bool(no_drafts), world=int(tp),
+                     **{name: options[name] for name in ("eos_token_ids", "chat_template_file", "chat_template_name")
+                        if options.get(name) is not None})
+
+
+def __getattr__(name: str) -> Any:
+    if name == "CUDA_APP":             # keep discovery free of GPU runtime imports
+        from .cuda.app import GlmApp
+
+        return GlmApp
+    raise AttributeError(name)

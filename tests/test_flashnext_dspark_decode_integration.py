@@ -6,14 +6,14 @@ from pathlib import Path
 from types import SimpleNamespace as NS
 import unittest
 
-ROOT = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/qwen4_exp/cuda'
+ROOT = Path(__file__).resolve().parents[1] / 'src/providerone/families/qwen4_exp/cuda'
 if not ROOT.exists():
     from importlib.util import find_spec
-    ROOT = Path(find_spec('tensorfold.families.qwen4_exp.cuda').origin).parent
+    ROOT = Path(find_spec('providerone.families.qwen4_exp.cuda').origin).parent
 
 
 def proposal_limits(owner):
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
     contract = MethodGeometry("dspark", owner.depth)
     owner._proposal_count = lambda _stream, remaining: contract.cap_proposals(
@@ -144,10 +144,10 @@ class AdmissionGeometry(unittest.TestCase):
                      and any(isinstance(y, ast.Assign) and any(isinstance(z, ast.Name) and z.id == 'dspark_geometry'
                                                                for z in y.targets) for y in x.body))
         code = compile(ast.fix_missing_locations(ast.Module(body=[block], type_ignores=[])), 'engine-admission', 'exec')
-        cap = types.ModuleType('tensorfold.cuda.capacity')
+        cap = types.ModuleType('providerone.cuda.capacity')
         cap.Geometry = Geometry
         from itertools import product
-        from tensorfold.families.qwen4_exp.cuda import dspark_proposal_graphs as proposal_module
+        from providerone.families.qwen4_exp.cuda import dspark_proposal_graphs as proposal_module
         for slots, graphs, enabled in product((1, 2, 6), (False, True), (False, True)):
             calls = []
             plan = NS(config=NS(context=262144, block=7), resident_bytes=1000, loading_host_bytes=91,
@@ -158,10 +158,10 @@ class AdmissionGeometry(unittest.TestCase):
                              geometry=lambda text: Geometry(lambda total: 13*total + 97, 17, 21),
                              numeric_capacity={'resident_extra': 29}, host_capacity={'host_extra_staging': 43},
                              max_len=None, text={'max_position_embeddings':262144},
-                             __package__='tensorfold.families.qwen4_exp.cuda')
-            other = types.ModuleType('tensorfold.families.qwen4_exp.cuda.multi')
+                             __package__='providerone.families.qwen4_exp.cuda')
+            other = types.ModuleType('providerone.families.qwen4_exp.cuda.multi')
             other.FIRST = 256
-            with patch.dict(sys.modules, {'tensorfold.cuda.capacity': cap, 'tensorfold.families.qwen4_exp.cuda.multi':other}), patch.object(proposal_module, '_ENABLED', enabled):
+            with patch.dict(sys.modules, {'providerone.cuda.capacity': cap, 'providerone.families.qwen4_exp.cuda.multi':other}), patch.object(proposal_module, '_ENABLED', enabled):
                 exec(code, namespace)
             result = namespace['geometry']({})
             copies = 2 if slots == 1 else 1

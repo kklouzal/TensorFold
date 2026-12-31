@@ -4,14 +4,14 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops, paged_attention as native
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-from tensorfold.families.qwen4_exp.cuda.owner_execution import (
+from providerone.cuda.sm70 import family_ops, paged_attention as native
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+from providerone.families.qwen4_exp.cuda.owner_execution import (
     KERNEL_FAMILY, RN_KERNEL_FAMILY, RN_GRAPH_FAMILY, GRAPH_FAMILY, REFERENCE,
 )
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 
 def specification(heads=1, graph=False):
@@ -210,9 +210,9 @@ def test_invalid_block_geometry_never_acquires_native_code(monkeypatch, heads):
 
 
 def test_rn_source_metadata_cannot_relabel_an_old_native_binary(monkeypatch):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import provider, source_cache, paged_attention_descriptor as descriptor
-    from tensorfold.cuda.sm70.attention_backends import OWNER_FAMILY, OWNER_MAX_KEYS
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import provider, source_cache, paged_attention_descriptor as descriptor
+    from providerone.cuda.sm70.attention_backends import OWNER_FAMILY, OWNER_MAX_KEYS
     monkeypatch.setattr(provider, '_native', lambda: NS(__name__='pinned-source-foundation'))
     monkeypatch.setattr(source_cache, 'stage_sources', lambda sources, **kwargs: [str(p) for p in sources])
     old = NS(descriptor_abi=descriptor.ABI_VERSION, descriptor_words=descriptor.WORDS,

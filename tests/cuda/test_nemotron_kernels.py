@@ -8,10 +8,10 @@ if not torch.cuda.is_available():
 
 from nemotron_fakes import random_q  # noqa: E402
 
-from tensorfold.cuda import experts as grouped  # noqa: E402
-from tensorfold.families.nemotron_h.cuda import attention as A, glue as G, mamba as M  # noqa: E402
-from tensorfold.families.nemotron_h.cuda import reference as ref  # noqa: E402
-from tensorfold.families.nemotron_h.cuda.weights import MoE  # noqa: E402
+from providerone.cuda import experts as grouped  # noqa: E402
+from providerone.families.nemotron_h.cuda import attention as A, glue as G, mamba as M  # noqa: E402
+from providerone.families.nemotron_h.cuda import reference as ref  # noqa: E402
+from providerone.families.nemotron_h.cuda.weights import MoE  # noqa: E402
 
 D, E, TOPK, W = 2688, 128, 6, 1856
 NS = TOPK + 2

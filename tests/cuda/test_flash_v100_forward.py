@@ -1,6 +1,6 @@
 """Optional explicit-artifact FA26.10 component gates, not model/PPL/P3 claims.
 
-Set TENSORFOLD_FA_V100_ARTIFACT to a controlled source-built native ELF. The
+Set PROVIDERONE_FA_V100_ARTIFACT to a controlled source-built native ELF. The
 normal checkout does not install or select this optional external provider.
 """
 import importlib.util
@@ -12,7 +12,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import flash_v100_forward as fa
+from providerone.cuda.sm70 import flash_v100_forward as fa
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
     or torch.cuda.get_device_capability() != (7, 0), reason='requires actual SM70')
@@ -20,7 +20,7 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
 
 @pytest.fixture(scope='module')
 def native():
-    value = os.environ.get('TENSORFOLD_FA_V100_ARTIFACT')
+    value = os.environ.get('PROVIDERONE_FA_V100_ARTIFACT')
     if value is None:
         pytest.skip('unselected FA26.10 component requires an explicitly verified source-built ELF')
     path = Path(value).resolve(strict=True)

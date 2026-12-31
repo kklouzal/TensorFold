@@ -4,12 +4,12 @@ import json
 
 import pytest
 
-from tensorfold.server import strict_gemma_tools as gemma
-from tensorfold.server import strict_scalar_tools as scalar
-from tensorfold.server import strict_tools as st
-from tensorfold.server.errors import RequestError
-from tensorfold.server.gemma_values import GEMMA_CLOSE, GEMMA_OPEN, gemma_value
-from tensorfold.server.strict_grammar import string_length
+from providerone.server import strict_gemma_tools as gemma
+from providerone.server import strict_scalar_tools as scalar
+from providerone.server import strict_tools as st
+from providerone.server.errors import RequestError
+from providerone.server.gemma_values import GEMMA_CLOSE, GEMMA_OPEN, gemma_value
+from providerone.server.strict_grammar import string_length
 from tests.test_strict_constraints import _accepted, _call, _plan, grammars as shared_grammars
 
 
@@ -103,7 +103,7 @@ def test_large_admitted_finite_union_preserves_every_literal():
 
 @pytest.mark.parametrize("marker", [st.VALUE_END, gemma.GEMMA_STRING])
 def test_counted_raw_language_excludes_whole_delimiter_but_preserves_every_prefix(grammars, marker):
-    from tensorfold.engine.grammar import Spec
+    from providerone.engine.grammar import Spec
 
     source = string_length(0, 64, exclude=marker)
     source = source.replace("root ::= ", "root ::= body " + json.dumps(marker) + "\nbody ::= ", 1)
@@ -147,7 +147,7 @@ def test_unsupported_length_intersections_are_not_dropped(extra):
 @pytest.mark.parametrize("profile", [st, scalar, gemma])
 @pytest.mark.parametrize("union", [False, True])
 def test_counted_helper_aggregate_budget_precedes_retaining_all_inputs(monkeypatch, profile, union):
-    from tensorfold.server import strict_grammar
+    from providerone.server import strict_grammar
 
     calls = []
     def bounded_helper(low, high, **kwargs):

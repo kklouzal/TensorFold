@@ -122,6 +122,6 @@
     }
   },
   "resolver_report_sha256": "2e69924c4ef8df8ee5b7b8dc10fc5356f5dcb1b0c3bcceaf9e02f3762f2d81e1",
-  "schema": "tensorfold.v100-media-build-tools",
+  "schema": "providerone.v100-media-build-tools",
   "version": 1
 }

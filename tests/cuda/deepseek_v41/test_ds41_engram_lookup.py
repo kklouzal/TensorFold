@@ -57,7 +57,7 @@ def same(a, b):
 @pytest.mark.parametrize("tokens", [1, 2, 6, 48, 427, 3000])
 @pytest.mark.parametrize("first", [0, 5])       # rows before the table's own in the same mapping
 def test_rows_are_the_decoder_bits(tokens, first):
-    from tensorfold.cuda.sm70.ds41_engram import lookup
+    from providerone.cuda.sm70.ds41_engram import lookup
 
     raw, rows = table(4096), 4096 - first
     ids = ids_of(tokens, rows, tokens)
@@ -70,7 +70,7 @@ def test_rows_are_the_decoder_bits(tokens, first):
 
 
 def test_replays_with_new_ids():
-    from tensorfold.cuda.sm70.ds41_engram import lookup, prepare
+    from providerone.cuda.sm70.ds41_engram import lookup, prepare
 
     prepare()
     raw = table(512)
@@ -86,7 +86,7 @@ def test_replays_with_new_ids():
 
 
 def test_fetched_rows_decode_to_the_lookup():
-    from tensorfold.cuda.sm70.ds41_engram import decode, fetch
+    from providerone.cuda.sm70.ds41_engram import decode, fetch
 
     raw = table(4096)
     for tokens in (1, 6, 333):
@@ -103,7 +103,7 @@ def test_fetched_rows_decode_to_the_lookup():
 
 
 def test_refuses_what_it_cannot_read():
-    from tensorfold.cuda.sm70.ds41_engram import decode, fetch, lookup
+    from providerone.cuda.sm70.ds41_engram import decode, fetch, lookup
 
     raw = table(16)
     ids, out = torch.zeros(2, HEADS, dtype=torch.int64, device="cuda"), torch.empty(2, 6144, dtype=torch.float16, device="cuda")
@@ -121,7 +121,7 @@ def test_refuses_what_it_cannot_read():
 
 def run_ranks(*mode, world=8):
     """The reports of ``world`` processes of this file, one a GPU."""
-    from tensorfold.cuda import small_gather
+    from providerone.cuda import small_gather
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -150,7 +150,7 @@ def test_shared_reads_give_every_rank_the_same_rows():
 
 
 def check(comm):
-    from tensorfold.families.deepseek_v4.cuda import engram
+    from providerone.families.deepseek_v4.cuda import engram
 
     host = object.__new__(engram.HostEngram)
     raw, sizes = table(4096), (3000, 1096)
@@ -181,8 +181,8 @@ def check(comm):
 def bench(comm, config):
     """us a call of table 1, every rank reading all rows and sharing them, with new random rows in every call: up to 64 rows
     16 calls in a graph, above 4 calls eager."""
-    from tensorfold.families.deepseek_v4.cuda import engram
-    from tensorfold.families.deepseek_v4.cuda.weights import Shards
+    from providerone.families.deepseek_v4.cuda import engram
+    from providerone.families.deepseek_v4.cuda.weights import Shards
 
     lane = json.loads(Path(config).read_text())
     shards = Shards(*(Path(config).parent / lane[k] for k in ("gguf_file", "engram_file")))
@@ -227,7 +227,7 @@ def bench(comm, config):
 
 
 def rank_main(rank, world, port, mode, *more):
-    from tensorfold.cuda.comm import NCCL
+    from providerone.cuda.comm import NCCL
 
     comm = NCCL()
     comm.open(rank, world, "127.0.0.1", port, row_reduce=True)

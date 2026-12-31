@@ -6,7 +6,7 @@ import sys
 from types import MappingProxyType
 
 import pytest
-from tensorfold.cuda.sm70 import flash_v100_artifact as artifact
+from providerone.cuda.sm70 import flash_v100_artifact as artifact
 
 
 @pytest.fixture
@@ -61,7 +61,7 @@ def test_manifest_is_complete_immutable_identity_and_import_does_not_need_torch(
     with pytest.raises(AttributeError): checked.profile_sha256 = '0' * 64
     source = Path(__file__).resolve().parents[1] / 'src'
     result = subprocess.run([sys.executable, '-S', '-c',
-        'import sys;sys.path.insert(0,sys.argv[1]);from tensorfold.cuda.sm70 import flash_v100_artifact;'
+        'import sys;sys.path.insert(0,sys.argv[1]);from providerone.cuda.sm70 import flash_v100_artifact;'
         'assert "torch" not in sys.modules', str(source)], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
 
@@ -108,7 +108,7 @@ def test_role_loans_bound_fd_retirement_without_unload_claim(sealed):
 
 def test_cold_abi_uses_static_flags_and_binding_bytes_not_device_summary(monkeypatch):
     import torch
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     monkeypatch.setattr(foundation_headers, 'selected_headers', lambda: type('Headers', (), {'record': lambda s: {}})())
     def forbidden(): pytest.fail('device-dependent show_config is not a build ABI identity')
     monkeypatch.setattr(torch.__config__, 'show', forbidden)

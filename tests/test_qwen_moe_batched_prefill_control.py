@@ -12,7 +12,7 @@ from copy import deepcopy
 from pathlib import Path
 from types import SimpleNamespace as NS
 
-BASE = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen3_5/cuda"
+BASE = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen3_5/cuda"
 
 
 def function(name):

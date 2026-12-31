@@ -5,10 +5,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import speculative
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.penalties import History, Penalties
-from tensorfold.engine.rejection import ChainPacket, draw, proposal_row
+from providerone.cuda import speculative
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.penalties import History, Penalties
+from providerone.engine.rejection import ChainPacket, draw, proposal_row
 
 
 def expected(logits, histories, rows, policy, desired):

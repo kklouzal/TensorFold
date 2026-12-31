@@ -404,7 +404,7 @@ def _owned_comparison_side(selected, mode, control, *, contract=None):
             or client.get('cached_tokens') != 0 or client.get('drafts') is not False
             or client.get('drafted') != 0 or client.get('accepted') != 0):
         raise ValueError('owned comparison client/prefix completion differs')
-    if (authority.get('schema') != 'tensorfold.owned-teacher-authority-v1' or authority.get('mode') != mode
+    if (authority.get('schema') != 'providerone.owned-teacher-authority-v1' or authority.get('mode') != mode
             or authority.get('cohort_complete') is not True or authority.get('closed') is not True
             or authority.get('finished') is not True or authority.get('failed') is not False
             or type(authority.get('launch_exit')) is not int or authority['launch_exit'] != 0
@@ -546,7 +546,7 @@ def compare_owned_teacher(reference, replay, *, read_timeout_s):
     selections = all(row['reference_original_selected'] == row['replay_original_selected'] for row in rows)
     source = Path(__file__)
     producer_sha = _owned_teacher_hash(source, source.stat().st_size, 8 << 20, control)
-    return {'schema': 'tensorfold.owned-teacher-comparison-v1', 'complete': True,
+    return {'schema': 'providerone.owned-teacher-comparison-v1', 'complete': True,
         'comparison_tool_sha256': producer_sha,
         'status': 'EXACT_MATCHED_CONTROL' if exact and selections else 'NONEXACT_MATCHED_CONTROL_VARIABILITY_REQUIRES_ANALYSIS',
         'exact_uint32_all_frames': exact, 'original_selection_agreement_all_frames': selections,
@@ -571,7 +571,7 @@ def _compare_owned_teacher_main(argv):
     if not SHA.fullmatch(args.expected_input_sha) or hashlib.sha256(raw).hexdigest() != args.expected_input_sha:
         raise ValueError('owned comparison input SHA differs')
     data = _owned_teacher_object(raw)
-    if type(data) is not dict or set(data) != {'schema', 'reference', 'replay', 'read_timeout_s'} or data['schema'] != 'tensorfold.owned-teacher-comparison-input-v1':
+    if type(data) is not dict or set(data) != {'schema', 'reference', 'replay', 'read_timeout_s'} or data['schema'] != 'providerone.owned-teacher-comparison-input-v1':
         raise ValueError('closed owned comparison input required')
     report = compare_owned_teacher(data['reference'], data['replay'], read_timeout_s=data['read_timeout_s'])
     report['comparison_input_sha256'] = args.expected_input_sha
@@ -629,8 +629,8 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
                 or type(identity['sha256']) is not str or not SHA.fullmatch(identity['sha256'])):
             raise ValueError('standalone source-after identity malformed')
     plan = records['plan']
-    if (plan.get('schema') != 'tensorfold.owned-teacher-plan-v1' or plan.get('mode') != mode
-            or a.get('schema') != 'tensorfold.owned-teacher-authority-v1' or a.get('mode') != mode
+    if (plan.get('schema') != 'providerone.owned-teacher-plan-v1' or plan.get('mode') != mode
+            or a.get('schema') != 'providerone.owned-teacher-authority-v1' or a.get('mode') != mode
             or a.get('method') != 'none' or a.get('cohort_complete') is not True
             or a.get('closed') is not True or a.get('finished') is not True or a.get('failed') is not False
             or type(a.get('launch_exit')) is not int or a['launch_exit'] != 0
@@ -671,7 +671,7 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
             raise ValueError('standalone same-instance idle Q8 client evidence differs')
     post, exchange, request = records['post'], records['exchange'], records['request']
     body = request.get('body', {})
-    tensor = post.get('tensorfold', {})
+    tensor = post.get('providerone', {})
     if (exchange.get('complete') is not True or exchange.get('cancelled_by_client') is not False
             or exchange.get('status') != 200 or request.get('method') != 'POST'
             or not request.get('url', '').endswith('/v1/completions')
@@ -744,7 +744,7 @@ def _candidate_teacher_side(selected, mode, control, *, teacher_scope='rn12-p409
             'teacher_root': root / Path(files['authority']['file']).parent}
 
 
-def _candidate_plan_identity(plan, method, down_method='tensorfold', iq2_source='active-frame', prefill_method='tensorfold',
+def _candidate_plan_identity(plan, method, down_method='providerone', iq2_source='active-frame', prefill_method='providerone',
                              *, teacher_scope='rn12-p4096-none-v1'):
     if teacher_scope not in ('rn12-p4096-none-v1', 'rn12-p256-none-v1'):
         raise ValueError('explicit finite RN12 NONE teacher scope required')
@@ -753,11 +753,11 @@ def _candidate_plan_identity(plan, method, down_method='tensorfold', iq2_source=
     rows, prefill_rows = (32, 256) if teacher_scope == 'rn12-p256-none-v1' else (32, 4096)
     base = ['owned-etp4-native-slots-v1', 8, 4, 512, 640, 2560, 11, rows, prefill_rows, False, 'grouped-v1']
     selector = ['owned-onecat-gu-current-down-v1', method, 117976064, 67108864, 'reference-grouped4']
-    if down_method != 'tensorfold':
+    if down_method != 'providerone':
         selector += ['down', down_method]
     if iq2_source != 'active-frame':
         selector += ['iq2-source', iq2_source]
-    if prefill_method != 'tensorfold':
+    if prefill_method != 'providerone':
         selector += ['prefill', prefill_method]
     suffix = (['grouped-gate-up', 4] if method is None else
               ['owned-onecat-active-frame-current-down-v1', selector])
@@ -766,7 +766,7 @@ def _candidate_plan_identity(plan, method, down_method='tensorfold', iq2_source=
     return base + ['<explicit-GU-method>']
 
 
-def _candidate_semantics(side, method, down_method='tensorfold', iq2_source='active-frame', prefill_method='tensorfold',
+def _candidate_semantics(side, method, down_method='providerone', iq2_source='active-frame', prefill_method='providerone',
                          *, teacher_scope='rn12-p4096-none-v1'):
     semantic = {**side['semantics']}
     kv = list(semantic['state_kv_identity'])
@@ -842,12 +842,12 @@ def _prepared_expert_binding(startup, selector, mapped, rank):
         binding_record = startup.get('onecat_experts', {})
         frame = binding_record.get('record', {})
         profile = frame.get('profile', {})
-        onecat_gu = selector['gu'] != 'tensorfold'
+        onecat_gu = selector['gu'] != 'providerone'
         frame_bytes, lookup = (117964800, 11264) if onecat_gu else (0, 0)
-        if (binding_record.get('schema') != 'tensorfold.private-onecat-frame-binding-v1'
+        if (binding_record.get('schema') != 'providerone.private-onecat-frame-binding-v1'
                 or binding_record.get('rank') != rank or binding_record.get('world') != 8
                 or binding_record.get('status') != 'prepared-execution-eligible'
-                or frame.get('schema') != 'tensorfold.onecat-active-frame-owner-v1'
+                or frame.get('schema') != 'providerone.onecat-active-frame-owner-v1'
                 or frame.get('enabled') is not True or frame.get('closed') is not False
                 or profile.get('policy') != 'owned-onecat-active-frame-current-down-v1'
                 or any(profile.get(key) != selector[name] for key, name in
@@ -856,11 +856,11 @@ def _prepared_expert_binding(startup, selector, mapped, rank):
                 or profile.get('frame_slab_bytes') != frame_bytes or profile.get('shared_lookup_bytes') != lookup
                 or profile.get('additional_device_bytes') != frame_bytes + lookup
                 or profile.get('original_raw_retained') is not True or profile.get('baseline_grouped_gate_up_rows') != 4
-                or profile.get('packer_workspace_bytes') != 0 or profile.get('mtp_provider') != 'tensorfold-fp32-mtp'
-                or profile.get('down_format_policy') != {'20': selector['down'], '42': 'tensorfold'}):
+                or profile.get('packer_workspace_bytes') != 0 or profile.get('mtp_provider') != 'providerone-fp32-mtp'
+                or profile.get('down_format_policy') != {'20': selector['down'], '42': 'providerone'}):
             raise ValueError('prepared expert actual typed frame binding differs')
         fields = ['gate_up', 'down'] + (['packer'] if onecat_gu else [])
-        if selector['down'] != 'tensorfold':
+        if selector['down'] != 'providerone':
             fields.append('q8_down')
         if selector['iq2_source'] == 'raw':
             fields.append('raw_iq2_gate_up')
@@ -929,7 +929,7 @@ def _prepared_expert_side(selected, mode, control, contract):
                 or identity.get('history_layout') != 'unique'):
             raise ValueError('prepared teacher profile identity is outside the fixed NONE/full24 region')
         summary = _owned_comparison_file(side['root'], side['model']['rank_receipts'][rank], control)
-        if (summary.get('schema') != 'tensorfold.owned-teacher-result-v1'
+        if (summary.get('schema') != 'providerone.owned-teacher-result-v1'
                 or summary.get('actual_owned_profile') != own_profile):
             raise ValueError('prepared teacher registration changed before positive close')
         if any(frame.get('execution_family') != operation['prepared_execution'] for frame in summary['frames']):
@@ -937,7 +937,7 @@ def _prepared_expert_side(selected, mode, control, contract):
         record = _owned_comparison_file(side['root'], side['model']['child_native_records'][rank], control)
         pid = record.get('PID')
         origin = startup.get('teacher_observer', {})
-        if (record.get('schema') != 'tensorfold.native-elf-observation-v3'
+        if (record.get('schema') != 'providerone.native-elf-observation-v3'
                 or record.get('identity_method') != 'kernel-vma-backed-fd-v1'
                 or type(pid) is not int or pid <= 1 or startup.get('teacher_worker_PID') != pid
                 or record.get('rank') != rank or record.get('tag') != 'teacher-closed'
@@ -975,7 +975,7 @@ def _prepared_expert_side(selected, mode, control, contract):
     client = _owned_comparison_file(side['root'], side['model']['client_report'], control)
     numa = contract.MODE in (_owned_comparison_contract().NUMA_PREPARED_TEACHER_MODE,
                              _owned_comparison_contract().NUMERICAL_TEACHER_MODE)
-    expected_client_schema = contract.CLIENT_REPORT_SCHEMA if numa else 'tensorfold.owned-teacher-client-report-v1'
+    expected_client_schema = contract.CLIENT_REPORT_SCHEMA if numa else 'providerone.owned-teacher-client-report-v1'
     if (client.get('schema') != expected_client_schema
             or client.get('quality_acceptance') is not False or client.get('P3_valid') is not False
             or type(client.get('prompt_tokens')) is not int or client['prompt_tokens'] != len(authority['input_ids'])
@@ -984,7 +984,7 @@ def _prepared_expert_side(selected, mode, control, contract):
             or client['server_instance_id'] != startups[0].get('teacher_server_instance_id')
             or authority.get('actual_owned_profile') != startups[0].get('teacher_profile')):
         raise ValueError('prepared teacher HTTP instance/authority lacks its original rank0 linkage')
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     numerics = [row['numerics'] for row in registrations]
     for registration in registrations:
         identity = registration['binding']['identity']
@@ -1055,8 +1055,8 @@ def _compare_prepared_expert_teacher(reference, candidate, *, method, down_metho
     if (_candidate_semantics(left, None, teacher_scope=contract.SCOPE) != _candidate_semantics(
             right, selected_method, down_method, iq2_source, prefill_method, teacher_scope=contract.SCOPE)):
         raise ValueError('prepared comparison changed unrelated State/row/RN semantics')
-    prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method not in ('tensorfold', 'incumbent') else ()
-    if down_method != 'tensorfold':
+    prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method not in ('providerone', 'incumbent') else ()
+    if down_method != 'providerone':
         prefixes += ('tf_onecat_down_',)
     producers = ('runtime_cli_sha256', 'dense_implementation')
     for rank in range(8):
@@ -1094,8 +1094,8 @@ def _compare_prepared_expert_teacher(reference, candidate, *, method, down_metho
                                and item['bytes'] == new_files[name]['size'] for item in new.values())):
                 raise ValueError('prepared profile library delta lacks its exact selected VMA fingerprint')
     rows, metrics = _candidate_teacher_metrics(left, right, control)
-    return {'schema': ('tensorfold.prepared-expert-teacher-numa-comparison-v2' if numa else
-                       'tensorfold.prepared-expert-teacher-comparison-v1'), 'complete': True,
+    return {'schema': ('providerone.prepared-expert-teacher-numa-comparison-v2' if numa else
+                       'providerone.prepared-expert-teacher-comparison-v1'), 'complete': True,
             'status': 'DIAGNOSTIC_ONLY_REQUIRES_FULL_MODEL_QUALITY_REVIEW', 'qualification': False,
             'quality_acceptance': False, 'P3_valid': False, 'teacher_scope': contract.SCOPE,
             'selector': selected, 'reference': reference, 'candidate': candidate, 'frames': rows,
@@ -1113,17 +1113,17 @@ def _compare_prepared_expert_teacher(reference, candidate, *, method, down_metho
 
 
 def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeout_s,
-                                    down_method='tensorfold', iq2_source='active-frame', prefill_method='tensorfold',
+                                    down_method='providerone', iq2_source='active-frame', prefill_method='providerone',
                                     teacher_scope='rn12-p4096-none-v1', numa=False):
     """Explicit expert-method forced-prefix diagnostic, never matched-control acceptance."""
-    if method not in ('tensorfold-fp32-epilogue', 'onecat-half-epilogue', 'tensorfold') and not (
+    if method not in ('providerone-fp32-epilogue', 'onecat-half-epilogue', 'providerone') and not (
             teacher_scope == 'rn12-p256-none-v1' and method == 'incumbent'):
         raise ValueError('explicit OneCat GU comparison method required')
-    if (down_method not in ('tensorfold', 'onecat-q8-slots') or iq2_source not in ('active-frame', 'raw')
-            or method == 'tensorfold' and iq2_source != 'active-frame'
-            or prefill_method not in ('tensorfold', 'candidate')):
+    if (down_method not in ('providerone', 'onecat-q8-slots') or iq2_source not in ('active-frame', 'raw')
+            or method == 'providerone' and iq2_source != 'active-frame'
+            or prefill_method not in ('providerone', 'candidate')):
         raise ValueError('explicit applicable target down/IQ2 source required')
-    if method == 'incumbent' and (down_method, iq2_source, prefill_method) != ('tensorfold', 'active-frame', 'tensorfold'):
+    if method == 'incumbent' and (down_method, iq2_source, prefill_method) != ('providerone', 'active-frame', 'providerone'):
         raise ValueError('prepared matched control must retain the exact incumbent selector')
     if type(numa) is not bool or numa and teacher_scope != 'rn12-p256-none-v1':
         raise ValueError('NUMA quality requires its exact explicit prepared NONE region')
@@ -1178,9 +1178,9 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
         first = side['startups'][0]
         for rank, startup in enumerate(side['startups']):
             _candidate_plan_identity(startup.get('plan_identity'), selected_method,
-                                     down_method if selected_method is not None else 'tensorfold',
+                                     down_method if selected_method is not None else 'providerone',
                                      iq2_source if selected_method is not None else 'active-frame',
-                                     prefill_method if selected_method is not None else 'tensorfold',
+                                     prefill_method if selected_method is not None else 'providerone',
                                      teacher_scope=teacher_scope)
             if any(startup.get(k) != first.get(k) for k in producers):
                 raise ValueError('candidate all 8 producer selection differs')
@@ -1191,18 +1191,18 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
                 binding = startup.get('onecat_experts', {})
                 record = binding.get('record', {})
                 p = record.get('profile', {})
-                onecat_gu = method != 'tensorfold'
+                onecat_gu = method != 'providerone'
                 frame_bytes, lookup_bytes = (117964800, 11264) if onecat_gu else (0, 0)
-                if (binding.get('schema') != 'tensorfold.private-onecat-frame-binding-v1'
+                if (binding.get('schema') != 'providerone.private-onecat-frame-binding-v1'
                         or binding.get('rank') != rank or binding.get('world') != 8
                         or binding.get('status') != 'prepared-execution-eligible'
-                        or record.get('schema') != 'tensorfold.onecat-active-frame-owner-v1'
+                        or record.get('schema') != 'providerone.onecat-active-frame-owner-v1'
                         or record.get('enabled') is not True or record.get('closed') is not False
                         or p.get('policy') != 'owned-onecat-active-frame-current-down-v1' or p.get('method') != method
                         or p.get('down_method') != down_method or p.get('iq2_source') != iq2_source
                         or p.get('prefill_method') != prefill_method
-                        or p.get('down_format_policy') != {'20': down_method, '42': 'tensorfold'}
-                        or p.get('mtp_provider') != 'tensorfold-fp32-mtp'
+                        or p.get('down_format_policy') != {'20': down_method, '42': 'providerone'}
+                        or p.get('mtp_provider') != 'providerone-fp32-mtp'
                         or p.get('banks') != 48 or p.get('additional_device_bytes') != frame_bytes + lookup_bytes
                         or p.get('frame_slab_bytes') != frame_bytes or p.get('shared_lookup_bytes') != lookup_bytes
                         or p.get('packer_workspace_bytes') != 0 or p.get('original_raw_retained') is not True
@@ -1211,7 +1211,7 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
                 fields = ['gate_up', 'down']
                 if onecat_gu:
                     fields.append('packer')
-                if down_method != 'tensorfold':
+                if down_method != 'providerone':
                     fields.append('q8_down')
                 if iq2_source != 'active-frame':
                     fields.append('raw_iq2_gate_up')
@@ -1224,13 +1224,13 @@ def compare_owned_candidate_teacher(reference, candidate, *, method, read_timeou
     for old, new in zip(left['native'], right['native']):
         if any(new.get(name) != digest for name, digest in old.items()):
             raise ValueError('candidate changed incumbent native dependency')
-        prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method != 'tensorfold' else ()
-        if down_method != 'tensorfold':
+        prefixes = ('tf_onecat_gu_', 'tf_onecat_pack_') if method != 'providerone' else ()
+        if down_method != 'providerone':
             prefixes += ('tf_onecat_down_',)
         if any(not name.startswith(prefixes) for name in new.keys() - old.keys()):
             raise ValueError('candidate unexpected native dependency delta')
     rows, quality = _candidate_teacher_metrics(left, right, control)
-    return {'schema': 'tensorfold.owned-candidate-teacher-comparison-v1', 'complete': True,
+    return {'schema': 'providerone.owned-candidate-teacher-comparison-v1', 'complete': True,
             'status': 'DIAGNOSTIC_ONLY_REQUIRES_ANALYTICAL_AND_FULL_MODEL_QUALITY_REVIEW',
             'qualification': False, 'quality_acceptance': False, 'P3_valid': False, 'method': method,
             'down_method': down_method, 'iq2_source': iq2_source, 'prefill_method': prefill_method,
@@ -1255,7 +1255,7 @@ def _compare_owned_candidate_teacher_main(argv):
     if not SHA.fullmatch(args.expected_input_sha) or hashlib.sha256(raw).hexdigest() != args.expected_input_sha:
         raise ValueError('candidate comparison input SHA differs')
     data = _owned_teacher_object(raw)
-    if data.get('schema') == 'tensorfold.numerical-teacher-comparison-input-v3':
+    if data.get('schema') == 'providerone.numerical-teacher-comparison-input-v3':
         if set(data) != {'schema', 'reference', 'candidate', 'read_timeout_s'}:
             raise ValueError('closed numerical teacher comparison input required')
         if __package__:
@@ -1269,22 +1269,22 @@ def _compare_owned_candidate_teacher_main(argv):
         _owned_teacher_json(args.output_dir / 'comparison.json', report, 8 << 20, control)
         return 0
     required = {'schema', 'reference', 'candidate', 'method', 'read_timeout_s'}
-    numa = data.get('schema') == 'tensorfold.prepared-expert-teacher-numa-comparison-input-v2'
-    prepared = data.get('schema') in ('tensorfold.prepared-expert-teacher-comparison-input-v1',
-                                     'tensorfold.prepared-expert-teacher-numa-comparison-input-v2')
+    numa = data.get('schema') == 'providerone.prepared-expert-teacher-numa-comparison-input-v2'
+    prepared = data.get('schema') in ('providerone.prepared-expert-teacher-comparison-input-v1',
+                                     'providerone.prepared-expert-teacher-numa-comparison-input-v2')
     if prepared:
         required = required | {'teacher_scope'}
     if (type(data) is not dict or not required <= set(data) <= required | {'down_method', 'iq2_source', 'prefill_method'}
-            or data['schema'] != ('tensorfold.prepared-expert-teacher-numa-comparison-input-v2' if numa else
-                                  'tensorfold.prepared-expert-teacher-comparison-input-v1' if prepared else
-                                  'tensorfold.owned-candidate-teacher-comparison-input-v1')
+            or data['schema'] != ('providerone.prepared-expert-teacher-numa-comparison-input-v2' if numa else
+                                  'providerone.prepared-expert-teacher-comparison-input-v1' if prepared else
+                                  'providerone.owned-candidate-teacher-comparison-input-v1')
             or prepared and data['teacher_scope'] != 'rn12-p256-none-v1'):
         raise ValueError('closed candidate comparison input required')
     report = compare_owned_candidate_teacher(data['reference'], data['candidate'], method=data['method'],
                                               read_timeout_s=data['read_timeout_s'],
-                                              down_method=data.get('down_method', 'tensorfold'),
+                                              down_method=data.get('down_method', 'providerone'),
                                               iq2_source=data.get('iq2_source', 'active-frame'),
-                                              prefill_method=data.get('prefill_method', 'tensorfold'),
+                                              prefill_method=data.get('prefill_method', 'providerone'),
                                               teacher_scope=data.get('teacher_scope', 'rn12-p4096-none-v1'), numa=numa)
     report['comparison_input_sha256'] = args.expected_input_sha
     args.output_dir.mkdir(mode=0o700)
@@ -1428,7 +1428,7 @@ def _owned_teacher_publish(path, value, maximum, control=None):
 
 
 def owned_teacher_resources(input_bytes, reference_bytes, vocab, frames, *, policy=None):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy, _json_parse_payload, _json_tree_payload,
         _python_layout, _streamed_json_encoding_payload,
     )
@@ -1463,8 +1463,8 @@ def owned_teacher_resources(input_bytes, reference_bytes, vocab, frames, *, poli
 
 
 def _owned_runtime_sources(engine):
-    names = {'engine': type(engine).__module__, 'multi': 'tensorfold.families.qwen4_exp.cuda.multi',
-             'decode': 'tensorfold.families.qwen4_exp.cuda.decode', 'sampling': 'tensorfold.cuda.sampling',
+    names = {'engine': type(engine).__module__, 'multi': 'providerone.families.qwen4_exp.cuda.multi',
+             'decode': 'providerone.families.qwen4_exp.cuda.decode', 'sampling': 'providerone.cuda.sampling',
              'teacher': __name__}
     result = {}
     for role, name in names.items():
@@ -1511,7 +1511,7 @@ def seal_owned_teacher(output, prepared, launch_exit):
         raw = _owned_teacher_read(root / name, limits['receipt_bytes_limit'])
         record = _owned_teacher_object(raw)
         control.check()
-        if (record.get('schema') != 'tensorfold.owned-teacher-result-v1' or type(record.get('rank')) is not int
+        if (record.get('schema') != 'providerone.owned-teacher-result-v1' or type(record.get('rank')) is not int
                 or record['rank'] != rank or record.get('mode') != data['mode'] or record.get('method') != 'none'
                 or record.get('closed') is not True or record.get('finished') is not True or record.get('failed') is not False
                 or record.get('input_sha256') != prepared['input_sha256'] or record.get('declared_identity') != data['identity']
@@ -1582,7 +1582,7 @@ def seal_owned_teacher(output, prepared, launch_exit):
         startup_raw = _owned_teacher_read(root / startup_name, limits['receipt_bytes_limit'])
         startup = _owned_teacher_object(startup_raw)
         control.check()
-        if (startup.get('schema') != 'tensorfold.private-owned-qualification-v1' or type(startup.get('rank')) is not int
+        if (startup.get('schema') != 'providerone.private-owned-qualification-v1' or type(startup.get('rank')) is not int
                 or startup.get('rank') != rank
                 or startup.get('world') != 8 or startup.get('mtp_banks') != 0
                 or startup.get('history_host_obligation') != {
@@ -1611,7 +1611,7 @@ def seal_owned_teacher(output, prepared, launch_exit):
                 or _owned_teacher_hash(root / name, vector['bytes'], limits['max_frame_file_bytes'], control) != vector['sha256']):
             raise ValueError('teacher rank0 vocabulary frame differs')
         frames.append({**source, 'vector': {**vector, 'file': name}})
-    authority = {**first, 'schema': 'tensorfold.owned-teacher-authority-v1', 'launch_exit': launch_exit,
+    authority = {**first, 'schema': 'providerone.owned-teacher-authority-v1', 'launch_exit': launch_exit,
                  'cohort_complete': True, 'rank_receipts': receipts, 'startup_receipts': startup_receipts, 'frames': frames}
     authority.pop('rank')
     _owned_teacher_json(root / 'teacher-authority.json', authority, limits['authority_bytes_limit'], control)
@@ -1626,12 +1626,12 @@ def owned_teacher_plan(path):
     Profile/model/frontend hashes are operator declarations, recorded as such;
     actual Engine/State/source evidence remains a separate required binding.
     """
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _json_payload_policy
+    from providerone.families.qwen4_exp.cuda.retention_resources import _json_payload_policy
     policy = _json_payload_policy()  # Prove the parser/object domain before parsing DATA.
     raw = _owned_teacher_read(path, 8 << 20)
     data = _owned_teacher_object(raw)
     fields = {'schema', 'mode', 'vocab', 'context', 'input_ids', 'max_frames', 'identity', 'reference', 'read_timeout_s'}
-    if type(data) is not dict or set(data) != fields or data['schema'] != 'tensorfold.owned-teacher-plan-v1':
+    if type(data) is not dict or set(data) != fields or data['schema'] != 'providerone.owned-teacher-plan-v1':
         raise ValueError('exact owned teacher DATA schema required')
     if (data['mode'] not in ('capture', 'replay') or type(data['vocab']) is not int or not 0 < data['vocab'] < 2**31
             or type(data['context']) is not int or not 0 < data['context'] < 2**31
@@ -1664,7 +1664,7 @@ def owned_teacher_plan(path):
             raise ValueError('reference capture SHA differs')
         reference = _owned_teacher_object(reference_raw)
         teacher_ids = reference.get('teacher_ids')
-        if (reference.get('schema') != 'tensorfold.owned-teacher-authority-v1' or reference.get('mode') != 'capture'
+        if (reference.get('schema') != 'providerone.owned-teacher-authority-v1' or reference.get('mode') != 'capture'
                 or reference.get('cohort_complete') is not True or type(reference.get('launch_exit')) is not int
                 or reference.get('launch_exit') != 0
                 or type(reference.get('rank_receipts')) is not list or len(reference['rank_receipts']) != 8
@@ -1798,7 +1798,7 @@ def _owned_teacher_hc_graphs(engine, requested):
         if plans is not None or getattr(decoder, 'hc_graphs_requested', False):
             raise ValueError('no-graphs teacher cannot enroll a local HC graph owner')
         return None
-    from tensorfold.families.qwen4_exp.cuda.hc_readout_graphs import HCReadoutGraphs, POLICY
+    from providerone.families.qwen4_exp.cuda.hc_readout_graphs import HCReadoutGraphs, POLICY
     admission = engine.capacity_plan.get('multi_graphs', {})
     record = decoder.hc_graph_record
     if (type(plans) is not HCReadoutGraphs or plans is not decoder.buf.hc_plans
@@ -1838,7 +1838,7 @@ def _owned_teacher_hc_graphs(engine, requested):
     plans.validate_adoption()
     sources = {}
     for name in ('hc_readout_graphs', 'hc_plans'):
-        module = sys.modules['tensorfold.families.qwen4_exp.cuda.' + name]
+        module = sys.modules['providerone.families.qwen4_exp.cuda.' + name]
         path = Path(module.__file__)
         sources[name] = _owned_teacher_hash(path, path.stat().st_size, 8 << 20)
     return {'policy': POLICY, **geometry, 'catalogue_keys': 97, 'sources': sources,
@@ -1857,8 +1857,8 @@ class OwnedTeacherFrames:
     def __init__(self, engine, prepared, directory, *, fail, profile, hc_graphs=False):
         import threading
         import torch
-        from tensorfold.cleanup import raise_failures
-        from tensorfold.families.qwen4_exp.cuda import decode, multi
+        from providerone.cleanup import raise_failures
+        from providerone.families.qwen4_exp.cuda import decode, multi
         self.raise_failures = raise_failures  # Resolve before observer/hook effects, never on the failure path.
         self.engine, self.decoder, self.prepared = engine, engine.multi, prepared
         self.torch, self.fail = torch, fail
@@ -2213,7 +2213,7 @@ class OwnedTeacherFrames:
                     primary = error
             try:
                 _owned_teacher_json(self.directory / 'summary.json', {
-                    'schema': 'tensorfold.owned-teacher-result-v1', 'mode': self.prepared['data']['mode'],
+                    'schema': 'providerone.owned-teacher-result-v1', 'mode': self.prepared['data']['mode'],
                     'method': 'none', 'closed': retired, 'finished': self.finished,
                     'failed': primary is not None, 'qualification': False, 'P3_valid': False,
                     'input_sha256': self.prepared['input_sha256'], 'reference_sha256': self.prepared['reference_sha256'],
@@ -2320,7 +2320,7 @@ class NativeObserver:
                     def prep(*args, **kwargs):
                         result = original(*args, **kwargs)
                         fields = {"kcodec": args[-2], "vcodec": args[-1]} if len(args) >= 2 else kwargs
-                        owner.returned("tensorfold.cuda.sm70.family_native.prep_q4", fields)
+                        owner.returned("providerone.cuda.sm70.family_native.prep_q4", fields)
                         return result
 
                     return prep
@@ -2330,9 +2330,9 @@ class NativeObserver:
 
     def install(self):
         for name, functions in (
-            ("tensorfold.cuda.sm70.rotorquant_q4_native", ("encode", "rotate", "decode", "extension")),
-            ("tensorfold.cuda.sm70.attention_native", ("attention", "extension")),
-            ("tensorfold.cuda.sm70.family_native", ("extension",)),
+            ("providerone.cuda.sm70.rotorquant_q4_native", ("encode", "rotate", "decode", "extension")),
+            ("providerone.cuda.sm70.attention_native", ("attention", "extension")),
+            ("providerone.cuda.sm70.family_native", ("extension",)),
         ):
             try:
                 module = importlib.import_module(name)
@@ -2350,7 +2350,7 @@ class NativeObserver:
                     self.returned(f"{_name}.{_function}", arguments)
                     if _function == "extension":
                         self.modules[result.__name__] = str(result.__file__)
-                        if _name == "tensorfold.cuda.sm70.family_native":
+                        if _name == "providerone.cuda.sm70.family_native":
                             return self.family_proxy(result)
                     return result
 
@@ -2373,9 +2373,9 @@ class NativeObserver:
 
 
 def native_coverage(counts, *, q4_required):
-    standalone = counts.get("teacher:tensorfold.cuda.sm70.rotorquant_q4_native.encode", {}).get("returned_calls", 0)
-    fused = counts.get("teacher:tensorfold.cuda.sm70.family_native.prep_q4", {}).get("q4_calls", 0)
-    attention = counts.get("teacher:tensorfold.cuda.sm70.attention_native.attention", {}).get("q4_calls", 0)
+    standalone = counts.get("teacher:providerone.cuda.sm70.rotorquant_q4_native.encode", {}).get("returned_calls", 0)
+    fused = counts.get("teacher:providerone.cuda.sm70.family_native.prep_q4", {}).get("q4_calls", 0)
+    attention = counts.get("teacher:providerone.cuda.sm70.attention_native.attention", {}).get("q4_calls", 0)
     return {
         "required": q4_required,
         "standalone_encode_calls": standalone,
@@ -2387,15 +2387,15 @@ def native_coverage(counts, *, q4_required):
 
 def source_hashes():
     names = (
-        "tensorfold.families.qwen4_exp.cuda.engine",
-        "tensorfold.families.qwen4_exp.cuda.state",
-        "tensorfold.families.qwen4_exp.cuda.forward",
-        "tensorfold.families.qwen4_exp.cuda.sm70_kv",
-        "tensorfold.cuda.sm70.family_ops",
-        "tensorfold.cuda.sm70.attention_native",
-        "tensorfold.cuda.sm70.rotorquant_q4_native",
-        "tensorfold.cuda.sm70.family_native",
-        "tensorfold.cuda.sm70.execution_policy",
+        "providerone.families.qwen4_exp.cuda.engine",
+        "providerone.families.qwen4_exp.cuda.state",
+        "providerone.families.qwen4_exp.cuda.forward",
+        "providerone.families.qwen4_exp.cuda.sm70_kv",
+        "providerone.cuda.sm70.family_ops",
+        "providerone.cuda.sm70.attention_native",
+        "providerone.cuda.sm70.rotorquant_q4_native",
+        "providerone.cuda.sm70.family_native",
+        "providerone.cuda.sm70.execution_policy",
     )
     result = {}
     for name in names:
@@ -2408,7 +2408,7 @@ def source_hashes():
 
 def retire_worker(observer, engine, output, rank, primary, failures):
     """Retire the worker's two owners before transporting any primary failure."""
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     observer_error = engine_error = recording_error = None
     try:
@@ -2449,14 +2449,14 @@ def retire_worker(observer, engine, output, rank, primary, failures):
 def worker(args):
     import numpy as np
     import torch
-    import tensorfold
-    from tensorfold.families.qwen4_exp.gguf_assets import prepare
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward, read_ahead
+    import providerone
+    from providerone.families.qwen4_exp.gguf_assets import prepare
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward, read_ahead
 
-    if "site-packages" not in Path(tensorfold.__file__).parts:
-        raise RuntimeError("quality workers require the installed TensorFold artifact")
-    if os.environ.get("TENSORFOLD_PREFILL_ROWS", "2048") != "2048":
+    if "site-packages" not in Path(providerone.__file__).parts:
+        raise RuntimeError("quality workers require the installed ProviderOne artifact")
+    if os.environ.get("PROVIDERONE_PREFILL_ROWS", "2048") != "2048":
         raise ValueError("fixed authority requires 2048-row prompt pieces")
     torch.set_num_threads(4)
     authority = read_authority(args.baseline_manifest, args.expected_manifest_sha, verify_vectors=False)
@@ -2503,7 +2503,7 @@ def worker(args):
             "baseline_image": authority.image,
             "image_identity_source": "operator --image-identity/QUALIFICATION_IMAGE",
             "baseline_manifest_sha256": authority.sha256,
-            "installed_package": str(tensorfold.__file__),
+            "installed_package": str(providerone.__file__),
             "tool_sha256": hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
             "settings": {
                 "kv_dtype": args.kv_dtype,
@@ -2723,13 +2723,13 @@ def main(argv=None):
         or args.timeout_seconds <= 0
     ):
         parser.error("invalid rank, rendezvous port or positive timeout")
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
-    from tensorfold.families.qwen4_exp.cuda.sm70_kv import check_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.sm70_kv import check_pair
 
     check_pair(get_pair(args.kv_dtype, args.kv_key_dtype, args.kv_value_dtype), head_dim=256)
-    if os.environ.get("TENSORFOLD_SM70_PROFILE", "optimized") != "optimized":
+    if os.environ.get("PROVIDERONE_SM70_PROFILE", "optimized") != "optimized":
         raise ValueError("quality requires the ordinary optimized SM70 profile")
-    os.environ["TENSORFOLD_SM70_PROFILE"] = "optimized"
+    os.environ["PROVIDERONE_SM70_PROFILE"] = "optimized"
     if args.rank is not None:
         try:
             return worker(args)

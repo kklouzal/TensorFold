@@ -63,7 +63,7 @@ def server(fail_seed=None, mode=None, simultaneous=0):
                         {'delta': {'content': 'word' + str(i)}}
                     self.wfile.write(('data: ' + json.dumps({'choices': [choice]}) + '\n\n').encode())
                     self.wfile.flush()
-                usage = {'usage': {'completion_tokens': body['max_tokens'], 'prompt_tokens': 17}, 'tensorfold': {'token_sha': 'seed-' + str(body.get('seed', 20))}}
+                usage = {'usage': {'completion_tokens': body['max_tokens'], 'prompt_tokens': 17}, 'providerone': {'token_sha': 'seed-' + str(body.get('seed', 20))}}
                 self.wfile.write(('data: ' + json.dumps(usage) + '\n\n').encode())
                 if mode != 'missing_done':
                     self.wfile.write(b'data: [DONE]\n\n')

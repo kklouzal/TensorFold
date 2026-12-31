@@ -1,4 +1,4 @@
-"""TensorFold TP8 per-rank shapes (8 query heads, 4 indexer heads) for the vendored V4.1 attention paths, next to
+"""ProviderOne TP8 per-rank shapes (8 query heads, 4 indexer heads) for the vendored V4.1 attention paths, next to
 the TP4 shapes (16 / 8), against the upstream test oracle and tolerances
 (tests/models/test_deepseek_v41_attention_ops.py at 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f).
 CUDA only: the FP16 bmm with FP32 output (aten::bmm.dtype_out) has no CPU kernel.
@@ -7,10 +7,10 @@ CUDA only: the FP16 bmm with FP32 output (aten::bmm.dtype_out) has no CPU kernel
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
-from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.sparse_prefill_bmm import attend_gathered_keys
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from providerone.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.families.deepseek_v4.cuda.kernels.sparse_prefill_bmm import attend_gathered_keys
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

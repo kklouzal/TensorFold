@@ -7,8 +7,8 @@ import threading
 
 import pytest
 
-from tensorfold.server import responses
-from tensorfold.server.errors import RequestError
+from providerone.server import responses
+from providerone.server.errors import RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import END, TOOLS, Engine, Tokens, app_for
 
@@ -294,7 +294,7 @@ def test_cuda_a_response_is_its_chat_completion(tmp_path):
         chat = json.loads(chat)
         status, got = post_response(port, input="Say hello.", return_token_ids=True)
         assert status == 200 and got["object"] == "response" and got["status"] == "completed"
-        assert got["tensorfold"]["token_sha"] == chat["tensorfold"]["token_sha"]
+        assert got["providerone"]["token_sha"] == chat["providerone"]["token_sha"]
         assert text_of(got) == chat["choices"][0]["message"]["content"] == "Hello! How can I help?"
         assert got["usage"]["input_tokens"] == chat["usage"]["prompt_tokens"]
         assert got["usage"]["output_tokens"] == chat["usage"]["completion_tokens"]
@@ -302,17 +302,17 @@ def test_cuda_a_response_is_its_chat_completion(tmp_path):
         status, events = post_response(port, input="Say hello.", stream=True)
         streamed = valid(events)
         assert status == 200 and shape(streamed["output"]) == shape(got["output"])
-        assert streamed["tensorfold"]["token_sha"] == got["tensorfold"]["token_sha"]
+        assert streamed["providerone"]["token_sha"] == got["providerone"]["token_sha"]
 
 
 def test_cuda_drafted_equals_serial_and_concurrent_equals_alone(tmp_path):
     engine = Engine()
     with http_server(app_for(tmp_path, engine)) as port:
-        alone = post_response(port, input="Say hello.", draft=False)[1]["tensorfold"]["token_sha"]
+        alone = post_response(port, input="Say hello.", draft=False)[1]["providerone"]["token_sha"]
         assert engine.calls[-1][2] is False
         shas = []
         workers = [threading.Thread(target=lambda: shas.append(
-            post_response(port, input="Say hello.")[1]["tensorfold"]["token_sha"])) for _ in range(4)]
+            post_response(port, input="Say hello.")[1]["providerone"]["token_sha"])) for _ in range(4)]
         for w in workers:
             w.start()
         for w in workers:
@@ -569,7 +569,7 @@ def test_routes():
 
 
 def test_reasoning_tokens_count_through_the_close():
-    from tensorfold.server.text import reasoning_count
+    from providerone.server.text import reasoning_count
 
     assert reasoning_count([5, 6, END, 7], END) == 3
     assert reasoning_count([5, 6], END) == 2                       # cut while thinking: every token

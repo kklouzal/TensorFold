@@ -13,14 +13,14 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gdn_chunk64, gdn_chunk64_artifact, gdn_native
-from tensorfold.cuda.sm70.owned_family import prepare as prepare_family
-from tensorfold.cuda.sm70.rotorquant_compact import ISO_NAME
-from tensorfold.families.qwen4_exp.cuda import forward, gdn
-from tensorfold.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
-from tensorfold.families.qwen4_exp.cuda import gdn_prefill_policy as policy
-from tensorfold.families.qwen4_exp.cuda.forward import Cut
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+from providerone.cuda.sm70 import gdn_chunk64, gdn_chunk64_artifact, gdn_native
+from providerone.cuda.sm70.owned_family import prepare as prepare_family
+from providerone.cuda.sm70.rotorquant_compact import ISO_NAME
+from providerone.families.qwen4_exp.cuda import forward, gdn
+from providerone.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
+from providerone.families.qwen4_exp.cuda import gdn_prefill_policy as policy
+from providerone.families.qwen4_exp.cuda.forward import Cut
+from providerone.families.qwen4_exp.cuda.state import KVNumericError
 from tests.g3_packed_native_support import (
     CAPACITY,
     LAYERS,

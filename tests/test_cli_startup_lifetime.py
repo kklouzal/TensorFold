@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine
 
-from tensorfold import cli
-from tensorfold.serve_options import check_numbers
+from providerone import cli
+from providerone.serve_options import check_numbers
 
 
 class OpaqueFailure(BaseException):
@@ -92,7 +92,7 @@ class Ownership(unittest.TestCase):
 
     def test_cuda_app_failure_refusal_follow_and_success_all_close_engine(self):
         args = cli.build_parser().parse_args(["serve", "unused", "--no-drafts"])
-        server = ModuleType("tensorfold.cuda.server")
+        server = ModuleType("providerone.cuda.server")
         for phase in ("app", "serve", "follow", "refusal", "success"):
             order = []
             args.tp, args.rank, args.master = (2, 1, "owner") if phase == "follow" else (1, 0, "")

@@ -3,7 +3,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import execution_identity, owner_preparation as preparation
+from providerone.families.qwen4_exp.cuda import execution_identity, owner_preparation as preparation
 
 
 def spec(**extra):
@@ -42,8 +42,8 @@ def test_dense_numerics_publish_versioned_policy_and_unchanged_mtp():
 @pytest.mark.parametrize('position,method', [(None, 'none'), (None, 'mtp'),
                                            (object(), 'dspark'), (object(), 'dflash2')])
 def test_new_numerics_require_bound_none_or_mtp_before_backend_or_allocation(monkeypatch, position, method):
-    from tensorfold.cuda.sm70 import foundation_headers
-    from tensorfold.families.qwen4_exp.cuda import dense_projections
+    from providerone.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import dense_projections
     prepared = owner(dense_projections=dense_spec())
     monkeypatch.setattr(dense_projections, 'forecast', lambda *a, **k: {})
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('unsupported choice reached backend'))
@@ -57,7 +57,7 @@ def test_new_numerics_require_bound_none_or_mtp_before_backend_or_allocation(mon
 
 
 def test_unavailable_requested_native_capture_cannot_silently_select_scalar(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     prepared = owner(native_gdn_capture=True)
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('unavailable capture reached backend'))
     monkeypatch.setattr(execution_identity, '_retire_store', lambda *a, **k: None)
@@ -104,7 +104,7 @@ def test_exact_graph_subset_is_explicit_and_preserves_default_preparation():
 
 
 def test_unavailable_subset_fails_coordinated_contract_before_backend_allocation(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     from test_exact_graph_policy import policy
     prepared = owner(exact_graph_policy=policy())
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('unsupported subset reached backend'))
@@ -128,7 +128,7 @@ def test_native_hc_writeback_capture_is_opt_in_with_unchanged_false_identity():
 
 
 def test_unavailable_native_hc_capture_stops_before_backend_or_allocation(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     prepared = owner(native_hc_writeback_capture=True)
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('unsupported HC capture reached backend'))
     monkeypatch.setattr(execution_identity, '_retire_store', lambda *a, **k: None)
@@ -154,7 +154,7 @@ def test_native_target_eager_hc_is_default_off_and_strict_trial():
 
 
 def test_unavailable_target_eager_hc_fails_before_backend_or_state_allocation(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     selected=owner(native_hc_writeback_target_eager=True)
     monkeypatch.setattr(foundation_headers,'selected_identity',lambda:pytest.fail('unavailable trial reached backend'))
     monkeypatch.setattr(execution_identity,'_retire_store',lambda *a,**k:None)
@@ -179,13 +179,13 @@ def test_hc_backend_is_explicit_and_keeps_other_numerics_and_flags():
     assert identity['sealed_libraries_sha256']=='b'*64
     assert selected.specification['native_gdn_capture'] and selected.specification['native_hc_writeback_capture']
     assert selected.identity()['specification']['dense_projections']==hc_spec()
-    from tensorfold.engine.model_identity import canonical_runtime_json
+    from providerone.engine.model_identity import canonical_runtime_json
     assert canonical_runtime_json(selected.identity())
 
 
 @pytest.mark.parametrize('backend',['cublas','cublaslt','cutlass'])
 def test_existing_dense_backends_keep_their_original_factory_and_identity(backend):
-    from tensorfold.families.qwen4_exp.cuda import dense_projections
+    from providerone.families.qwen4_exp.cuda import dense_projections
     value={**dense_spec(),'backend':backend}
     module,selection=preparation._dense_backend(value)
     assert module is dense_projections and selection.as_dict()==value
@@ -193,7 +193,7 @@ def test_existing_dense_backends_keep_their_original_factory_and_identity(backen
 
 
 def test_hc_factory_uses_custom_manifest_schema_and_zero_additional_device_temporary():
-    from tensorfold.families.qwen4_exp.cuda import bitblas_hc
+    from providerone.families.qwen4_exp.cuda import bitblas_hc
     prepared=owner(dense_projections=hc_spec())
     backend,selection=preparation._dense_backend(hc_spec())
     assert backend is bitblas_hc
@@ -212,8 +212,8 @@ def test_hc_factory_uses_custom_manifest_schema_and_zero_additional_device_tempo
 def test_actual_prepare_phase_dispatches_hc_factory_and_journals_before_later_work(monkeypatch):
     import torch
 
-    from tensorfold.cuda.sm70 import foundation_headers
-    from tensorfold.families.qwen4_exp.cuda import bitblas_hc
+    from providerone.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import bitblas_hc
     prepared=owner(dense_projections=hc_spec())
     calls=[];native=NS(record=lambda:{'HC-only':True})
     def create(selection,text,role_rows,device,*,world,register):
@@ -259,8 +259,8 @@ def test_hc_binding_memory_proof_is_required_and_charged_once_before_states(monk
 
 @pytest.mark.parametrize('position,method',[(None,'none'),(None,'mtp'),(object(),'dspark'),(object(),'dflash2')])
 def test_hc_numerics_share_required_bound_none_mtp_guard_before_backend(monkeypatch,position,method):
-    from tensorfold.cuda.sm70 import foundation_headers
-    from tensorfold.families.qwen4_exp.cuda import bitblas_hc
+    from providerone.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import bitblas_hc
     prepared=owner(dense_projections=hc_spec())
     monkeypatch.setattr(bitblas_hc,'forecast',lambda *a,**k:{})
     monkeypatch.setattr(foundation_headers,'selected_identity',lambda:pytest.fail('HC unsupported region reached backend'))
@@ -274,7 +274,7 @@ def test_hc_numerics_share_required_bound_none_mtp_guard_before_backend(monkeypa
 
 
 def test_hc_reuses_dense_owner_adoption_handoff_and_close_journal(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     prepared=owner(dense_projections=hc_spec())
     prepared.prepared=True
     calls=[]
@@ -300,7 +300,7 @@ def test_hc_reuses_dense_owner_adoption_handoff_and_close_journal(monkeypatch):
 
 
 def test_hc_cannot_attach_before_the_shared_prestate_binding_proof(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     prepared=owner(dense_projections=hc_spec());prepared.prepared=True
     prepared.dense_owner=NS(bound_weights=False,adopt=lambda *args:pytest.fail('unbound HC reached serving'))
     for role in ('decode','prefill'):
@@ -317,8 +317,8 @@ def test_hc_cannot_attach_before_the_shared_prestate_binding_proof(monkeypatch):
 
 @pytest.mark.parametrize('backend', ['cublas', 'bitblas-hc'])
 def test_local_hc_readout_cannot_silently_bypass_selected_dense_numerics(monkeypatch, backend):
-    from tensorfold.cuda.sm70 import foundation_headers
-    from tensorfold.families.qwen4_exp.cuda import dense_projections, bitblas_hc
+    from providerone.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import dense_projections, bitblas_hc
     selection = (dense_spec() if backend == 'cublas' else
                  {'backend': backend, 'manifest': '/operator/bitblas-hc/manifest.json',
                   'manifest_sha256': 'a' * 64, 'roles': ['decode']})
@@ -350,7 +350,7 @@ def test_value8_capture_is_explicit_and_requires_native_frame_policy():
 
 
 def test_unavailable_value8_capture_refuses_before_backend_or_allocation(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     prepared = owner(native_gdn_capture=True, gdn_value8_capture=True)
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('unsupported value8 reached backend'))
     monkeypatch.setattr(execution_identity, '_retire_store', lambda *a, **k: None)
@@ -364,8 +364,8 @@ def test_unavailable_value8_capture_refuses_before_backend_or_allocation(monkeyp
 
 @pytest.mark.parametrize('mask', range(8))
 def test_native_family_q8_windows_and_prepared_panels_select_independently(mask):
-    from tensorfold.cuda.sm70 import owned_family
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
+    from providerone.cuda.sm70 import owned_family
+    from providerone.families.qwen4_exp.cuda import padded_linears
 
     value = dict(kernel_family=preparation.RN_KERNEL_FAMILY, rn_heads_per_block=12,
                  graph_family=preparation.UNCAPTURED, graph_budget_bytes=0, trial=True)
@@ -386,7 +386,7 @@ def test_native_family_q8_windows_and_prepared_panels_select_independently(mask)
 
 
 def composed_spec(backend='cublas', roles=None):
-    from tensorfold.families.qwen4_exp.cuda.padded_linears import OWNED_POLICY
+    from providerone.families.qwen4_exp.cuda.padded_linears import OWNED_POLICY
     return {**spec(), 'kernel_family': preparation.RN_KERNEL_FAMILY, 'rn_heads_per_block': 12,
         'prepared_linears': OWNED_POLICY,
         'dense_projections': {'backend': backend, 'geometry': 'fixed-m32',
@@ -453,7 +453,7 @@ def test_composed_owners_bind_serially_and_commit_each_opaque_delta_once(monkeyp
 
 
 def test_coordinate_host_stage_requires_exact_private_policy_and_binds_identity():
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import HOST_COORDINATE_POLICY
+    from providerone.families.qwen4_exp.cuda.compact_indexer import HOST_COORDINATE_POLICY
     chosen = owner(coordinate_staging=HOST_COORDINATE_POLICY)
     assert chosen.numerical_selection['coordinate_staging']['policy'] == HOST_COORDINATE_POLICY
     assert 'coordinate_staging' not in preparation.parse_preparation(spec())

@@ -7,10 +7,10 @@ from types import SimpleNamespace
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionCapacity, make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.state_retention import state_inventory
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionCapacity, make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.state_retention import state_inventory
 pytest_plugins = ("test_state_retention",)
 
 
@@ -256,7 +256,7 @@ def test_failed_pending_target_retirement_does_not_drop_published_parent(materia
 
 
 def test_restore_releases_each_ordinary_chunk_before_allocating_the_next(materialized, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.ram_backing import RamReader
+    from providerone.families.qwen4_exp.cuda.ram_backing import RamReader
 
     catalog, future, _wake = owner(materialized)
     _reference, handle = captured(catalog, materialized, future)
@@ -356,7 +356,7 @@ def test_prefix_entries_share_catalog_and_complete_promises_are_not_current_rows
 
 
 def test_corrupt_ram_is_a_retired_session_error_before_any_destination_write(materialized):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
 
     catalog, future, _wake = owner(materialized)
     _ref, handle = captured(catalog, materialized, future)
@@ -421,7 +421,7 @@ def test_cuda_completion_is_issued_and_observed_only_by_actor(monkeypatch, mater
 
 
 def test_terminal_service_close_preserves_consumer_until_its_actual_release(materialized):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetentionError
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetentionError
 
     catalog, future, _wake = owner(materialized, tier="gpu")
     _ref, handle = captured(catalog, materialized, future)
@@ -624,8 +624,8 @@ def test_successful_conversation_replaces_private_generation_only(materialized):
 
 
 def test_retention_error_with_failed_reader_retirement_is_never_request_local(monkeypatch, materialized):
-    from tensorfold.families.qwen4_exp.cuda import ram_backing
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
+    from providerone.families.qwen4_exp.cuda import ram_backing
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
 
     catalog, future, _wake = owner(materialized)
     _ref, handle = captured(catalog, materialized, future)
@@ -655,14 +655,14 @@ def test_retention_error_with_failed_reader_retirement_is_never_request_local(mo
     # Only the injected reader can now be positively closed. The poisoned
     # model/catalog authority remains retained; a real service contains its
     # process. This CPU fixture joins the already-quiescent callback only.
-    for reader in primary.__dict__["_tensorfold_retained_owners"]:
+    for reader in primary.__dict__["_providerone_retained_owners"]:
         if isinstance(reader, ram_backing.RamReader):
             real_close(reader)
     catalog._worker.drain(catalog._thread, timeout=5, cancel_unentered=False)
 
 
 def test_pending_reset_failure_after_old_refs_retire_is_latched_and_retained(monkeypatch, materialized):
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     catalog, future, _wake = owner(materialized)
     _ref, handle = captured(catalog, materialized, future)
@@ -685,7 +685,7 @@ def test_pending_reset_failure_after_old_refs_retire_is_latched_and_retained(mon
 
 
 def test_failed_retained_ref_rollback_is_terminal_before_diagnostic_transport(monkeypatch, materialized):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
 
     catalog, future, _wake = owner(materialized)
     ref, parent = captured(catalog, materialized, future)
@@ -719,7 +719,7 @@ def test_failed_retained_ref_rollback_is_terminal_before_diagnostic_transport(mo
 
 
 def test_failure_after_complete_ref_journal_never_retains_again_on_retry(monkeypatch, materialized):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetainedHandle
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetainedHandle
 
     catalog, future, _wake = owner(materialized)
     ref, parent = captured(catalog, materialized, future)
@@ -751,7 +751,7 @@ def test_failure_after_complete_ref_journal_never_retains_again_on_retry(monkeyp
 
 
 def test_public_catalog_health_observes_store_poison_before_worker_classification(materialized):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetentionCorrupt
 
     catalog, future, _wake = owner(materialized)
     builder = catalog._ram.begin("a" * 64, 4)

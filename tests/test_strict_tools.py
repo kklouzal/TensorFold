@@ -12,9 +12,9 @@ import uuid
 
 import pytest
 
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server import strict_tools as st
-from tensorfold.server.errors import RequestError
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server import strict_tools as st
+from providerone.server.errors import RequestError
 
 # -- an independent JSON-schema oracle for the supported subset (no xgrammar, no strict_tools code) -----------------
 
@@ -380,7 +380,7 @@ def test_definitions_are_copied_only_where_referred_and_the_grammar_size_is_capp
     the root), so shared definitions grow the grammar only where used; past ``MAX_GRAMMAR_BYTES`` it is refused, as
     the two-rank transport would refuse it later."""
 
-    from tensorfold.cuda import rank_protocol
+    from providerone.cuda import rank_protocol
 
     assert st.MAX_GRAMMAR_BYTES == rank_protocol.MAX_MESSAGE_BYTES
     item = {"type": "object", "properties": {"a": {"type": "integer"}}, "required": ["a"], "additionalProperties": False}
@@ -505,7 +505,7 @@ def _vocab() -> list[str]:
 def grammars():
     xgr = pytest.importorskip("xgrammar")
     pytest.importorskip("torch")
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
 
     return grammar.Grammars(xgr.TokenizerInfo(_vocab(), xgr.VocabType.RAW, vocab_size=V, stop_token_ids=[STOP]))
 
@@ -703,8 +703,8 @@ def test_a_fresh_copy_starts_the_grammar_again_and_the_other_rank_follows_the_sa
 
     import numpy as np
 
-    from tensorfold.cuda import rank_protocol
-    from tensorfold.engine import grammar
+    from providerone.cuda import rank_protocol
+    from providerone.engine import grammar
 
     plan = st.Plan(TOOLS[:3], required=False, parallel=True)
     words = _vocab()
@@ -802,7 +802,7 @@ class PlainEngine(ScriptEngine):
 
 
 def _app(tmp_path, engine, grammars, template=QWEN_CALLS):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"chat_template": template}))
     app = server.App.__new__(server.App)
@@ -999,7 +999,7 @@ def test_engines_or_templates_that_cannot_hold_calls_refuse_strict(tmp_path, gra
 
 @pytest.mark.parametrize("tool_support", [False, True])
 def test_strict_probe_uses_the_actual_tool_route_instead_of_default_markup(tmp_path, grammars, tool_support):
-    from tensorfold.server.errors import RequestError
+    from providerone.server.errors import RequestError
 
     sources = {"default": "ordinary chat" if tool_support else QWEN_CALLS,
                "tool_use": QWEN_CALLS if tool_support else "tool route writes other markup"}
@@ -1029,7 +1029,7 @@ def test_requests_without_strict_tools_decode_as_before(tmp_path, grammars, stre
 
 
 def test_strict_and_lenient_xml_distinguish_nullable_string_wire_modes():
-    from tensorfold.server.tools import parse_tool_calls_from_content
+    from providerone.server.tools import parse_tool_calls_from_content
 
     plan = st.Plan(TOOLS, required=False, parallel=True)
     reply = "Let me look.\n\n" + CALL

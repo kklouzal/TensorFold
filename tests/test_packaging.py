@@ -17,7 +17,7 @@ def unlisted(pyproject: str, src: Path) -> list[str]:
     }
     return [
         str(path.relative_to(src))
-        for path in sorted((src / "tensorfold").rglob("*"))
+        for path in sorted((src / "providerone").rglob("*"))
         if path.is_file() and path.suffix in SHIPPED and path not in declared
     ]
 

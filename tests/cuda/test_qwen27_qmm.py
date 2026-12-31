@@ -7,7 +7,7 @@ cuda = pytest.importorskip("torch").cuda
 if not cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda import qmm  # noqa: E402
+from providerone.families.qwen3_5.cuda import qmm  # noqa: E402
 
 SHAPES = [(48, 5120), (1024, 5120), (5120, 6144), (10240, 5120), (5120, 17408)]
 ROWS = [1, 2, 3, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 200, 384]
@@ -56,8 +56,8 @@ def test_split_depends_only_on_shape():
 
 @pytest.mark.parametrize("n,k", SHAPES)
 def test_tiled_layout_gives_the_same_bits(n, k):
-    from tensorfold.families.qwen3_5.cuda import qmm_fast
-    from tensorfold.families.qwen3_5.cuda.weights import QLinear
+    from providerone.families.qwen3_5.cuda import qmm_fast
+    from providerone.families.qwen3_5.cuda.weights import QLinear
 
     weight, scales, biases = _weights(n, k, 5 * n + k)
     q = QLinear(weight, scales, biases)
@@ -73,8 +73,8 @@ def test_tiled_layout_gives_the_same_bits(n, k):
 def test_head_row_views_give_the_stacked_copy_bits(m):
     """The drafter's rows of the head as views (plus a small copy off a tile edge) equal a stacked copy's matmul."""
 
-    from tensorfold.families.qwen3_5.cuda.qmm_fast import matmul, matmul_rows, rows, tile
-    from tensorfold.families.qwen3_5.cuda.weights import QLinear
+    from providerone.families.qwen3_5.cuda.qmm_fast import matmul, matmul_rows, rows, tile
+    from providerone.families.qwen3_5.cuda.weights import QLinear
 
     n, k, spans = 248320, 256, ((0, 98304), (248032, 248320))
     weight, scales, biases = _weights(n, k, 5)

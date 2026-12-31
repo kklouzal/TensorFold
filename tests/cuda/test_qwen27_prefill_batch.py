@@ -7,11 +7,11 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda.forward import State  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.prefill import Piece, prefill_batch, prefill_state  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import State  # noqa: E402
+from providerone.families.qwen3_5.cuda.prefill import Piece, prefill_batch, prefill_state  # noqa: E402
 from qwen_engine_checks import same_state  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
 
 V = 256
 

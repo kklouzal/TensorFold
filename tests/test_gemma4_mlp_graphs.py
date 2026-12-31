@@ -7,8 +7,8 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 from transformers import Gemma4TextConfig  # noqa: E402 - optional runtime admitted above
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextMLP  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda import e2b_mlp_graphs  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_mlp_graphs  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
 
 
 def native():
@@ -163,7 +163,7 @@ def test_failed_enter_never_calls_exit_or_releases_pending_capture_owners(monkey
     assert caught.value is failure and owner.terminal and owner.poisoned
     assert control.contexts[0].enters==1 and control.contexts[0].exits==0
     assert control.graphs[0].resets==0 and owner.modules and owner.inputs
-    assert owner in failure._tensorfold_retained_owners
+    assert owner in failure._providerone_retained_owners
     with pytest.raises(RuntimeError,match="terminate"):
         owner.close()
 
@@ -186,7 +186,7 @@ def test_body_failure_exits_exactly_once_preserves_primary_and_retains_if_unknow
     assert caught.value is primary
     assert control.contexts[0].enters==control.contexts[0].exits==1
     if exit_fails:
-        assert owner.terminal and owner.modules and owner in primary._tensorfold_retained_owners
+        assert owner.terminal and owner.modules and owner in primary._providerone_retained_owners
         assert control.graphs[0].resets==0
     else:
         assert owner.closed and not owner.modules and control.graphs[0].resets==1

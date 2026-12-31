@@ -33,15 +33,15 @@ Use the [container setup](../../RUNBOOK.md#nvidia-gpus) for any of them.
 ### MLX 4-bit, one or two ranks
 
 ```bash
-tensorfold pull TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP
-tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --name bench
+providerone pull TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP
+providerone serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --name bench
 ```
 
 For two GPUs, in one machine or two, pull the checkpoint on both and start rank 1 first:
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
+providerone serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --tp 2 --rank 1 --master 192.0.2.1
+providerone serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
 ```
 
 Two ranks serve one text request at a time. For two GPUs in one machine, [expert ranks](ram-experts.md#two-or-more-gpus) are the
@@ -52,13 +52,13 @@ other way: they split only the routed experts, need `--vram-experts`, and also a
 The engine reads ModelOpt NVFP4 exports as published, MTP head included, on one GPU:
 
 ```bash
-tensorfold serve local-inference-lab/Qwen3.8-Flash-Next-NVFP4 --host 0.0.0.0 --port 8080
+providerone serve local-inference-lab/Qwen3.8-Flash-Next-NVFP4 --host 0.0.0.0 --port 8080
 ```
 
 With less GPU memory, keep the routed experts in system RAM and read the n-gram table from disk:
 
 ```bash
-tensorfold serve /models/Flash-Next-NVFP4 --backend cuda \
+providerone serve /models/Flash-Next-NVFP4 --backend cuda \
   --vram-experts auto --ple-on-ssd --parallel 4 --context 32768
 ```
 
@@ -85,14 +85,14 @@ publishes a 3.05 bpw pack on the branch `3.05bpw_h5_ng5`. Download that branch, 
 
 ```bash
 python -c "from huggingface_hub import snapshot_download as d; d('turboderp/Qwen3.8-Flash-Next-exl3', revision='3.05bpw_h5_ng5', local_dir='flashnext-exl3-3.05bpw')"
-python -m tensorfold.cuda.exl3.inspect flashnext-exl3-3.05bpw   # bits per tensor, from the headers
-tensorfold serve flashnext-exl3-3.05bpw --host 0.0.0.0 --port 8080
+python -m providerone.cuda.exl3.inspect flashnext-exl3-3.05bpw   # bits per tensor, from the headers
+providerone serve flashnext-exl3-3.05bpw --host 0.0.0.0 --port 8080
 ```
 
 An EXL3 pack reads its n-gram table from its own file. It refuses `--tp 2`, `--expert-ranks` above 1 and `--ple-on-ssd`. The MTP head
 of turboderp's pack is complete only with `mtp_hyper_connection_mixer_patch.safetensors`, which lies outside the index; keep the file in the folder.
 
-Measured on one DGX Spark (GB10) through `tensorfold serve`: the 3.05 bpw pack against the MLX 4-bit checkpoint
+Measured on one DGX Spark (GB10) through `providerone serve`: the 3.05 bpw pack against the MLX 4-bit checkpoint
 on the same engine and box, the [public benchmark command](README.md#measurements), medians of 10 runs a cell
 (two sessions of each, alternated):
 
@@ -110,11 +110,11 @@ memory against the MLX checkpoint's 81 GB, so on a Spark the default window is t
 allocated after loading) where the MLX checkpoint's is about 74,000; the 32.6 GB n-gram table stays in the page
 cache.
 
-Against ExLlamaV3 on the same packs (engine 0.3.4.1), the mean loss per token agreed within 0.0005. Without drafts TensorFold ran at 1.51-1.55x
+Against ExLlamaV3 on the same packs (engine 0.3.4.1), the mean loss per token agreed within 0.0005. Without drafts ProviderOne ran at 1.51-1.55x
 ExLlamaV3's speed on a mixed-width 4.15 bpw pack and 5-6% slower on the uniform 3.05 bpw pack; with drafts the 3.05 bpw pack decoded 1.6-2.2x
 as fast. [Method and tables](../records/measurement-archive.md#text-moved-from-recipe-and-component-pages-2026-12-25).
 
-To test a pack: `TENSORFOLD_EXL3_FLASHNEXT=flashnext-exl3-3.05bpw pytest -q tests/cuda/test_qwen4_exp_exl3.py`.
+To test a pack: `PROVIDERONE_EXL3_FLASHNEXT=flashnext-exl3-3.05bpw pytest -q tests/cuda/test_qwen4_exp_exl3.py`.
 
 ### Serving
 
@@ -122,14 +122,14 @@ To test a pack: `TENSORFOLD_EXL3_FLASHNEXT=flashnext-exl3-3.05bpw pytest -q test
 below `--mtp-confidence` (0.70). Replies are the same with and without drafts. `--no-drafts`, or `"draft": false` in a request, turns them off.
 
 **Several requests.** On one GPU, `--parallel N` decodes up to N requests in shared rounds; `auto` means one. Every reply equals the same request
-alone. Startup captures CUDA graphs for the shared rounds in the memory that is left; `TENSORFOLD_MULTI_GRAPH_MIB=N` sets the limit, `0` turns
+alone. Startup captures CUDA graphs for the shared rounds in the memory that is left; `PROVIDERONE_MULTI_GRAPH_MIB=N` sets the limit, `0` turns
 them off. With `--tp 2` the server takes one request at a time.
 
 **Prompts beside running replies.** A round runs the live replies and the next piece of a waiting prompt in one pass. Prompts then fill fast, but
 live replies slow down to about a tenth of their speed (2.6-3.2 of 32-41 tok/s on one Spark). `--decode-share 0.25` about doubles the
 decode speed during a prompt and roughly halves prompt speed. The default is 0.
 
-**Prompt pieces** are 2,048 rows (1,024 on V100), or fewer if memory is short. `--prefill-rows N` (256 to 16,384) or `TENSORFOLD_PREFILL_ROWS`
+**Prompt pieces** are 2,048 rows (1,024 on V100), or fewer if memory is short. `--prefill-rows N` (256 to 16,384) or `PROVIDERONE_PREFILL_ROWS`
 changes them. Larger pieces need a larger workspace.
 
 **Prompt reuse.** The server keeps the state of recent prompts. A request that repeats or extends one continues from it:
@@ -167,7 +167,7 @@ cache: 1.68x and 2.64x smaller (the keys and values alone shrink 1.88x and 3.56x
 Keys and values can differ. Each explicit side overrides that side of `--kv-dtype`:
 
 ```bash
-tensorfold serve MODEL --backend cuda --kv-dtype int8 --kv-key-dtype rotorquant6
+providerone serve MODEL --backend cuda --kv-dtype int8 --kv-key-dtype rotorquant6
 ```
 
 How the formats work:
@@ -188,7 +188,7 @@ Measured quality and speed: [optimization validation](../records/optimization-va
 The checkpoint's own window is 262,144 tokens. Static YaRN stretches it; factor 2 allows 524,288 tokens of prompt plus reply:
 
 ```bash
-tensorfold serve /path/to/checkpoint --backend cuda --yarn-factor 2 --context 524288
+providerone serve /path/to/checkpoint --backend cuda --yarn-factor 2 --context 524288
 ```
 
 - The flag overrides the checkpoint's own setting (`text_config.rope_parameters`: `rope_type` `yarn`, `factor`,
@@ -218,7 +218,7 @@ setting of the container. What the engine offers there:
 | Full windows | `--context LIMIT --parallel N --kv-full-windows N` reserves N complete windows. `TF_KV_FULL_WINDOWS` in Compose. |
 | Indexer history | `--indexer-history ram` keeps old attention-index rows in system RAM instead of GPU memory ([setup](../../deploy/v100/README.md#numa-local-indexer-archive)). |
 | Kept chats over a restart | `--kv-persist-dir DIR` with the host-RAM tier. Use one directory per deployment; files of another configuration are deleted. Allow `docker stop -t 203`. Tested on the CPU only: the first V100 try discarded its files, and the fix has not been run there. |
-| Kernels | `TENSORFOLD_SM70_PROFILE=optimized` selects the native operators; the default is the reference profile. |
+| Kernels | `PROVIDERONE_SM70_PROFILE=optimized` selects the native operators; the default is the reference profile. |
 
 ### Drafters on V100
 
@@ -233,7 +233,7 @@ refuse another checkpoint before loading. `--mtp-drafts` sets the depth and `--m
 
 ## Draft vocabulary provenance
 
-The drafter reads the public list in `src/tensorfold/families/qwen4_exp/cuda/draft_vocab.txt`.
+The drafter reads the public list in `src/providerone/families/qwen4_exp/cuda/draft_vocab.txt`.
 It contains 79,591 sorted IDs.
 The target sampler still reads the full vocabulary, so the list affects proposals only.
 
@@ -274,5 +274,5 @@ The current list replaces the older list whose PyPI corpus was not reproducible.
   [benchmark trials](../records/trials/sc117-benchmark-trials.md).
 - To measure your own server, use the [public benchmark command](README.md#measurements). Rates from before the current draft vocabulary do not
   apply to it.
-- [Apple Silicon results](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-flash-next.md#serving)
+- [Apple Silicon results](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-flash-next.md#serving)
   of the removed MLX backend.

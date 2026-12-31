@@ -7,11 +7,11 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda import b16_delta4 as codec, b16_delta4_vector as vector
-from tensorfold.families.gemma4.cuda import capacity, head, nvfp4_weights as loader
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.cuda import b16_delta4 as codec, b16_delta4_vector as vector
+from providerone.families.gemma4.cuda import capacity, head, nvfp4_weights as loader
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda.forward import Gemma4Target
+from providerone.families.gemma4.cuda.weights import Config
 from tests.test_gemma_ct_loader_lifecycle import fake_ct
 from tests.test_gemma_cuda_modelopt_integration import _capacity_boundary, raw_modelopt
 from tests.test_gemma_dflash_sym8_fp8 import factory_fixture
@@ -152,8 +152,8 @@ def test_ct_failed_delta_transfer_fence_keeps_complete_owners_without_retry(monk
 
 
 def test_delta_admission_reserves_worst_valid_layout_and_cpu_overlap_once(monkeypatch, tmp_path):
-    import tensorfold.families as families
-    from tensorfold.cuda import capacity as common
+    import providerone.families as families
+    from providerone.cuda import capacity as common
     observed = _capacity_boundary(monkeypatch, uma=True)
     config = replace(Config.from_dict(raw_modelopt()), global_head_dim=512, global_kv_heads=2)
     monkeypatch.setattr(families, 'quant_method', lambda _: 'compressed-tensors')
@@ -174,8 +174,8 @@ def test_delta_admission_reserves_worst_valid_layout_and_cpu_overlap_once(monkey
 
 
 def test_delta_drafter_fp8_copy_is_raw_unscaled_and_matches_existing_quantizer(monkeypatch):
-    from tensorfold.cuda.requant import requantize
-    from tensorfold.families.gemma4.cuda.dflash import _packed_fp8_head
+    from providerone.cuda.requant import requantize
+    from providerone.families.gemma4.cuda.dflash import _packed_fp8_head
     table, original, calls, _ = factory_fixture(monkeypatch)
     table.layout = codec.SCHEMA
     monkeypatch.setattr(head, 'Delta4Table', type(table))

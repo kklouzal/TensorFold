@@ -10,7 +10,7 @@ import hashlib
 
 import pytest
 
-from tensorfold.server.gemma_values import THOUGHT_CLOSE, THOUGHT_OPEN, prompt_opens_thought
+from providerone.server.gemma_values import THOUGHT_CLOSE, THOUGHT_OPEN, prompt_opens_thought
 
 from tests.test_gemma4_chat_template import (
     CONVERSATIONS, ROOT, WEATHER, _post, _render_hugging_face, _tool_turn,
@@ -28,13 +28,13 @@ OPEN = "<|turn>model\n" + THOUGHT_OPEN + "\n"
 
 @pytest.fixture
 def ours(model_dir):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
     return prepare_chat_template(model_dir, template_file=TEMPLATE)
 
 
 @pytest.fixture
 def t3(model_dir):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
     return prepare_chat_template(model_dir, template_file=T3)
 
 
@@ -71,7 +71,7 @@ def test_everything_else_renders_as_before(ours, t3):
 
 
 def test_strict_discovery_selects_json_null(ours):
-    from tensorfold.server import strict_gemma_tools as gemma
+    from providerone.server import strict_gemma_tools as gemma
     rendered = ours.render(gemma.PROBE, tools=gemma.PROBE_TOOLS, enable_thinking=False)
     rendered_false = ours.render(gemma.false_probe(), tools=gemma.PROBE_TOOLS, enable_thinking=False)
     assert gemma.template_null(rendered, rendered_false) == "null"
@@ -80,7 +80,7 @@ def test_strict_discovery_selects_json_null(ours):
 @pytest.mark.parametrize("stream", [False, True])
 def test_cuda_thinking_on_reply_after_user_starts_in_the_opened_channel(tmp_path, stream):
     from tests.test_gemma_api_contract import app
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
     result = app(tmp_path, "Short.\n" + THOUGHT_CLOSE + "Hello.")
     result.template = ChatTemplate(tmp_path, template_file=TEMPLATE)
     reasoning, content, _, _ = _post(result, {"messages": [{"role": "user", "content": "Hi"}], "stream": stream,
@@ -92,7 +92,7 @@ def test_cuda_thinking_on_reply_after_user_starts_in_the_opened_channel(tmp_path
 @pytest.mark.parametrize("stream", [False, True])
 def test_cuda_thinking_off_is_unchanged(tmp_path, stream):
     from tests.test_gemma_api_contract import app
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
     result = app(tmp_path, "It is 15 C.")
     result.template = ChatTemplate(tmp_path, template_file=TEMPLATE)
     reasoning, content, _, _ = _post(result, {"messages": _tool_turn(reasoning=None), "tools": [WEATHER],

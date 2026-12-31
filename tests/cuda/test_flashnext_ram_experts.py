@@ -10,17 +10,17 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped, moe as moe_mod  # noqa: E402
-from tensorfold.cuda.expert_cache import CachedExperts, HostExpertCache  # noqa: E402
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import forward as fwd  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weights import MoEW  # noqa: E402
+from providerone.cuda import experts as grouped, moe as moe_mod  # noqa: E402
+from providerone.cuda.expert_cache import CachedExperts, HostExpertCache  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import forward as fwd  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weights import MoEW  # noqa: E402
 from expert_cache_oracle import same_tensor_bits  # noqa: E402
 from test_experts import mlx  # noqa: E402
 from test_flashnext_forward import _model  # noqa: E402
@@ -193,7 +193,7 @@ def test_actual_engine_cold_loading_stays_on_host_and_matches_resident_yarn(tmp_
     config = json.loads(config_path.read_text())
     config["max_position_embeddings"] = 256
     config_path.write_text(json.dumps(config))
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", "256")
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", "256")
     options = dict(depth=depth, max_len=128, context_explicit=True, prefetch=False, graphs=False,
                    yarn_factor=2, draft_vocab=None)
     native = FlashNextEngine(tmp_path, **options)

@@ -4,10 +4,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda import b16_sym8 as sym
-from tensorfold.cuda.b16_sym8_layout import SCHEMA
-from tensorfold.cuda.requant import requantize
-from tensorfold.families.gemma4.cuda.dflash import _packed_fp8_head
+from providerone.cuda import b16_sym8 as sym
+from providerone.cuda.b16_sym8_layout import SCHEMA
+from providerone.cuda.requant import requantize
+from providerone.families.gemma4.cuda.dflash import _packed_fp8_head
 
 
 def factory_fixture(monkeypatch, *, fail_lookup=None, fail_fence=False):

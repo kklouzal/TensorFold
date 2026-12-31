@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.device_sampling import DeviceSampler
-from tensorfold.cuda.sampling import sample_rows
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.cuda.tp_rows import compact_packet, greedy_tokens
-from tensorfold.families.deepseek_v4.cuda.round_sampling import RowSampling
+from providerone.cuda.device_sampling import DeviceSampler
+from providerone.cuda.sampling import sample_rows
+from providerone.engine.exact_sampling import Sampling
+from providerone.cuda.tp_rows import compact_packet, greedy_tokens
+from providerone.families.deepseek_v4.cuda.round_sampling import RowSampling
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 WORLD, SHARD = 8, 16160            # DS41: 129280 = 8 x 16160

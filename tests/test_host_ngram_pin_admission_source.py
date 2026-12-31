@@ -15,18 +15,18 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def source_module():
-    capacity = ModuleType("tensorfold.cuda.capacity")
+    capacity = ModuleType("providerone.cuda.capacity")
     capacity.GIB = 1 << 30
-    tree = ast.parse((ROOT / "src/tensorfold/cuda/capacity.py").read_text())
+    tree = ast.parse((ROOT / "src/providerone/cuda/capacity.py").read_text())
     reserve = [node for node in tree.body if isinstance(node, ast.FunctionDef)
                and node.name in ("reserve_bytes", "host_stream_reserve_bytes")]
     namespace = dict(os=os, math=math, GIB=capacity.GIB)
     exec(compile(ast.Module(body=reserve, type_ignores=[]), "reserve-contract", "exec"), namespace)
     capacity.reserve_bytes = namespace["reserve_bytes"]
     capacity.host_stream_reserve_bytes = namespace["host_stream_reserve_bytes"]
-    module = ModuleType("tensorfold.cuda.host_pin")
-    module.__package__ = "tensorfold.cuda"
-    path = ROOT / "src/tensorfold/cuda/host_pin.py"
+    module = ModuleType("providerone.cuda.host_pin")
+    module.__package__ = "providerone.cuda"
+    path = ROOT / "src/providerone/cuda/host_pin.py"
     with patch.dict(sys.modules, {capacity.__name__: capacity}):
         exec(compile(path.read_bytes(), str(path), "exec"), vars(module))
     return module, capacity
@@ -60,7 +60,7 @@ class HostPins(unittest.TestCase):
         self.group_patch.start()
         self.addCleanup(self.host_patch.stop)
         self.addCleanup(self.group_patch.stop)
-        self.environment = patch.dict(os.environ, {"TENSORFOLD_MEMORY_RESERVE_GIB": ""})
+        self.environment = patch.dict(os.environ, {"PROVIDERONE_MEMORY_RESERVE_GIB": ""})
         self.environment.start()
         self.addCleanup(self.environment.stop)
 
@@ -196,7 +196,7 @@ class HostPins(unittest.TestCase):
             self.assertEqual(self.module.table_bytes([SimpleNamespace(values=arrays)]), 12288)
 
     def test_actual_caller_complete_prefetch_and_all_lock_statuses(self):
-        path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+        path = ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py"
         tree = ast.parse(path.read_text())
         owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
         init = next(node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name == "_initialize")

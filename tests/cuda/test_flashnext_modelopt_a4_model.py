@@ -16,18 +16,18 @@ from nvfp4_tiny import write
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native checkpoint-A4 whole-model execution requires SM12", allow_module_level=True)
 
-from tensorfold.cleanup import finish, raise_failures
-from tensorfold.cuda import moe as moe_mod
-from tensorfold.cuda import precision
-from tensorfold.cuda.nvfp4.modelopt_experts import CachedModelOptExpertsA4, ModelOptExpertsA4
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp import ram_experts
-from tensorfold.families.qwen4_exp.cuda import nvfp4_moe
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.weights import load
-from tensorfold.families.qwen4_exp.ssd_table import EncodedSSDTable
+from providerone.cleanup import finish, raise_failures
+from providerone.cuda import moe as moe_mod
+from providerone.cuda import precision
+from providerone.cuda.nvfp4.modelopt_experts import CachedModelOptExpertsA4, ModelOptExpertsA4
+from providerone.cuda.streams import Stream
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp import ram_experts
+from providerone.families.qwen4_exp.cuda import nvfp4_moe
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.weights import load
+from providerone.families.qwen4_exp.ssd_table import EncodedSSDTable
 
 
 @pytest.fixture
@@ -118,7 +118,7 @@ def _concurrent(weights, prompts):
 @pytest.mark.usefixtures("checkpoint_math")
 def test_complete_cached_a4_serial_mtp_and_concurrent_equal_resident(tmp_path, monkeypatch):
     """BF16 backbone/MTP/SSD-table case; other storage formats have component oracles."""
-    monkeypatch.setenv("TENSORFOLD_MTP_COPY", "0")
+    monkeypatch.setenv("PROVIDERONE_MTP_COPY", "0")
     model = _calibrated_model(tmp_path)
     layout = ram_experts.layout(model, "auto", native_a4=True, checkpoint=True)
     assert layout.native_a4_banks == ("model.layers.0.mlp", "model.layers.1.mlp")

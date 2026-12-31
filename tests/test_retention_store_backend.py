@@ -15,9 +15,9 @@ pytest.importorskip("torch")
 import torch
 from torch.distributed import TCPStore
 
-from tensorfold.cuda import comm
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.cuda import comm
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
 from test_flashnext_tp_control import CPUWords, Store, engine as protocol_engine
 from test_nccl_buffer_boundary import source as native_provider
 
@@ -114,7 +114,7 @@ def test_fallback_factory_preserves_default_and_exact_timeout(selected, monkeypa
 
 def early_factory():
     """Run the canonical metadata-before-native Store statements in isolation."""
-    import tensorfold.families.qwen4_exp.cuda.engine as source
+    import providerone.families.qwen4_exp.cuda.engine as source
     tree = ast.parse(Path(source.__file__).read_text())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "FlashNextEngine")
     initialize = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "_initialize")
@@ -343,7 +343,7 @@ def test_owned_factory_preserves_primary_when_origin_retirement_fails(monkeypatc
         with pytest.raises(ValueError) as caught:
             comm.create_owned_tcp_store(0, 1, "127.0.0.1", 0, timeout_s=2)
         assert caught.value is primary and retired
-        assert retired[0] in primary._tensorfold_retained_owners
+        assert retired[0] in primary._providerone_retained_owners
     finally:
         for owner in retired:
             original(owner)
@@ -361,7 +361,7 @@ def test_owned_fd_endpoint_proof_preserves_numeric_and_hostname_master(master):
 
 
 def test_configured_client_must_reach_exact_owned_fd_endpoint(monkeypatch):
-    from tensorfold.cuda import local_store
+    from providerone.cuda import local_store
     foreign = TCPStore("127.0.0.1", 0, None, True, timedelta(seconds=2), wait_for_workers=False, use_libuv=True)
     references = []
     class Routed:

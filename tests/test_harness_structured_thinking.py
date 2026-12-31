@@ -55,7 +55,7 @@ def test_native_eos_in_thinking_stays_a_reasoning_only_stop_under_schema(tmp_pat
 
 @pytest.mark.parametrize('terminal', [False, True])
 def test_lenient_tool_stream_finalfeed_only_on_actual_normal_terminal(tmp_path, grammars, monkeypatch, terminal):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
     calls = []
     class Stream:
         index = -1
@@ -104,8 +104,8 @@ def test_lenient_ambiguous_quote_uses_same_terminal_authority_for_stream_and_fin
 @pytest.mark.parametrize('ending', ['answer', 'thought-eos', 'header-eos', 'backtick', 'direct', 'omitted'])
 def test_native_gemma_framing_only_callbacks_never_leak_or_slice_reasoning(tmp_path, ending):
     """Native header/recorded body IDs; sparse decoder isolates presentation, not model matching."""
-    from tensorfold.cuda import server
-    from tensorfold.engine.grammar import AnswerBoundary, Spec
+    from providerone.cuda import server
+    from providerone.engine.grammar import AnswerBoundary, Spec
 
     pieces = {3: '<|channel>thought\n' if ending == 'omitted' else 'prompt',
               100: '<|channel>', 45518: 'thought', 107: '\n', 818: 'The', 2430: ' user',
@@ -155,7 +155,7 @@ def test_native_gemma_framing_only_callbacks_never_leak_or_slice_reasoning(tmp_p
         app.tok = Tok()
         # Omitted response framing is valid when the actual prompt already
         # opened the channel. Mirror prepare()'s prompt-derived metadata.
-        from tensorfold.server.gemma_values import prompt_opens_thought
+        from providerone.server.gemma_values import prompt_opens_thought
         prepared = server.PreparedRequest([3], len(ids)+1, [], True, None,
                                          grammar=(Spec('regex', 'presentation-only'), object()),
                                          thought_open=prompt_opens_thought(app.tok.decode([3])))

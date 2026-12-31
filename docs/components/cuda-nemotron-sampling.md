@@ -4,7 +4,7 @@ How Nemotron draws tokens so that drafted, resumed and serial replies agree.
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/nemotron_h/cuda/sampler.py`, `mtp.py`, `tp.py` |
+| Code | `src/providerone/families/nemotron_h/cuda/sampler.py`, `mtp.py`, `tp.py` |
 | Used | always |
 | A change must keep | the random key, the tie rules and the order of rounding below |
 

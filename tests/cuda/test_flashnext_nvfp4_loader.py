@@ -16,9 +16,9 @@ import pytest
 pytest.importorskip("triton")
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import precision
-from tensorfold.families.qwen4_exp.cuda import nvfp4_moe  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weights import Config  # noqa: E402
+from providerone.cuda import precision
+from providerone.families.qwen4_exp.cuda import nvfp4_moe  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weights import Config  # noqa: E402
 
 sys.path.insert(0, str(Path(__file__).parent))
 from nvfp4_tiny import write  # noqa: E402
@@ -37,7 +37,7 @@ def test_config_reads_the_modelopt_checkpoint(tiny: Path) -> None:
 
 
 def test_the_reader_maps_the_fp8_dtype(tiny: Path) -> None:
-    from tensorfold.families.qwen4_exp.cuda.weights import _DT
+    from providerone.families.qwen4_exp.cuda.weights import _DT
 
     assert _DT["F8_E4M3"] is torch.float8_e4m3fn
 
@@ -56,7 +56,7 @@ def test_the_header_names_every_tensor(tiny: Path) -> None:
 
 @pytest.mark.skipif(not torch.cuda.is_available(), reason="the loader builds CUDA tensors")
 def test_the_loader_builds_the_nvfp4_faces(tiny: Path) -> None:
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     # This decoder proves the W4A16 weight representation, independently of
     # the native checkpoint-A4 bank and its different six-field layout.
@@ -69,13 +69,13 @@ def test_the_loader_builds_the_nvfp4_faces(tiny: Path) -> None:
     ex = moe.experts
     assert ex.routed == 2 and ex.width == 128 and ex.dims == 256
     # the FP4 blocks dequantize to the checkpoint's exact weights (the stored values, not a requantization)
-    from tensorfold.cuda.nvfp4.experts import dense
+    from providerone.cuda.nvfp4.experts import dense
     from safetensors import safe_open
 
     gate = dense(ex.routed_experts, 0, "gate")
     with safe_open(str(tiny / "model-00001-of-00001.safetensors"), framework="pt") as f:
         p = next(n for n in f.keys() if n.endswith("layers.0.mlp.experts.0.gate_proj.weight"))[:-len("weight")]
-        from tensorfold.cuda.nvfp4 import format as fmt
+        from providerone.cuda.nvfp4 import format as fmt
 
         want = torch.from_numpy(fmt.dequant("nvfp4", f.get_tensor(p + "weight").numpy(),
                                             f.get_tensor(p + "weight_scale").view(torch.uint8).numpy(),
@@ -110,7 +110,7 @@ def test_the_reader_finds_the_published_naming(tmp_path: Path) -> None:
     assert "model.language_model.layers.0.mlp.experts.0.gate_proj.weight" in names
     assert "lm_head.weight" in names and "mtp.fc_embedding.weight" in names
 
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     if not torch.cuda.is_available():                                   # the loader builds CUDA tensors
         pytest.skip("the loader builds CUDA tensors")
@@ -153,13 +153,13 @@ def test_the_loader_reads_the_published_bf16_table(tmp_path: Path) -> None:
     """The published revision stores the n-gram table as bf16 rows with no per-shard scales and biases: the
     loader takes that layout as it ships, and a gather hands back the checkpoint's own bytes."""
 
-    from tensorfold.families.qwen4_exp.host_table import BF16Table
+    from providerone.families.qwen4_exp.host_table import BF16Table
 
     tiny = write(tmp_path / "bf16", ple_bf16=True)
     ngram = Config.read(tiny).ngram(0)
     assert "model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.scales" not in _names(tiny)
 
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     if not torch.cuda.is_available():                                   # the loader builds CUDA tensors
         pytest.skip("the loader builds CUDA tensors")
@@ -177,14 +177,14 @@ def test_the_loader_reads_the_published_bf16_table(tmp_path: Path) -> None:
 def test_the_bf16_rows_reach_the_engine_buffers(tmp_path: Path) -> None:
     """``stage_ple_rows`` copies a bf16 table's rows to the device buffer the PLE kernel reads, bit for bit."""
 
-    from tensorfold.families.qwen4_exp.cuda.forward import stage_ple_rows
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda.forward import stage_ple_rows
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     tiny = write(tmp_path / "bf16-stage", ple_bf16=True)
     ngram = Config.read(tiny).ngram(0)
     if not torch.cuda.is_available():                                   # the loader builds CUDA tensors
         pytest.skip("the loader builds CUDA tensors")
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     w = load(tiny, mtp=True, draft_vocab=None)
     ple = next(layer.ple for layer in w.layers if layer.ple is not None)
@@ -201,21 +201,21 @@ def test_the_loader_reads_mxfp8_linears_and_an_nvfp4_table(tmp_path: Path) -> No
     """local-inference-lab's layout: DeltaNet, attention and shared-expert linears in MXFP8 go to the lane matmul as
     stored, the n-gram table's NVFP4 rows come back as bf16(code x scale x table scale), and the engine decodes."""
 
-    from tensorfold.cuda.nvfp4.linear import Mx8Linear
-    from tensorfold.families.qwen4_exp.host_table import NVFP4Table
+    from providerone.cuda.nvfp4.linear import Mx8Linear
+    from providerone.families.qwen4_exp.host_table import NVFP4Table
 
     tiny = write(tmp_path / "mx", mxfp8=True, ple_nvfp4=True, hidden=512)      # PLE kernels: 512-wide streams
     config = json.loads((tiny / "config.json").read_text())
     config["quantization"]["quantized_layers"] = {
         "model.layers.1.ple.ple_embedding.ngram_embedding": {"quant_algo": "NVFP4", "group_size": 16}}
     (tiny / "config.json").write_text(json.dumps(config))
-    from tensorfold.families.qwen4_exp import check
+    from providerone.families.qwen4_exp import check
 
     check(tiny)
     if not torch.cuda.is_available():                                   # the loader builds CUDA tensors
         pytest.skip("the loader builds CUDA tensors")
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     w = load(tiny, mtp=True, draft_vocab=None)
     gdn = next(layer.gdn for layer in w.layers if layer.gdn is not None)
@@ -249,10 +249,10 @@ def test_the_loader_reads_block_fp8_linears(tmp_path: Path) -> None:
 
     from safetensors import safe_open
 
-    from tensorfold.cuda.nvfp4 import format as fmt
-    from tensorfold.cuda.nvfp4.linear import Concat, Fp8BlockLinear
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.cuda.nvfp4 import format as fmt
+    from providerone.cuda.nvfp4.linear import Concat, Fp8BlockLinear
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     tiny = write(tmp_path / "fp8b", fp8block=True, hidden=512)                 # PLE kernels: 512-wide streams
     w = load(tiny, mtp=True, draft_vocab=None)
@@ -285,10 +285,10 @@ def test_drafts_over_a_draft_vocabulary_keep_the_serial_tokens(tmp_path: Path, l
     """The draft head holds the draft vocabulary's rows (not the whole head), so drafts map back to their ids; bf16
     prompts and --prefill-fp8 alike."""
 
-    from tensorfold.cuda import prompt_precision
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.cuda import prompt_precision
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     w = load(write(tmp_path / "tiny", hidden=512, **layout), mtp=True, draft_vocab=128)   # 512-wide PLE streams
     assert w.draft_head.n == len(w.draft_ids) == 128
@@ -309,8 +309,8 @@ def test_centred_norms_under_the_published_naming_get_their_one_back(tmp_path: P
     """An export that stores RMSNorm weights centred (around 0) under ``model.language_model.*`` loads the same
     scales as one that stores them around 1, so the two decode the same tokens."""
 
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     named = "model.language_model."
     a = load(write(tmp_path / "one", prefix=named, hidden=512), mtp=True, draft_vocab=None)   # 512-wide PLE streams
@@ -332,9 +332,9 @@ def test_graph_replay_follows_each_steps_experts(tmp_path: Path, monkeypatch) ->
     another step's: with 8 routed experts (top 2) the picks change from step to step and prompt to prompt, and the
     graphed engine's tokens equal the eager engine's, serial and drafted, greedy and seeded."""
 
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     w = load(write(tmp_path / "moe8", hidden=512, experts=8), mtp=True, draft_vocab=None)
     assert w.cfg.experts == 8 and w.cfg.top_k == 2
@@ -369,10 +369,10 @@ def test_graph_replay_follows_each_steps_experts(tmp_path: Path, monkeypatch) ->
 def test_an_nvfp4_checkpoint_uses_its_format_on_ssd(tmp_path: Path) -> None:
     """NVFP4 table rows use positional code/scale reads and the same decoded BF16 bits."""
 
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     w = load(write(tmp_path / "ssd", ple_nvfp4=True), mtp=True, draft_vocab=None, ple_on_ssd=True)
-    from tensorfold.families.qwen4_exp.ssd_table import EncodedSSDTable
+    from providerone.families.qwen4_exp.ssd_table import EncodedSSDTable
 
     assert isinstance(w.layers[1].ple.table, EncodedSSDTable)
     w.meta["ple_tables"].close(torch.cuda.synchronize)
@@ -381,9 +381,9 @@ def test_an_nvfp4_checkpoint_uses_its_format_on_ssd(tmp_path: Path) -> None:
 def test_an_nvfp4_checkpoint_refuses_two_ranks(tiny: Path, monkeypatch) -> None:
     """Two ranks read the MLX checkpoint: an NVFP4 one on --tp 2 stops by name before any rank starts."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
-    monkeypatch.setattr("tensorfold.cuda.comm.NCCL", lambda *a, **k: pytest.fail("the ranks started"))
+    monkeypatch.setattr("providerone.cuda.comm.NCCL", lambda *a, **k: pytest.fail("the ranks started"))
     with pytest.raises(ValueError, match="one GPU"):
         FlashNextEngine(tiny, tp=2, rank=0, master="127.0.0.1")
 
@@ -395,11 +395,11 @@ def test_fp8_drafter_experts_draft_as_their_dequantized_bf16(tmp_path: Path, sca
                                                         monkeypatch) -> None:
     """FP8 MTP experts match their dequantized bf16 reference and preserve serial tokens."""
 
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.weights import load
 
-    from tensorfold.cuda.nvfp4.experts import dense
+    from providerone.cuda.nvfp4.experts import dense
 
     prompt = [5, 17, 99, 250, 7, 64, 30, 11, 12, 13]
     sampling = Sampling(seed=7, top_k=20, top_p=0.95) if sampled else Sampling(seed=7, temperature=0, top_k=1)
@@ -434,8 +434,8 @@ def test_fp8_drafter_experts_draft_as_their_dequantized_bf16(tmp_path: Path, sca
 def test_fp8_expert_refusals(tmp_path: Path, monkeypatch, case: str) -> None:
     """Refuse FP8 target experts and malformed MTP scales before packing or decoding them."""
 
-    from tensorfold.families.qwen4_exp.cuda.reader import _Reader
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.reader import _Reader
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     path = write(tmp_path / case, hidden=512, mtp_experts="fp8")
     get, has = _Reader.get, _Reader.has
@@ -475,8 +475,8 @@ def test_fp8_expert_refusals(tmp_path: Path, monkeypatch, case: str) -> None:
 def test_native_a4_refuses_fp8_routed_payload(tmp_path: Path, monkeypatch, expert: int, projection: str) -> None:
     """Inject the actual native reader boundary; a valid U8 header cannot authorize FP8 payload."""
 
-    from tensorfold.families.qwen4_exp.cuda.reader import _Reader
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.reader import _Reader
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     path = write(tmp_path / projection, hidden=512, mtp_experts="fp8")
     target = f"model.layers.0.mlp.experts.{expert}.{projection}.weight"
@@ -502,7 +502,7 @@ def test_native_a4_refuses_fp8_routed_payload(tmp_path: Path, monkeypatch, exper
 def test_fp8_mtp_real_projection_shapes_dequantize_byte_exactly(tmp_path: Path, monkeypatch, scale: str) -> None:
     """Capture bf16 inputs before requantization for real 640x2560 gate/up and 2560x640 down projections."""
 
-    from tensorfold.families.qwen4_exp.cuda.weights import load
+    from providerone.families.qwen4_exp.cuda.weights import load
 
     actual = write(tmp_path / "fp8", hidden=2560, moe_width=640, mtp_experts="fp8", mtp_scale=scale)
     reference = write(tmp_path / "bf16", hidden=2560, moe_width=640, mtp_experts="fp8_dequant", mtp_scale=scale)

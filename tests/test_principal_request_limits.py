@@ -4,8 +4,8 @@ import threading
 
 import pytest
 
-from tensorfold.server.errors import CapacityError
-from tensorfold.server.request_limits import RequestLimit
+from providerone.server.errors import CapacityError
+from providerone.server.request_limits import RequestLimit
 
 
 def test_principal_quota_spans_sequential_jobs_and_caller_delivery():

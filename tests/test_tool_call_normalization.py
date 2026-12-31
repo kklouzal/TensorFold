@@ -15,9 +15,9 @@ import json
 
 import pytest
 
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server.messages import _normalize_tool_call_arguments
-from tensorfold.server.responses_translate import messages as response_messages
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server.messages import _normalize_tool_call_arguments
+from providerone.server.responses_translate import messages as response_messages
 
 
 # The Qwen3.8 tool-call block: unlike tojson-only templates, items requires a mapping.

@@ -50,7 +50,7 @@ def _check_rows(call, x, outputs, stride):
     (513, 512, False), (1024, 512, True), (17, 256, True),
 ])
 def test_w4_exact_five_row_count_and_stride(outputs, inputs, geglu):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(5001)
     physical = outputs * (2 if geglu else 1)
@@ -77,7 +77,7 @@ def test_w4_exact_five_row_count_and_stride(outputs, inputs, geglu):
     (1025, 32, 30.0), (769, 32, 0.0),
 ])
 def test_i8_exact_five_row_count_and_stride(outputs, inputs, softcap):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(5002)
     weights = torch.randint(-127, 128, (outputs, inputs), dtype=torch.int8, device="cuda")
@@ -97,7 +97,7 @@ def test_i8_exact_five_row_count_and_stride(outputs, inputs, softcap):
 
 @pytest.mark.parametrize("outputs,inputs", [(768, 2816), (352, 16896), (769, 32)])
 def test_bf16_narrow_exact_five_row_count_and_stride(outputs, inputs):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(5003)
     weights = (torch.randn(outputs, inputs, device="cuda") * 0.05).bfloat16()
@@ -116,7 +116,7 @@ def test_bf16_narrow_exact_five_row_count_and_stride(outputs, inputs):
 @pytest.mark.parametrize("experts,topk,ties", [(128, 8, False), (128, 8, True),
                                              (127, 3, False), (127, 3, True), (256, 8, False)])
 def test_router_exact_five_publication_and_replay(experts, topk, ties):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(5004)
     inputs, first, count = 2816, 64, 64

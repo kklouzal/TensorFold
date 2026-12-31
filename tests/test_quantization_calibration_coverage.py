@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.offline_quantization import calibration_coverage as coverage  # noqa: E402
-from tensorfold.offline_quantization.plan import NVFP4_RECIPE  # noqa: E402
+from providerone.offline_quantization import calibration_coverage as coverage  # noqa: E402
+from providerone.offline_quantization.plan import NVFP4_RECIPE  # noqa: E402
 
 
 class Quantizer(torch.nn.Module):
@@ -50,7 +50,7 @@ class Model(torch.nn.Module):
 
 def plan():
     return {
-        "schema": "tensorfold.offline-quantization-plan",
+        "schema": "providerone.offline-quantization-plan",
         "schema_version": 1,
         "role": "synthetic-unit-fixture-é",
         "recipe": {
@@ -265,7 +265,7 @@ def test_cleanup_failure_is_terminal_and_preserves_primary_and_owner(prepared, m
                 with gate.batch("a" * 64):
                     raise primary
         assert caught.value is primary and caught.value.__cause__ is cleanup
-        assert gate in primary._tensorfold_retained_owners
+        assert gate in primary._providerone_retained_owners
         with pytest.raises(RuntimeError, match="terminal"):
             with gate.observe_pass(model):
                 pass

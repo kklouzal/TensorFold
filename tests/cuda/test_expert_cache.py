@@ -8,7 +8,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.expert_cache import CachedExperts, HostExpertCache, entry_bytes_for  # noqa: E402
+from providerone.cuda.expert_cache import CachedExperts, HostExpertCache, entry_bytes_for  # noqa: E402
 
 
 def _source(layer=0):
@@ -168,7 +168,7 @@ def test_copy_failure_contains_cache_and_releases_lease_lock(monkeypatch):
 
 
 def test_lfu_and_lru_native_expert_replay_preserve_outputs_with_fewer_transfers(record_testsuite_property):
-    from tensorfold.cuda import experts as grouped
+    from providerone.cuda import experts as grouped
 
     generator = torch.Generator().manual_seed(83)
     count, width = 18, 64

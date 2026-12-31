@@ -13,7 +13,7 @@ EXPERTS = 288           # a 288-expert MoE layer
 @pytest.mark.parametrize("rows", [PREFILL_ROWS, 8, 512])
 def test_group_succeeds_cold_at_prefill_scale(rows):
     """The first parameter is a 72-KiB launch, before any small launch can opt this kernel in."""
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     ext = experts._ext()
     maxu = min(rows * SLOTS, EXPERTS)
@@ -31,7 +31,7 @@ def test_group_succeeds_cold_at_prefill_scale(rows):
 
 def test_group_output_is_consistent_across_call_order():
     """Small grouping calls stay deterministic after a large call has configured the kernel."""
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     ext = experts._ext()
     R, slots, E = 8, 9, 288
@@ -65,7 +65,7 @@ def _assert_members(pick, ids, count, members, experts):
 
 
 def _launch(rows, slots=SLOTS, device="cuda"):
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     g = torch.Generator().manual_seed(31)
     pick = torch.randint(0, EXPERTS, (rows, slots), generator=g, dtype=torch.int32).to(device)

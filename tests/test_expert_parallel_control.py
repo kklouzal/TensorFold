@@ -10,9 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.expert_launch import rank_commands, supervise
-from tensorfold.cuda.expert_parallel import Ownership, ownership
-from tensorfold.families.qwen4_exp.cuda.expert_parallel import Follower, Session, decode_frame
+from providerone.cuda.expert_launch import rank_commands, supervise
+from providerone.cuda.expert_parallel import Ownership, ownership
+from providerone.families.qwen4_exp.cuda.expert_parallel import Follower, Session, decode_frame
 
 
 def test_asymmetric_shards_cover_every_expert_exactly_once():
@@ -40,7 +40,7 @@ def test_expert_session_refuses_transport_override_before_checkpoint_or_device_w
 
 @pytest.mark.parametrize("backend", ["", "  NCCL  "])
 def test_expert_session_accepts_normalized_native_transport_policy(monkeypatch, tmp_path, backend):
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Config
+    from providerone.families.qwen4_exp.cuda.weight_types import Config
     monkeypatch.setenv("TF_COMM_BACKEND", backend)
     def metadata(path):
         raise RuntimeError("accepted transport reached checkpoint metadata")
@@ -196,7 +196,7 @@ def test_interruption_after_store_release_retries_without_republishing_or_early_
 
 
 def test_cleanup_diagnostic_exhaustion_keeps_original_statuses_and_attempts_independent_retirement(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import expert_parallel as ep
+    from providerone.families.qwen4_exp.cuda import expert_parallel as ep
     failures = [OSError("store unavailable"), RuntimeError("communicator unresolved"), OSError("reader unresolved")]
     events = []
     def failed(index):
@@ -242,7 +242,7 @@ def test_follower_never_reads_authority_before_group_admission():
 
 
 def test_follower_refuses_absolute_cap_before_any_expert_payload_allocation(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setenv(capacity.LIMIT_ENV, "1")
     monkeypatch.setattr(capacity, "available_bytes", lambda torch: 1 << 30)
     monkeypatch.setattr(capacity, "host_stream_bytes", lambda: 1 << 30)
@@ -264,7 +264,7 @@ def test_follower_refuses_absolute_cap_before_any_expert_payload_allocation(monk
 @pytest.mark.parametrize("outcome", ["bounded", "live-overflow", "physical-shortage", "reusable-reservation"])
 def test_follower_auto_cache_honors_absolute_live_cap_and_postallocation_room(monkeypatch, outcome, headroom):
     """Independent byte balances; mock allocator accounting is not multi-GPU execution evidence."""
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     mib = 1 << 20
     fixed, workspace, cell, slack = 64 * mib, 32 * mib, 16 * mib, 7 * mib
     cap = fixed + headroom + workspace + 3 * cell + slack
@@ -319,7 +319,7 @@ def test_exited_rank_does_not_leave_a_compiler_in_another_process_group(tmp_path
 
 
 def test_partial_spawn_preserves_error_and_retires_already_started_rank(tmp_path, monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
     marker = tmp_path / "started.pid"
     real_spawn = subprocess.Popen
     spawned = []
@@ -341,7 +341,7 @@ def test_partial_spawn_preserves_error_and_retires_already_started_rank(tmp_path
 
 
 def test_unresolved_session_retains_explicit_owner_and_still_retires_other_ranks(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
     real_retire = launcher._retire
     owners = []
     def retire(child, deadline):
@@ -363,7 +363,7 @@ def test_unresolved_session_retains_explicit_owner_and_still_retires_other_ranks
 
 
 def test_failed_owner_diagnostic_preserves_original_failure_and_retires_independent_rank(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
     real_retire = launcher._retire
     owners = []
     primary, diagnostic = OSError("injected session retirement failure"), MemoryError("owner diagnostic unavailable")
@@ -387,7 +387,7 @@ def test_failed_owner_diagnostic_preserves_original_failure_and_retires_independ
 
 
 def test_lost_direct_child_reservation_never_signals_or_rescans_numeric_session(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
     child = SimpleNamespace(pid=12345, returncode=None)
     monkeypatch.setattr(launcher.subprocess, "Popen", lambda *a, **kw: child)
     def missing(process):
@@ -405,7 +405,7 @@ def test_unsharded_and_indexed_inventory_identify_the_same_tensor(tmp_path):
     torch = pytest.importorskip("torch")
     from safetensors.torch import save_file
 
-    from tensorfold.families.qwen4_exp.cuda.reader import checkpoint_inventory
+    from providerone.families.qwen4_exp.cuda.reader import checkpoint_inventory
     save_file({"owned.weight": torch.zeros((2, 4), dtype=torch.bfloat16)}, tmp_path / "model.safetensors")
     assert checkpoint_inventory(tmp_path) == {"owned.weight": "model.safetensors"}
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({
@@ -445,7 +445,7 @@ def test_rank_source_identity_requires_matching_requested_expert_pin_policy(tmp_
 
 
 def test_pin_geometry_is_scaled_from_the_authoritative_layout():
-    from tensorfold.families.qwen4_exp.expert_authority import allocations
+    from providerone.families.qwen4_exp.expert_authority import allocations
     layout = SimpleNamespace(format="affine4", authority_allocations=(600, 300, 600, 300))
     assert allocations({"num_experts": 5}, layout, owned=2, shared=True) == (300, 150, 300, 150)
     assert allocations({"num_experts": 5}, layout, owned=3, shared=False) == (300, 150, 300, 150)
@@ -496,14 +496,14 @@ def test_rank_commands_preserve_owned_harness_entrypoint_and_argument_boundaries
     assert envs[1]["CUDA_VISIBLE_DEVICES"] == "GPU-worker"
     assert all(e["LD_LIBRARY_PATH"] == "/approved/cuda/compat" for e in envs)
     ordinary, _ = rank_commands(["0"], ["serve", "fixture"], "512", 29551)
-    assert ordinary[0][:4] == [sys.executable, "-m", "tensorfold", "serve"]
+    assert ordinary[0][:4] == [sys.executable, "-m", "providerone", "serve"]
 
 
 @pytest.fixture
 def expert_factory(monkeypatch):
-    from tensorfold.cuda.exl3 import format as exl3_format
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine, expert_parallel
+    from providerone.cuda.exl3 import format as exl3_format
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine, expert_parallel
     monkeypatch.setattr(exl3_format, "is_exl3", lambda directory: False)
     sessions = []
     class FakeSession:
@@ -547,7 +547,7 @@ def test_expert_factory_retires_session_if_consumer_allocation_fails(expert_fact
     owner = expert_factory.sessions[0]
     assert owner.close_calls == [{"abort": True}]
     if cleanup_fails:
-        assert primary.__cause__ is cleanup and owner in primary._tensorfold_retained_owners
+        assert primary.__cause__ is cleanup and owner in primary._providerone_retained_owners
 
 
 @pytest.mark.parametrize("rank", [0, 1])
@@ -565,13 +565,13 @@ def test_expert_factory_hands_successful_consumer_the_live_session(expert_factor
 
 
 def test_unified_follower_refuses_auto_before_reads_and_recovers_with_explicit_budget(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     gib = capacity.GIB
     runtime = SimpleNamespace(cuda=SimpleNamespace(mem_get_info=lambda: (24 * gib, 32 * gib),
         get_device_properties=lambda device: SimpleNamespace(is_integrated=True), memory_allocated=lambda: 0))
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "0")
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "0")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 64 * gib, "MemAvailable": 26 * gib})
     monkeypatch.setattr(capacity, "host_cgroup_bytes", lambda: None)

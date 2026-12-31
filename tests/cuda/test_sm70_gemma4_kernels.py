@@ -55,7 +55,7 @@ def segs(segments, H):
 
 
 def test_gemma4_kernels():
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(0)
@@ -186,7 +186,7 @@ def test_gemma4_kernels():
 @pytest.mark.parametrize("K", [16, 176, 272, 2816])
 @pytest.mark.parametrize("offset", [0, 1, 8])
 def test_gemma4_dequant_all_finite_codes_and_output_alignment(K, offset):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     # Every signed finite E4M3 scale crossed with all sixteen E2M1 codes,
     # including both signed zeros. Shapes include actual narrow TP slices and
@@ -207,7 +207,7 @@ def test_gemma4_dequant_all_finite_codes_and_output_alignment(K, offset):
 
 @pytest.mark.parametrize("rows", [17, 1024])
 def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(43)
     dev = torch.device("cuda")
@@ -267,8 +267,8 @@ def test_gemma4_expert_prompt_combine_preserves_slot_arithmetic(rows):
 @torch.inference_mode()
 def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
     from types import SimpleNamespace
-    from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.families.gemma4.sm70.target import Target
+    from providerone.cuda.sm70.gemma4_native import extension
+    from providerone.families.gemma4.sm70.target import Target
 
     torch.manual_seed(79)
     device = torch.device("cuda")
@@ -330,8 +330,8 @@ def test_gemma4_prompt_expert_groups_match_uniform_bmm(rows, distribution):
 @pytest.mark.parametrize("layers,rows", [(2, 5), (5, 1), (5, 5), (5, 16), (5, 17), (5, 1024)])
 @torch.inference_mode()
 def test_gemma4_dflash_context_kv_bank_and_strided_cache(bits, layers, rows):
-    from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.families.gemma4.sm70.dflash import DFlash
+    from providerone.cuda.sm70.gemma4_native import extension
+    from providerone.families.gemma4.sm70.dflash import DFlash
 
     torch.manual_seed(91)
     device = torch.device("cuda")
@@ -384,7 +384,7 @@ def test_gemma4_dflash_context_kv_bank_and_strided_cache(bits, layers, rows):
 
 
 def test_gemma4_dflash_int8_prompt_promotion_matches_explicit_float():
-    from tensorfold.families.gemma4.sm70.dflash import DFlash
+    from providerone.families.gemma4.sm70.dflash import DFlash
 
     values = torch.arange(-128, 128, dtype=torch.int16, device="cuda").to(torch.int8)
     scales = torch.tensor([0.0, -0.0, torch.finfo(torch.float32).tiny / 2,
@@ -404,7 +404,7 @@ def test_gemma4_dflash_int8_prompt_promotion_matches_explicit_float():
                                                    (1280, 2816, 0.0), (1025, 32, 30.0),
                                                    (768, 2816, 0.0)])
 def test_gemma4_bf16_exact_five_matches_unchanged_row_controls(outputs, inputs, softcap):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(125)
     ext = extension()
@@ -429,7 +429,7 @@ def test_gemma4_bf16_exact_five_matches_unchanged_row_controls(outputs, inputs, 
 
 
 def test_gemma4_fused_router_matches_logits_and_routing():
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(1)
@@ -458,7 +458,7 @@ def test_gemma4_fused_router_matches_logits_and_routing():
 @pytest.mark.parametrize("rows", [17, 33, 160])
 def test_gemma4_row_tiles_equal_sixteen_row_calls(rows):
     """Calls over 16 rows run 16-row tiles on grid.y with each row's arithmetic unchanged (bitwise)."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(7)
@@ -491,7 +491,7 @@ def test_gemma4_row_tiles_equal_sixteen_row_calls(rows):
 def test_gemma4_rows_equal_one_row_calls(rows):
     """Every row of a multi-row decode call (any row tile) equals its own one-row call (bitwise): W4 projections
     and GEGLU, the BF16 head, DFlash INT8 rows and the fused router."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(13)
@@ -538,7 +538,7 @@ def test_gemma4_rows_equal_one_row_calls(rows):
 @pytest.mark.parametrize("D,n,ring", [(512, 1, 0), (512, 5, 0), (256, 5, 2048), (128, 5, 0), (256, 300, 2048)])
 def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
     """Several streams' segments (own slots/positions) in one launch equal each stream's own launch (bitwise)."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(11)
@@ -579,8 +579,8 @@ def test_gemma4_attention_segments_equal_single_stream_calls(D, n, ring):
 def test_gemma4_row_packets_equal_compact_packet():
     """row_packet: tp_rows.compact_packet's values bit for bit (first maximum, first NaN, ties of -0.0/0.0 by column,
     +inf flag, all -inf rows) on shard and complete-row widths."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.cuda.tp_rows import compact_packet
+    from providerone.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.tp_rows import compact_packet
     ext = extension()
     g = torch.Generator().manual_seed(11)
     for n in (32768, 262144, 300, 301, 4099):         # 301, 4099: rows that start unaligned
@@ -604,7 +604,7 @@ def test_gemma4_row_packets_equal_compact_packet():
 def test_gemma4_draft_verify_matches_the_torch_selection():
     """draft_verify: proposals = torch.argmax over ranks of the packets' maxima (first NaN, else first maximum), the
     verify ids take them at every non-anchor row."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     g = torch.Generator().manual_seed(12)
     world, count, n = 8, 5, 4
@@ -629,7 +629,7 @@ def test_gemma4_draft_verify_matches_the_torch_selection():
 def test_gemma4_drafter_residual_and_activation(world):
     """residual_rms: h += sum of rank parts (rank order) and its RMS norm; silu_mul: torch's silu(g) * u bit for
     bit."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     g = torch.Generator().manual_seed(13)
     rows, d = 5, 2816

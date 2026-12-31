@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gguf_ops, onecat_moe_gu as gu, onecat_moe_packing as packing
+from providerone.cuda.sm70 import gguf_ops, onecat_moe_gu as gu, onecat_moe_packing as packing
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="SM70 packed GU component")
 

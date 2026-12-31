@@ -10,10 +10,10 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.scheduler import Scheduler, Waiting
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import media_requests
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.cuda.scheduler import Scheduler, Waiting
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import media_requests
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 from test_flashnext_media_producer import Cohort, planned
 from test_flashnext_tp_scheduler import cohort as _cohort
 from test_qwen4_exp_media_plan import NAMES, planner, probe, tokenizer as _tokenizer
@@ -74,8 +74,8 @@ def test_admitted_request_retains_replay_until_explicit_all_rank_release():
 
 
 def replay_request(tmp_path):
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
-    from tensorfold.vision.replay import ReplayLease, ReplayStore
+    from providerone.vision.media_frontend import PreparedReplayMedia
+    from providerone.vision.replay import ReplayLease, ReplayStore
     from test_media_replay import envelope
 
     bounds = envelope()
@@ -91,8 +91,8 @@ def replay_request(tmp_path):
 
 
 def test_registry_serializes_unclaimed_close_claim_and_real_lease_retirement(tmp_path):
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
-    from tensorfold.vision.images_http import ImageInputError
+    from providerone.vision.media_frontend import PreparedReplayMedia
+    from providerone.vision.images_http import ImageInputError
 
     owner, stream, lease, directory = replay_request(tmp_path)
     foreign = Stream(list(stream.prompt), 1,
@@ -116,7 +116,7 @@ def test_registry_serializes_unclaimed_close_claim_and_real_lease_retirement(tmp
 
 
 def test_subrun_release_preserves_shared_replay_and_finalizer_can_defer_close(tmp_path):
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
+    from providerone.vision.media_frontend import PreparedReplayMedia
 
     owner, first, lease, directory = replay_request(tmp_path)
     prepared = first.vision
@@ -177,7 +177,7 @@ def test_bind_publication_failure_rolls_back_only_its_actual_registry_claim(tmp_
     if failure_at == "rollback-failure":
         request, = owner.requests.active.values()
         assert failure.__cause__ is cleanup
-        assert request in failure._tensorfold_retained_owners
+        assert request in failure._providerone_retained_owners
         assert not owner.requests.close_if_unclaimed(original.vision)
         assert not lease._closed and directory.exists()
         monkeypatch.setattr(owner.requests, "release", release)
@@ -191,8 +191,8 @@ def test_bind_publication_failure_rolls_back_only_its_actual_registry_claim(tmp_
 
 @pytest.mark.parametrize("refuse_rank", [None, 3], ids=["ready", "peer-refuses-before-admission"])
 def test_eight_peer_request_metadata_and_replay_close_follow_final_ack(cohort, tokenizer, refuse_rank):
-    from tensorfold.vision.media_frontend import PreparedReplayMedia
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.vision.media_frontend import PreparedReplayMedia
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
     from test_media_replay import envelope
 
     peers = cohort
@@ -209,7 +209,7 @@ def test_eight_peer_request_metadata_and_replay_close_follow_final_ack(cohort, t
     store = peers[0].comm.store
     # Scheduler and input-preparation protocols share the same actual store;
     # the latter has an explicit 60-second retirement contract; a raised operation's error agreement has its own.
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
     def wait(keys, duration):
         assert duration in (timedelta(hours=1), timedelta(seconds=60), timedelta(seconds=ERROR_AGREEMENT_S))
         with store.condition:
@@ -284,7 +284,7 @@ def test_no_unavailable_visual_rows_or_cross_unit_piece_and_shared_arena_bound()
 
 
 def test_expected_cpu_failure_is_returned_before_gpu_work_and_poison_is_not_downgraded():
-    from tensorfold.vision.images_http import ImageInputError
+    from providerone.vision.images_http import ImageInputError
 
     owner, stream, _ = owner_request()
     media_requests.bind(stream, owner, 2)
@@ -308,8 +308,8 @@ def test_expected_cpu_failure_is_returned_before_gpu_work_and_poison_is_not_down
 
 
 def test_tp_cpu_input_refusal_stays_local_but_unretired_worker_contains_cohort(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
-    from tensorfold.vision.images_http import ImageInputError
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.vision.images_http import ImageInputError
     from test_flashnext_tp_scheduler import Decoder, Store
 
     owner, stream, _ = owner_request()
@@ -329,7 +329,7 @@ def test_tp_cpu_input_refusal_stays_local_but_unretired_worker_contains_cohort(m
         raise fatal
     owner.check_media_health = unhealthy
     notified = []
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notified.append(True))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notified.append(True))
     with pytest.raises(RuntimeError, match="retirement uncertain"):
         control.prepare_request(stream, wake=lambda: None)
     assert control.failure is fatal and engine._abort_comm and notified == [True]
@@ -337,9 +337,9 @@ def test_tp_cpu_input_refusal_stays_local_but_unretired_worker_contains_cohort(m
 
 @pytest.mark.parametrize("failure_at", ["import", "classifier", "runtime-lookup", "health-inspection"])
 def test_input_refusal_inspection_failure_poison_preserves_original_before_drop(monkeypatch, failure_at):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
-    from tensorfold.vision.images_http import ImageInputError
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda import execution_identity
+    from providerone.vision.images_http import ImageInputError
     from test_flashnext_tp_scheduler import Decoder, Store
 
     owner, stream, _ = owner_request()
@@ -360,7 +360,7 @@ def test_input_refusal_inspection_failure_poison_preserves_original_before_drop(
 
         actual_import = builtins.__import__
         def importing(name, *args, **kwargs):
-            if name == "tensorfold.vision.images_http":
+            if name == "providerone.vision.images_http":
                 fail()
             return actual_import(name, *args, **kwargs)
         monkeypatch.setattr(builtins, "__import__", importing)
@@ -381,7 +381,7 @@ def test_input_refusal_inspection_failure_poison_preserves_original_before_drop(
                 fail()
         owner.check_media_health = health
     notifications = []
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notifications.append(True))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notifications.append(True))
     with pytest.raises(ImageInputError) as caught:
         control.prepare_request(stream, wake=lambda: None)
     assert caught.value is primary and primary.__cause__ is inspection
@@ -393,8 +393,8 @@ def test_input_refusal_inspection_failure_poison_preserves_original_before_drop(
 
 @pytest.mark.parametrize("unretired", [False, True], ids=["unknown-outcome", "unretired-input"])
 def test_containment_failure_does_not_replace_original_cpu_outcome(monkeypatch, unretired):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
-    from tensorfold.vision.images_http import ImageInputError
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.vision.images_http import ImageInputError
     from test_flashnext_tp_scheduler import Decoder, Store
 
     owner, stream, _ = owner_request()
@@ -405,14 +405,14 @@ def test_containment_failure_does_not_replace_original_cpu_outcome(monkeypatch, 
     control = TensorParallelDecoder(decoder, engine)
     primary = ImageInputError("unretired input") if unretired else RuntimeError("unknown CPU failure")
     if unretired:
-        primary._tensorfold_retained_owners = [owner]
+        primary._providerone_retained_owners = [owner]
     def fail(*_args, **_kwargs):
         raise primary
     owner.work.ready = fail
     notification = MemoryError("cohort notification failed")
     def cannot_notify():
         raise notification
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", cannot_notify)
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", cannot_notify)
     with pytest.raises(type(primary)) as caught:
         control.prepare_request(stream, wake=lambda: None)
     assert caught.value is primary and primary.__cause__ is notification
@@ -420,7 +420,7 @@ def test_containment_failure_does_not_replace_original_cpu_outcome(monkeypatch, 
 
 
 def test_rank_encoder_preserves_default_wire_and_explicit_compact_boundary():
-    from tensorfold.cuda import rank_protocol
+    from providerone.cuda import rank_protocol
 
     body = {"a": [1, 2], "label": "\u2603"}
     assert rank_protocol.bounded_json(body) == '{"a": [1, 2], "label": "\\u2603"}'
@@ -432,7 +432,7 @@ def test_rank_encoder_preserves_default_wire_and_explicit_compact_boundary():
 
 
 def test_combined_tp_wire_refusal_precedes_sequence_advance_and_publication():
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
     from test_flashnext_tp_scheduler import Decoder, Store
 
     store = Store()
@@ -447,7 +447,7 @@ def test_combined_tp_wire_refusal_precedes_sequence_advance_and_publication():
 
 
 def test_poisoned_tp_readiness_contains_cohort_before_any_later_drop_publication(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
     from test_flashnext_tp_scheduler import Decoder, Store
 
     store = Store()
@@ -458,7 +458,7 @@ def test_poisoned_tp_readiness_contains_cohort_before_any_later_drop_publication
     decoder.media_runnable = unreadable
     control = TensorParallelDecoder(decoder, engine)
     notifications = []
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notifications.append(True))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notifications.append(True))
     with pytest.raises(RuntimeError) as caught:
         control.media_runnable()
     assert caught.value is failure and control.failure is failure and engine._abort_comm
@@ -494,8 +494,8 @@ def gate_collective():
 
 
 def test_media_gate_keeps_actual_rank_ledgers_and_votes_every_allocation():
-    from tensorfold.cuda.memory_gate import MemoryGate
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import SharedMemoryGate
+    from providerone.cuda.memory_gate import MemoryGate
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import SharedMemoryGate
 
     group, peers = gate_collective()
     live = [1007] * 8
@@ -520,8 +520,8 @@ def test_media_gate_keeps_actual_rank_ledgers_and_votes_every_allocation():
 
 
 def test_legacy_shared_gate_keeps_minimum_room_and_initial_collective():
-    from tensorfold.cuda.memory_gate import MemoryGate
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import SharedMemoryGate
+    from providerone.cuda.memory_gate import MemoryGate
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import SharedMemoryGate
 
     _group, peers = gate_collective()
     def run(rank):

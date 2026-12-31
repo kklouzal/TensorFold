@@ -24,9 +24,9 @@ import torch
 sys.path.insert(0, str(Path(__file__).parent))
 import ds41_index_scores_triton as former
 
-from tensorfold.cuda.sm70 import ds41_index_scores as native
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.cuda.sm70 import ds41_index_scores as native
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
 
 K, WORLD, PAGE, POOL, CB = 1024, 8, 64, 2048, 8
 ROWS = (1, 5, 6, 10, 15, 16, 24, 32, 48, 64)

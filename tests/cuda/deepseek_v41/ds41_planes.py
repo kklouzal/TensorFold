@@ -2,7 +2,7 @@
 
 import torch
 
-from tensorfold.cuda.sm70 import ds41_dense as dense
+from providerone.cuda.sm70 import ds41_dense as dense
 
 
 def planes(fmt, n, k, seed):

@@ -8,7 +8,7 @@ import pytest
 
 
 def warm(events):
-    path=Path(__file__).parents[1]/'src/tensorfold/families/qwen4_exp/cuda/bound_graphs.py'
+    path=Path(__file__).parents[1]/'src/providerone/families/qwen4_exp/cuda/bound_graphs.py'
     tree=ast.parse(path.read_text())
     node=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='warm')
     env={'stage':lambda *args,**kwargs: events.append('stage') or [],'mtp_stage':lambda *args: []}

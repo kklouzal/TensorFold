@@ -21,9 +21,9 @@ servers on two machines.
 | [Gemma 4](gemma-4.md) | one; eight V100s | compressed-tensors, ModelOpt | no | 4-bit and mixed 4/6-bit | DFlash and others |
 | [DeepSeek-V4.1](deepseek-v41-v100.md) | eight V100s | no | no | no, GGUF | DSpark |
 
-GGUF is read only by the two V100 lanes, Flash Next and DeepSeek-V4.1. `tensorfold serve` loads the checkpoint you name; it picks none by itself.
+GGUF is read only by the two V100 lanes, Flash Next and DeepSeek-V4.1. `providerone serve` loads the checkpoint you name; it picks none by itself.
 A quantization file beside the weights is compared with `config.json` before loading ([metadata](../model-metadata.md)).
-`python -m tensorfold.cuda.exl3.inspect MODEL_DIR` prints what an [EXL3 checkpoint](exl3.md) holds.
+`python -m providerone.cuda.exl3.inspect MODEL_DIR` prints what an [EXL3 checkpoint](exl3.md) holds.
 
 Community checkpoints that were loaded and served here: `Mia-AiLab/GLM-5.3-Flash-EXL3-TR3-4bpw`, a copy of `brandonmusic/GLM-5.3-Flash-tr3-4bpw`
 under the ShapleyMCG License 1.0, and `Mia-AiLab/Qwen3.8-Flash-Next-NVFP4`. Never tried: `Mia-AiLab/Qwen3.8-27B-EXL3`, its 2.0 and 3.5 bpw versions,
@@ -33,7 +33,7 @@ and the drafter `Mia-AiLab/Qwen3.8-27B-DFlash2-EXL3-5.0bpw`.
 
 Prompt matmuls take bf16 activations by default. `--prefill-fp8` switches the ones that have an FP8 kernel (the
 27B's and Qwen3.6's MLX 4-bit projections, and the FP8, NVFP4 and MXFP8 layers of NVFP4 checkpoints) to e4m3
-activations with one scale a row, the arithmetic of TensorFold 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
+activations with one scale a row, the arithmetic of ProviderOne 0.5.0's prompts; `--no-prefill-fp8` asks for bf16 by
 name. A checkpoint with per-channel FP8 layers ([NVFP4 precision](#nvfp4-precision)) refuses `--prefill-fp8` at
 startup: its checkpoint math already gives those layers e4m3 prompt rows, one scale a token.
 
@@ -180,11 +180,11 @@ states and give the same bits as a fresh prefill.
 | | Card with its own memory | Memory shared with the CPU (GB10) |
 | --- | --- | --- |
 | Default floor | a tenth of the card, at least 4 GiB | a tenth of RAM, at least 4 GiB |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | sets the floor of card and RAM, from 2 | sets the floor, from 2 |
-| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | sets the floor of the card only, from 0 | no effect on the RAM floor |
-| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | upper limit for the server, in GiB | the same |
+| `PROVIDERONE_MEMORY_RESERVE_GIB` | sets the floor of card and RAM, from 2 | sets the floor, from 2 |
+| `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB` | sets the floor of the card only, from 0 | no effect on the RAM floor |
+| `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` | upper limit for the server, in GiB | the same |
 
-- On a dedicated machine with its own GPU memory, `TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` use the whole card.
+- On a dedicated machine with its own GPU memory, `PROVIDERONE_MEMORY_RESERVE_GIB=8` and `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0` use the whole card.
 - A very small floor can end a reply with a CUDA memory error. `PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True` reduces fragmentation near the limit.
 - The check runs at startup. It cannot reserve memory against other programs.
 - On a GB10, files that are mapped into memory (n-gram tables) count too, and memory that the page cache can give back counts as free.
@@ -197,7 +197,7 @@ states and give the same bits as a fresh prefill.
 ### Cache memory
 
 Qwen3.8-27B and Qwen3.6-35B-A3B keep each attention layer's keys and values in an arena of CUDA virtual memory
-([`kv_arena.py`](../../src/tensorfold/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
+([`kv_arena.py`](../../src/providerone/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
 `libcuda`). An arena reserves addresses once for the rows its cache may hold and maps physical memory at its end,
 in the driver's allocation granules, as the cache grows: rows never move, so growth copies nothing. Admission rounds
 each cache's rows up to 2 MiB; a supported driver's actual mapping granule divides that bound. A dropped cache's memory
@@ -225,7 +225,7 @@ Each engine defines its own serial reference. A verify row uses the same group o
 rounding as that row alone. Attention partitions depend on absolute key position; router ties use a
 stable ID order. Recurrent commits replay the accepted path with the same update routine.
 
-A multi-rank engine opens its communicator with `tensorfold.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
+A multi-rank engine opens its communicator with `providerone.cuda.comm.open_comm`: NCCL (`TF_COMM_BACKEND`, when
 set, must name `nccl`), and the ranks refuse to start with different Store policies. Its `exchange` trades tensors
 with a peer (an NCCL send / receive group), and `check` raises a recorded transfer failure after a synchronizing
 exchange. A transport moves bytes, so a reply never depends on it.
@@ -237,7 +237,7 @@ CUDA graphs replay the same kernels using stable buffers; changing capture shape
 
 ### Shared kernels and prefill
 
-`tensorfold/cuda/kernels/qmm.py` packs 4-bit weights for the shared CUDA matmul. Its decode kernel fixes
+`providerone/cuda/kernels/qmm.py` packs 4-bit weights for the shared CUDA matmul. Its decode kernel fixes
 the K split by weight shape, while the prompt kernel (`qmm_prefill.cu`) rounds each weight once to bf16 and adds
 every product over K in one fp32 chain, the arithmetic of MLX's prompt matmul. NVFP4, FP8 and MXFP8 weights take
 `nvfp4/prompt.cu`, where each weight is exact in bf16. Prompts run in chunks of up to 4,096 tokens with bf16
@@ -245,8 +245,8 @@ activations, as decode does. A row's bits never depend on its chunk or the kerne
 equals a fresh one; they differ from decode's, so the engines retain prompt-end states and prefill replies
 again on a follow-up.
 
-`tensorfold/cuda/kernels/gdn.py` and `attention.py` support several streams in one call. Each stream
-supplies its own tree, cache offsets and accepted path. `tensorfold/cuda/experts.py` groups routed
+`providerone/cuda/kernels/gdn.py` and `attention.py` support several streams in one call. Each stream
+supplies its own tree, cache offsets and accepted path. `providerone/cuda/experts.py` groups routed
 row/expert pairs so the MLX 4-bit formats of Flash Next, GLM and Nemotron share expert kernels, with
 separate prefill and decode forms. A shared call must preserve each row's arithmetic and each stream's cache.
 

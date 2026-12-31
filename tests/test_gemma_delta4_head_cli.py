@@ -5,8 +5,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
+from providerone import cli, families
+from providerone.families import gemma4
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
 
@@ -86,8 +86,8 @@ def test_nonboolean_rejected_without_metadata(monkeypatch, tmp_path, value):
 
 @pytest.mark.parametrize('selected', [None, False, True])
 def test_family_forwards_explicit_flag_and_preserves_production_options(monkeypatch, tmp_path, selected):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine as engine_module
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine as engine_module
 
     monkeypatch.setattr(families, 'read_config', lambda *_: raw())
     monkeypatch.setattr(precision, 'mode', lambda: precision.CHECKPOINT)
@@ -106,8 +106,8 @@ def test_family_forwards_explicit_flag_and_preserves_production_options(monkeypa
 
 @pytest.mark.parametrize('selected', [False, True])
 def test_native_cli_app_forwards_only_explicit_true(monkeypatch, tmp_path, request, selected):
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
 
     seen = []
     def engine(*args, **kwargs):

@@ -21,10 +21,10 @@ import torch.nn.functional as F  # noqa: E402
 from safetensors.torch import save_file  # noqa: E402
 from test_gemma_cuda_dflash_metadata import config  # noqa: E402
 
-from tensorfold.cuda.nvfp4.linear import Fp8Linear  # noqa: E402
-from tensorfold.cuda.requant import Head  # noqa: E402
-from tensorfold.families.gemma4.cuda import dflash  # noqa: E402
-from tensorfold.families.gemma4.dflash_metadata import DraftConfig  # noqa: E402
+from providerone.cuda.nvfp4.linear import Fp8Linear  # noqa: E402
+from providerone.cuda.requant import Head  # noqa: E402
+from providerone.families.gemma4.cuda import dflash  # noqa: E402
+from providerone.families.gemma4.dflash_metadata import DraftConfig  # noqa: E402
 
 cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="the companion runs CUDA kernels")
 DEV = torch.device("cuda", 0) if torch.cuda.is_available() else torch.device("cpu")
@@ -109,7 +109,7 @@ def test_prompt_committed_kv_and_q_are_bit_identical_across_tiny_cached_suffix(t
     assert left[0] == right[0] == 95
     assert all(torch.equal(a, b) for pairs in zip(left[1], right[1]) for a, b in zip(*pairs))
     assert torch.equal(left_q, right_q)
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     policy = Sampling(71, .7, 20, .95)
     cold = draft.propose(whole, 2, 4, sampled=True, sampling=policy).sample(0, 4, policy, 96)
@@ -120,7 +120,7 @@ def test_prompt_committed_kv_and_q_are_bit_identical_across_tiny_cached_suffix(t
 
 def test_proposal_factory_owns_sampled_q_packet_and_preserves_greedy_default():
     """The Gemma adapter chooses the shared launch contract before publication; no model/kernel is needed."""
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     draft = dflash.DFlash.__new__(dflash.DFlash)
     logits = torch.zeros((3, 5), dtype=torch.float32)
@@ -138,7 +138,7 @@ def test_proposal_factory_owns_sampled_q_packet_and_preserves_greedy_default():
 
 
 def test_proposal_factory_binds_request_top_k_before_shared_packet_extraction():
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     draft = dflash.DFlash.__new__(dflash.DFlash)
     logits = torch.arange(3 * 2049, dtype=torch.float32).reshape(3, 2049)
@@ -427,7 +427,7 @@ def test_fp8_selected_providers_prepare_after_copies_and_preserve_failures(monke
         assert len(copies) == len(cfg.fused_shapes()) and events[-1] in ("head", "prompt-provider")
         step(name)
 
-    from tensorfold.cuda.nvfp4 import linear
+    from providerone.cuda.nvfp4 import linear
 
     monkeypatch.setattr(dflash, "checked_headers", lambda directory: (cfg, {}))
     monkeypatch.setattr(dflash, "checkpoint_path", lambda directory, name: directory / name)
@@ -580,7 +580,7 @@ def test_penalized_streams_propose_the_argmax_of_their_penalized_rows(tmp_path):
     argmax of its penalized rows, row j counting the proposals before it; finishing under another history refuses."""
     import numpy as np
 
-    from tensorfold.engine.penalties import History, Penalties
+    from providerone.engine.penalties import History, Penalties
 
     cfg, _arrays, target = make_fixture(tmp_path)
     draft = dflash.DFlash(tmp_path, target, context_limit=8192)
@@ -603,7 +603,7 @@ def test_penalized_streams_propose_the_argmax_of_their_penalized_rows(tmp_path):
 @pytest.mark.parametrize('failure_at', [None, 'a8-adapter', 'a8-provider', 'a8-sm-count'])
 def test_native_a8_constructor_prepares_selected_provider_and_retains_failure(monkeypatch, failure_at):
     """Metadata/ownership ordering only; real head-shape math has a CUDA gate."""
-    from tensorfold.cuda.nvfp4 import checkpoint, linear
+    from providerone.cuda.nvfp4 import checkpoint, linear
     small = DraftConfig.from_dict(raw())
     class Metadata:
         hidden, vocab = 2816, 262144
@@ -654,11 +654,11 @@ def test_native_a8_constructor_prepares_selected_provider_and_retains_failure(mo
 
 @pytest.mark.parametrize('penalized', [False, True])
 def test_native_a8_head_propose_packet_consumes_actual_fp32_policy_logits(monkeypatch, penalized):
-    from tensorfold.cuda.nvfp4 import checkpoint
-    from tensorfold.cuda.requant import TokenFp8Head, requantize
-    from tensorfold.cuda.speculative import Chains
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.penalties import History, Penalties
+    from providerone.cuda.nvfp4 import checkpoint
+    from providerone.cuda.requant import TokenFp8Head, requantize
+    from providerone.cuda.speculative import Chains
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.penalties import History, Penalties
     linear=requantize(torch.ones((128,64),dtype=torch.bfloat16),'fp8')
     adapter=TokenFp8Head(Head(linear,'fp8',softcap=30.0))
     hidden=torch.ones((4,64),dtype=torch.bfloat16)

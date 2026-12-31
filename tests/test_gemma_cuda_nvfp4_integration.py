@@ -6,9 +6,9 @@ import sys
 from types import ModuleType
 
 from gemma_cuda_target_nvfp4_metadata_test import fixture
-from tensorfold import families
-from tensorfold.cuda import capacity as common
-from tensorfold.families.gemma4.cuda import capacity
+from providerone import families
+from providerone.cuda import capacity as common
+from providerone.families.gemma4.cuda import capacity
 
 
 def test_native_checkpoint_is_readable_by_its_cuda_family(tmp_path):
@@ -21,13 +21,13 @@ def test_native_checkpoint_is_readable_by_its_cuda_family(tmp_path):
 
 def test_admission_retains_one_bf16_tied_head_and_original_native_payloads(tmp_path, monkeypatch):
     raw, headers = fixture()
-    from tensorfold.engine.penalties import bias_workspace
-    from tensorfold.families.gemma4.cuda.weights import Config
+    from providerone.engine.penalties import bias_workspace
+    from providerone.families.gemma4.cuda.weights import Config
     bias = bias_workspace(16, Config.from_dict(raw).vocab)
-    metadata = ModuleType("tensorfold.checkpoint_metadata")
+    metadata = ModuleType("providerone.checkpoint_metadata")
     metadata.read_config = lambda directory: raw
     runtime = ModuleType("torch")
-    monkeypatch.setitem(sys.modules, "tensorfold.checkpoint_metadata", metadata)
+    monkeypatch.setitem(sys.modules, "providerone.checkpoint_metadata", metadata)
     monkeypatch.setitem(sys.modules, "torch", runtime)
     monkeypatch.setattr(common, "headers", lambda directory: headers)
     captured = {}
@@ -40,7 +40,7 @@ def test_admission_retains_one_bf16_tied_head_and_original_native_payloads(tmp_p
         return {"context_window": context}
 
     monkeypatch.setattr(common, "admit", admitted)
-    from tensorfold.families.gemma4.cuda.state import capacity_bytes, widest_forward
+    from providerone.families.gemma4.cuda.state import capacity_bytes, widest_forward
     expected_archive = capacity_bytes(Config.from_dict(raw),128,widest_forward(16))
     assert capacity.admit(tmp_path, 128, True) == {
         "context_window":128,"logit_bias_workspace":bias,

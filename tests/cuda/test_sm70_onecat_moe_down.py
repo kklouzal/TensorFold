@@ -12,7 +12,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import onecat_moe_down as down, onecat_moe_down_packing as packing, gguf_ops, family_ops
+from providerone.cuda.sm70 import onecat_moe_down as down, onecat_moe_down_packing as packing, gguf_ops, family_ops
 from tests.onecat_down_oracle import q8_block, route_bits, quantization_bound
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="SM70 Q8_1 down component")

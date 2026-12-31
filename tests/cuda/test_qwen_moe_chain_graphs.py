@@ -15,12 +15,12 @@ from nvfp4_a4_inputs import PREFIX, Context, linears, swiglu  # noqa: E402
 from test_qwen36_moe import WIDTH, D, E, _model  # noqa: E402
 from test_qwen_moe_prefill_batch import make_draft  # noqa: E402
 
-from tensorfold.cuda import moe  # noqa: E402
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda import decode  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda.chain_graphs import ChainGraphs  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda.nvfp4_load import NativeMoE, SharedExpert  # noqa: E402
+from providerone.cuda import moe  # noqa: E402
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda import decode  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda.chain_graphs import ChainGraphs  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda.nvfp4_load import NativeMoE, SharedExpert  # noqa: E402
 
 
 def _context():
@@ -138,8 +138,8 @@ def test_separate_shared_projections_replay_like_eager(tmp_path):
 
 
 def _engine(w, draft, runner, budget):
-    from tensorfold.cuda.streams import KVRoom, PrefixCache
-    from tensorfold.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine
+    from providerone.cuda.streams import KVRoom, PrefixCache
+    from providerone.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine
 
     engine = object.__new__(Qwen27Engine)
     engine.torch = torch
@@ -200,8 +200,8 @@ def test_begin_refuses_kept_states_on_the_fixed_buffers_that_are_not_one_prompts
     """V4: a kept state on the fixed buffers that is not a prefix of the prompt (or of the chain being moved out)
     would read another prompt's rows; begin raises instead of resuming or moving it."""
 
-    from tensorfold.cuda.streams import PrefixCache
-    from tensorfold.families.qwen3_5.cuda.forward import State
+    from providerone.cuda.streams import PrefixCache
+    from providerone.families.qwen3_5.cuda.forward import State
 
     w = model
     runner = ChainGraphs(w, 256, bucket=64)
@@ -244,8 +244,8 @@ def test_moving_a_conversation_out_keeps_the_resumed_one_and_evicts_older_ones_f
     kept states go first, the resumed one's never; when the copy still does not fit, the fixed buffers' kept
     states are dropped instead. Copies keep every row."""
 
-    from tensorfold.cuda.streams import KVRoom, PrefixCache
-    from tensorfold.families.qwen3_5.cuda.forward import State
+    from providerone.cuda.streams import KVRoom, PrefixCache
+    from providerone.families.qwen3_5.cuda.forward import State
 
     w = model
     older, resumed, current = list(range(100, 140)), list(range(200, 260)), list(range(300, 350))

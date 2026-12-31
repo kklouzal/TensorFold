@@ -1,6 +1,6 @@
 import pytest
 
-from tensorfold.control.safety import ControlError, atomic_write, clean, redact
+from providerone.control.safety import ControlError, atomic_write, clean, redact
 
 
 def test_snapshots_reject_symlinks(tmp_path):

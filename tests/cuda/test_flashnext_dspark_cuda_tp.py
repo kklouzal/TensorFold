@@ -13,8 +13,8 @@ from test_flashnext_dspark_cuda import assert_bits, target_state, tiny_features,
 
 
 def _worker(rank, world, port, outcomes):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DraftSample
+    from providerone.cuda.comm import NCCL
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import DraftSample
 
     comm = NCCL()
     failed = False

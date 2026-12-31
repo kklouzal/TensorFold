@@ -3,7 +3,7 @@ from copy import deepcopy
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
+from providerone.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
 
 
 def policy():

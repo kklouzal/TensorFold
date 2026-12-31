@@ -6,8 +6,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.cuda.sampling import sample_rows
+from providerone.engine.exact_sampling import Sampling
+from providerone.cuda.sampling import sample_rows
 
 
 @pytest.mark.parametrize("sampling", [None, Sampling(seed=7382, top_k=20, top_p=0.95),
@@ -24,7 +24,7 @@ def test_rows_match_single_row(sampling):
 
 
 def test_streams_match_their_own_calls():
-    from tensorfold.cuda.sampling import sample_streams
+    from providerone.cuda.sampling import sample_streams
 
     torch.manual_seed(5)
     vocab = 248320
@@ -48,7 +48,7 @@ def test_queued_streams_match_sample_streams(monkeypatch):
     """``launch_streams`` then ``collect_streams`` (one host wait, top_k-off streams drawn after it) choose what
     ``sample_streams`` does, ties and top_k-off rows included; a readback's check runs after the wait, first."""
 
-    from tensorfold.cuda.sampling import collect_streams, launch_streams, sample_streams
+    from providerone.cuda.sampling import collect_streams, launch_streams, sample_streams
 
     torch.manual_seed(6)
     vocab = 248320

@@ -1,7 +1,7 @@
 """CUDA request continuation and emission over actual native-free Stream state."""
 import unittest
 
-from tensorfold.cuda.streams import Stream
+from providerone.cuda.streams import Stream
 
 
 class Continuation(unittest.TestCase):
@@ -42,7 +42,7 @@ class Continuation(unittest.TestCase):
         self.assertEqual((third.prompt, third.count, third.committed_output_tokens), ([10, 97, 98, 99], 5, 3))
 
     def test_continuation_counts_sent_tokens_as_reply_for_penalties(self):
-        from tensorfold.engine.penalties import History, Penalties
+        from providerone.engine.penalties import History, Penalties
 
         stream, _ = self.stream()
         stream.penalties, stream.history = Penalties(frequency=1.0, repetition=1.5), object()
@@ -136,7 +136,7 @@ if __name__ == "__main__":
 def test_the_done_line_tells_image_prompts_and_what_an_admission_walked(capsys):
     from types import SimpleNamespace
 
-    from tensorfold.cuda.server import print_done
+    from providerone.cuda.server import print_done
 
     def line(stats):
         print_done("r", 5, 0, False, [1, 2], "stop", {"admit_s": 0.01, **stats}, SimpleNamespace(first=None, started=None))

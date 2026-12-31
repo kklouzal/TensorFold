@@ -9,9 +9,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda import attention
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-from tensorfold.families.gemma4.cuda.graphs import Graphs
+from providerone.families.gemma4.cuda import attention
+from providerone.families.gemma4.cuda.forward import Gemma4Target
+from providerone.families.gemma4.cuda.graphs import Graphs
 from test_gemma_persistent_global_cache import config
 
 

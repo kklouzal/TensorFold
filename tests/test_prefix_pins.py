@@ -4,7 +4,7 @@ refuse room. No GPU."""
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.prefix_pins import checked_pins
+from providerone.families.qwen4_exp.cuda.prefix_pins import checked_pins
 from test_gemma4_sm70_prefix import SNAP, TOKEN, FakeEngine, Owner, fill, stream
 
 
@@ -142,7 +142,7 @@ def test_page_cap_keeps_a_large_older_pin_over_a_small_newer_one():
 
 
 def test_host_only_pins_are_capped_by_the_host_tier_least_valuable_first(monkeypatch):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o, clock = owner(budget=CHAIN + 2048 * TOKEN, keep_slots=2, streams=1, host=64 << 20, pin=(30.0, 4, 1.0))
     turn(o, [5] * 1600, session="a")                     # pinned, then spilled by the next admission
@@ -189,7 +189,7 @@ def test_points_cap_drops_unpinned_points_first():
 
 
 def test_host_tier_evicts_a_pinned_entry_last(monkeypatch):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o, clock = owner(budget=CHAIN + 2048 * TOKEN, keep_slots=2, streams=1, host=64 << 20)
     turn(o, [5] * 1600)                                  # pinned, then spilled by the next admission (override)
@@ -275,7 +275,7 @@ def test_the_session_id_reaches_the_engine(tmp_path, fields, headers, expected):
 def test_serve_options_validate_the_pin_flags(tmp_path, model_type, tp, pin, error):
     from types import SimpleNamespace
 
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
 
     family = SimpleNamespace(title="Test family", model_type=model_type,
                              package=SimpleNamespace(cuda_engine=lambda *a, **k: None, CUDA_TP8=True))
@@ -289,7 +289,7 @@ def test_serve_options_validate_the_pin_flags(tmp_path, model_type, tp, pin, err
 
 def test_a_pinned_point_is_its_slots_own_not_an_equal_point_elsewhere():
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
+    from providerone.families.qwen4_exp.cuda.prefix_pins import Pins
     a, b = object(), object()
     root_a, root_b = [1] * 8, [1] * 8                     # equal keys, different slots
     o = SimpleNamespace(kept=[(root_a, a, {}, None), (root_b, b, {}, None)], e=SimpleNamespace(budget=1),

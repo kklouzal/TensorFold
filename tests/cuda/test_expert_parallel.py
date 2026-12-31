@@ -5,9 +5,9 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped
-from tensorfold.cuda.expert_cache import CachedExperts, HostExpertCache
-from tensorfold.cuda.expert_parallel import AffineBank, Ownership, plan_owned
+from providerone.cuda import experts as grouped
+from providerone.cuda.expert_cache import CachedExperts, HostExpertCache
+from providerone.cuda.expert_parallel import AffineBank, Ownership, plan_owned
 
 
 @pytest.mark.parametrize("prefill", [False, True])
@@ -57,7 +57,7 @@ def test_empty_owned_selection_never_reads_native_expert_storage():
 
 
 def test_native_one_rank_nccl_broadcast_and_deferred_error_check():
-    from tensorfold.cuda.comm import NCCL, agree_eos
+    from providerone.cuda.comm import NCCL, agree_eos
     comm = NCCL()
     try:
         comm.open(0, 1, "127.0.0.1", 0)
@@ -78,8 +78,8 @@ def test_native_world1_session_loads_unsharded_banks_runs_and_retires(tmp_path):
     """Exercise actual Session loader, NCCL calls, all prompt packets and owned close on one real GPU."""
     from test_flashnext_tp import _checkpoint
 
-    from tensorfold.families.qwen4_exp.cuda.expert_parallel import Session
-    from tensorfold.families.qwen4_exp.cuda.reader import _Reader
+    from providerone.families.qwen4_exp.cuda.expert_parallel import Session
+    from providerone.families.qwen4_exp.cuda.reader import _Reader
 
     _checkpoint(tmp_path)
     (tmp_path / "model.safetensors.index.json").unlink()
@@ -124,9 +124,9 @@ def test_native_world1_model_preserves_serial_mtp_and_concurrent_replies(tmp_pat
 
     from test_flashnext_tp import _checkpoint
 
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.expert_parallel import Session
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.expert_parallel import Session
 
     _checkpoint(tmp_path)
     native = FlashNextEngine(tmp_path, depth=2, confidence=0., max_len=128, prefetch=False, graphs=False,
@@ -164,7 +164,7 @@ def test_native_world1_nvfp4_close_releases_banks_workspace_and_wire_storage(tmp
 
     from nvfp4_tiny import write
 
-    from tensorfold.families.qwen4_exp.cuda.expert_parallel import Session
+    from providerone.families.qwen4_exp.cuda.expert_parallel import Session
 
     model = write(tmp_path, hidden=512, shared_width=128)
     session = Session(model, ranks=1, shards=None, rank=0, master="127.0.0.1", port=0,

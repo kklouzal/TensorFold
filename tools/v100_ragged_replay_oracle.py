@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
-from tensorfold.families.qwen4_exp.cuda.forward import _kv_check, commit, compute, stage
-from tensorfold.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage
+from providerone.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+from providerone.families.qwen4_exp.cuda.forward import _kv_check, commit, compute, stage
+from providerone.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage
 
 # Startup seeds (4,4,4,4,3,3,3,3). Neither alternate is that layout.
 LAYOUTS = ((5, 5, 5, 5, 5, 1, 1, 1), (1, 5, 2, 4, 5, 3, 4, 4))
@@ -30,7 +30,7 @@ def snapshot_payload(cfg, *, world=8):
     Full-window
     caches and weights never enter this calculation or a reference copy.
     """
-    from tensorfold.families.qwen4_exp.cuda.state import CAND
+    from providerone.families.qwen4_exp.cuda.state import CAND
     linear = cfg.layer_types.count('linear')
     attention = cfg.layer_types.count('attention') + 1  # stock MTP
     nv, nk = cfg.nv // world, cfg.nk // world
@@ -121,7 +121,7 @@ def _equal(actual, expected):
 
 def _runtime_payload(decoder):
     """Structural preflight over actual tensors, before any State mutation."""
-    from tensorfold.families.qwen4_exp.cuda.state import CAND
+    from providerone.families.qwen4_exp.cuda.state import CAND
     def nbytes(value):
         return value.numel() * value.element_size()
     state_bytes = []
@@ -186,7 +186,7 @@ def _run(decoder, states, counts, *, captured):
     _kv_check(segs, comm=w.comm, workspace=getattr(decoder, 'kv_cohort', None))
     result = {'verify/logits': _cpu(out), 'verify/streams': _cpu(b.streams[:sum(counts)])}
     # Preserve the complete rank candidate publication, including integer IDs.
-    from tensorfold.families.qwen4_exp.cuda.state import CAND
+    from providerone.families.qwen4_exp.cuda.state import CAND
     words = w.comm.world * sum(counts) * (2 * CAND + 1)
     result['verify/candidates'] = _cpu(b.cand_all[:words].view(torch.int32))
     for i, (st, first, last) in enumerate(segs):
@@ -240,7 +240,7 @@ def _run_mtp(decoder, states, counts, *, captured):
     if out is None:
         raise AssertionError('requested single-row MTP group fell back to eager')
     _kv_check(mseg, comm=w.comm, workspace=getattr(decoder, 'kv_cohort', None))
-    from tensorfold.families.qwen4_exp.cuda.state import CAND
+    from providerone.families.qwen4_exp.cuda.state import CAND
     words = w.comm.world * len(states) * (2 * CAND + 1)
     result.update({'mtp/logits': _cpu(out), 'mtp/streams': _cpu(mb.streams[:len(states)]),
                    'mtp/last': _cpu(mb.last[:len(states)]),
@@ -332,7 +332,7 @@ def qualify(decoder, *, snapshot_payload_bytes):
                 if decoder.graphs.bound.serving_hits[role] - hits[role] != expected_hits:
                     raise AssertionError('ragged oracle did not replay every captured role')
         _prepare(decoder, 'ragged-oracle-complete', complete)
-    return {'schema': 'tensorfold.native-ragged-replay-oracle-v2', 'cases': receipts, 'mtp_cases': mtp_receipts,
+    return {'schema': 'providerone.native-ragged-replay-oracle-v2', 'cases': receipts, 'mtp_cases': mtp_receipts,
             'comparison': 'bit-exact eager versus captured same fixed tokens',
             'scope': 'short-context component; not full-context, quality or P3 qualification',
             'rank': decoder.w.comm.rank, 'snapshot_payload_bytes': snapshot_payload_bytes}

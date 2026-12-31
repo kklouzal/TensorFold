@@ -11,8 +11,8 @@ import re
 from pathlib import Path
 import stat
 
-ENV = {"case": "TENSORFOLD_MTP_ROUNDING_CASE", "out": "TENSORFOLD_MTP_ROUNDING_OUT",
-       "image_id": "TENSORFOLD_MTP_ROUNDING_IMAGE", "source_commit": "TENSORFOLD_MTP_ROUNDING_SOURCE"}
+ENV = {"case": "PROVIDERONE_MTP_ROUNDING_CASE", "out": "PROVIDERONE_MTP_ROUNDING_OUT",
+       "image_id": "PROVIDERONE_MTP_ROUNDING_IMAGE", "source_commit": "PROVIDERONE_MTP_ROUNDING_SOURCE"}
 
 
 def operator_arguments(environment):

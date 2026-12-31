@@ -89,7 +89,7 @@ def ops(monkeypatch):
     """torch without a GPU, and the two operations' names in place of the engine's module."""
     torch = pytest.importorskip("torch")
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
-    module = ModuleType("tensorfold.families.gemma4.sm70.ops")
+    module = ModuleType("providerone.families.gemma4.sm70.ops")
     module.OP_ATTACH, module.OP_DETACH = "attach", "detach"
     monkeypatch.setitem(sys.modules, module.__name__, module)
     return torch

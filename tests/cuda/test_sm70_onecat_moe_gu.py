@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import onecat_moe_gu as gu
+from providerone.cuda.sm70 import onecat_moe_gu as gu
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="SM70 component")
 
@@ -90,7 +90,7 @@ def test_nondefault_stream_graph_replay_and_alias_refusal(prepared):
 @pytest.mark.parametrize("grouped_rows", [None, 4])
 def test_actual_incumbent_packed_gu_remains_independent_third_arm(prepared, rows, grouped_rows):
     from types import SimpleNamespace
-    from tensorfold.cuda.sm70 import gguf_ops
+    from providerone.cuda.sm70 import gguf_ops
 
     args = operands(rows, 256)
     # Original IQ4_XS: scale bits33 encode scale+1 (33-32); code8=+1.
@@ -174,7 +174,7 @@ def raw_iq2_prepared():
 @pytest.fixture(scope='module')
 def raw_iq2_banks():
     import numpy as np
-    from tensorfold.cuda.sm70 import onecat_gpu_packing as packing, onecat_moe_packing as cpu
+    from providerone.cuda.sm70 import onecat_gpu_packing as packing, onecat_moe_packing as cpu
     from tests.cuda.test_sm70_onecat_gpu_packing import raw_input, outputs
     gate, expected = raw_input(22, offset=256, strided=True, distinct=True)
     up, expected_up = raw_input(22, offset=256, strided=True, distinct=False)
@@ -187,7 +187,7 @@ def raw_iq2_banks():
 @pytest.mark.parametrize('expert,tile,group', [(0, 0, 0), (127, 2, 9), (255, 4, 19)])
 def test_raw_iq2_defined_register_words_match_independent_CPU_wire(raw_iq2_prepared, raw_iq2_banks, expert, tile, group):
     import numpy as np
-    from tensorfold.cuda.sm70 import onecat_moe_packing as cpu
+    from providerone.cuda.sm70 import onecat_moe_packing as cpu
     gate, _, expected, _, _, _, _, _ = raw_iq2_banks
     _, codes, meta = cpu._pack_expert(expected(expert), 22)
     c = codes.view('<u4').reshape(5, 20, 2, 32, 4)
@@ -237,7 +237,7 @@ def test_raw_iq2_full_activation_bits_equal_activepack_then_incumbentGU(
 @torch.no_grad()
 def test_raw_iq2_Half_scale_classes_preserve_register_bits_and_both_epilogues(raw_iq2_prepared, prepared, bits):
     import numpy as np
-    from tensorfold.cuda.sm70 import onecat_gpu_packing as packing, onecat_moe_packing as cpu
+    from providerone.cuda.sm70 import onecat_gpu_packing as packing, onecat_moe_packing as cpu
     from tests.cuda.test_sm70_onecat_gpu_packing import raw_input, outputs
     raw, _ = raw_input(22, offset=0, strided=False)
     original = raw[0].cpu().numpy().copy().reshape(160, 10, 82)

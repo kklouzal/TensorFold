@@ -3,7 +3,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.family_native import extension
+from providerone.cuda.sm70.family_native import extension
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='actual SM70 candidate qualification required')
 
@@ -92,7 +92,7 @@ def test_nonfinite_valid_prefix_is_contained_and_suffix_ignored(native, bad):
 
 def test_actual_unchanged_fp32_score_output_matches_current_large_count_qsa_policy(native, monkeypatch):
     from types import SimpleNamespace
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
     rows, columns, ratio, top, dim = 5, 65537, 4, 512, 128
     gen = torch.Generator(device='cuda').manual_seed(903)
     query = torch.randn((rows, 4, dim), device='cuda', dtype=torch.float16, generator=gen)

@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import tokenizer_payload as payload
+from providerone.families.qwen4_exp.cuda import tokenizer_payload as payload
 
 
 def bound(**changes):
@@ -106,7 +106,7 @@ def test_selected_native_artifact_and_toolchain_are_bound():
 
 def test_changed_native_artifact_is_refused(monkeypatch):
     pytest.importorskip("tokenizers")
-    from tensorfold.engine import model_identity
+    from providerone.engine import model_identity
     original = model_identity.capture_model_identity
     def changed(*args, **kwargs):
         captured = original(*args, **kwargs)

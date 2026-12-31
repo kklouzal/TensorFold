@@ -12,8 +12,8 @@ import sys
 import tempfile
 import unittest
 
-from tensorfold._fd_owner import OwnedFD
-from tensorfold import file_io
+from providerone._fd_owner import OwnedFD
+from providerone import file_io
 
 
 class NativeFileControls(unittest.TestCase):

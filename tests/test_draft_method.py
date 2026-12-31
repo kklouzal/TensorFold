@@ -7,10 +7,10 @@ import pytest
 
 @pytest.mark.parametrize('method,architecture,expected',[('auto','DSparkDraftModel','dspark_model_dir'),('dspark','DSparkDraftModel','dspark_model_dir'),('auto','StockMTP','mtp_model_dir'),('mtp','StockMTP','mtp_model_dir')])
 def test_matching_checkpoint_and_explicit_or_auto_method(tmp_path,monkeypatch,method,architecture,expected):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
     monkeypatch.setattr(exl3,'is_exl3',lambda _:False)
     monkeypatch.setattr(gguf,'resolve_gguf',lambda _:Path('target.gguf'))
     calls=[]
@@ -24,10 +24,10 @@ def test_matching_checkpoint_and_explicit_or_auto_method(tmp_path,monkeypatch,me
 
 @pytest.mark.parametrize('method,architecture',[('mtp','DSparkDraftModel'),('dspark','StockMTP')])
 def test_mismatched_method_refuses_before_engine_ownership(tmp_path,monkeypatch,method,architecture):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
     monkeypatch.setattr(exl3,'is_exl3',lambda _:False)
     monkeypatch.setattr(gguf,'resolve_gguf',lambda _:Path('target.gguf'))
     monkeypatch.setattr(engine,'FlashNextEngine',lambda *a,**kw:pytest.fail('mismatch acquired engine'))
@@ -39,14 +39,14 @@ def test_mismatched_method_refuses_before_engine_ownership(tmp_path,monkeypatch,
 
 
 def test_unsupported_family_refuses_before_other_options():
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
     family=NS(package=NS(CUDA_DRAFT_METHODS=()))
     with pytest.raises(ValueError,match='draft-method'):
         check(NS(draft_method='dspark'),family)
 
 
 def test_parser_exposes_configurable_method_and_rejects_unknown():
-    from tensorfold.cli_args import build_parser
+    from providerone.cli_args import build_parser
     from collections import defaultdict
     def parser():
         return build_parser(defaultdict(lambda: lambda args: None))
@@ -59,10 +59,10 @@ def test_parser_exposes_configurable_method_and_rejects_unknown():
 
 @pytest.mark.parametrize('method', ['auto', 'dflash2'])
 def test_dflash2_selection_preserves_one_draft_owner_and_requires_manifest(tmp_path, monkeypatch, method):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
     from gguf_fixture import tiny_model
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, 'is_exl3', lambda _: False)
     target = tiny_model(tmp_path / 'target.gguf')
@@ -85,10 +85,10 @@ def test_dflash2_selection_preserves_one_draft_owner_and_requires_manifest(tmp_p
 
 @pytest.mark.parametrize("method,refuses", [("mtp",False),("dspark",True)])
 def test_non_gguf_included_mtp_remains_selectable(monkeypatch,method,refuses):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
     monkeypatch.setattr(exl3,"is_exl3",lambda _:False)
     monkeypatch.setattr(gguf,"resolve_gguf",lambda _:None)
     monkeypatch.setattr(family,"has_mtp",lambda _:True)
@@ -105,10 +105,10 @@ def test_non_gguf_included_mtp_remains_selectable(monkeypatch,method,refuses):
 
 @pytest.mark.parametrize("gguf_target", [False, True])
 def test_none_selects_serial_resources_without_acquiring_any_drafter(tmp_path, monkeypatch, gguf_target):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf") if gguf_target else None)
@@ -123,10 +123,10 @@ def test_none_selects_serial_resources_without_acquiring_any_drafter(tmp_path, m
                                                        (1, False, 1), (47, False, 47), (1, True, None)])
 def test_gguf_preserves_automatic_capacity_intent_and_explicit_session_ceilings(monkeypatch, parallel,
                                                                             automatic, ceiling):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf"))
@@ -142,10 +142,10 @@ def test_gguf_preserves_automatic_capacity_intent_and_explicit_session_ceilings(
 @pytest.mark.parametrize("gguf_target,history,allowed", [(True, "gpu", True), (True, "ram", False),
                                                        (False, "gpu", False)])
 def test_full_window_auto_only_selects_implemented_adaptive_gpu_history(monkeypatch, gguf_target, history, allowed):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf") if gguf_target else None)
@@ -160,10 +160,10 @@ def test_full_window_auto_only_selects_implemented_adaptive_gpu_history(monkeypa
 
 
 def test_explicit_mtp_zero_maximum_does_not_silently_disable_selected_method(monkeypatch):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf"))
@@ -174,9 +174,9 @@ def test_explicit_mtp_zero_maximum_does_not_silently_disable_selected_method(mon
 
 @pytest.mark.parametrize("parallel", [False, 1.5, -1, 0, "2"])
 def test_gguf_ceiling_rejects_noninteger_or_nonpositive_api_counts(monkeypatch, parallel):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf"))
@@ -188,10 +188,10 @@ def test_gguf_ceiling_rejects_noninteger_or_nonpositive_api_counts(monkeypatch, 
                                                        (False, "gpu", False)])
 def test_execution_manifest_is_forwarded_only_to_supported_resident_provider(monkeypatch, gguf_target,
                                                                            history, allowed):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf") if gguf_target else None)
@@ -207,7 +207,7 @@ def test_execution_manifest_is_forwarded_only_to_supported_resident_provider(mon
 
 
 def test_execution_manifest_cli_rejects_unrelated_provider_before_loading():
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
 
     family = NS(package=NS(), model_type="qwen3_5")
     args = NS(execution_profile_manifest=Path("qualified.json"))

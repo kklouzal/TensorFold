@@ -7,7 +7,7 @@ from typing import Any
 
 import numpy as np
 
-from tensorfold.engine.prefill_plan import PrefillPlan, message_markers
+from providerone.engine.prefill_plan import PrefillPlan, message_markers
 
 OPEN, ASSIST = 99, 98                    # a message's first token; the role token after it in an assistant message
 

@@ -12,10 +12,10 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'src'))
-from tensorfold.tensor_file import checkpoint_path, read_metadata_json  # noqa: E402
+from providerone.tensor_file import checkpoint_path, read_metadata_json  # noqa: E402
 
-WEIGHTS = ROOT / 'src/tensorfold/families/glm5_next/cuda/weights.py'
-SPLIT = ROOT / 'src/tensorfold/families/glm5_next/cuda/split.py'
+WEIGHTS = ROOT / 'src/providerone/families/glm5_next/cuda/weights.py'
+SPLIT = ROOT / 'src/providerone/families/glm5_next/cuda/split.py'
 
 
 class Controls(unittest.TestCase):
@@ -109,10 +109,10 @@ class Controls(unittest.TestCase):
             def __init__(self, owner, *args):
                 self.owner = owner
                 calls.append('ahead')
-        provider = ModuleType('tensorfold.cuda.direct_read')
+        provider = ModuleType('providerone.cuda.direct_read')
         provider.Reader, provider.ReadAhead, provider.SafeTensors = Reader, ReadAhead, object
         numpy = ModuleType('numpy')
-        with patch.dict(sys.modules, {'numpy': numpy, 'tensorfold.cuda.direct_read': provider}):
+        with patch.dict(sys.modules, {'numpy': numpy, 'providerone.cuda.direct_read': provider}):
             return runpy.run_path(str(SPLIT), run_name='owned_glm_split_control'), provider
 
     def test_actual_constructor_foreign_index_drain_preserves_primary(self):
@@ -123,7 +123,7 @@ class Controls(unittest.TestCase):
                 calls = []
                 cleanup = OSError('drain failed')
                 ns, provider = self.split_module(calls, cleanup)
-                with patch.dict(sys.modules, {'tensorfold.cuda.direct_read': provider}), self.assertRaises(ValueError) as caught:
+                with patch.dict(sys.modules, {'providerone.cuda.direct_read': provider}), self.assertRaises(ValueError) as caught:
                     ns['RankReader'](root, 0)
                 self.assertIs(caught.exception.__cause__, cleanup)
                 self.assertEqual(calls, ['reader', 'ahead', 'closed'])
@@ -138,7 +138,7 @@ class Controls(unittest.TestCase):
             (root / 'model.safetensors.index.json').write_text(json.dumps({'weight_map': {'tensor': path.name}}))
             calls = []
             ns, provider = self.split_module(calls)
-            with patch.dict(sys.modules, {'tensorfold.cuda.direct_read': provider}):
+            with patch.dict(sys.modules, {'providerone.cuda.direct_read': provider}):
                 reader = ns['RankReader'](root, 1)
             self.assertEqual(reader._paths[path.name], path.resolve())
             self.assertEqual(ns['read_header'](path), (header, 8 + len(raw)))
@@ -147,7 +147,7 @@ class Controls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 ns['read_header'](path)
             calls.clear()
-            with patch.dict(sys.modules, {'tensorfold.cuda.direct_read': provider}), self.assertRaises(ValueError):
+            with patch.dict(sys.modules, {'providerone.cuda.direct_read': provider}), self.assertRaises(ValueError):
                 ns['RankReader'](root, 2)
             self.assertEqual(calls, [])
 
@@ -159,8 +159,8 @@ class Controls(unittest.TestCase):
         # Execute the actual reader method, without importing the numerical
         # weight module. Its malformed metadata must fail before shape use.
         reader = ast.ClassDef(name='MetadataReader', bases=[], keywords=[], body=[method], decorator_list=[])
-        namespace = {'__name__': 'tensorfold.families.glm5_next.cuda.metadata_source_control',
-                     '__package__': 'tensorfold.families.glm5_next.cuda'}
+        namespace = {'__name__': 'providerone.families.glm5_next.cuda.metadata_source_control',
+                     '__package__': 'providerone.families.glm5_next.cuda'}
         exec(compile(ast.fix_missing_locations(ast.Module(body=[reader], type_ignores=[])), str(WEIGHTS), 'exec',
                      flags=__import__('__future__').annotations.compiler_flag), namespace)
         with tempfile.TemporaryDirectory() as directory:

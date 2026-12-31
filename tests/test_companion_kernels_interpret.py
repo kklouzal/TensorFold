@@ -19,7 +19,7 @@ from v41_interpreter import install  # noqa: E402  (interpreter harness fixes be
 
 install()
 
-from tensorfold.companions import fused  # noqa: E402
+from providerone.companions import fused  # noqa: E402
 
 HALF, WHOLE = torch.float16, torch.float32
 

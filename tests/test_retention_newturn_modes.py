@@ -8,16 +8,16 @@ Their replicated CPU caches are component oracles, not SM70/TP8 qualification.
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cleanup import finish, rollback
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.media_mtp import MTPBoundary, bind_context
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import copy_coordinates, issue_coordinates
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import (
+from providerone.cleanup import finish, rollback
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.media_mtp import MTPBoundary, bind_context
+from providerone.families.qwen4_exp.cuda.position_coordinates import copy_coordinates, issue_coordinates
+from providerone.families.qwen4_exp.cuda.retained_catalog import (
     LogicalReference, RetentionCapacity, RetentionError, make_retention_catalog,
 )
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.state import State
-from tensorfold.families.qwen4_exp.cuda.state_retention import (
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.state_retention import (
     commit_state_restore,
     new_turn_gpu_snapshot,
     state_inventory,

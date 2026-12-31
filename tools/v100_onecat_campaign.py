@@ -122,7 +122,7 @@ def freeze(repo, output):
     if (source_files(repo) != before or git(repo, "rev-parse", "HEAD").decode().strip() != head
             or git(repo, "status", "--porcelain=v1", "--untracked-files=all").decode() != status):
         raise ValueError("canonical checkout changed during capture; retained snapshot is not accepted")
-    record = {"schema": "tensorfold.onecat-source-v1", "repo": str(repo), "head": head,
+    record = {"schema": "providerone.onecat-source-v1", "repo": str(repo), "head": head,
               "status": status, "files": before, "source_uid": hashlib.sha256(
                   json.dumps(before, sort_keys=True, separators=(",", ":")).encode()).hexdigest(),
               "scope": "Exact canonical build inputs; dirty status is explicit; no target qualification"}
@@ -135,7 +135,7 @@ def freeze(repo, output):
 
 def frozen(root):
     record = json.loads((root / "source.json").read_text())
-    if record.get("schema") != "tensorfold.onecat-source-v1":
+    if record.get("schema") != "providerone.onecat-source-v1":
         raise ValueError("campaign source manifest schema differs")
     digest = hashlib.sha256(json.dumps(record["files"], sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if record.get("source_uid") != digest:
@@ -212,7 +212,7 @@ def container(argv, output, timeout):
 
 
 def validate_wheel(path, source):
-    expected_python = {str(p.relative_to(source / "src")) for p in (source / "src/tensorfold").rglob("*.py")}
+    expected_python = {str(p.relative_to(source / "src")) for p in (source / "src/providerone").rglob("*.py")}
     with zipfile.ZipFile(path) as archive:
         names = archive.namelist()
         if len(names) != len(set(names)) or any(Path(n).is_absolute() or ".." in Path(n).parts for n in names):
@@ -222,7 +222,7 @@ def validate_wheel(path, source):
         native = []
         members = {}
         for name in names:
-            if not name.startswith("tensorfold/") or name.endswith("/"):
+            if not name.startswith("providerone/") or name.endswith("/"):
                 continue
             data = archive.read(name)
             original = source / "src" / name
@@ -247,7 +247,7 @@ def validate_wheel(path, source):
             if len(matches) != 1 or archive.read(matches[0]) != (source / filename).read_bytes():
                 raise ValueError("wheel third-party attribution differs: " + filename)
     return {"wheel": path.name, **identity(path), "members": members,
-            "fd_owner_source": identity(source / "src/tensorfold/_fd_owner.c")}
+            "fd_owner_source": identity(source / "src/providerone/_fd_owner.c")}
 
 
 def wheel(root, output, base, cpus, memory, timeout):
@@ -278,9 +278,9 @@ def wheel(root, output, base, cpus, memory, timeout):
         container(argv, output, timeout)
         verify_source(stage, record["files"], derived=True)
     verify_source(root / "source", record["files"])
-    candidates = list(artifacts.glob("tensorfold-*.whl"))
+    candidates = list(artifacts.glob("providerone-*.whl"))
     if len(candidates) != 1:
-        raise ValueError("wheel build must produce exactly one TensorFold artifact")
+        raise ValueError("wheel build must produce exactly one ProviderOne artifact")
     receipt = validate_wheel(candidates[0], root / "source")
     receipt.update(source_uid=record["source_uid"], base_image=base_binding["id"], base_binding=base_binding)
     (artifacts / "application-wheel.sha256").write_text(receipt["sha256"] + "  " + receipt["wheel"] + "\n")
@@ -316,20 +316,20 @@ def image(root, wheel_output, output, base, cpus, memory, timeout):
 
 # The owned stable-ABI FD extension in this x86_64 Linux campaign image: CPython 3.15's
 # platform-qualified abi3 suffix, the first abi3 suffix and the one setuptools builds.
-_STABLE_FD_OWNER = "tensorfold/_fd_owner.abi3-x86_64-linux-gnu.so"
+_STABLE_FD_OWNER = "providerone/_fd_owner.abi3-x86_64-linux-gnu.so"
 _INSTALLED_CHECK = """import hashlib,json,pathlib,subprocess,sys
-from tensorfold import _fd_owner
-from tensorfold.cuda.sm70 import software_binding
-import tensorfold
+from providerone import _fd_owner
+from providerone.cuda.sm70 import software_binding
+import providerone
 source=pathlib.Path('/source')
 receipt=json.loads(pathlib.Path('/wheel/wheel.json').read_text())
-installed=pathlib.Path(tensorfold.__file__).resolve().parent
+installed=pathlib.Path(providerone.__file__).resolve().parent
 if installed.is_relative_to(source): raise RuntimeError('checkout runtime import is forbidden')
 expected=receipt['members']
 actual={}
 for p in installed.rglob('*'):
     if p.is_file() and '__pycache__' not in p.parts and p.suffix != '.pyc':
-        relative='tensorfold/'+str(p.relative_to(installed))
+        relative='providerone/'+str(p.relative_to(installed))
         data=p.read_bytes()
         actual[relative]={'bytes':len(data),'sha256':hashlib.sha256(data).hexdigest()}
 if actual != expected: raise RuntimeError('installed whole application differs from the verified wheel')
@@ -392,8 +392,8 @@ def check(root, wheel_output, output, selected_image, tests, gpu, cache, cpus, m
 
 _PREPARE_INPUTS = """import hashlib,json,pathlib,sys
 from types import SimpleNamespace
-from tensorfold import hub
-from tensorfold.families.qwen4_exp.cuda.execution_identity import artifact_files
+from providerone import hub
+from providerone.families.qwen4_exp.cuda.execution_identity import artifact_files
 sys.path.insert(0,'/tools')
 from bench_concurrent import prepare_matrix
 target,mtp,model,profile,inputs,tokens,reps,levels,native_family,prepared_linears,coordinate_staging,preparation_path,preparation_sha256=sys.argv[1:]
@@ -403,8 +403,8 @@ if bool(preparation_path)!=bool(preparation_sha256) or preparation_path and any(
     raise ValueError('complete preparation DATA requires its SHA256 and excludes legacy preparation flags')
 if preparation_path:
     from v100_onecat_campaign import EXECUTION_MANIFEST_LIMIT, _bounded_numa_file
-    from tensorfold.tensor_file import _metadata_object
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+    from providerone.tensor_file import _metadata_object
+    from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
     raw=_bounded_numa_file(pathlib.Path(preparation_path),maximum=EXECUTION_MANIFEST_LIMIT)
     if hashlib.sha256(raw).hexdigest()!=preparation_sha256:
         raise ValueError('preparation DATA differs from its external SHA256 authority')
@@ -418,9 +418,9 @@ prepared=hub.resolve(target,download=False)
 engine=SimpleNamespace(model_dir=prepared,method_geometry=SimpleNamespace(method='mtp'),
                        mtp_model_dir=pathlib.Path(mtp),media_profile=None)
 files,_=artifact_files(engine)
-from tensorfold.families.qwen4_exp.cuda.execution_identity import artifact_record
+from providerone.families.qwen4_exp.cuda.execution_identity import artifact_record
 artifacts={name:artifact_record(name,path) for name,path in sorted(files.items())}
-manifest={'schema':'tensorfold.execution-profile-manifest','version':1,'artifacts':artifacts,
+manifest={'schema':'providerone.execution-profile-manifest','version':1,'artifacts':artifacts,
           'preparation':{'kernel_family':'sm70-paged-owner-rn-ex2-p2051-v1','graph_family':'uncaptured',
                          'graph_budget_bytes':0,'trial':True,'collective_family':'tp8-allgather-v1','rn_heads_per_block':12}}
 if native_family:
@@ -545,7 +545,7 @@ def diagnostic_c1_c8_plan(plan):
     This is an open finite benchmark observer operation, not the closed
     benchmark/trace client and not performance evidence.
     """
-    if (type(plan) is not dict or plan.get("schema") != "tensorfold.phase-matrix-plan-v1"
+    if (type(plan) is not dict or plan.get("schema") != "providerone.phase-matrix-plan-v1"
             or type(plan.get("cohorts")) is not list):
         raise ValueError("commit diagnostic requires an existing finite matrix plan")
     selected = []
@@ -592,24 +592,24 @@ def model_arguments(settings, plan, *, smoke_only=False, diagnostic_commit_event
     for name in ("device_budget_bytes", "global_host_bytes", "max_waiting_input_bytes", "prefill_rows", "execution_rows"):
         if type(settings[name]) is not int or not 0 < settings[name] < (1 << 63):
             raise ValueError("model arm requires explicit bounded positive " + name)
-    if settings["gu"] not in ("incumbent", "tensorfold", "tensorfold-fp32-epilogue", "onecat-half-epilogue"):
+    if settings["gu"] not in ("incumbent", "providerone", "providerone-fp32-epilogue", "onecat-half-epilogue"):
         raise ValueError("unsupported GU candidate")
-    if settings["down"] not in ("tensorfold", "onecat-q8-slots"):
+    if settings["down"] not in ("providerone", "onecat-q8-slots"):
         raise ValueError("unsupported down candidate")
-    if settings["prefill_method"] not in ("tensorfold", "candidate"):
+    if settings["prefill_method"] not in ("providerone", "candidate"):
         raise ValueError("unsupported target prefill candidate")
     if settings["iq2_source"] not in ("active-frame", "raw") or type(settings["graphs"]) is not bool:
         raise ValueError("explicit IQ2 source and graph policy required")
-    if settings["gu"] in ("incumbent", "tensorfold") and settings["iq2_source"] != "active-frame":
+    if settings["gu"] in ("incumbent", "providerone") and settings["iq2_source"] != "active-frame":
         raise ValueError("raw IQ2 requires a OneCat GU candidate")
-    if settings["gu"] == "incumbent" and settings["down"] != "tensorfold":
-        raise ValueError("incumbent comparison must retain its complete TensorFold GU/down chain")
-    if settings["gu"] == "incumbent" and settings["prefill_method"] != "tensorfold":
-        raise ValueError("incumbent comparison must retain TensorFold prefill")
+    if settings["gu"] == "incumbent" and settings["down"] != "providerone":
+        raise ValueError("incumbent comparison must retain its complete ProviderOne GU/down chain")
+    if settings["gu"] == "incumbent" and settings["prefill_method"] != "providerone":
+        raise ValueError("incumbent comparison must retain ProviderOne prefill")
     if (type(settings["mtp_confidence"]) not in (int, float)
             or not 0 <= settings["mtp_confidence"] <= 1):
         raise ValueError("explicit MTP confidence must be finite in [0,1]")
-    if plan.get("schema") != "tensorfold.phase-matrix-plan-v1" or plan.get("profile") not in ("q8", "q4"):
+    if plan.get("schema") != "providerone.phase-matrix-plan-v1" or plan.get("profile") not in ("q8", "q4"):
         raise ValueError("existing phase-matrix plan required")
     capacity = 24 if plan["profile"] == "q8" else 32
     if plan.get("admin_cap") != capacity or plan.get("context") != 262144:
@@ -688,10 +688,10 @@ for prompt,expected,limit,minimum in [
         pathlib.Path('/evidence/smoke-results.json').write_text(json.dumps(records,indent=2)+'\\n')
         if expected is not None and result['choices'][0]['message']['content'].strip()!=expected:
             raise RuntimeError('exact known-answer functional check failed')
-        ids=result['tensorfold']['token_ids']
+        ids=result['providerone']['token_ids']
         if type(ids) is not list or not minimum <= len(ids) <= limit or any(type(i) is not int for i in ids):
             raise RuntimeError('finite smoke continuation did not cover its required token window')
-    if pair[0]['response']['tensorfold']['token_ids']!=pair[1]['response']['tensorfold']['token_ids']:
+    if pair[0]['response']['providerone']['token_ids']!=pair[1]['response']['providerone']['token_ids']:
         raise RuntimeError('serial/MTP greedy smoke outputs differ')
 print(json.dumps({'complete':True,'cases':len(records),'scope':'finite known-answer and continuation serial/MTP checks; no P3/held-out quality claim'}))
 """
@@ -735,7 +735,7 @@ sys.path.insert(0,'/tools')
 from v100_adaptive_qualification import profile,materialization
 from v100_onecat_campaign import validate_execution_binding
 from benchmark_output import write_json
-from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+from providerone.families.qwen4_exp.cuda.execution_identity import digest
 deadline=time.monotonic()+float(sys.argv[1])
 def read(path):
     with urllib.request.urlopen('http://127.0.0.1:8000'+path,timeout=max(.01,min(2,deadline-time.monotonic()))) as response:
@@ -765,11 +765,11 @@ write_json(pathlib.Path('/evidence/readiness-binding.json'),validated)
 
 def graph_use_receipts(output, source, settings):
     """Require completed serving use, separately from startup capture counters."""
-    expected_sources = {"engine": "src/tensorfold/families/qwen4_exp/cuda/engine.py",
+    expected_sources = {"engine": "src/providerone/families/qwen4_exp/cuda/engine.py",
                         "observer_tool": "tools/v100_owned_qualification.py"}
     if settings["graphs"]:
-        expected_sources.update(graph_controller="src/tensorfold/families/qwen4_exp/cuda/multi_graphs.py",
-                                graph_policy="src/tensorfold/families/qwen4_exp/cuda/exact_graphs.py")
+        expected_sources.update(graph_controller="src/providerone/families/qwen4_exp/cuda/multi_graphs.py",
+                                graph_policy="src/providerone/families/qwen4_exp/cuda/exact_graphs.py")
     expected_sources = {name: source["files"][path]["sha256"] for name, path in expected_sources.items()}
     selected = {"gu": settings["gu"], "down": settings["down"],
                 "iq2_source": "not-applicable" if settings["gu"] == "incumbent" else settings["iq2_source"],
@@ -783,7 +783,7 @@ def graph_use_receipts(output, source, settings):
         selector = record.get("selector", {})
         graph = record.get("graph_use", {})
         startup = output / "qualification" / f"rank-{rank}.json"
-        if (record.get("schema") != "tensorfold.graph-use-rank-v1" or type(record.get("rank")) is not int
+        if (record.get("schema") != "providerone.graph-use-rank-v1" or type(record.get("rank")) is not int
                 or record["rank"] != rank or record.get("world") != 8
                 or record.get("closed") is not True or record.get("failed") is not False
                 or record.get("primary_error_type") is not None or record.get("snapshot_error_type") is not None
@@ -832,7 +832,7 @@ def commit_trace_receipts(output, source, spec):
         if path.stat().st_size > spec["serialization_bytes"]:
             raise ValueError("commit diagnostic exceeds its admitted encoding bound")
         record = json.loads(path.read_text())
-        expected_schema = 'tensorfold.graph-attempt-diagnostic-v1' if spec.get('graph_attempts', False) else 'tensorfold.commit-batch-diagnostic-v1'
+        expected_schema = 'providerone.graph-attempt-diagnostic-v1' if spec.get('graph_attempts', False) else 'providerone.commit-batch-diagnostic-v1'
         if (record.get("schema") != expected_schema or record.get("rank") != rank
                 or record.get("world") != 8 or record.get("closed") is not True or record.get("complete") is not True
                 or record.get("failure") is not None or record.get("engine_closed") is not True
@@ -927,7 +927,7 @@ def _hc_exports(root, source, settings, profile):
         raise ValueError("bitblas-hc preparation requires its host export bundle")
     if dense.get("manifest") != "/operator/bitblas-hc/manifest.json":
         raise ValueError("BitBLAS HC profile must bind /operator/bitblas-hc/manifest.json")
-    relative = "src/tensorfold/cuda/sm70/bitblas_library.py"
+    relative = "src/providerone/cuda/sm70/bitblas_library.py"
     expected = source["files"][relative]
     path = root / "source" / relative
     if (expected["type"] != "file" or path.is_symlink() or not path.is_file()
@@ -937,7 +937,7 @@ def _hc_exports(root, source, settings, profile):
         code = stream.read(expected["bytes"] + 1)
     if len(code) != expected["bytes"] or hashlib.sha256(code).hexdigest() != expected["sha256"]:
         raise ValueError("frozen BitBLAS manifest validator differs")
-    name = "_tensorfold_campaign_hc_" + uuid.uuid4().hex
+    name = "_providerone_campaign_hc_" + uuid.uuid4().hex
     spec = importlib.util.spec_from_file_location(name, path)
     library = importlib.util.module_from_spec(spec)
     sys.modules[name] = library
@@ -1041,7 +1041,7 @@ def _flash_exports(root, source, settings, profile):
     if (type(tiles) is not dict or tiles.get('native_manifest') != '/operator/flash-v100/manifest.json'
             or 'flash_v100_exports' not in settings):
         raise ValueError('Flash profile needs its host exports and /operator/flash-v100/manifest.json')
-    relative = 'src/tensorfold/cuda/sm70/flash_v100_artifact.py'
+    relative = 'src/providerone/cuda/sm70/flash_v100_artifact.py'
     expected = source['files'][relative]
     path = root / 'source' / relative
     if (expected['type'] != 'file' or path.is_symlink() or not path.is_file()
@@ -1051,7 +1051,7 @@ def _flash_exports(root, source, settings, profile):
         code = stream.read(expected['bytes'] + 1)
     if len(code) != expected['bytes'] or hashlib.sha256(code).hexdigest() != expected['sha256']:
         raise ValueError('frozen Flash artifact validator differs')
-    name = '_tensorfold_campaign_flash_' + uuid.uuid4().hex
+    name = '_providerone_campaign_flash_' + uuid.uuid4().hex
     spec = importlib.util.spec_from_file_location(name, path)
     library = importlib.util.module_from_spec(spec)
     sys.modules[name] = library
@@ -1096,8 +1096,8 @@ def _stage_flash_exports(bundle, operator):
 
 def _numa_modules(root, source):
     """Execute authenticated stdlib policy code, never operator-provided code."""
-    name = '_tensorfold_campaign_numa_' + uuid.uuid4().hex
-    placement_path, placement_code = _frozen_code(root, source, 'src/tensorfold/cuda/rank_placement.py')
+    name = '_providerone_campaign_numa_' + uuid.uuid4().hex
+    placement_path, placement_code = _frozen_code(root, source, 'src/providerone/cuda/rank_placement.py')
     placement = types.ModuleType(name + '_placement')
     placement.__file__ = str(placement_path)
     exec(compile(placement_code, str(placement_path), 'exec'), placement.__dict__)  # noqa: S102
@@ -1163,7 +1163,7 @@ def _numa_inputs(root, source, settings):
             or hashlib.sha256(files['manifest.json']).hexdigest() != value['seccomp_manifest_sha256']):
         raise ValueError('NUMA sealed input identity differs')
     manifest = json.loads(files['manifest.json'])
-    if manifest.get('purpose') != 'tensorfold-numa-local-rank-worker':
+    if manifest.get('purpose') != 'providerone-numa-local-rank-worker':
         raise ValueError('NUMA worker requires its explicit static thread-binding seccomp purpose')
     rendered = generator.render(json.loads(files['baseline-seccomp.json']), manifest['provenance'], purpose='worker')
     if any(rendered[name] != files[name] for name in rendered):
@@ -1192,7 +1192,7 @@ def _stage_numa(bundle, operator, output):
 def numa_receipts(root, source, output, bundle):
     """Require actual enforced startup policy from every GPU-owning rank."""
     placement, _ = _numa_modules(root, source)
-    expected_source = source['files']['src/tensorfold/cuda/rank_placement.py']['sha256']
+    expected_source = source['files']['src/providerone/cuda/rank_placement.py']['sha256']
     records, pids = [], set()
     for rank in range(8):
         pid, stages = None, {}
@@ -1208,7 +1208,7 @@ def numa_receipts(root, source, output, bundle):
             raise ValueError('NUMA ranks do not have eight distinct GPU-owning worker processes')
         pids.add(pid)
         records.append({'rank': rank, 'pid': pid, 'stages': stages})
-    return {'schema': 'tensorfold.numa-eight-rank-readiness-v1', 'plan_sha256': bundle['plan_sha256'],
+    return {'schema': 'providerone.numa-eight-rank-readiness-v1', 'plan_sha256': bundle['plan_sha256'],
             'source_uid': source['source_uid'], 'ranks': records,
             'scope': 'actual CPU/memory policy, anonymous/pinned pages and all-thread masks before requests'}
 
@@ -1311,20 +1311,20 @@ def model(root, output, selected_image, settings_path, installed_check, cpus, me
             "--user", f"{os.getuid()}:{os.getgid()}", "--cpus", str(cpus), "--memory", memory,
             "--cpuset-cpus", numa['cpuset_cpus'], "--cpuset-mems", numa['cpuset_mems'],
             "--security-opt", "seccomp=" + str(operator / 'numa/seccomp.json'),
-            "-e", "TENSORFOLD_NUMA_RECEIPT_DIR=/evidence/numa",
+            "-e", "PROVIDERONE_NUMA_RECEIPT_DIR=/evidence/numa",
             "-e", "NCCL_IGNORE_CPU_AFFINITY=0",
             *(["-e","KINETO_LOG_LEVEL=0","-e","KINETO_CONFIG=/operator/scheduler-kineto.conf"] if diagnostic is not None else []),
             "--memory-swap", memory, "--ipc", "host", "--ulimit", "memlock=-1:-1",
             "--ulimit", "nofile=1048576:1048576", "--ulimit", "core=0:0",
             "--tmpfs", "/tmp:rw,exec,nosuid,nodev,size=8g,mode=1777", "-e", "NVIDIA_VISIBLE_DEVICES=" + gpus,
             "-e", "CUDA_VISIBLE_DEVICES=" + gpus, "-e", "NVIDIA_DRIVER_CAPABILITIES=compute,utility",
-            "-e", "TENSORFOLD_NO_UPDATE_CHECK=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
+            "-e", "PROVIDERONE_NO_UPDATE_CHECK=1", "-e", "PYTHONDONTWRITEBYTECODE=1",
             "-e", "PYTHONUNBUFFERED=1", "-e", "OMP_NUM_THREADS=1", "-e", "OPENBLAS_NUM_THREADS=1",
             "-e", "MKL_NUM_THREADS=1", "-e", f"MAX_JOBS={cpus}", "-e", f"CMAKE_BUILD_PARALLEL_LEVEL={cpus}",
-            "-e", "TF_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "TENSORFOLD_SM70_PROFILE=reference",
-            "-e", "TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1",
-            "-e", "TENSORFOLD_PREFILL_ROWS=" + str(settings["prefill_rows"]),
-            *(["-e", "TENSORFOLD_EXACT_GRAPH_PIECE_DIAGNOSTIC=1"] if diagnostic_graph_pieces else []),
+            "-e", "TF_GGUF_ASSETS_DIR=/cache/gguf_assets", "-e", "PROVIDERONE_SM70_PROFILE=reference",
+            "-e", "PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1",
+            "-e", "PROVIDERONE_PREFILL_ROWS=" + str(settings["prefill_rows"]),
+            *(["-e", "PROVIDERONE_EXACT_GRAPH_PIECE_DIAGNOSTIC=1"] if diagnostic_graph_pieces else []),
             *[item for key, value in workspace["environment"].items() for item in ("-e", key + "=" + value)],
             "-v", str(models) + ":/models:ro", "-v", str(root / "source/tools") + ":/tools:ro",
             "-v", str(operator) + ":/operator:ro", "-v", str(output) + ":/evidence:rw",

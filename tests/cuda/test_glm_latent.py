@@ -43,7 +43,7 @@ def _latent_forward(latent, q, cache, pos, a, scratch, R, sparse=None):
 
 @cuda
 def test_dequant_mlx4_matches_manual_unpack():
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(0)
     q = torch.randint(0, 16, (8, 128), generator=gen)
@@ -60,7 +60,7 @@ def test_dequant_mlx4_matches_manual_unpack():
 
 @cuda
 def test_latent_attention_matches_expanded_definition():
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(1)
     wk, wv = _weights(gen)
@@ -81,7 +81,7 @@ def test_latent_attention_matches_expanded_definition():
 @pytest.mark.parametrize("R", [2, 5, 8, 16])
 def test_window_rows_equal_serial_steps(R):
     """Row r of a window at pos P equals a one-row step at P + r, bit for bit (dense path)."""
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(2)
     wk, wv = _weights(gen)
@@ -101,7 +101,7 @@ def test_window_rows_equal_serial_steps(R):
 @cuda
 def test_sparse_rows_equal_serial_steps_and_reference():
     """Sparse rows (selected tokens) are row-invariant and match the float64 definition over the same tokens."""
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(3)
     wk, wv = _weights(gen)
@@ -138,7 +138,7 @@ def test_sparse_rows_equal_serial_steps_and_reference():
 
 
 def _select_tokens_loop(pools, pos, R, POOL=4, TOPK=512):
-    """TensorFold 0.3.4's per-row loop, kept as the reference for the vectorized select_tokens."""
+    """ProviderOne 0.3.4's per-row loop, kept as the reference for the vectorized select_tokens."""
     width = TOPK * POOL + POOL - 1
     tokens = torch.full((R, width), -1, dtype=torch.int32)
     counts = []
@@ -159,7 +159,7 @@ def _select_tokens_loop(pools, pos, R, POOL=4, TOPK=512):
 @cuda
 @pytest.mark.parametrize("pos,R", [(2040, 16), (2047, 64), (9000, 5), (130000, 257)])
 def test_select_tokens_vectorized_equals_loop(pos, R):
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     gen = torch.Generator().manual_seed(pos + R)
     H, D = 32, 128
@@ -199,7 +199,7 @@ def _q4_rows(n, k, gen):
 
 
 def _absorb_q4(gen):
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     k = _q4_rows(H * D, L, gen)
     v = _q4_rows(H * D, L, gen)
@@ -211,7 +211,7 @@ def _absorb_q4(gen):
 
 @cuda
 def test_q4_latent_attention_matches_expanded_definition():
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(11)
     a, wk, wv = _absorb_q4(gen)
@@ -230,7 +230,7 @@ def test_q4_latent_attention_matches_expanded_definition():
 @cuda
 @pytest.mark.parametrize("R", [2, 8, 64, 300])
 def test_q4_window_rows_equal_serial_steps(R):
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     gen = torch.Generator().manual_seed(12 + R)
     a, _, _ = _absorb_q4(gen)
@@ -248,7 +248,7 @@ def test_q4_window_rows_equal_serial_steps(R):
 
 @cuda
 def test_top_pools_equals_stable_sort_with_ties():
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     gen = torch.Generator().manual_seed(5)
     scores = torch.randint(-3, 4, (64, 3000), generator=gen).float()          # many exact ties
@@ -263,7 +263,7 @@ def test_top_pools_equals_stable_sort_with_ties():
 def test_prefill_head_tiles_give_the_decode_tiles_bits():
     """Prefill chunks (64 rows or more) run a rank's heads in one 32-head tile, decode windows in 16-head tiles:
     each row gets the same bits either way, dense and sparse."""
-    from tensorfold.families.glm5_next.cuda import latent
+    from providerone.families.glm5_next.cuda import latent
 
     assert latent.head_block(64) == latent.HB_WIDE and latent.head_block(8) == latent.HB
     gen = torch.Generator().manual_seed(7)
@@ -303,8 +303,8 @@ def test_prefill_head_tiles_give_the_decode_tiles_bits():
 def test_a_deep_prompt_chunk_stays_within_the_estimates_chunk_scratch():
     """The deepest prompt chunk of a 262,144-token window (GLM-5.3-Flash's shapes on one of two ranks): token
     selection, then sparse latent attention, allocate no more than geometry.mla_chunk_scratch budgets."""
-    from tensorfold.cuda.geometry import mla_chunk_scratch
-    from tensorfold.families.glm5_next.cuda import latent, sparse
+    from providerone.cuda.geometry import mla_chunk_scratch
+    from providerone.families.glm5_next.cuda import latent, sparse
 
     text = {"num_attention_heads": 64, "kv_lora_rank": 512, "index_topk": 2048, "qk_nope_head_dim": 256}
     cap, R, H, IH, ID = 262152, 2048, 32, 32, 128
@@ -331,7 +331,7 @@ def test_a_deep_prompt_chunk_stays_within_the_estimates_chunk_scratch():
 @pytest.mark.parametrize("P, R", [(0, 2048), (0, 1100), (1900, 2048), (1024, 1500), (300, 530), (0, 600), (40, 300)])
 def test_dense_pass_in_row_blocks_keeps_the_bits(P, R):
     """A prompt chunk's dense pass in PROMPT_ATT_ROWS-row blocks equals one latent.attention call, bitwise."""
-    from tensorfold.families.glm5_next.cuda import forward, latent
+    from providerone.families.glm5_next.cuda import forward, latent
 
     gen = torch.Generator(device="cuda").manual_seed(P + R)
     heads, nch = 32, latent.chunks_for(P + R)
@@ -357,7 +357,7 @@ def test_dense_pass_in_row_blocks_keeps_the_bits(P, R):
 @pytest.mark.parametrize("pos, R", [(262144 - 2048, 2048), (130000, 1100), (9000, 513), (5000, 512), (2047, 64)])
 def test_select_tokens_in_row_blocks_keeps_the_lists(monkeypatch, pos, R):
     """Pools scored SELECT_ROWS rows at a time give every row the tokens and count of all rows at once."""
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     gen = torch.Generator().manual_seed(pos + R)
     H, D = 32, 128
@@ -377,7 +377,7 @@ def test_select_tokens_in_row_blocks_keeps_the_lists(monkeypatch, pos, R):
 @cuda
 def test_select_tokens_scores_hold_one_row_block():
     """The deepest chunk of a 1,048,576-token window: selection's fp32 pool scores hold SELECT_ROWS rows at peak."""
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     cap, R, H, D = 1 << 20, 2048, 32, 128
     pos = cap - 8 - R

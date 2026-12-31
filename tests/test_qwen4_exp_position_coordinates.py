@@ -8,12 +8,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import (  # optional backend guard
+from providerone.families.qwen4_exp.cuda.position_coordinates import (  # optional backend guard
     CoordinateProof, CoordinateTransfer, IssuedCoordinates, copy_coordinate_batch, copy_coordinates,
     issue_coordinates, restore_coordinates,
 )
-from tensorfold.families.qwen4_exp.position_profile import PositionOperands, PositionRole
-from tensorfold.families.qwen4_exp.rope import RopeParameters
+from providerone.families.qwen4_exp.position_profile import PositionOperands, PositionRole
+from providerone.families.qwen4_exp.rope import RopeParameters
 
 
 def policy(name="target", *, limit=128, identity="c" * 64, epoch=0):
@@ -77,7 +77,7 @@ def test_role_epoch_storage_and_foreign_process_are_validated_before_use(monkeyp
     with pytest.raises(ValueError, match="storage changed"):
         issued.proof.validate(issued.tensor.clone(), policy(), profile_identity="a" * 64,
                               generation=3, media_identity="b" * 64, row_start=7, row_count=4)
-    import tensorfold.families.qwen4_exp.cuda.position_coordinates as implementation
+    import providerone.families.qwen4_exp.cuda.position_coordinates as implementation
 
     monkeypatch.setattr(implementation.os, "getpid", lambda: -1)
     monkeypatch.setattr(implementation, "_signature", lambda *a: pytest.fail("device access before PID refusal"))
@@ -249,7 +249,7 @@ def test_packed_batch_refuses_writing_into_another_segments_immutable_source():
 
 
 def test_packed_batch_reserves_mutation_versions_before_writing():
-    from tensorfold.cuda.sm70.tensor_mutation import MAX_MUTATION_VERSION
+    from providerone.cuda.sm70.tensor_mutation import MAX_MUTATION_VERSION
 
     class Frame:
         pass

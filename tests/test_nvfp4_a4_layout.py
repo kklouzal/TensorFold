@@ -5,7 +5,7 @@ from itertools import pairwise
 
 import pytest
 
-from tensorfold.cuda.nvfp4.host_layout import authority_fields_a4, bank_bases_a4, entry_layout_a4, routed_tensor_a4
+from providerone.cuda.nvfp4.host_layout import authority_fields_a4, bank_bases_a4, entry_layout_a4, routed_tensor_a4
 
 
 def headers():

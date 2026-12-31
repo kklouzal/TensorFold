@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.mmproj_vision import SM70VisionEncoder, _grids, vision_arithmetic  # noqa: E402
+from providerone.families.qwen4_exp.cuda.mmproj_vision import SM70VisionEncoder, _grids, vision_arithmetic  # noqa: E402
 
 
 def test_complete_attention_units_are_bounded_without_spatial_splitting():

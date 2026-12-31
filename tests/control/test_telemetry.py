@@ -5,8 +5,8 @@ import threading
 
 import pytest
 
-from tensorfold.control.telemetry import (Client, Sample, Rates, base_url, normalize, numeric, parse_metrics)
-from tensorfold.control.safety import ControlError
+from providerone.control.telemetry import (Client, Sample, Rates, base_url, normalize, numeric, parse_metrics)
+from providerone.control.safety import ControlError
 
 
 @contextmanager
@@ -46,19 +46,19 @@ def test_endpoint_normalization():
 
 
 def test_http_metrics_aliases_do_not_double_count():
-    metrics = b'''# TYPE tensorfold:requests_running gauge
-    tensorfold:requests_running 3
-    tensorfold:num_requests_running 3
-    tensorfold:requests_waiting 1
-    tensorfold:generation_tokens_total 1000
+    metrics = b'''# TYPE providerone:requests_running gauge
+    providerone:requests_running 3
+    providerone:num_requests_running 3
+    providerone:requests_waiting 1
+    providerone:generation_tokens_total 1000
     vllm:generation_tokens_total 1000
-    tensorfold:prompt_tokens_total 8000
-    tensorfold:mtp_drafted_total 100
-    tensorfold:mtp_accepted_total 81
-    tensorfold:time_to_first_token_seconds_sum 4.5
-    tensorfold:time_to_first_token_seconds_count 3
-    tensorfold:kv_cache_usage_ratio{pool="a"} 0.2
-    tensorfold:kv_cache_usage_ratio{pool="b"} 0.7
+    providerone:prompt_tokens_total 8000
+    providerone:mtp_drafted_total 100
+    providerone:mtp_accepted_total 81
+    providerone:time_to_first_token_seconds_sum 4.5
+    providerone:time_to_first_token_seconds_count 3
+    providerone:kv_cache_usage_ratio{pool="a"} 0.2
+    providerone:kv_cache_usage_ratio{pool="b"} 0.7
     '''
     metrics = b"\n".join(line.strip() for line in metrics.splitlines())
     requests = []
@@ -79,15 +79,15 @@ def test_http_metrics_aliases_do_not_double_count():
 
 def test_cuda_live_counter_wins_over_finished_metrics():
     sample = normalize(1, {"ok": True, "completion_tokens_total": 100, "requests_running": 2},
-                       {"tensorfold:generation_tokens_total": [70]})
+                       {"providerone:generation_tokens_total": [70]})
     assert sample.counters["generation"] == 100
     assert sample.sources["generation"] == "live counter"
 
 
 @pytest.mark.parametrize("authenticated", [False, True])
 def test_monitor_reads_the_cuda_http_handler(authenticated):
-    from tensorfold.cuda import health
-    from tensorfold.server.authentication import KeyStore
+    from providerone.cuda import health
+    from providerone.server.authentication import KeyStore
     from tests.test_api_keys_http import serving
 
     token = "monitor-fixture" if authenticated else None

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 
-SOURCE = Path(__file__).parents[1] / "src/tensorfold/cuda/sm70/onecat_moe_gu.py"
+SOURCE = Path(__file__).parents[1] / "src/providerone/cuda/sm70/onecat_moe_gu.py"
 
 
 @pytest.fixture
@@ -59,7 +59,7 @@ def test_lane_plane_storage_obligation(component, fmt, codes, scales, table):
 
 def test_import_has_no_torch_build_or_device_effects(component):
     assert "torch" not in component.__dict__
-    assert component.METHODS == ("tensorfold-fp32-epilogue", "onecat-half-epilogue")
+    assert component.METHODS == ("providerone-fp32-epilogue", "onecat-half-epilogue")
 
 
 @pytest.mark.parametrize('rows,first', [(1, 0), (9, 256), (24, 0), (32, 256)])

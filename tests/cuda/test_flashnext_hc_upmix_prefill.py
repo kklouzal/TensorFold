@@ -10,7 +10,7 @@ if torch.cuda.get_device_capability() != (12, 1):
 pytest.importorskip("triton.experimental.gluon")
 
 from test_flashnext_kernels import _mlx_weights
-from tensorfold.families.qwen4_exp.cuda import glue, hc_upmix, qmm
+from providerone.families.qwen4_exp.cuda import glue, hc_upmix, qmm
 
 
 @pytest.mark.parametrize("tile", [(16, 32, 4), (32, 32, 4), (32, 64, 4), (32, 64, 8),
@@ -41,7 +41,7 @@ def test_prompt_upmix_matches_projection_mix_and_chunk_bytes(rows, dims, tile):
 @pytest.mark.parametrize("unequal", [False, True])
 def test_upmix_first_use_checks_both_kernel_variants_and_caches_fallback(monkeypatch, capsys, unequal):
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda import forward, hc_check
+    from providerone.families.qwen4_exp.cuda import forward, hc_check
 
     device = torch.device("cuda", torch.cuda.current_device())
     hc_check._checked.clear()

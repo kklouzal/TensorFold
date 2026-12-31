@@ -9,7 +9,7 @@ import pytest
 
 
 def _policy():
-    path = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/kernels/attention.py"
+    path = Path(__file__).resolve().parents[1] / "src/providerone/cuda/kernels/attention.py"
     source = ast.parse(path.read_text())
     constants = {"CHUNK", "MAX_NODES", "QUERY_TILE"}
     methods = {"slots", "plan_host", "padded_host"}

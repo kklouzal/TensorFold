@@ -12,7 +12,7 @@ from unittest.mock import patch
 from test_qwen_loader_lifetime import Value
 
 REPO = Path(__file__).resolve().parents[1]
-BASE = REPO / 'src/tensorfold/families/qwen3_5/cuda'
+BASE = REPO / 'src/providerone/families/qwen3_5/cuda'
 
 
 class Ownership(unittest.TestCase):
@@ -30,15 +30,15 @@ class Ownership(unittest.TestCase):
         def plain(*args, **kwargs):
             calls.append('construct')
             return SimpleNamespace()
-        weights = ModuleType('tensorfold.families.qwen3_5.cuda.weights')
+        weights = ModuleType('providerone.families.qwen3_5.cuda.weights')
         weights.__dict__.update(Config=SimpleNamespace(read=lambda _: cfg), GDN=plain, Attention=plain,
                                Layer=plain, Plain=plain, Weights=lambda **kw: SimpleNamespace(layers=[]))
         ckpt = SimpleNamespace(bad={}, groups={'lm_head': object()}, plain=[])
-        fmt = ModuleType('tensorfold.cuda.exl3.format')
+        fmt = ModuleType('providerone.cuda.exl3.format')
         fmt.scan = lambda *args, **kwargs: ckpt
-        package = ModuleType('tensorfold.cuda.exl3')
+        package = ModuleType('providerone.cuda.exl3')
         package.format = fmt
-        prefill = ModuleType('tensorfold.cuda.exl3.prefill')
+        prefill = ModuleType('providerone.cuda.exl3.prefill')
         prefill.Workspace = lambda: object()
         modules = {m.__name__: m for m in (weights, fmt, package, prefill)}
         def read(*args):
@@ -55,8 +55,8 @@ class Ownership(unittest.TestCase):
         helper_tree = ast.parse((BASE / 'weights.py').read_text())
         helpers = [n for n in helper_tree.body if isinstance(n, ast.FunctionDef)
                    and n.name in ('_close_failed_checkpoint', '_close_failed_checkpoint_impl', '_rotary_frequencies')]
-        scope = {'__name__': 'tensorfold.families.qwen3_5.cuda.opaque',
-                 '__package__': 'tensorfold.families.qwen3_5.cuda', 'Path': Path,
+        scope = {'__name__': 'providerone.families.qwen3_5.cuda.opaque',
+                 '__package__': 'providerone.families.qwen3_5.cuda', 'Path': Path,
                  '_where': lambda _: {}, '_files': lambda *args: reader,
                  '_read': read, '_read_groups': read_groups,
                  'torch': SimpleNamespace(float64='f64', float32='f32', arange=lambda *a, **kw: Value())}

@@ -7,12 +7,12 @@ from pathlib import Path
 import pytest
 
 from snapshot_fd_transport import TransportOwner
-from tensorfold.engine import model_identity as identity
+from providerone.engine import model_identity as identity
 
 
 @pytest.fixture(autouse=True)
 def descriptor_transport(monkeypatch):
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', TransportOwner)
+    monkeypatch.setattr('providerone.file_io._owned_slot', TransportOwner)
 
 
 def inputs(tmp_path, count=4):
@@ -103,7 +103,7 @@ def test_two_worker_failures_choose_logical_primary_and_retire_before_close(tmp_
             assert sorted(finished) == [0, 1]
             super().close()
     monkeypatch.setattr(identity, '_hash_descriptor', hash_)
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', Checked)
+    monkeypatch.setattr('providerone.file_io._owned_slot', Checked)
     with pytest.raises(ValueError) as caught:
         capture(files, hash_workers=2)
     assert caught.value is errors[0]
@@ -155,7 +155,7 @@ def test_submission_and_close_failures_keep_primary_after_accepted_worker_join(t
             super().close()
             raise close_error
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, 'submit', submit)
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', FaultClose)
+    monkeypatch.setattr('providerone.file_io._owned_slot', FaultClose)
     with pytest.raises(RuntimeError) as caught:
         capture(files, hash_workers=2)
     assert caught.value is primary and close_error in roots(primary)
@@ -194,7 +194,7 @@ def test_failure_after_enqueue_still_joins_unreturned_future_before_fd_close(tmp
             assert sorted(finished) == [1, 2]
             super().close()
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, 'submit', submit)
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', Checked)
+    monkeypatch.setattr('providerone.file_io._owned_slot', Checked)
     with pytest.raises(RuntimeError) as caught:
         capture(files, hash_workers=2)
     assert caught.value is primary
@@ -220,7 +220,7 @@ def test_shutdown_interruptions_and_close_error_retained_after_positive_join(tmp
             super().close()
             raise close_error
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, 'shutdown', shutdown)
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', FaultClose)
+    monkeypatch.setattr('providerone.file_io._owned_slot', FaultClose)
     with pytest.raises(KeyboardInterrupt) as caught:
         capture(files, hash_workers=2)
     assert caught.value is first
@@ -284,7 +284,7 @@ def test_unreturned_callback_completion_precedes_corrupted_join_and_fd_close(tmp
     monkeypatch.setattr(identity, '_hash_descriptor', hash_)
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, 'submit', submit)
     monkeypatch.setattr(concurrent.futures.ThreadPoolExecutor, 'shutdown', broken_join)
-    monkeypatch.setattr('tensorfold.file_io._owned_slot', Checked)
+    monkeypatch.setattr('providerone.file_io._owned_slot', Checked)
     owner = threading.Thread(target=operation)
     owner.start()
     try:
@@ -308,7 +308,7 @@ def test_preallocated_callback_cancel_prevents_late_fd_access():
 
 
 def test_post_drain_transport_exhaustion_keeps_logical_file_primary_and_statuses(tmp_path, monkeypatch):
-    from tensorfold import cleanup
+    from providerone import cleanup
     files = inputs(tmp_path, 2)
     first, second, allocation = ValueError('logical0'), OSError('logical1'), MemoryError('transport')
     prior = LookupError('original cause')

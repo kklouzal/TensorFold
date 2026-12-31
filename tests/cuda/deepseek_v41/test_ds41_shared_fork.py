@@ -28,12 +28,12 @@ def iq2_xxs(shape, generator):
 
 @pytest.fixture(scope="module")
 def layer_and_owner():
-    from tensorfold.cuda.sm70 import ds41_decode_moe as em
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_experts, onecat_ds41
-    from tensorfold.cuda.sm70.ds41_expert_planes import store
-    from tensorfold.families.deepseek_v4.cuda.kernels.band import add_halves
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_decode_moe as em
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_experts, onecat_ds41
+    from providerone.cuda.sm70.ds41_expert_planes import store
+    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     dense.prepare()
     onecat_ds41.prepare()
@@ -80,7 +80,7 @@ def sum_terms_pair(terms, weights, shared):
 
 
 def moe(owner, layer, x, *, inline):
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
     with pytest.MonkeyPatch.context() as patch:
         if inline:
             patch.setattr(target, "SHARED_FORK_MIN", 1 << 30)

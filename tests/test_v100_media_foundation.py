@@ -151,10 +151,10 @@ def media_manifest(tmp_path, monkeypatch):
     artifact = tmp_path / "owned-media.so"
     artifact.write_bytes(b"actual installed media input")
     runtime = {"actual": "CPU processor and decoder identity"}
-    pins = {"schema": "tensorfold.v100-media-inputs", "version": 1}
+    pins = {"schema": "providerone.v100-media-inputs", "version": 1}
     monkeypatch.setattr(MEDIA, "runtime_inventory", lambda: runtime)
     monkeypatch.setattr(MEDIA, "installed_paths", lambda *args: {str(artifact)})
-    manifest = {"schema": "tensorfold.v100-media-install", "version": 1,
+    manifest = {"schema": "providerone.v100-media-install", "version": 1,
                 "pins_sha256": hashlib.sha256(MEDIA.canonical(pins)).hexdigest(),
                 "packages": ["av"], "runtime": runtime,
                 "artifacts": [{"path": str(artifact), **MEDIA.file_identity(artifact)}],

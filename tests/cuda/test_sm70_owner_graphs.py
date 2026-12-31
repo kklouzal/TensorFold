@@ -13,7 +13,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures as _raise_failures
+from providerone.cleanup import raise_failures as _raise_failures
 
 
 def _diagnostic_phase(rank, head4, phase, rows=None):
@@ -114,7 +114,7 @@ def _fixture_future_plan(weights, head4, workspace):
 
     Qualification caller only. The allowance is not a library peak bound.
     """
-    from tensorfold.families.qwen4_exp.cuda.history_placement import (
+    from providerone.families.qwen4_exp.cuda.history_placement import (
         compact_stage_bytes, for_weights, owner_workspace_bytes,
     )
     cfg, pair = weights.cfg, workspace.native_pair
@@ -173,7 +173,7 @@ def _fixture_collective(comm, send, receive, allowed, value, required):
 
 
 def _fixture_check(funding, comm, send, receive, phase, done=(), live_clones=0, graph_extra=0, complete=False):
-    from tensorfold.cuda.capacity import device_allocation_baseline
+    from providerone.cuda.capacity import device_allocation_baseline
     paid = funding['fixed_tensor_bytes'] + funding['graph_charge']
     paid += sum(value for name, value in funding['plan']['persistent'].items() if name in done) + live_clones
     torch.cuda.synchronize()  # Caller is quiescent before the governing sample.
@@ -195,8 +195,8 @@ def _fixture_check(funding, comm, send, receive, phase, done=(), live_clones=0, 
 
 
 def _fixture_admit(weights, head4, workspace, scratch, comm, send, receive):
-    from tensorfold.cuda.capacity import device_allocation_baseline
-    from tensorfold.families.qwen4_exp.cuda.service_memory import automatic_graph_bytes
+    from providerone.cuda.capacity import device_allocation_baseline
+    from providerone.families.qwen4_exp.cuda.service_memory import automatic_graph_bytes
     # Warm this exact preallocated control packet before the governing sample.
     _fixture_collective(comm, send, receive, True, 0, 0)
     fixed = _fixture_tensor_bytes(workspace, scratch, send, receive)
@@ -218,7 +218,7 @@ def _fixture_admit(weights, head4, workspace, scratch, comm, send, receive):
 
 
 def _emit_fixture_funding(rank, head4, funding):
-    raw = ('OWNER_FIXTURE_FUNDING ' + json.dumps({'schema': 'tensorfold.owner-fixture-funding-v1',
+    raw = ('OWNER_FIXTURE_FUNDING ' + json.dumps({'schema': 'providerone.owner-fixture-funding-v1',
         'PID': os.getpid(), 'rank': rank, 'head4': bool(head4), **funding,
         'scope': 'Caller allowances and sampled/cached peaks; not complete physical peak bounds.'},
         sort_keys=True, allow_nan=False) + '\n').encode('utf-8')
@@ -233,7 +233,7 @@ def _fixture_case_id(head4, rn):
 
 
 def _configure_rn_fixture(workspace):
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY
     workspace.configure_native_family(RN_KERNEL_FAMILY, heads_per_block=1)
     if (workspace.native_kernel_family != RN_KERNEL_FAMILY
             or type(workspace.native_heads_per_block) is not int or workspace.native_heads_per_block != 1):
@@ -241,7 +241,7 @@ def _configure_rn_fixture(workspace):
 
 
 def _check_rn_graph_identity(workspace, graphs):
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, RN_GRAPH_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, RN_GRAPH_FAMILY
     record = graphs.record()
     if (workspace.native_kernel_family != RN_KERNEL_FAMILY
             or type(workspace.native_heads_per_block) is not int or workspace.native_heads_per_block != 1
@@ -274,7 +274,7 @@ def _fixture_reports(rank, head4, funding, graphs, workspace, weights, attempted
 
 def _graph_resource_context(rank, head4, graphs, workspace, weights, reference_required=None, case_id=None):
     """Stored Python metadata only: no free-memory query, fence or device work."""
-    from tensorfold.families.qwen4_exp.cuda.history_placement import (
+    from providerone.families.qwen4_exp.cuda.history_placement import (
         compact_stage_bytes, for_weights,
     )
 
@@ -297,7 +297,7 @@ def _graph_resource_context(rank, head4, graphs, workspace, weights, reference_r
             'encoded_KV': 'Existing pair encoders, scales and their bounded working intermediates.'},
         'later_work': 'Pool/encode workspace; eager/replay/reference output clones for rows1,3,4,1; reset/stale replay.',
         'unmeasured': 'Allocator/CUDA/NCCL lazy allocations and physical peaks are not bounded by these tensor plans.'}
-    return {'schema': 'tensorfold.owner-graph-resource-context-v1', 'PID': os.getpid(), 'rank': rank,
+    return {'schema': 'providerone.owner-graph-resource-context-v1', 'PID': os.getpid(), 'rank': rank,
         'head4': bool(head4), **({'case_id': case_id} if case_id is not None else {}), 'graph_record': record, 'workspace_tensor_bytes': workspace.nbytes,
         'capture_transport_world': workspace.native_comm.world, 'vote_world': graphs.comm.world,
         'remaining_capture_rows': [rows for rows in graphs.buckets if rows not in graphs.graphs],
@@ -424,13 +424,13 @@ def _finish_worker(rank, head4, primary, graphs, workspace, reference, staging, 
 def _worker(rank, port, head4, rn=False):
     with _worker_diagnostics(rank, head4):
         _diagnostic_phase(rank, head4, "imports.before")
-        from tensorfold.cuda.comm import NCCL
-        from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
-        from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode
-        from tensorfold.families.qwen4_exp.cuda.owner_graphs import OwnerAttentionGraphs
-        from tensorfold.families.qwen4_exp.cuda.owner_execution import FULL_COLLECTIVE, HEAD_COLLECTIVE
-        from tensorfold.families.qwen4_exp.cuda.state import State
-        from tensorfold.families.qwen4_exp.kv_formats import get_pair
+        from providerone.cuda.comm import NCCL
+        from providerone.families.qwen4_exp.cuda.attention import AttnScratch
+        from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode
+        from providerone.families.qwen4_exp.cuda.owner_graphs import OwnerAttentionGraphs
+        from providerone.families.qwen4_exp.cuda.owner_execution import FULL_COLLECTIVE, HEAD_COLLECTIVE
+        from providerone.families.qwen4_exp.cuda.state import State
+        from providerone.families.qwen4_exp.kv_formats import get_pair
 
         _diagnostic_phase(rank, head4, "imports.after")
         _diagnostic_phase(rank, head4, "threads.before")
@@ -495,7 +495,7 @@ def _worker(rank, port, head4, rn=False):
             _diagnostic_phase(rank, head4, "graphs.prepare.after")
             if rn:
                 _check_rn_graph_identity(workspace, graphs)
-            from tensorfold.cuda.capacity import device_allocation_baseline
+            from providerone.cuda.capacity import device_allocation_baseline
             torch.cuda.synchronize(device)
             prepared = device_allocation_baseline(torch, preallocated_device_bytes=funding['fixed_tensor_bytes'])
             funding['graph_charge'] = max(0, funding['capture_free_before'] - prepared['physical_free_bytes'])
@@ -507,7 +507,7 @@ def _worker(rank, port, head4, rn=False):
             _fixture_check(funding, comm, budget_send, budget_receive, 'before-state')
             # The canonical controlled driver declares/stages this inert tool.
             # Observe this worker only, after native capture preparation executed kernels.
-            native_evidence = os.environ.get('TENSORFOLD_NATIVE_CONTRACT_CHILD_EVIDENCE')
+            native_evidence = os.environ.get('PROVIDERONE_NATIVE_CONTRACT_CHILD_EVIDENCE')
             if native_evidence:
                 from v100_native_contract_driver import record_native_elfs
                 record_native_elfs(['tf_sm70_paged_attention_'], rank=rank,
@@ -541,7 +541,7 @@ def _worker(rank, port, head4, rn=False):
             values, value_scales = _encode(value, pair.value, state.kv_status, 0, error=4)
             for cache in state.kc:
                 cache.append(0, codes, values, scales, value_scales)
-            from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging, coordinate_rows
+            from providerone.families.qwen4_exp.cuda.compact_indexer import Staging, coordinate_rows
 
             staging = object.__new__(Staging)
             staging.__init__(133, len(state.kc), device, mtp=False)

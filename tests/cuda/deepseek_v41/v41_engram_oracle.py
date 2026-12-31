@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Vendored test oracle: 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f benchmarks/deepseek_v41/oracle_primitives.py
-# (blob a45312e0e2a8fcba6ef105b94a2fe2b7079c9b89). TensorFold changes: only EngramHashState is kept (GGUF/route helpers dropped).
+# (blob a45312e0e2a8fcba6ef105b94a2fe2b7079c9b89). ProviderOne changes: only EngramHashState is kept (GGUF/route helpers dropped).
 """Independent CPU reference for the V4.1 Engram n-gram hash (test oracle)."""
 
 import torch

@@ -1,6 +1,6 @@
 /* Project-owned Linux qualification shim; never link into a production binary. */
-#ifndef TENSORFOLD_FD_CLOSE_FAULT_H
-#define TENSORFOLD_FD_CLOSE_FAULT_H
+#ifndef PROVIDERONE_FD_CLOSE_FAULT_H
+#define PROVIDERONE_FD_CLOSE_FAULT_H
 
 #include <stdint.h>
 

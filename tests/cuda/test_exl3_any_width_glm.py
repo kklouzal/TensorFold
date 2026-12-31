@@ -10,7 +10,7 @@ K2 = 6                                   # 3 bits = 6 half-bits a value
 
 
 def _layer(cb="mcg", device="cuda"):
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     g = torch.Generator().manual_seed(11)
 
@@ -32,8 +32,8 @@ def _layer(cb="mcg", device="cuda"):
 
 def test_dequant_identity_against_format_unpack():
     """The kernel decodes the same fp16 bits as format.unpack for a 3-bit trellis."""
-    from tensorfold.cuda.exl3 import experts
-    from tensorfold.cuda.exl3.format import unpack as fmt_unpack
+    from providerone.cuda.exl3 import experts
+    from providerone.cuda.exl3.format import unpack as fmt_unpack
 
     t = torch.randint(-32768, 32768, (D // 16, I // 16, 8 * K2), dtype=torch.int16).cuda()
     ref = torch.from_numpy(fmt_unpack(t.cpu().numpy(), 3.0, "mcg")).cuda()
@@ -50,7 +50,7 @@ def test_prepared_layer_reports_k2_from_the_checkpoint():
 
 
 def test_routed_is_deterministic_across_calls():
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     ex = _layer()
     x = torch.randn(4, D, dtype=torch.bfloat16, device="cuda")
@@ -63,7 +63,7 @@ def test_routed_is_deterministic_across_calls():
 
 def test_rows_are_independent_of_batch_composition():
     """A row gives the same bits alone, duplicated or inside a window."""
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     ex = _layer()
     x = torch.randn(4, D, dtype=torch.bfloat16, device="cuda")
@@ -85,7 +85,7 @@ def test_rows_are_independent_of_batch_composition():
 
 def test_shared_expert_pairs_are_skipped():
     """Shared-expert picks are left for the caller to supply."""
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     ex = _layer()
     x = torch.randn(2, D, dtype=torch.bfloat16, device="cuda")
@@ -97,8 +97,8 @@ def test_shared_expert_pairs_are_skipped():
 
 
 def test_family_adapter_uses_live_rows_and_owned_buffers():
-    from tensorfold.cuda.exl3 import experts
-    from tensorfold.families.glm5_next.cuda import exl3_generic
+    from providerone.cuda.exl3 import experts
+    from providerone.families.glm5_next.cuda import exl3_generic
 
     ex = _layer()
     x = torch.randn(4, D, dtype=torch.bfloat16, device="cuda")

@@ -19,7 +19,7 @@ These scripts start the server with the settings that are in daily use. How it w
   and the rest holds idle chats.
 - The [host settings](../../../README.md#required-host-settings-for-deepseek-v41-on-v100). They matter: without them the kernel moves
   pinned memory around all the time.
-- A TensorFold V100 image with the media layer: [V100 guide](../README.md), [media layer](../media-foundation.md).
+- A ProviderOne V100 image with the media layer: [V100 guide](../README.md), [media layer](../media-foundation.md).
 
 ## The model folder
 
@@ -56,7 +56,7 @@ The bias file, once you have an image (no GPU needed). It must print `710b1126..
 docker run --rm -i --network none -v "$DS41_MODELS:$DS41_MODELS:ro" --entrypoint /opt/venv/bin/python "$IMAGE" - \
   /srv/models/ds41-1214-gguf/DeepSeek-V4.1-Flash-1214-GSQ-RCO-IQ2_XXS-00001-of-00007.gguf > exp_probs_b_vl.f32 <<'EOF'
 import sys
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.gguf_file import GGUFCheckpoint
 
 tensors = GGUFCheckpoint.open(sys.argv[1]).tensors
 for layer in range(40):
@@ -71,13 +71,13 @@ sha256sum exp_probs_b_vl.f32
 ## Start it
 
 ```bash
-cp deploy/v100/ds41/ds41.env.example /etc/tensorfold/ds41.env     # outside the repository; then edit the paths
-set -a; . /etc/tensorfold/ds41.env; set +a
+cp deploy/v100/ds41/ds41.env.example /etc/providerone/ds41.env     # outside the repository; then edit the paths
+set -a; . /etc/providerone/ds41.env; set +a
 
-deploy/v100/ds41/build.sh   tensorfold-v100:ds41-mine              # image of the checked-out commit, about 3 minutes
-deploy/v100/ds41/kernels.sh tensorfold-v100:ds41-mine              # compile the kernels, no GPU needed
-DS41_DRY_RUN=1 deploy/v100/ds41/serve.sh ds41 tensorfold-v100:ds41-mine      # prints the command, starts nothing
-deploy/v100/ds41/serve.sh ds41 tensorfold-v100:ds41-mine           # starts and waits until it answers
+deploy/v100/ds41/build.sh   providerone-v100:ds41-mine              # image of the checked-out commit, about 3 minutes
+deploy/v100/ds41/kernels.sh providerone-v100:ds41-mine              # compile the kernels, no GPU needed
+DS41_DRY_RUN=1 deploy/v100/ds41/serve.sh ds41 providerone-v100:ds41-mine      # prints the command, starts nothing
+deploy/v100/ds41/serve.sh ds41 providerone-v100:ds41-mine           # starts and waits until it answers
 python3 tools/ds41_checks/smoke.py --url http://127.0.0.1:8000     # known answers
 ```
 
@@ -103,10 +103,10 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 | `--embedding-model`, `--rerank-model` | off | you want `/v1/embeddings` or `/v1/rerank` too: set `DS41_EMBEDDING_MODEL=default`, `DS41_RERANK_MODEL=default` in `ds41.env`. The first start downloads the two models (2.7 GB) into the state folder; if `release.sh` makes that start, nobody is served meanwhile. They take about 6% of the chat memory ([recipe](../../../docs/recipes/embedding-and-reranking.md)) |
 | `--vision` | on | leave out to save about 118 MiB a GPU |
 | `--temperature`, `--top-p`, `--max-tokens` | 1.0, 1.0, 262144 | defaults for requests that do not send them |
-| `--host` | 127.0.0.1 | 0.0.0.0 only on a trusted network: the server has no TLS. Set `TENSORFOLD_API_KEY` in `ds41.env` to ask for a key ([API](../../../docs/api.md)); `release.sh` keeps it, but not options that you add to `serve.sh` by hand |
+| `--host` | 127.0.0.1 | 0.0.0.0 only on a trusted network: the server has no TLS. Set `PROVIDERONE_API_KEY` in `ds41.env` to ask for a key ([API](../../../docs/api.md)); `release.sh` keeps it, but not options that you add to `serve.sh` by hand |
 | `OMP_NUM_THREADS` | 1 | never: more threads fight with the eight ranks' own |
 
-Do **not** set `TENSORFOLD_DS41_EXPERIMENT_*` in normal use. They exist for tests, and the built-in values are the measured ones.
+Do **not** set `PROVIDERONE_DS41_EXPERIMENT_*` in normal use. They exist for tests, and the built-in values are the measured ones.
 
 ## Check that it runs well
 

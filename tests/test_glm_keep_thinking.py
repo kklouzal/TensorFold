@@ -18,9 +18,9 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-from tensorfold.families.glm5_next.prompts import CLEAR_THINKING, clear_thinking
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.families.glm5_next.cuda.app import ThinkingOffTemplate
+from providerone.families.glm5_next.prompts import CLEAR_THINKING, clear_thinking
 from tests.glm_prompt_reference import GlmTokenizer
 
 # the assistant-turn logic of both template revisions, cut down to what decides the reasoning
@@ -127,7 +127,7 @@ def _checkpoint(variable, repo):
     found = os.environ.get(variable)
     if not found:
         try:
-            from tensorfold import hub
+            from providerone import hub
 
             found = hub.cached(repo)
         except ImportError:

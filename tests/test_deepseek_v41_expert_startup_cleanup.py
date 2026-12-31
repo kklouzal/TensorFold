@@ -9,8 +9,8 @@ import pytest
 
 
 def test_optional_constructor_retires_partial_cpu_owners(monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     order = []
     failure = ValueError("bad expert history acknowledgment")
@@ -30,7 +30,7 @@ def test_optional_constructor_retires_partial_cpu_owners(monkeypatch):
 
 
 def test_default_constructor_keeps_original_initialization(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     def primary(engine, model, *, startup, **options):
         assert model == "model" and startup is None
@@ -41,13 +41,13 @@ def test_default_constructor_keeps_original_initialization(monkeypatch):
 
 
 @pytest.mark.parametrize(("variable", "flag"), [
-    ("TENSORFOLD_DS41_EXPERIMENT_W576_FP32", "w576_fp32"),
-    ("TENSORFOLD_DS41_EXPERIMENT_SP_FP32", "sp_fp32"),
+    ("PROVIDERONE_DS41_EXPERIMENT_W576_FP32", "w576_fp32"),
+    ("PROVIDERONE_DS41_EXPERIMENT_SP_FP32", "sp_fp32"),
 ])
 def test_experimental_constructor_owns_startup_without_balance_state(monkeypatch, variable, flag):
-    from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.families.deepseek_v4 import ROTOR_KV_DTYPE
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
     monkeypatch.setenv(variable, "1")
 
@@ -63,11 +63,11 @@ def test_experimental_constructor_owns_startup_without_balance_state(monkeypatch
 
 @pytest.mark.parametrize("live", [False, True])
 def test_native_codec_skips_rotorquant_experiments_without_changing_live_balance(monkeypatch, live):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_SP_FP32", "1")
-    monkeypatch.setenv("TENSORFOLD_DS41_EXPERIMENT_W576_FP32", "1")
+    monkeypatch.setenv("PROVIDERONE_DS41_EXPERIMENT_SP_FP32", "1")
+    monkeypatch.setenv("PROVIDERONE_DS41_EXPERIMENT_W576_FP32", "1")
     observed = []
 
     def initialize(engine, model, *, startup, **options):
@@ -84,8 +84,8 @@ def test_native_codec_skips_rotorquant_experiments_without_changing_live_balance
 
 
 def test_wrong_agreed_host_tier_refused_and_nothing_pinned_at_startup(monkeypatch):
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     tensor = lambda values, **options: values
     empty = lambda length, **options: SimpleNamespace(min=lambda: 1 << 30)
@@ -99,8 +99,8 @@ def test_wrong_agreed_host_tier_refused_and_nothing_pinned_at_startup(monkeypatc
 
 
 def test_mapper_can_duplicate_after_original_shards_close(monkeypatch, tmp_path):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
     model = tmp_path / "model.bin"
     model.write_bytes(b"same inode")
@@ -135,8 +135,8 @@ def test_mapper_can_duplicate_after_original_shards_close(monkeypatch, tmp_path)
 
 
 def test_failed_device_fence_retains_native_owner(monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
     startup = ExpertStartup()
     events = []
@@ -159,8 +159,8 @@ def test_failed_device_fence_retains_native_owner(monkeypatch):
 
 @pytest.mark.parametrize("foreground_fails", [True, False])
 def test_constructor_keeps_concurrent_mapper_failure_once(monkeypatch, tmp_path, foreground_fails):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     target = tmp_path / "engram.bin"
     target.write_bytes(b"table")
@@ -207,8 +207,8 @@ def test_constructor_keeps_concurrent_mapper_failure_once(monkeypatch, tmp_path,
 
 def test_failed_mapper_join_retains_job_lease_and_native_state(monkeypatch, tmp_path):
     from concurrent.futures import Future
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
     startup = ExpertStartup()
     job = startup.engram_job = Future()

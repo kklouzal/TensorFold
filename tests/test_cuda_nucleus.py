@@ -14,9 +14,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import sampling as cuda_sampling  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling, choose_rows  # noqa: E402
-from tensorfold.thread_work import ThreadWork  # noqa: E402
+from providerone.cuda import sampling as cuda_sampling  # noqa: E402
+from providerone.engine.exact_sampling import Sampling, choose_rows  # noqa: E402
+from providerone.thread_work import ThreadWork  # noqa: E402
 
 
 def _cpu_rows(logits, positions, sampling):

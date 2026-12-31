@@ -2,13 +2,13 @@ import json
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import deepseek_v4
+from providerone import cli, families
+from providerone.families import deepseek_v4
 
 
 @pytest.fixture
 def config(tmp_path):
-    from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, _VISION_CONFIG
+    from providerone.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, _VISION_CONFIG
 
     model = tmp_path / "model"
     model.mkdir()
@@ -33,7 +33,7 @@ def command(model, draft):
 @pytest.mark.parametrize("vision_flags", [[], ["--vision"]])
 @pytest.mark.parametrize("fixed_depth", [None, 1, 2, 3, 4, 5])
 def test_full_window_dspark_uses_the_local_draft_bundle(config, monkeypatch, vision_flags, fixed_depth):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     model, draft = config
     depth_flags = (["--mtp-drafts", "5"] if fixed_depth is None
@@ -72,7 +72,7 @@ def test_d3_refuses_unsupported_profiles(config, opts, message):
 
 
 def test_ordinary_deepseek_does_not_construct_a_draft_owner(config, monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     model, draft = config
     monkeypatch.setattr(engine, "DS41Engine", lambda path, **options: options)
@@ -87,14 +87,14 @@ def test_dspark_admits_lower_target_etp(config, etp):
     cli._check_serve_options(args, families.detect(model), model)
 
 
-DRAFT_VARIABLES = tuple(f"TENSORFOLD_DS41_EXPERIMENT_{name}" for name in (
+DRAFT_VARIABLES = tuple(f"PROVIDERONE_DS41_EXPERIMENT_{name}" for name in (
     "DRAFT_ROWS", "COPY_DEPTH", "DRAFT_BYPASS_WIDTH", "DRAFT_FILL_BYPASS_WIDTH"))
 
 
 def startup_options(config, monkeypatch, tmp_path, env, *flags):
     """The options DS41Engine resolves at startup (its rank-local ``_initialize`` arguments) from a production-style
     DSpark command line plus ``flags``, under exactly the draft experiment variables ``env``."""
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     model, _ = config
     for name in DRAFT_VARIABLES:
@@ -123,7 +123,7 @@ def startup_options(config, monkeypatch, tmp_path, env, *flags):
 
 @pytest.mark.parametrize("etp", ["4", "2", "1"])
 def test_dspark_drafting_needs_no_experiment_variable(config, monkeypatch, tmp_path, etp):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     options = startup_options(config, monkeypatch, tmp_path, {}, "--draft-method", "dspark", "--drafter",
                               str(config[1]), "--mtp-drafts", "5", "--expert-tensor-parallel-size", etp)
@@ -132,14 +132,14 @@ def test_dspark_drafting_needs_no_experiment_variable(config, monkeypatch, tmp_p
 
 
 def test_dspark_drafting_experiment_variables_override_each_default(config, monkeypatch, tmp_path):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     built_in = engine.verify_shapes(engine.DRAFT_ROWS, engine.COPY_DEPTH)
     flags = ("--draft-method", "dspark", "--drafter", str(config[1]), "--mtp-drafts", "5")
 
     def resolved(**env):
         options = startup_options(config, monkeypatch, tmp_path,
-                                  {f"TENSORFOLD_DS41_EXPERIMENT_{name}": value for name, value in env.items()}, *flags)
+                                  {f"PROVIDERONE_DS41_EXPERIMENT_{name}": value for name, value in env.items()}, *flags)
         return options["draft_shapes"], options["draft_bypass_width"]
 
     assert resolved(DRAFT_ROWS="6,12,15/18@.2", COPY_DEPTH="0", DRAFT_BYPASS_WIDTH="6",
@@ -157,18 +157,18 @@ def test_fixed_depth_calibration_keeps_its_former_bucket_without_a_bypass(config
     bucket = ((1, 2, 3, None), (2, 2, 6, None), (3, 2, 9, None), (4, 2, 12, None))
     options = startup_options(config, monkeypatch, tmp_path, {}, *flags)
     assert options["draft_shapes"] == bucket and options["draft_bypass_width"] is None
-    options = startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6"},
+    options = startup_options(config, monkeypatch, tmp_path, {"PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "6"},
                               *flags)
     assert options["draft_shapes"] == bucket and options["draft_bypass_width"] == (6, 6)
     for name, value, message in (("DRAFT_FILL_BYPASS_WIDTH", "2", "FILL_BYPASS_WIDTH requires"),
                                  ("DRAFT_ROWS", "6,9", "does not apply to --dspark-fixed-depth"),
                                  ("COPY_DEPTH", "15", "does not apply to --dspark-fixed-depth")):
         with pytest.raises(ValueError, match=message):
-            startup_options(config, monkeypatch, tmp_path, {f"TENSORFOLD_DS41_EXPERIMENT_{name}": value}, *flags)
+            startup_options(config, monkeypatch, tmp_path, {f"PROVIDERONE_DS41_EXPERIMENT_{name}": value}, *flags)
 
 
 def test_ordinary_deepseek_has_no_draft_schedule_and_refuses_a_bypass(config, monkeypatch, tmp_path):
-    options = startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS": "6,9"})
+    options = startup_options(config, monkeypatch, tmp_path, {"PROVIDERONE_DS41_EXPERIMENT_DRAFT_ROWS": "6,9"})
     assert options["draft_shapes"] == () and options["draft_bypass_width"] is None
     with pytest.raises(ValueError, match="draft bypass requires RotorQuant Q4 CUDA serving with DSpark"):
-        startup_options(config, monkeypatch, tmp_path, {"TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "9"})
+        startup_options(config, monkeypatch, tmp_path, {"PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH": "9"})

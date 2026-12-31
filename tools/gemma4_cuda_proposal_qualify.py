@@ -38,9 +38,9 @@ POLICIES = {f"q{q}-g{guard}-{repair}": (q == 64, guard, repair == "partial")
             for q in (256, 64) for guard in (1, 8, 32) for repair in ("lex", "partial")}
 BASELINE = "q256-g1-lex"
 WORKLOADS = {"code-sampled": 48, "history-chat-sampled": 8451}
-SOURCES = ("tensorfold.cuda.speculative", "tensorfold.cuda.sampling",
-           "tensorfold.families.gemma4.cuda.engine", "tensorfold.families.gemma4.cuda.dflash",
-           "tensorfold.engine.rejection", "tensorfold.engine.exact_sampling")
+SOURCES = ("providerone.cuda.speculative", "providerone.cuda.sampling",
+           "providerone.families.gemma4.cuda.engine", "providerone.families.gemma4.cuda.dflash",
+           "providerone.engine.rejection", "providerone.engine.exact_sampling")
 COUNTS = ("rounds", "drafted", "accepted", "min_rows")
 
 
@@ -125,7 +125,7 @@ def load_plan(path):
 @contextmanager
 def _bindings(changes):
     """Own only the finite internal module/class substitutions listed by this tool."""
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     originals = [(owner, name, getattr(owner, name)) for owner, name, _ in changes]
     primary, errors = None, []
@@ -239,7 +239,7 @@ def _matrix(plan):
 
 
 def _attempt(engine, prepared, row, report, destination, *, audit=None):
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     row["status"] = "RUNNING"
     write_json(destination, report)
@@ -430,7 +430,7 @@ def qualify(app, plan, items, report, outdir, modules):
 
 
 def main(argv=None):
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--plan", type=Path, required=True)

@@ -8,7 +8,7 @@ from fractions import Fraction
 import struct
 
 from tests.sm70_native_rn_oracle import bits_to_fraction, round_fraction
-from tensorfold.families.qwen4_exp.gguf_tables import KVALUES_IQ4NL
+from providerone.families.qwen4_exp.gguf_tables import KVALUES_IQ4NL
 
 
 def q8_block(half_bits):

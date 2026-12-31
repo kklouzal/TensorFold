@@ -8,16 +8,16 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.qwen4_exp.cuda import qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda import qmm  # noqa: E402
 
 POLICY = Path(qmm.__file__).parents[3] / "cuda" / "kernels" / "qmm_policy.cuh"
 
 
 def _lane_blocks() -> dict[int, tuple[int, ...]]:
-    """TENSORFOLD_QMM_LANE_TILES: {block: (rows, columns, warps down, warps across, stages, group size or 0)}."""
+    """PROVIDERONE_QMM_LANE_TILES: {block: (rows, columns, warps down, warps across, stages, group size or 0)}."""
 
     text = POLICY.read_text()
-    body = text[text.index("#define TENSORFOLD_QMM_LANE_TILES(X)"):]
+    body = text[text.index("#define PROVIDERONE_QMM_LANE_TILES(X)"):]
     body = body[:body.index("\n\n")]
     rows = re.findall(r"X\((\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+),\s*(\d+)\)", body)
     assert rows and len(rows) == body.count("X("), body

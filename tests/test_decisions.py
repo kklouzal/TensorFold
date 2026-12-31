@@ -5,9 +5,9 @@ import math
 
 import pytest
 
-from tensorfold.server.decisions import DecisionError, build_response, prepare, prompts_for, reduce_vocab_shards
-from tensorfold.server.errors import RequestError
-from tensorfold.cuda.http import make_handler
+from providerone.server.decisions import DecisionError, build_response, prepare, prompts_for, reduce_vocab_shards
+from providerone.server.errors import RequestError
+from providerone.cuda.http import make_handler
 from tests.http_fakes import MemoryConnection, json_post_request, post
 
 
@@ -265,9 +265,9 @@ def test_two_vocabulary_shards_rebuild_the_full_logsumexp():
 
 def test_cuda_decisions_scores_through_the_template():
     pytest.importorskip("tokenizers")
-    from tensorfold.cuda.http import make_handler as cuda_handler
-    from tensorfold.cuda.server import App
-    from tensorfold.cuda.turns import Turns
+    from providerone.cuda.http import make_handler as cuda_handler
+    from providerone.cuda.server import App
+    from providerone.cuda.turns import Turns
 
     class Template:
         def __init__(self):
@@ -315,7 +315,7 @@ def test_cuda_decisions_scores_through_the_template():
 
 def test_cuda_decision_error_is_400_and_other_failures_are_500():
     pytest.importorskip("tokenizers")
-    from tensorfold.cuda.http import make_handler as cuda_handler
+    from providerone.cuda.http import make_handler as cuda_handler
 
     class Client:
         def decisions(self, body):
@@ -341,7 +341,7 @@ def _cuda_post(factory, app, body, path="/v1/decisions"):
 
 
 def test_native_renderer_typeerror_is_not_retried_with_changed_thinking_policy(monkeypatch):
-    from tensorfold.server import decisions, prompt_literals
+    from providerone.server import decisions, prompt_literals
 
     primary = TypeError('native template/source failure')
     calls = []

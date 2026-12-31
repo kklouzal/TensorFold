@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli
+from providerone import cli
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
 
@@ -62,7 +62,7 @@ def test_serve_parses_the_cuda_flags():
 def test_cuda_dispatch_keeps_the_resolved_context(tmp_path, monkeypatch, override, expected):
     import json
 
-    from tensorfold import families, hub
+    from providerone import families, hub
 
     (tmp_path / "config.json").write_text(json.dumps({"max_position_embeddings": 128}))
     family = _family(cuda_engine=lambda *a, **k: None)
@@ -86,7 +86,7 @@ def test_a_cuda_start_dumps_its_stacks_on_sigusr1(tmp_path, monkeypatch):
     import json
     import signal
 
-    from tensorfold import families, hub
+    from providerone import families, hub
 
     (tmp_path / "config.json").write_text(json.dumps({"max_position_embeddings": 128}))
     family = _family(cuda_engine=lambda *a, **k: None)
@@ -103,7 +103,7 @@ def test_a_cuda_start_dumps_its_stacks_on_sigusr1(tmp_path, monkeypatch):
 
 
 def test_cuda_admission_metadata_does_not_enlarge_the_engine_cache(tmp_path, monkeypatch, request, capsys):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     made, served = [], []
     engine = cuda_cli_engine(max_len=8192)
@@ -126,7 +126,7 @@ def test_cuda_admission_metadata_does_not_enlarge_the_engine_cache(tmp_path, mon
                                                        (False, "auto", {})])
 def test_cuda_none_skips_drafter_resolution_and_keeps_capacity_intent(tmp_path, monkeypatch, request,
                                                                     adaptive, parallel, expected):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     made = []
     engine = cuda_cli_engine(max_len=8192)
@@ -144,7 +144,7 @@ def test_cuda_none_skips_drafter_resolution_and_keeps_capacity_intent(tmp_path, 
 
 
 def test_cuda_dispatch_preserves_execution_manifest_path_for_preflight(tmp_path, monkeypatch, request):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     made = []
     family = _family(cuda_engine=lambda *a, **kw: made.append(kw) or cuda_cli_engine(max_len=8192))
@@ -159,7 +159,7 @@ def test_cuda_dispatch_preserves_execution_manifest_path_for_preflight(tmp_path,
 
 
 def test_the_prompt_precision_flag_parses_and_help_states_the_default():
-    from tensorfold.cuda import prompt_precision
+    from providerone.cuda import prompt_precision
 
     parser = cli.build_parser()
     assert getattr(parser.parse_args(["serve", "owner/model"]), "prefill_fp8", None) is None   # the default applies
@@ -178,8 +178,8 @@ def test_the_prompt_precision_is_set_before_loading_and_shown(tmp_path, monkeypa
     """The switch is set before the engine loads (None: the default); a checkpoint without an FP8 prompt kernel
     refuses the flag by name and serves bf16 prompts otherwise."""
 
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
 
     asked = prompt_precision.FP8_BY_DEFAULT if fp8 is None else fp8
     seen = []
@@ -223,14 +223,14 @@ def test_kv_dtype_reaches_only_the_families_that_declare_it(tmp_path, monkeypatc
 
     import json
 
-    from tensorfold.families import glm5_next, qwen3_5, qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine as fn_engine
+    from providerone.families import glm5_next, qwen3_5, qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine as fn_engine
 
     made = []
     monkeypatch.setattr(fn_engine, "FlashNextEngine", lambda *a, **k: made.append(k) or SimpleNamespace(**k))
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"mtp.fc.weight": "x"}}))
 
-    from tensorfold.families.qwen4_exp.kv_formats import DTYPES
+    from providerone.families.qwen4_exp.kv_formats import DTYPES
     assert qwen4_exp.CUDA_KV_DTYPES == DTYPES
     assert DTYPES[:3] == ("bf16", "int8", "int4")
     assert qwen4_exp.cuda_engine(tmp_path, kv_dtype="int8").kv_dtype == "int8"
@@ -261,9 +261,9 @@ def test_cache_and_confidence_options_are_refused_before_any_download(tmp_path, 
 
     import importlib
 
-    from tensorfold import families, hub
+    from providerone import families, hub
 
-    module = importlib.import_module(f"tensorfold.families.{family}")
+    module = importlib.import_module(f"providerone.families.{family}")
     found = SimpleNamespace(title=module.TITLE, package=module, model_type=family)
     monkeypatch.setattr(families, "detect", lambda path: found)
     monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("weights were fetched before the refusal"))
@@ -277,7 +277,7 @@ def test_cache_and_confidence_options_are_refused_before_any_download(tmp_path, 
 @pytest.mark.parametrize("flags", [["--kv-dtype", "int8"], ["--kv-dtype", "int4", "--mtp-confidence", "0.6"],
                                    ["--mtp-confidence", "0"], ["--mtp-confidence", "1"]])
 def test_flash_next_on_cuda_takes_both_options(tmp_path, flags):
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
     family = SimpleNamespace(title=qwen4_exp.TITLE, package=qwen4_exp, model_type="qwen4_exp")
@@ -291,10 +291,10 @@ def test_no_cuda_engine_serves_one_token_a_round_by_default(tmp_path, monkeypatc
 
     import json
 
-    from tensorfold.families import glm5_next, qwen3_5, qwen4_exp
-    from tensorfold.families.glm5_next.cuda import engine as glm_engine
-    from tensorfold.families.qwen3_5.cuda import engine as q27_engine
-    from tensorfold.families.qwen4_exp.cuda import engine as fn_engine
+    from providerone.families import glm5_next, qwen3_5, qwen4_exp
+    from providerone.families.glm5_next.cuda import engine as glm_engine
+    from providerone.families.qwen3_5.cuda import engine as q27_engine
+    from providerone.families.qwen4_exp.cuda import engine as fn_engine
 
     made = []
     stub = lambda *a, **k: made.append(k) or SimpleNamespace(**k)      # noqa: E731
@@ -303,7 +303,7 @@ def test_no_cuda_engine_serves_one_token_a_round_by_default(tmp_path, monkeypatc
     monkeypatch.setattr(glm_engine, "GlmEngine", stub)
 
     # the 27B drafts with DFlash2: without it, only the serial reference
-    with pytest.raises(ValueError, match="tensorfold pull z-lab/Qwen3.8-27B-DFlash2"):
+    with pytest.raises(ValueError, match="providerone pull z-lab/Qwen3.8-27B-DFlash2"):
         qwen3_5.cuda_engine(tmp_path, drafter="")
     assert qwen3_5.cuda_engine(tmp_path, drafter="", no_drafts=True).allow_copy is False
     monkeypatch.setattr(qwen3_5, "gb10", lambda: True)
@@ -345,7 +345,7 @@ def test_no_cuda_engine_serves_one_token_a_round_by_default(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("flag, streams", [(None, None), ("auto", None), ("1", None), ("4", 4)])
 def test_cuda_parallel_is_one_request_at_a_time_unless_a_number_asks(tmp_path, monkeypatch, request, flag, streams):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     made = []
     engine = cuda_cli_engine(context_window=4096)
@@ -368,7 +368,7 @@ def test_gb10_reads_the_devices_capability_or_name(monkeypatch, available, capab
     import sys
     from types import ModuleType
 
-    from tensorfold.families import qwen3_5
+    from providerone.families import qwen3_5
 
     torch = ModuleType("torch")
     torch.cuda = SimpleNamespace(is_available=lambda: available, get_device_capability=lambda i: capability,
@@ -380,7 +380,7 @@ def test_gb10_reads_the_devices_capability_or_name(monkeypatch, available, capab
 @pytest.mark.parametrize("declares, expected", [(True, 6), (False, None)])
 def test_checkpoint_slots_reach_a_cuda_engine_only_when_its_family_declares_them(tmp_path, monkeypatch, request, declares,
                                                                                     expected):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     made = []
     engine = cuda_cli_engine(context_window=4096)
@@ -405,8 +405,8 @@ def test_checkpoint_slots_reach_a_cuda_engine_only_when_its_family_declares_them
 ])
 def test_27b_checkpoint_slots_are_refused_before_any_download_where_they_would_not_act(tmp_path, monkeypatch, flags,
                                                                                          message):
-    from tensorfold import families, hub
-    from tensorfold.families import qwen3_5
+    from providerone import families, hub
+    from providerone.families import qwen3_5
 
     found = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
     monkeypatch.setattr(families, "detect", lambda path: found)
@@ -418,7 +418,7 @@ def test_27b_checkpoint_slots_are_refused_before_any_download_where_they_would_n
 
 
 def test_27b_checkpoint_slots_pass_with_parallel_streams(tmp_path):
-    from tensorfold.families import qwen3_5
+    from providerone.families import qwen3_5
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--parallel", "2", "--checkpoint-slots", "6"])
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
@@ -428,8 +428,8 @@ def test_27b_checkpoint_slots_pass_with_parallel_streams(tmp_path):
 @pytest.mark.torch
 @pytest.mark.parametrize("slots, keep", [(None, None), (6, 6)])
 def test_27b_cuda_engine_takes_the_checkpoint_slots_as_its_kept_states(tmp_path, monkeypatch, slots, keep):
-    from tensorfold.families import qwen3_5
-    from tensorfold.families.qwen3_5.cuda import engine as qwen27
+    from providerone.families import qwen3_5
+    from providerone.families.qwen3_5.cuda import engine as qwen27
 
     made = []
     monkeypatch.setattr(qwen27, "Qwen27Engine", lambda *a, **k: made.append(k) or SimpleNamespace(**k))
@@ -439,7 +439,7 @@ def test_27b_cuda_engine_takes_the_checkpoint_slots_as_its_kept_states(tmp_path,
 
 
 def test_vision_offload_needs_vision(tmp_path):
-    from tensorfold.families import qwen3_5
+    from providerone.families import qwen3_5
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--vision-offload"])
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
@@ -456,7 +456,7 @@ def test_tokenizer_override_is_a_cuda_text_option(tmp_path, flags, message):
     """Image prompts are encoded by the vision processor's own checkpoint tokenizer, which --tokenizer does not reach;
     other ranks would compile grammars from a tokenizer nobody checks against rank 0's."""
 
-    from tensorfold.families import qwen3_5
+    from providerone.families import qwen3_5
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path)] + flags)
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
@@ -482,22 +482,22 @@ def test_four_rank_followers_retire_the_owned_engine_without_http(tmp_path, monk
 
 
 def test_invalid_numeric_options_fail_before_auth_environment_or_file_access(tmp_path, monkeypatch):
-    from tensorfold.server import authentication
+    from providerone.server import authentication
 
-    monkeypatch.setenv("TENSORFOLD_API_KEY", "fixture-key")
+    monkeypatch.setenv("PROVIDERONE_API_KEY", "fixture-key")
     monkeypatch.setattr(authentication, "configure", lambda *a: pytest.fail("authentication acquired before refusal"))
     args = cli.build_parser().parse_args([
         "serve", str(tmp_path), "--decode-share", "nan", "--api-key-file", str(tmp_path / "missing-keys"),
     ])
     with pytest.raises(ValueError, match="--decode-share must be a finite number"):
         cli.cmd_serve(args)
-    assert cli.os.environ["TENSORFOLD_API_KEY"] == "fixture-key"
+    assert cli.os.environ["PROVIDERONE_API_KEY"] == "fixture-key"
 
 
 @pytest.mark.parametrize("tokens", [None, 16384])
 def test_auth_and_image_budget_reach_the_owned_cuda_listener(tmp_path, monkeypatch, request, tokens):
-    from tensorfold.cuda import server
-    from tensorfold.server.authentication import KeyStore
+    from providerone.cuda import server
+    from providerone.server.authentication import KeyStore
 
     seen = []
     engine = cuda_cli_engine(max_len=8192)
@@ -535,7 +535,7 @@ def test_explicit_model_bindings_and_generation_defaults_reach_cuda_owners(tmp_p
                                                                          template_option):
     import json
 
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     (tmp_path / "generation_config.json").write_text(json.dumps({
         "max_new_tokens": 41, "do_sample": True, "temperature": .7, "top_k": 20, "top_p": .95, "min_p": .1,
@@ -576,7 +576,7 @@ def test_explicit_model_bindings_and_generation_defaults_reach_cuda_owners(tmp_p
 def test_cuda_app_inherits_only_the_reply_limit_metadata(tmp_path, monkeypatch, request, metadata, expected):
     import json
 
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     (tmp_path / "generation_config.json").write_text(json.dumps(metadata))
     seen = []
@@ -603,7 +603,7 @@ def test_invalid_metadata_defaults_are_refused_before_cuda_engine_acquisition(tm
 @pytest.mark.parametrize("flags, message", [(["--eos-token-id", "-1"], "--eos-token-id")])
 def test_invalid_model_binding_flags_are_refused_before_metadata_or_authentication(tmp_path, monkeypatch, flags,
                                                                                 message):
-    from tensorfold.server import authentication
+    from providerone.server import authentication
 
     monkeypatch.setattr(authentication, "configure", lambda *a: pytest.fail("authentication acquired before refusal"))
     monkeypatch.setattr(cli, "_config_dir", lambda *a: pytest.fail("metadata read before refusal"))
@@ -614,7 +614,7 @@ def test_invalid_model_binding_flags_are_refused_before_metadata_or_authenticati
 
 @pytest.mark.parametrize("maximum", [0, -7])
 def test_explicit_cli_reply_limit_keeps_existing_owner_clamp(tmp_path, monkeypatch, request, maximum):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     actual_app = server.App
     # A launch override still wins over malformed inherited reply metadata.
@@ -643,7 +643,7 @@ def test_explicit_cli_reply_limit_keeps_existing_owner_clamp(tmp_path, monkeypat
     (["--vision", "--tp", "2", "--master", "192.0.2.11"], "qwen4_exp", "one GPU with --parallel 2 or more"),
 ])
 def test_unsupported_topology_is_refused_before_weight_download(tmp_path, monkeypatch, flags, kind, message):
-    from tensorfold import families, hub
+    from providerone import families, hub
 
     family = _family(cuda_engine=lambda *a, **k: pytest.fail("engine acquired before refusal"))
     family.model_type = kind
@@ -671,9 +671,9 @@ def test_declared_topologies_and_port_endpoints_pass_early_validation(tmp_path, 
 def test_multi_rank_port_zero_is_refused_before_any_weight_resolution(tmp_path, monkeypatch, kind, tp, rank):
     import importlib
 
-    from tensorfold import families, hub
+    from providerone import families, hub
 
-    package = importlib.import_module(f"tensorfold.families.{kind}")
+    package = importlib.import_module(f"providerone.families.{kind}")
     family = SimpleNamespace(title=package.TITLE, model_type=kind, package=package)
     monkeypatch.setattr(families, "detect", lambda *a: family)
     monkeypatch.setattr(hub, "resolve", lambda *a, **k: pytest.fail("weights resolved for an undiscoverable port"))
@@ -687,7 +687,7 @@ def test_multi_rank_port_zero_is_refused_before_any_weight_resolution(tmp_path, 
 
 
 def test_qwen_moe_resolves_only_an_explicit_external_drafter_for_affine(tmp_path, monkeypatch):
-    from tensorfold import hub
+    from providerone import hub
 
     family = _family(DRAFTER="z-lab/Qwen3.6-35B-A3B-DFlash", CUDA_DRAFTER="")
     family.model_type = "qwen3_5_moe"
@@ -705,8 +705,8 @@ def test_the_drafter_precision_flag_reaches_only_the_families_that_declare_it(tm
     """``--drafter-bits`` is refused on a CUDA family that does not declare ``CUDA_DRAFTER_BITS`` (never silently
     ignored) and reaches the engine of one that does."""
 
-    import tensorfold.cuda.server as server
-    from tensorfold.serve_options import check
+    import providerone.cuda.server as server
+    from providerone.serve_options import check
 
     parser = cli.build_parser()
     plain, declared = _family(), _family(CUDA_DRAFTER_BITS=True)
@@ -731,7 +731,7 @@ def test_the_drafter_precision_flag_reaches_only_the_families_that_declare_it(tm
 
 
 def test_the_serve_option_is_refused_where_it_cannot_apply_before_any_download():
-    from tensorfold import cli, serve_options
+    from providerone import cli, serve_options
 
     family = SimpleNamespace(title="Qwen3.8 dense", package=SimpleNamespace(), model_type="qwen3_5")
     parse = lambda *flags: cli.build_parser().parse_args(["serve", "owner/model", *flags])      # noqa: E731

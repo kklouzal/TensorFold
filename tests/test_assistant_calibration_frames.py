@@ -8,7 +8,7 @@ import pytest
 import torch
 from torch import nn
 
-from tensorfold.offline_quantization.assistant_frames import (
+from providerone.offline_quantization.assistant_frames import (
     AssistantCalibrationActor,
     CalibrationSource,
     CORE22,

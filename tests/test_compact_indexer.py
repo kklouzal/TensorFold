@@ -5,13 +5,13 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.cuda.sm70.compact_indexer import publish
-from tensorfold.families.qwen4_exp.cuda.compact_indexer import (
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70.compact_indexer import publish
+from providerone.families.qwen4_exp.cuda.compact_indexer import (
     Cache, CompactIndexer, Span, Staging, stage_mtp_indexer_frame, validate_mtp_indexer_frame,
     stage_target_indexer_frame, validate_target_indexer_frame,
 )
-from tensorfold.families.qwen4_exp.cuda.history_placement import compact_cache_bytes, compact_stage_bytes
+from providerone.families.qwen4_exp.cuda.history_placement import compact_cache_bytes, compact_stage_bytes
 
 
 def cache(*, capacity=128, proposals=0):
@@ -198,7 +198,7 @@ def test_prefix_transfer_retires_kv_pool_uses_on_both_states_even_without_owned_
                 owner.wait_native_reuse()
             assert caught.value is expected
     else:
-        from tensorfold.families.qwen4_exp.cuda.state import State
+        from providerone.families.qwen4_exp.cuda.state import State
 
         for owner in owners:
             assert owner._transfer_borrowers == () and owner.retirement_failure is None
@@ -314,7 +314,7 @@ def test_cross_stream_cut_reads_extend_cache_and_shared_staging_retirement(monke
 
 
 def test_numeric_latch_diagnostic_exhaustion_cannot_make_failed_state_healthy(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import state as state_module
+    from providerone.families.qwen4_exp.cuda import state as state_module
     from tests.test_native_owner_adapter import _weights
 
     state = state_module.State(_weights(), 32, 4, "int8")
@@ -360,7 +360,7 @@ def test_issued_writer_with_failed_fence_blocks_reset_and_other_stream_reuse(mon
 
 @pytest.mark.parametrize("failure", [False, True])
 def test_explicit_coordinate_consumer_on_non_indexer_owner_retires_shared_role(monkeypatch, failure):
-    from tensorfold.families.qwen4_exp.cuda import history_owner
+    from providerone.families.qwen4_exp.cuda import history_owner
 
     stage, current, events = Staging(4, 13, "cpu", mtp=True), [2], []
     stage.coordinates.fill_(91)
@@ -403,8 +403,8 @@ def test_explicit_coordinate_consumer_on_non_indexer_owner_retires_shared_role(m
 
 @pytest.mark.parametrize("mtp", [False, True])
 def test_coordinate_frame_binds_own_rows_generations_and_coordinate_storage(mtp):
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import CoordinateWindow
-    from tensorfold.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
+    from providerone.families.qwen4_exp.cuda.compact_indexer import CoordinateWindow
+    from providerone.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
     from test_qwen4_exp_position_coordinates import policy
 
     prefix = "mtp" if mtp else "target"
@@ -439,7 +439,7 @@ def test_coordinate_frame_binds_own_rows_generations_and_coordinate_storage(mtp)
 def test_unique_prefix_relocates_captured_tail_after_shared_staging_was_reused():
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_native_owner_adapter import _weights
 
     barrier = Barrier(8, timeout=15)
@@ -520,9 +520,9 @@ def test_unique_prefix_relocates_captured_tail_after_shared_staging_was_reused()
 def test_prefix_cohort_refuses_before_mutation_or_contains_uncertain_transfer(monkeypatch, failure):
     from concurrent.futures import ThreadPoolExecutor
     from threading import Barrier, local
-    from tensorfold.cuda.memory_gate import NoRoom
-    from tensorfold.families.qwen4_exp.cuda import history_owner
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.cuda.memory_gate import NoRoom
+    from providerone.families.qwen4_exp.cuda import history_owner
+    from providerone.families.qwen4_exp.cuda.state import State
     from tests.test_native_owner_adapter import _weights
 
     barrier, thread = Barrier(8, timeout=10), local()
@@ -610,7 +610,7 @@ def test_prefix_cohort_refuses_before_mutation_or_contains_uncertain_transfer(mo
                 source, target, snapshot = states[rank]
                 return target.copy_prefix(source, 0, 0, indexer_snapshot=snapshot)
             with ThreadPoolExecutor(max_workers=8) as workers:
-                assert all(result["schema"] == "tensorfold.compact-indexer-v1" for result in workers.map(retry, range(8)))
+                assert all(result["schema"] == "providerone.compact-indexer-v1" for result in workers.map(retry, range(8)))
     else:
         assert sorted(poisoned) == list(range(8))
         assert bool(broadcasts) == (failure == "transfer")

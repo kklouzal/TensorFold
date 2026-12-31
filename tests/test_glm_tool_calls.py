@@ -5,8 +5,8 @@ import json
 
 import pytest
 
-from tensorfold.cuda.server import parse_tool_calls
-from tensorfold.server.tools import parse_glm_tool_call_block, parse_tool_calls_from_content
+from providerone.cuda.server import parse_tool_calls
+from providerone.server.tools import parse_glm_tool_call_block, parse_tool_calls_from_content
 
 TOOLS = [
     {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {

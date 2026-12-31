@@ -24,10 +24,10 @@ def _worker(rank: int, port: int, out, split: bool, ids: bool, shaped: bool = Fa
     sys.path.insert(0, os.path.dirname(__file__))
     from nemotron_fakes import tiny_weights
 
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.nemotron_h.cuda.decode import draft_decode, prefill, serial_decode
-    from tensorfold.families.nemotron_h.cuda.mtp import MTPHead
-    from tensorfold.families.nemotron_h.cuda.tp import TPEngine, split_weights
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.nemotron_h.cuda.decode import draft_decode, prefill, serial_decode
+    from providerone.families.nemotron_h.cuda.mtp import MTPHead
+    from providerone.families.nemotron_h.cuda.tp import TPEngine, split_weights
 
     torch.cuda.set_device(0)
     dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=2)
@@ -47,7 +47,7 @@ def _worker(rank: int, port: int, out, split: bool, ids: bool, shaped: bool = Fa
     samplings = (("keyed", Sampling(1234, 1.0, 20, 0.95)), ("min_p", Sampling(1234, 1.0, 20, 0.95, 0.1)),
                  ("nucleus", Sampling(1234, 1.0, 0, 0.9, 0.02)), ("top_k 40", Sampling(1234, 1.0, 40, 0.95)),
                  ("greedy", None))
-    from tensorfold.families.nemotron_h.cuda import sampler as S
+    from providerone.families.nemotron_h.cuda import sampler as S
 
     g = torch.Generator(device="cuda").manual_seed(9)
     whole = torch.randn(6, 512, generator=g, device="cuda") * 3                # both ranks: the same rows

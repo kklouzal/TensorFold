@@ -1,9 +1,9 @@
 """DeepSeek-V4.1 TP8 vision tower on eight V100s against the one-device towers (a script: it launches its ranks).
 
 usage: python ds41_vision_tp_check.py OUT.json       (8 GPUs; it starts one process per GPU, CUDA_VISIBLE_DEVICES=r)
-  TENSORFOLD_DS41_MMPROJ      mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf
-  TENSORFOLD_DS41_VISION_REF  dir with the example images carrots.jpeg / corn.jpeg (test_ds41_vision_tower.py's)
-  TENSORFOLD_DS41_OLD_VISION  optional: an earlier vision.py whose one-device FP16 tower is the "old" reference
+  PROVIDERONE_DS41_MMPROJ      mmproj-DeepSeek-V4.1-Flash-1017-BF16.gguf
+  PROVIDERONE_DS41_VISION_REF  dir with the example images carrots.jpeg / corn.jpeg (test_ds41_vision_tower.py's)
+  PROVIDERONE_DS41_OLD_VISION  optional: an earlier vision.py whose one-device FP16 tower is the "old" reference
                               (the rank-0 tower that served before TP8)
 Every rank encodes test_ds41_vision_tower.py's seven images with its TP part; rank 0 also runs the one-device FP32
 oracle (world 1), the one-device FP16 tower of this source (world 1) and the old tower, and records per image the
@@ -37,7 +37,7 @@ def _module(name, path):
 def _frames(V, ref):
     from PIL import Image
 
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
     synthetic = _module("ds41_tower_cases", HERE / "test_ds41_vision_tower.py")
     out = []
     for name in synthetic.CASES:
@@ -73,25 +73,25 @@ def _timed(fn, reps=3):
 def rank_main(rank, port, out_path):
     import torch
 
-    from tensorfold.cuda.comm import open_comm
-    from tensorfold.families.deepseek_v4.cuda import vision as V
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.cuda.comm import open_comm
+    from providerone.families.deepseek_v4.cuda import vision as V
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
 
     torch.cuda.set_device(0)
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False
     comm = open_comm(rank, WORLD, "127.0.0.1", port)
     coll = Collectives(comm)
-    mmproj = os.environ["TENSORFOLD_DS41_MMPROJ"]
+    mmproj = os.environ["PROVIDERONE_DS41_MMPROJ"]
     t = time.perf_counter()
     tower = V.VisionTower(V.read_mmproj(mmproj, rank, WORLD), "cuda", rank=rank, world=WORLD, comm=coll)
     load_s = time.perf_counter() - t
-    frames = _frames(V, os.environ["TENSORFOLD_DS41_VISION_REF"])
+    frames = _frames(V, os.environ["PROVIDERONE_DS41_VISION_REF"])
     refs = {}
     if rank == 0:
         full = V.read_mmproj(mmproj)
         refs["fp32"] = V.VisionTower(full, "cuda", compute=torch.float32)
         refs["one16"] = V.VisionTower(full, "cuda")
-        old = os.environ.get("TENSORFOLD_DS41_OLD_VISION")
+        old = os.environ.get("PROVIDERONE_DS41_OLD_VISION")
         if old:
             O = _module("ds41_old_vision", old)
             refs["old"] = O.VisionTower(O.read_mmproj(mmproj), "cuda")

@@ -10,7 +10,7 @@ pytest.importorskip("torch")
 @pytest.fixture
 def loader(monkeypatch):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights, sm70_mtp_weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights, sm70_mtp_weights
 
     clock = SimpleNamespace(now=10.0)
     events, seen = [], []
@@ -107,8 +107,8 @@ def test_failure_never_publishes_success_for_the_unfinished_phase(loader, phase)
 
 
 def test_constructor_diagnostics_do_not_enter_prepared_profile_options(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda import serving_runtime
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda import serving_runtime
 
     captured = []
     counter = iter((3.0, 9000.0))

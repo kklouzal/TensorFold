@@ -10,12 +10,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda.dspark_graph import (
+from providerone.families.deepseek_v4.cuda.dspark_graph import (
     COPY_BREAK, COPY_TOKENS, FixedVerifyOwner, PostedDrafts, Readback, SpecShape, StagedCopies, VerifyCommit, VerifyEntry, VerifyOutput,
     extended_drafts, refuse_poisoned,
 )
-from tensorfold.families.deepseek_v4.cuda.graphs import SlotPages
-from tensorfold.families.deepseek_v4.cuda.schedule import PromptTurns
+from providerone.families.deepseek_v4.cuda.graphs import SlotPages
+from providerone.families.deepseek_v4.cuda.schedule import PromptTurns
 from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pytest fixture
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
@@ -40,7 +40,7 @@ PEAK = 6.0      # the logit of a fake target's one likely token of 101, the othe
 def deferred(owner, announce):
     """DS41Engine's deferred-commit hooks for decoder fakes: the owner records a vector's counts (``decide``);
     ``settle_draft`` announces them as the acknowledged commit. Returns ``settle_draft``."""
-    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_COMMIT_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import OP_DRAFT_COMMIT_BATCH
 
     owner.decided = owner.device_settled = None
 
@@ -175,7 +175,7 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
                       ("begin", 8192, [0, 4, 8, 12, 16])]
     assert engine.target.index_context == engine.context
     # The frame's sums (drafter and target) select with the verify limit; the ordinary limit is back afterwards.
-    from tensorfold.families.deepseek_v4.cuda.collectives import LL_MAX, VERIFY_LL_MAX
+    from providerone.families.deepseek_v4.cuda.collectives import LL_MAX, VERIFY_LL_MAX
     assert engine.target.draft_ll_max == engine.target.begin_ll_max == VERIFY_LL_MAX == 11 * 5120
     assert engine.target.c.ll_max == LL_MAX == 16 * 5120
     assert shape.step.spec is spec and not shape.step.single_token_slots
@@ -192,7 +192,7 @@ def test_verify_frame_checked_prefix_commit_and_depth_zero():
 
 @pytest.mark.parametrize("depth", (1, 2, 3, 4, 5))
 def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
-    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS
+    from providerone.families.deepseek_v4.cuda.engine import MAX_TOKENS
 
     engine, head, spec, events = owners(torch.device("cpu"))
     engine.target.hash_state.max_tokens = MAX_TOKENS
@@ -206,7 +206,7 @@ def test_fixed_shape_has_two_real_requests_and_one_pad(depth):
 
 
 def test_fixed_bucket_coverage_for_every_active_count():
-    from tensorfold.families.deepseek_v4.cuda.graphs import DecodeGraphs, buckets, shape_keys
+    from providerone.families.deepseek_v4.cuda.graphs import DecodeGraphs, buckets, shape_keys
 
     graphs = DecodeGraphs.__new__(DecodeGraphs)
     graphs.sizes = buckets(32)
@@ -435,10 +435,10 @@ def test_fixed_vector_owner_settles_once_and_omits_scratch_from_commit(active):
 
 
 def test_invalid_native_commit_does_not_read_an_unowned_candidate():
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import (
+    from providerone.families.deepseek_v4.cuda.kernels.mu_state import (
         ERR_CONTINUE, _mu_commit_c2_accepted, _mu_commit_history_accepted,
     )
-    from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+    from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
     if not INTERPRET and not torch.cuda.is_available():
         pytest.skip("Triton interpreter or a CUDA device is required")
@@ -503,8 +503,8 @@ def test_verify_commit_does_not_release_local_pending_on_post_commit_failure(mon
 def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkeypatch, broken_ack):
     import array
 
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda.engine import (
         _HEAD, DS41Engine, OP_ATTACH, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -566,7 +566,7 @@ def test_engine_waits_for_exact_followers_before_completing_vector_commit(monkey
 def test_continuing_vector_commits_inside_the_next_verify_and_an_ending_one_settles_first():
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH
 
     frames, echoes, ranks = [], [], []
 
@@ -649,7 +649,7 @@ def _host_acceptance(compact, drafts, sampled, rooms, stops, eos, staged, rows):
 def coded_block(rng, drafts, tokens):
     """(a block's draws as ``ds41_reject`` leaves them for ``tokens``, the draws they stand for: -1 for a row that must not be
     reached). ``drafts`` of the lane, -1 past the verified ones; the rows past the block keep their keyed ``tokens``."""
-    from tensorfold.cuda.sm70.ds41_reject import BLOCK_TOKEN
+    from providerone.cuda.sm70.ds41_reject import BLOCK_TOKEN
 
     verified = (*drafts, -1).index(-1)
     last = rng.randint(0, verified)                     # a head's block; copies follow it
@@ -667,7 +667,7 @@ def test_device_acceptance_matches_the_host_rule_on_adverse_packets():
     NaN/+inf maxima and flags, each lane's own end tokens, rooms, lanes drawn in the frame and after it."""
     import random
 
-    from tensorfold.cuda.sm70.ds41_round import FRAME_DRAW
+    from providerone.cuda.sm70.ds41_round import FRAME_DRAW
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
@@ -719,7 +719,7 @@ def test_startup_eager_warm_keeps_the_frame_and_acceptance_bounds_its_operands(e
     """``SpecShape.warm_eager`` (a Triton launch on CUDA or under the interpreter) leaves the shape's staged frame and
     packets as they were (rank 0's flag row included); an acceptance refuses more end tokens than its launch compares and
     a sample flag its frame has no row for."""
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
+    from providerone.families.deepseek_v4.cuda.dspark_graph import MAX_END_TOKENS
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
@@ -744,8 +744,8 @@ def test_startup_eager_warm_keeps_the_frame_and_acceptance_bounds_its_operands(e
 
 
 def test_device_decision_needs_one_keyed_draw_per_row_of_each_lane_drawn_after_the_frame():
-    from tensorfold.cuda.device_sampling import row_words
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.cuda.device_sampling import row_words
+    from providerone.engine.exact_sampling import Sampling
 
     engine, head, spec, _ = owners(torch.device("cpu"))
     owner = FixedVerifyOwner(SpecShape(engine, head, spec, 3, 3, engine.context))
@@ -762,11 +762,11 @@ def test_device_decision_needs_one_keyed_draw_per_row_of_each_lane_drawn_after_t
 def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowledged():
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.families.deepseek_v4.cuda.dspark_serving import decide
+    from providerone.families.deepseek_v4.cuda.engine import (
         _HEAD, DS41Engine, OP_DRAFT_COMMIT_DEVICE, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
     )
-    from tensorfold.cuda.tp_rows import greedy_tokens
+    from providerone.cuda.tp_rows import greedy_tokens
 
     frames, echoes, ranks = [], [], []
 
@@ -826,7 +826,7 @@ def test_run_ahead_verify_decides_on_every_rank_and_a_device_commit_is_acknowled
 def test_each_rank_masks_its_own_tokens_before_the_pending_vector_is_decided():
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.families.deepseek_v4.cuda.engine import (
         _HEAD, DS41Engine, OP_DRAFT_MASK, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -910,7 +910,7 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
     predecessor's staged frame but reads only its own draw. The flag travels in no frame; followers never count."""
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.families.deepseek_v4.cuda.engine import (
         _HEAD,
         OP_DRAFT_VERIFY_AHEAD,
         OP_DRAFT_VERIFY_BATCH,
@@ -969,8 +969,8 @@ def test_verify_and_run_ahead_frames_each_read_their_own_decode_sample(flags):
 def test_grammar_verify_gathers_only_flagged_lane_rows_in_vector_order():
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from providerone.families.deepseek_v4.cuda.engine import (
         DS41Engine, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, _HEAD,
     )
 
@@ -1025,7 +1025,7 @@ def test_exact_live_widths_share_one_pending_transaction():
 
 
 def test_verify_frames_replay_the_smallest_index_class_covering_their_rows():
-    from tensorfold.families.deepseek_v4.cuda.graphs import index_classes, smallest_class, verify_classes
+    from providerone.families.deepseek_v4.cuda.graphs import index_classes, smallest_class, verify_classes
 
     assert index_classes(16_384) == [8192, 16_384] and index_classes(8192) == [8192]
     assert index_classes(1 << 20) == [8192, 32_768, 1 << 20]
@@ -1115,7 +1115,7 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_ROWS, draft_graph_bytes
+    from providerone.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_ROWS, draft_graph_bytes
 
     table = tuple((width, 5, 6 * width, None) for width in range(1, 6))
 
@@ -1136,9 +1136,9 @@ def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
 
 def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
     """Startup refuses to serve when they do not: the most measured at ETP4 for each kind of table, in MiB."""
-    from tensorfold.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_ROWS, GRAPH_BYTES,
+    from providerone.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_ROWS, GRAPH_BYTES,
                                                                GRAPH_EACH_BYTES, draft_graph_bytes, verify_shapes)
-    from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
+    from providerone.families.deepseek_v4.cuda.graphs import shape_keys
 
     assert GRAPH_BYTES + GRAPH_EACH_BYTES[4] * len(shape_keys(16, 1 << 20)) >= 490 << 20
     fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[4]
@@ -1150,8 +1150,8 @@ def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
     from threading import Event
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -1199,11 +1199,11 @@ def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_
 def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_tokens():
     xgr = pytest.importorskip("xgrammar")
 
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.grammar import Grammars
-    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_MASK, FixedDraftDecoder, _Vector
-    from tensorfold.cuda.tp_rows import compact_packet
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
+    from providerone.cuda.streams import Stream
+    from providerone.engine.grammar import Grammars
+    from providerone.families.deepseek_v4.cuda.engine import OP_DRAFT_MASK, FixedDraftDecoder, _Vector
+    from providerone.cuda.tp_rows import compact_packet
+    from providerone.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
 
     tools = [{"type": "function", "function": {"name": "now", "strict": True}}]
     plan = Plan(tools, required=False, parallel=False)
@@ -1273,9 +1273,9 @@ def test_strict_dsml_speculation_masks_only_reachable_rows_and_commits_selected_
 def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lane(cancel):
     from threading import Event
 
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.grammar import Window
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda.streams import Stream
+    from providerone.engine.grammar import Window
+    from providerone.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -1329,7 +1329,7 @@ def test_constrained_verify_errors_and_cancellation_settle_only_the_affected_lan
 
 
 def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -1388,14 +1388,14 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         monkeypatch, sampled, commit_fails, stored):
     from threading import Event
 
-    from tensorfold.cuda import cohort
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda import cohort
+    from providerone.cuda.streams import Stream
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.deepseek_v4.cuda.engine import (
         F_AHEAD, F_COMPACT, F_DRAFT_ROWS, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH, OP_DRAFT_WINDOW,
         LoadAdaptiveDraftDecoder,
     )
-    from tensorfold.families.deepseek_v4.cuda.schedule import RoundCosts
+    from providerone.families.deepseek_v4.cuda.schedule import RoundCosts
 
     calls = []
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
@@ -1529,7 +1529,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
 def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     from threading import Event
 
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
 
     cancelled = Event()
     cancelled.set()
@@ -1547,7 +1547,7 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
 
 
 def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder, LoadAdaptiveDraftDecoder
 
     decoder = LoadAdaptiveDraftDecoder.__new__(LoadAdaptiveDraftDecoder)
     decoder.draft_bypass_width, decoder.draft_fill_bypass_width = 6, 3
@@ -1583,7 +1583,7 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
 @pytest.fixture
 def draft_variables(monkeypatch):
     """``engine`` with no draft experiment variable set."""
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     for name in (engine.DRAFT_ROWS_ENV, engine.COPY_DEPTH_ENV, engine.DRAFT_BYPASS_WIDTH_ENV,
                  engine.DRAFT_FILL_BYPASS_WIDTH_ENV):
@@ -1608,7 +1608,7 @@ def test_experimental_draft_fill_bypass_width_environment(draft_variables, monke
     engine = draft_variables
     monkeypatch.setenv(engine.DRAFT_FILL_BYPASS_WIDTH_ENV, "3")
     assert engine.draft_schedule(None)[1] == (13, 3)
-    with pytest.raises(ValueError, match="requires TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
+    with pytest.raises(ValueError, match="requires PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH"):
         engine.draft_schedule(2)
     monkeypatch.setenv(engine.DRAFT_BYPASS_WIDTH_ENV, "6")
     assert engine.draft_schedule(None)[1] == engine.draft_schedule(2)[1] == (6, 3)
@@ -1618,7 +1618,7 @@ def test_experimental_draft_fill_bypass_width_environment(draft_variables, monke
 
 
 def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_to_four_streams(draft_variables):
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import own_rows
+    from providerone.families.deepseek_v4.cuda.dspark_serving import own_rows
 
     shapes, _ = draft_variables.draft_schedule(None)
     assert [width for width, *_ in shapes] == list(range(1, draft_variables.DRAFT_BYPASS_WIDTH))
@@ -1659,7 +1659,7 @@ def test_copied_drafts_deepen_the_narrow_widths_of_a_row_table(draft_variables, 
 
 
 def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder._draft_round_events = (_TimingEvent(), _TimingEvent())
@@ -1696,8 +1696,8 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
 def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_background(monkeypatch):
     from threading import Event
 
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, FixedDraftDecoder
 
     calls = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -1769,7 +1769,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
 
 
 def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_width():
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyEntry
+    from providerone.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyEntry
     DRAFT_DEPTHS = (5, 4, 3, 2, 1)
     DRAFT_SHAPES = tuple(enumerate(DRAFT_DEPTHS, 1))
     spec, head, ran, committed = SimpleNamespace(commit=lambda *_: None), object(), [], []
@@ -1801,7 +1801,7 @@ def test_verify_owner_keeps_a_depth_per_vector_width_and_bounds_commits_by_that_
     (5, 128, 59, False),    # the context fits the block but the owned page does not
 ])
 def test_draft_admission_respects_context_and_owned_page_edges(depth, context, at, admitted):
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.e = SimpleNamespace(context=context, _draft_verify=SimpleNamespace(depth=depth),
@@ -1817,7 +1817,7 @@ def test_draft_admission_respects_context_and_owned_page_edges(depth, context, a
     (64, 64, 128, 2),           # the context bounds it: the reply's last tokens decode undrafted
 ])
 def test_admission_reserves_the_pages_of_a_verify_frame_at_the_replys_end(prompt, count, context, pages):
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder, placed = FixedDraftDecoder.__new__(FixedDraftDecoder), []
     decoder.e = SimpleNamespace(context=context, budget=1 << 30, slot_bytes=lambda rows: rows,
@@ -1836,8 +1836,8 @@ def test_admission_reserves_the_pages_of_a_verify_frame_at_the_replys_end(prompt
 
 
 def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later():
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
@@ -1874,8 +1874,8 @@ def test_a_full_verify_vector_drafts_three_streams_and_the_others_resume_later()
 
 
 def test_a_stream_without_draft_room_stops_drafting_for_good():
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=3))
@@ -1890,7 +1890,7 @@ def test_a_stream_without_draft_room_stops_drafting_for_good():
 
 
 def test_resumed_streams_restart_their_draft_windows_on_every_rank_before_the_vector():
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_WINDOW
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_WINDOW
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     sent = []
@@ -1906,7 +1906,7 @@ def test_resumed_streams_restart_their_draft_windows_on_every_rank_before_the_ve
 
 
 def test_draft_window_frame_is_validated_and_applied_on_each_rank():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_WINDOW
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_WINDOW
 
     engine = DS41Engine.__new__(DS41Engine)
     applied = []
@@ -1922,8 +1922,8 @@ def test_draft_window_frame_is_validated_and_applied_on_each_rank():
 
 @pytest.mark.parametrize("op,slot_arg", [("OP_RESTORE", "a"), ("OP_COPY", "b"), ("OP_HRESTORE", "b")])
 def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
-    from tensorfold.families.deepseek_v4.cuda import engine as module
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda import engine as module
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     engine = DS41Engine.__new__(DS41Engine)
     reset, ran = [], []
@@ -1939,13 +1939,13 @@ def test_prefix_ops_that_refill_a_slot_clear_its_draft_window(op, slot_arg):
         engine._run(code, 4, 6, 1, 0, [])
         assert reset == [] and truncated == [(4, 900)]
     reset.clear()
-    from tensorfold.families.gemma4.sm70.ops import OP_SNAP
+    from providerone.families.gemma4.sm70.ops import OP_SNAP
     engine._run(OP_SNAP, 4, 6, 1, 0, [])     # a snapshot only reads the slot
     assert reset == []
 
 
 def test_a_restarted_draft_window_starts_at_its_anchor_until_a_reset():
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import DSparkHead
+    from providerone.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
     head.device = torch.device("cpu")
@@ -1961,9 +1961,9 @@ def test_a_restarted_draft_window_starts_at_its_anchor_until_a_reset():
 
 
 def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
-    from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     tapped = []
@@ -1995,7 +1995,7 @@ def test_cold_long_prompt_seeds_the_whole_draft_window_across_singleton_tail():
 def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_after_units):
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_PROMPT, OP_LAYERS, OP_STEP, _HEAD
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, F_PROMPT, OP_LAYERS, OP_STEP, _HEAD
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
@@ -2044,7 +2044,7 @@ def test_singleton_tap_packet_bypasses_decode_graph_and_seeds_draft_head(pause_a
 def test_a_chunk_that_leaves_rows_out_seeds_the_draft_head_at_its_own_positions(pause_after_units):
     from dataclasses import replace
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_LAYERS
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, OP_LAYERS
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.slots, engine.units = 0, 8, 4, 80
@@ -2077,8 +2077,8 @@ def test_a_chunk_that_leaves_rows_out_seeds_the_draft_head_at_its_own_positions(
 
 
 def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
-    from tensorfold.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, F_IMAGE
+    from providerone.families.deepseek_v4.cuda.vision import IMAGE_TOKEN_ID, OUT_DIM
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.rank, engine.world, engine.slots, engine.units, engine.vocab = 0, 8, 4, 80, 1000
@@ -2114,8 +2114,8 @@ def test_image_prompt_tail_taps_its_image_and_text_rows_into_the_draft_head():
 
 
 def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypatch):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda import engine
 
     def stream(**options):
         result = Stream([10] * 192, count=32, **options)
@@ -2149,7 +2149,7 @@ def test_draft_trace_distinguishes_shadow_admission_and_active_fallback(monkeypa
 
 
 def test_paused_prefill_disjointness_is_checked_before_vector_transport():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.parts = {4: object(), 8: object()}
@@ -2165,8 +2165,8 @@ def test_paused_prefill_disjointness_is_checked_before_vector_transport():
 def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
     """Production crash: a paused prompt in slot 0 while a top_p=1.0 sampled lane verifies. Its device-sampling
     words (shift word 0) follow the entries and must not be read as slots."""
-    from tensorfold.cuda.device_sampling import WORDS, row_words
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
+    from providerone.cuda.device_sampling import WORDS, row_words
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
     engine.parts = {0: object()}
@@ -2184,7 +2184,7 @@ def test_paused_prefill_check_reads_entry_slots_not_sampling_words():
 def test_engine_ordinary_announce_keeps_its_existing_wire(monkeypatch):
     import array
 
-    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_ATTACH, OP_DRAFT_VERIFY_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_ATTACH, OP_DRAFT_VERIFY_BATCH
 
     engine = DS41Engine.__new__(DS41Engine)
     sent = []
@@ -2202,8 +2202,8 @@ def _sampled_rows(*rows):
 
 
 def test_sampled_verify_keeps_the_target_law_for_point_mass_proposals(cpu_effective_rows):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_sampled
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.deepseek_v4.cuda.dspark_serving import decide_sampled
 
     first = [2., 1., 0., -1., -3.]
     second = [0., 3., 1., 0., 0.]
@@ -2228,9 +2228,9 @@ def test_sampled_verify_keeps_the_target_law_for_point_mass_proposals(cpu_effect
 
 
 def test_sampled_verify_emits_the_serial_decoders_draws(cpu_effective_rows):
-    from tensorfold.cuda.sampling import sample_rows
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_sampled
+    from providerone.cuda.sampling import sample_rows
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.deepseek_v4.cuda.dspark_serving import decide_sampled
 
     g = torch.Generator().manual_seed(9)
     for seed in range(200):
@@ -2244,8 +2244,8 @@ def test_sampled_verify_emits_the_serial_decoders_draws(cpu_effective_rows):
 
 
 def test_sampled_verify_honors_filters_room_and_end_tokens(cpu_effective_rows):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import decide_sampled
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.deepseek_v4.cuda.dspark_serving import decide_sampled
 
     peaked = [2., 1., 0., -1., -3.]                # p(0) ~ 0.64: top_p 0.5 keeps only token 0
     logits = _sampled_rows(peaked, peaked, peaked, peaked)
@@ -2262,10 +2262,10 @@ def test_sampled_verify_honors_filters_room_and_end_tokens(cpu_effective_rows):
 @pytest.mark.parametrize("top_p", (0.95, 1.0))
 def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_tokens(top_p):
     """The lane with a nucleus cut draws after the frame, the other one in it."""
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.cuda.device_sampling import WORDS, row_words
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda.streams import Stream
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.cuda.device_sampling import WORDS, row_words
+    from providerone.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -2309,9 +2309,9 @@ def test_fixed_round_draws_sampled_lanes_on_the_device_and_commits_the_serial_to
 
 @pytest.mark.parametrize("waiting", ("none", "background held back", "background due", "foreground"))
 def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane_can_end(waiting):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from providerone.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_COMMIT_BATCH, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -2375,9 +2375,9 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
 def _idle_grammar_lanes(fail_at=None, trigger=115):
     """A decoder over two lanes whose drafts are all the target's tokens (q + 100 after position q), and the frames it
     sends: a free lane, and one with an idle grammar whose ``advance`` fails at ``fail_at``."""
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.grammar import Window
-    from tensorfold.families.deepseek_v4.cuda.engine import (
+    from providerone.cuda.streams import Stream
+    from providerone.engine.grammar import Window
+    from providerone.families.deepseek_v4.cuda.engine import (
         FixedDraftDecoder, OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH,
     )
 
@@ -2443,7 +2443,7 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
 def test_run_ahead_continues_through_a_grammars_trigger(trigger):
     """Two lanes, one with an idle grammar whose trigger is the last token of its first block, which no draft was, or the
     first draft of its second: from then on its rows are decided under the grammar, and every verify runs ahead."""
-    from tensorfold.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import OP_DRAFT_VERIFY_AHEAD, OP_DRAFT_VERIFY_BATCH
 
     decoder, _, free, ruled, sent = _idle_grammar_lanes(trigger=trigger)
     for _ in range(3):                      # blocks at 10, 14 and 18, each decided as its successor starts
@@ -2466,8 +2466,8 @@ def test_a_grammar_that_fails_on_its_chosen_tokens_ends_only_its_own_run_ahead_l
 def test_an_idle_strict_grammar_constrains_no_row_before_a_drafted_trigger():
     xgr = pytest.importorskip("xgrammar")
 
-    from tensorfold.engine.grammar import Grammars
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
+    from providerone.engine.grammar import Grammars
+    from providerone.families.deepseek_v4.strict_tools_v41 import CLOSE, INVOKE_END, OPEN, Plan
 
     tools = [{"type": "function", "function": {"name": "now", "strict": True}}]
     plan = Plan(tools, required=False, parallel=False)
@@ -2495,7 +2495,7 @@ def test_an_idle_strict_grammar_constrains_no_row_before_a_drafted_trigger():
 def test_unmasked_streams_and_run_ahead_with_an_idle_grammar():
     from types import SimpleNamespace as NS
 
-    from tensorfold.families.deepseek_v4.cuda.round_sampling import device_decided, needs_row, plain, unmasked
+    from providerone.families.deepseek_v4.cuda.round_sampling import device_decided, needs_row, plain, unmasked
 
     idle = NS(idle=lambda: True)
     busy = NS(idle=lambda: False)
@@ -2507,7 +2507,7 @@ def test_unmasked_streams_and_run_ahead_with_an_idle_grammar():
 
 
 def test_draft_ring_coverage_tracks_contiguous_rows_resets_and_wrap():
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, WINDOW, DSparkHead
+    from providerone.families.deepseek_v4.cuda.dspark_head import RING, WINDOW, DSparkHead
 
     head = DSparkHead.__new__(DSparkHead)
     head.device = torch.device("cpu")
@@ -2562,7 +2562,7 @@ def _cached_resume(**fields):
 
 
 def _admitting_decoder(covered, masked=False):
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
     asked = []
@@ -2580,7 +2580,7 @@ def test_short_tail_keeps_the_full_window_when_the_slot_ring_holds_it():
 
 
 def test_short_tail_without_ring_rows_drafts_from_its_own_tapped_rows(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     monkeypatch.setattr(engine, "TRACE_DRAFT", True)
     stream = _cached_resume()                 # a resume on another slot, or after ordinary rounds ended a reply
@@ -2621,7 +2621,7 @@ def test_long_uncached_prompt_needs_no_ring_rows():
 
 
 def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
     stream = _cached_resume()
@@ -2639,7 +2639,7 @@ def test_ordinary_round_before_the_first_vector_restarts_at_the_anchor(monkeypat
 
 
 def test_a_stored_ordinary_round_keeps_an_admitted_window():
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     stream = _cached_resume()                             # partial: its tail was tapped from 1215 on
     decoder, _ = _admitting_decoder(False)
@@ -2657,8 +2657,8 @@ def test_a_stored_ordinary_round_keeps_an_admitted_window():
 def test_a_window_start_no_vector_moved_still_masks_after_an_ordinary_reply(monkeypatch):
     """A resume rewinds below the start of the slot's window, and its whole reply decodes in ordinary rounds that store
     their rows: the pending restart never runs. The next turn's rows are all there, but the start still hides them."""
-    from tensorfold.families.deepseek_v4.cuda import engine
-    from tensorfold.families.deepseek_v4.cuda.dspark_head import RING, DSparkHead
+    from providerone.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda.dspark_head import RING, DSparkHead
 
     monkeypatch.setattr(engine.Decoder, "_launch", lambda *_args: None)
     head = DSparkHead.__new__(DSparkHead)
@@ -2685,7 +2685,7 @@ def test_a_window_start_no_vector_moved_still_masks_after_an_ordinary_reply(monk
 
 
 def test_decode_graphs_store_the_rows_they_replayed():
-    from tensorfold.families.deepseek_v4.cuda.graphs import TAP_STREAMS, DecodeGraphs, buckets
+    from providerone.families.deepseek_v4.cuda.graphs import TAP_STREAMS, DecodeGraphs, buckets
 
     graphs, stored = DecodeGraphs.__new__(DecodeGraphs), []
     graphs.sizes, graphs.taps = buckets(32), torch.arange(TAP_STREAMS * 2.0).view(TAP_STREAMS, 2)
@@ -2707,7 +2707,7 @@ def test_decode_graphs_store_the_rows_they_replayed():
 
 
 def test_a_timed_fixed_round_ends_its_device_time_at_the_launch_not_after_the_host_decisions():
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     order = []
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -2743,7 +2743,7 @@ def test_shared_rows_go_to_the_drafts_likeliest_to_be_kept_and_lay_out_the_frame
     NaN and infinite confidences, scratch lanes, and every row tensor of the frame."""
     import random
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import shared_rows
+    from providerone.families.deepseek_v4.cuda.dspark_graph import shared_rows
 
     device = torch.device("cuda", torch.cuda.current_device()) if torch.cuda.is_available() else torch.device("cpu")
     engine, head, spec, _ = owners(device)
@@ -2835,8 +2835,8 @@ def test_a_menu_runs_the_row_count_worth_most_at_its_price():
 def test_a_menus_sums_stay_on_the_mailboxes_at_every_etp(etp):
     """The conditional graph nodes of a menu's forwards refuse NCCL, which ETP 2 and 1 take past 16 and 11 rows in
     every other frame."""
-    from tensorfold.families.deepseek_v4.cuda.collectives import HIER_MAX, Collectives
-    from tensorfold.families.deepseek_v4.cuda.engine import MENU_ROWS
+    from providerone.families.deepseek_v4.cuda.collectives import HIER_MAX, Collectives
+    from providerone.families.deepseek_v4.cuda.engine import MENU_ROWS
 
     engine, head, spec, _ = owners(torch.device("cpu"))
     target, begin, paths = engine.target, engine.target.begin, []
@@ -2895,8 +2895,8 @@ def test_a_frame_with_shared_rows_returns_every_lane_in_the_full_layout():
 def test_a_lane_is_decided_from_the_rows_its_vector_verified():
     """Three lanes of one shared vector: two drafts verified and kept, none verified, and a grammar lane whose window has
     only its verified drafts."""
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, _Vector
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder, _Vector
 
     seen = []
 
@@ -2955,7 +2955,7 @@ class _Rule:
         return state is None or (state + token) % 3 > 0
 
     def window(self, tokens, parents):
-        from tensorfold.engine.grammar import Window
+        from providerone.engine.grammar import Window
 
         assert list(parents) == list(range(-1, len(tokens) - 1))
         window, state, rows, bits = Window([], []), self.state, [], []
@@ -2999,12 +2999,12 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
     import random
     from collections import Counter
 
-    from tensorfold.engine.exact_sampling import Sampling, choose
+    from providerone.engine.exact_sampling import Sampling, choose
 
-    from tensorfold.cuda.copy_ahead import CopySource
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.dspark_serving import own_rows
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
+    from providerone.cuda.copy_ahead import CopySource
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.dspark_serving import own_rows
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, FixedDraftDecoder
 
     menus = [(rows[:-1], 0.3) if isinstance(rows, tuple) else None for rows in table]
     table = [rows[-1] if menu else rows for rows, menu in zip(table, menus)]
@@ -3193,7 +3193,7 @@ def test_a_lane_whose_block_agrees_with_its_staged_copy_drafts_on_from_it(depth)
 
 
 def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
-    from tensorfold.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COPY, OP_DRAFT_VERIFY_BATCH
+    from providerone.families.deepseek_v4.cuda.engine import _HEAD, DS41Engine, OP_DRAFT_COPY, OP_DRAFT_VERIFY_BATCH
 
     ranks = []
 
@@ -3236,9 +3236,9 @@ def test_a_copy_is_staged_on_every_rank_beside_a_pending_vector():
 
 
 def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earlier_streams():
-    from tensorfold.cuda.copy_ahead import CopySource
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_COPY
+    from providerone.cuda.copy_ahead import CopySource
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder, OP_DRAFT_COPY
 
     sent, passage = [], list(range(200, 800))
     decoder = FixedDraftDecoder.__new__(FixedDraftDecoder)
@@ -3284,8 +3284,8 @@ def test_a_stream_stages_its_copy_until_the_reply_leaves_it_and_forgets_an_earli
 def test_an_image_prompts_copies_are_its_own_tokens_not_its_cache_ids(made):
     """The reply repeats the text before an image: the copy runs into the image's span, whose rows the prompt holds as
     ids past the vocabulary (``vision.prefix_ids``). Admission takes the compact ids the frontend made: it converts nothing."""
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.deepseek_v4.cuda.engine import FixedDraftDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.deepseek_v4.cuda.engine import FixedDraftDecoder
 
     text, image, sent = list(range(20, 30)), [5] * 4, []
     own = (*text, *image, 7)

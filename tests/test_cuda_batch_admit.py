@@ -8,13 +8,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
 from tests.test_cuda_geometry import allocations  # noqa: E402,F401  (fixture: fake triton, so the module imports)
 
 
 @pytest.fixture
 def multi(allocations):  # noqa: F811
-    return importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    return importlib.import_module("providerone.families.qwen3_5.cuda.multi")
 
 
 def decoder(multi, prompt_rows=4096, world=1):

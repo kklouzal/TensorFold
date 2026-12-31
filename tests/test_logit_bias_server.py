@@ -3,7 +3,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server.errors import RequestError
+from providerone.server.errors import RequestError
 from tests.test_penalties_server import Penalized, _app
 
 

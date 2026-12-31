@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import service_memory as memory
+from providerone.families.qwen4_exp.cuda import service_memory as memory
 from tests.test_cuda_capacity import fake_runtime  # noqa: F401
 
 
@@ -85,7 +85,7 @@ def test_refinement_preserves_header_authority_and_does_not_debit_its_estimate_t
 
 @pytest.fixture
 def decoder(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     required, seq = future(), states()
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
@@ -171,15 +171,15 @@ def test_failed_observation_is_shared_before_any_capture_or_failure(decoder, mon
 
 
 def test_original_live_reader_keeps_device_floor_absolute_cap_and_no_allocator_spare(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.cuda import capacity
+    from providerone.families.qwen4_exp.cuda import multi_graphs
 
     runtime = NS(cuda=NS(mem_get_info=lambda: (8 * GIB, 32 * GIB), memory_allocated=lambda: 22 * GIB,
         get_device_properties=lambda device: NS(is_integrated=False),
         memory_reserved=lambda: pytest.fail('private allocator spare must not be credited')))
     monkeypatch.setattr(multi_graphs, 'torch', runtime)
-    monkeypatch.delenv('TENSORFOLD_MEMORY_RESERVE_GIB', raising=False)
-    monkeypatch.delenv('TENSORFOLD_CUDA_MEMORY_RESERVE_GIB', raising=False)
+    monkeypatch.delenv('PROVIDERONE_MEMORY_RESERVE_GIB', raising=False)
+    monkeypatch.delenv('PROVIDERONE_CUDA_MEMORY_RESERVE_GIB', raising=False)
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     assert multi_graphs.live_bytes() == 4 * GIB
     monkeypatch.setenv(capacity.LIMIT_ENV, '24')
@@ -210,9 +210,9 @@ def test_malformed_peer_observation_never_allocates_a_graph(decoder, monkeypatch
 @pytest.mark.parametrize('mode', ['gpu', 'ram'])
 def test_ram_graph_policy_version_uses_existing_rank_digest_without_changing_gpu_bytes(fake_runtime, monkeypatch, mode):  # noqa: F811
     import torch
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     class Comm:
         def __init__(self, peer=None):

@@ -32,8 +32,8 @@ def rendered(compose, tmp_path):
     empty_env = tmp_path / "empty.env"
     empty_env.write_text("")
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith("TF_") and key != "TENSORFOLD_IMAGE"}
-    environment.update(TENSORFOLD_IMAGE="tensorfold-fork:local", TF_MODEL_DIR=str(tmp_path / "model cache"),
+                   if not key.startswith("TF_") and key != "PROVIDERONE_IMAGE"}
+    environment.update(PROVIDERONE_IMAGE="providerone-fork:local", TF_MODEL_DIR=str(tmp_path / "model cache"),
                        TF_CACHE_DIR=str(tmp_path / "cache"), TF_TMP_DIR=str(tmp_path / "tmp"),
                        TF_WORK_DIR=str(tmp_path / "work"))
 
@@ -48,7 +48,7 @@ def rendered(compose, tmp_path):
             assert result.returncode != 0
             return result.stderr
         assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)["services"]["tensorfold"]
+        return json.loads(result.stdout)["services"]["providerone"]
 
     return render
 
@@ -98,12 +98,12 @@ def test_explicit_device_override_requires_operator_selection(rendered, filename
 def test_explicit_multi_gpu_lists_replace_single_selection_without_duplicates(rendered, tmp_path, kind):
     override = tmp_path / "multiple.yaml"
     if kind == "gpus":
-        override.write_text("services:\n  tensorfold:\n    gpus: !override\n      - driver: nvidia\n"
+        override.write_text("services:\n  providerone:\n    gpus: !override\n      - driver: nvidia\n"
                             f"        device_ids: [{UUID}, {SECOND}]\n")
         service = rendered("compose.gpus.yaml", override, variables={"TF_GPU_UUID": UUID})
         assert len(service["gpus"]) == 1 and service["gpus"][0]["device_ids"] == [UUID, SECOND]
     else:
-        override.write_text("services:\n  tensorfold:\n    devices: !override\n"
+        override.write_text("services:\n  providerone:\n    devices: !override\n"
                             f"      - nvidia.com/gpu={UUID}\n      - nvidia.com/gpu={SECOND}\n")
         service = rendered("compose.cdi.yaml", override, variables={"TF_CDI_DEVICE": "nvidia.com/gpu=" + UUID})
         assert not service.get("gpus")

@@ -10,8 +10,8 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.tp_rows import score_rows
-from tensorfold.families.gemma4.sm70 import engine as E
+from providerone.cuda.tp_rows import score_rows
+from providerone.families.gemma4.sm70 import engine as E
 
 CUDA = torch.cuda.is_available()
 # (device, world, shard width, row counts): CUDA takes the serving shard width (262,144-token vocabulary over 8)

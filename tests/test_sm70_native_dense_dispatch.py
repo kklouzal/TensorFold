@@ -4,8 +4,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.sm70 import gguf_ops  # noqa: E402 - requires the optional Torch guard above
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense  # noqa: E402
+from providerone.cuda.sm70 import gguf_ops  # noqa: E402 - requires the optional Torch guard above
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense  # noqa: E402
 
 
 @pytest.fixture

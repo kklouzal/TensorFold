@@ -7,7 +7,7 @@ import re
 import unittest
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/qwen3_5/cuda/b16.cu'
+SOURCE = ROOT / 'src/providerone/families/qwen3_5/cuda/b16.cu'
 MAXIMUM = 2**31 - 1
 
 
@@ -57,7 +57,7 @@ class Boundary(unittest.TestCase):
         text = SOURCE.read_text()
         self.assertNotIn('static bool configured', text)
         self.assertIn('configured.configure(b16_prompt_kernel<BM>, PST * pstage<BM>(), x.get_device());', text)
-        header = (ROOT / 'src/tensorfold/cuda/kernels/kernel_configuration.cuh').read_text()
+        header = (ROOT / 'src/providerone/cuda/kernels/kernel_configuration.cuh').read_text()
         self.assertIn('devices_(c10::cuda::device_count())', header)
         self.assertIn('std::call_once(flags_[device]', header)
         self.assertIn('C10_CUDA_CHECK(cudaFuncSetAttribute(', header)

@@ -20,7 +20,7 @@ def test_actual_terminal_entry_and_restoration():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 144, 0, 0))
     env = {key: value for key, value in os.environ.items() if key != "NO_COLOR"}
     env.update(TERM="xterm-256color", COLORTERM="truecolor")
-    process = subprocess.Popen([sys.executable, "-m", "tensorfold.control", "tui", "--demo"],
+    process = subprocess.Popen([sys.executable, "-m", "providerone.control", "tui", "--demo"],
                                stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     collected = b""
@@ -38,7 +38,7 @@ def test_actual_terminal_entry_and_restoration():
                 collected += data
                 if b"\x1b[6n" in data:
                     os.write(master, b"\x1b[1;1R")
-                if b"TENSORFOLD" in collected and not sent_quit:
+                if b"PROVIDERONE" in collected and not sent_quit:
                     os.write(master, b"q")
                     sent_quit = True
             if process.poll() is not None:

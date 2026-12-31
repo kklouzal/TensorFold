@@ -4,7 +4,7 @@ How the V100 lane loads the vision weights from GGUF and encodes images on one f
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/cuda/mmproj_weights.py`, `mmproj_vision.py`, `media_runtime.py`, `media_mtp.py` |
+| Code | `src/providerone/families/qwen4_exp/cuda/mmproj_weights.py`, `mmproj_vision.py`, `media_runtime.py`, `media_mtp.py` |
 | Used | optional: `--tp 8 --vision --media-profile-manifest FILE --no-graphs` with GGUF weights. Lane paused since November 2026; tested on the CPU only, no run on V100s is recorded |
 | A change must keep | whole-frame attention, FP32 sums, and one owner for each buffer |
 

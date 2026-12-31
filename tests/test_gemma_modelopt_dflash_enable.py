@@ -7,17 +7,17 @@ import pytest
 
 from gemma_modelopt_metadata_fixture import fixture
 from test_gemma_cuda_dflash_metadata import config as draft_raw
-from tensorfold.families.gemma4.dflash_metadata import DraftConfig
-from tensorfold.families.gemma4.cuda import capacity, modelopt_weights
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.dflash_metadata import DraftConfig
+from providerone.families.gemma4.cuda import capacity, modelopt_weights
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda.weights import Config
 
 
 def modelopt_pair(monkeypatch):
     import torch
-    from tensorfold.cuda import capacity as common
-    from tensorfold import checkpoint_metadata
-    from tensorfold.families.gemma4 import dflash_metadata
+    from providerone.cuda import capacity as common
+    from providerone import checkpoint_metadata
+    from providerone.families.gemma4 import dflash_metadata
     raw, _ = fixture()
     raw = deepcopy(raw)
     raw['num_hidden_layers'] = 2
@@ -51,7 +51,7 @@ def modelopt_pair(monkeypatch):
 
 
 def test_validated_bf16_opt_in_admits_companion_weight_state_and_rejection_rows(monkeypatch, tmp_path):
-    from tensorfold.engine.penalties import bias_workspace
+    from providerone.engine.penalties import bias_workspace
 
     cfg, draft, headers = modelopt_pair(monkeypatch)
     assert draft.layers == 5 and len(headers) == 58 and draft.tap_layers == (1,)
@@ -72,8 +72,8 @@ def test_validated_bf16_opt_in_admits_companion_weight_state_and_rejection_rows(
 
 def test_mismatched_taps_refused_before_common_allocation(monkeypatch, tmp_path):
     _, draft, headers = modelopt_pair(monkeypatch)
-    from tensorfold.families.gemma4 import dflash_metadata
-    from tensorfold.cuda import capacity as common
+    from providerone.families.gemma4 import dflash_metadata
+    from providerone.cuda import capacity as common
     invalid = SimpleNamespace(**{**draft.__dict__, 'tap_layers': (0,)})
     monkeypatch.setattr(dflash_metadata, 'checked_headers', lambda _: (invalid, headers))
     monkeypatch.setattr(common, 'admit', lambda *a, **k: pytest.fail('allocation after tap mismatch'))
@@ -90,8 +90,8 @@ def test_modelopt_fp8_admission_and_lossless_width_bound(monkeypatch, tmp_path):
 
 
 def test_engine_allows_explicit_bf16_companion_to_reach_existing_startup(monkeypatch, tmp_path):
-    from tensorfold import checkpoint_metadata
-    from tensorfold.cuda import precision
+    from providerone import checkpoint_metadata
+    from providerone.cuda import precision
     import torch
     raw, _ = fixture()
     monkeypatch.setattr(checkpoint_metadata, 'read_config', lambda _: raw)
@@ -107,7 +107,7 @@ def test_engine_allows_explicit_bf16_companion_to_reach_existing_startup(monkeyp
 
 
 def test_real_dflash_context_cap_returns_before_device_work_at_last_slot():
-    from tensorfold.families.gemma4.cuda.dflash import DFlash
+    from providerone.families.gemma4.cuda.dflash import DFlash
     head = object.__new__(DFlash)
     head.config = SimpleNamespace(vocab=262144)
     head.window, head.block = 131072, 16
@@ -117,7 +117,7 @@ def test_real_dflash_context_cap_returns_before_device_work_at_last_slot():
 
 
 def test_real_spark_context_cap_returns_before_conditioning_at_last_slot():
-    from tensorfold.families.gemma4.cuda.sparkulator import Sparkulator
+    from providerone.families.gemma4.cuda.sparkulator import Sparkulator
     head = object.__new__(Sparkulator)
     head._closed, head._bound = False, object()
     head.cfg, head.block, head.context_limit = SimpleNamespace(vocab=262144), 7, 131072
@@ -130,7 +130,7 @@ def test_sym8_fp8_private_head_materialization_chunk_is_admitted(monkeypatch, tm
     raw = capacity.admit(tmp_path, 32, True, max_rows=16, drafter_dir=tmp_path/'draft', drafter_bits=8)
     packed = capacity.admit(tmp_path, 32, True, max_rows=16, drafter_dir=tmp_path/'draft', drafter_bits=8,
                             lossless_head=True)
-    from tensorfold.cuda.requant import CHUNK_ROWS
+    from providerone.cuda.requant import CHUNK_ROWS
     rows = min(CHUNK_ROWS, cfg.vocab, cfg.max_position)
     # Fixture's DF-source/quantizer bound dominates the original native stage.
     # Add every NEW ID8/rawBF16(2K)/returnedFP8(K)/scale4 owner explicitly.

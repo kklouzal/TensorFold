@@ -9,14 +9,14 @@ from types import SimpleNamespace
 import pytest
 from tokenizers import Tokenizer, models
 
-from tensorfold.engine.model_identity import ModelIdentity, capture_model_identity
-from tensorfold.families.qwen4_exp.cuda.dflash2_manifest import (
+from providerone.engine.model_identity import ModelIdentity, capture_model_identity
+from providerone.families.qwen4_exp.cuda.dflash2_manifest import (
     SCHEMA, VERSION, bind_pairing, pairing_contract, prepare_pairing_inputs, select_method, tokenizer_contract,
 )
-from tensorfold.families.qwen4_exp.cuda.execution_identity import header_identified
-from tensorfold.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan, load_shard
-from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
-from tensorfold.families.qwen4_exp.rope import RopeParameters
+from providerone.families.qwen4_exp.cuda.execution_identity import header_identified
+from providerone.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan, load_shard
+from providerone.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
+from providerone.families.qwen4_exp.rope import RopeParameters
 
 from test_flashnext_dflash2 import Head, make_weights, target
 
@@ -49,7 +49,7 @@ def packet(tmp_path):
     tokenizer = Tokenizer(models.WordLevel({"token" + str(i): i for i in range(c.vocab)}, unk_token="token0"))
     tokenizer.save(str(metadata / "tokenizer.json"))
     from gguf_fixture import tiny_model
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import artifact_record
+    from providerone.families.qwen4_exp.cuda.execution_identity import artifact_record
 
     target_file = tiny_model(tmp_path / "tiny.gguf")
     files = {"target/tiny.gguf": target_file,
@@ -96,7 +96,7 @@ def test_preload_closure_contract_and_issued_authority_reuse_never_grant_eligibi
 @pytest.mark.parametrize("bad_rank,owned_case", [(None, None), (3, None), (None, "native"),
     (None, "old-reference"), (None, "mixed"), (None, "invalid-plan"), (None, "wrong-rank")])
 def test_cpu_pairing_phase_refusal_cannot_strand_other_ranks_in_content_exchange(packet, monkeypatch, bad_rank, owned_case):
-    from tensorfold.families.qwen4_exp.cuda import execution_identity as identity
+    from providerone.families.qwen4_exp.cuda import execution_identity as identity
 
     manifest, params = packet
     values, condition = {}, threading.Condition()
@@ -144,8 +144,8 @@ def test_cpu_pairing_phase_refusal_cannot_strand_other_ranks_in_content_exchange
         return result
     monkeypatch.setattr(identity, "_phase", observed_phase)
     monkeypatch.setattr(identity, "_retire_store", observed_retire)
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.families.qwen4_exp.cuda.owned_experts import Plan
     def owned_plan(rank, *, invalid=False):
         # CPU pairing metadata only, not a loaded/native model fixture.
         return Plan(ExpertPartition(8, rank, 512, 640, 4), params["draft_plan"].config.hidden,

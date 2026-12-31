@@ -18,7 +18,7 @@ if __package__:
 else:
     import v100_rotorquant_quality as frames
 
-PLAN_SCHEMA = 'tensorfold.target-window-teacher-plan-v1'
+PLAN_SCHEMA = 'providerone.target-window-teacher-plan-v1'
 MAX_PLAN_BYTES = 1 << 20
 MAX_ROUNDS = 127
 MAX_SEQUENCE_TOKENS = 128
@@ -35,10 +35,10 @@ else:
     import v100_numerical_teacher as numerical
 numa, legacy = numerical.numa, numerical.legacy
 SCHEMA, MODE, SCOPE = legacy.WINDOW_TEACHER_SCHEMA, legacy.WINDOW_TEACHER_MODE, legacy.WINDOW_TEACHER_SCOPE
-HOST_RESULT_SCHEMA = 'tensorfold.owned-target-window-teacher-operation-result-v4'
-RESULT_SCHEMA = 'tensorfold.target-window-teacher-model-result-v4'
-CLIENT_SCHEMA = 'tensorfold.target-window-teacher-client-v4'
-CLIENT_REPORT_SCHEMA = 'tensorfold.target-window-teacher-client-report-v4'
+HOST_RESULT_SCHEMA = 'providerone.owned-target-window-teacher-operation-result-v4'
+RESULT_SCHEMA = 'providerone.target-window-teacher-model-result-v4'
+CLIENT_SCHEMA = 'providerone.target-window-teacher-client-v4'
+CLIENT_REPORT_SCHEMA = 'providerone.target-window-teacher-client-report-v4'
 FILES, PLACEMENT_MEMBER, RECEIPT_DIR = numa.FILES, numa.PLACEMENT_MEMBER, numa.RECEIPT_DIR
 REQUIRED_PREFIXES, MODEL_OBSERVER_LIMITS = legacy.REQUIRED_PREFIXES, legacy.MODEL_OBSERVER_LIMITS
 SERVICE = dict(numa.SERVICE)
@@ -131,7 +131,7 @@ def resources(input_bytes, plan):
     # Reuse the existing metadata/copy/writer projection for one streaming
     # window. The new protocol retains bounded references, not all raw trees.
     projection = frames.owned_teacher_resources(input_bytes, 0, VOCAB, maximum_rows)
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _json_payload_policy, _json_tree_payload
+    from providerone.families.qwen4_exp.cuda.retention_resources import _json_payload_policy, _json_tree_payload
     prompt_calls = (sum(len(case['prompt_ids']) for case in plan['sequences'])+255)//256 + ACTIVE
     mtp_picks = ACTIVE*DEPTH + DEPTH*len(plan['rounds'])
     mtp_stages = prompt_calls + mtp_picks
@@ -139,14 +139,14 @@ def resources(input_bytes, plan):
     index_payload = _json_tree_payload(index_bytes, _json_payload_policy())
     projection['per_rank_payload_bytes'] += index_payload
     projection['global_host_obligation_bytes'] += WORLD * index_payload
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _json_parse_payload
+    from providerone.families.qwen4_exp.cuda.retention_resources import _json_parse_payload
     policy = _json_payload_policy()
     # Sealer retains one summary/index, startup, setup and current window plus
     # its normalized tree. Fund their source-declared read ceilings explicitly.
     parent_extra = sum(_json_parse_payload(size, policy)['total_bytes'] + _json_tree_payload(size, policy)
         for size in (8 << 20, 8 << 20, projection['receipt_bytes_limit'], projection['receipt_bytes_limit']))
     parent_extra += _json_tree_payload(projection['receipt_bytes_limit'], policy)
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _python_layout, _streamed_json_encoding_payload
+    from providerone.families.qwen4_exp.cuda.retention_resources import _python_layout, _streamed_json_encoding_payload
     parent_extra += _json_tree_payload(8 << 20, policy)
     parent_extra += _streamed_json_encoding_payload(8 << 20, _python_layout())['total_bytes']
     projection['global_host_obligation_bytes'] += parent_extra
@@ -155,7 +155,7 @@ def resources(input_bytes, plan):
     metadata_bound = WORLD*((len(plan['rounds'])+2)*projection['receipt_bytes_limit'] + (16+2*ACTIVE)*(1 << 20))
     metadata_bound += projection['authority_bytes_limit'] + (48 << 20)
     metadata_bound += WORLD*(mtp_stages+mtp_picks)*MTP_RECORD_BYTES
-    return {**projection, 'retained_index_raw_bound': index_bytes, 'retained_index_payload_bytes': index_payload, 'schema': 'tensorfold.target-window-teacher-resources-v1',
+    return {**projection, 'retained_index_raw_bound': index_bytes, 'retained_index_payload_bytes': index_payload, 'schema': 'providerone.target-window-teacher-resources-v1',
             'metadata_output_bytes_bound': metadata_bound, 'maximum_mtp_stages': mtp_stages,
             'maximum_mtp_picks': mtp_picks, 'mtp_record_bytes_limit': MTP_RECORD_BYTES, 'parent_seal_extra_payload_bytes': parent_extra,
             'maximum_window_rows': maximum_rows, 'maximum_windows': len(plan['rounds']),
@@ -168,7 +168,7 @@ def resources(input_bytes, plan):
 
 
 CAPACITY_CONTRACT = 'full-window-physical-headroom-v1'
-CAPACITY_PROOF_SCHEMA = 'tensorfold.window-full-capacity-proof-v1'
+CAPACITY_PROOF_SCHEMA = 'providerone.window-full-capacity-proof-v1'
 _CAPACITY_FIELDS = ('native_window', 'requested_context', 'context_window', 'cache_slots', 'budget_bytes',
     'startup_peak_bytes_estimate', 'serving_peak_bytes_estimate', 'total_bytes_estimate',
     'full_window_headroom', 'session_capacity', 'kv_full_windows', 'execution_envelope',
@@ -187,7 +187,7 @@ def _capacity_integer(value, name, minimum=0):
 
 
 def _validate_capacity_plan(cap, *, slots, bits, local_rank=0):
-    from tensorfold.families.qwen4_exp.cuda.service_memory import full_window_graph_budget
+    from providerone.families.qwen4_exp.cuda.service_memory import full_window_graph_budget
     require(type(slots) is int and type(bits) is int and (slots, bits) in ((24, 8), (32, 4)), 'unsupported full-window capacity region')
     number = _capacity_integer
     require(type(cap) is dict and set(cap) == set(_CAPACITY_FIELDS), 'complete capacity projection required')
@@ -333,7 +333,7 @@ def _validate_capacity_plan(cap, *, slots, bits, local_rank=0):
         require(type(item) is dict and type(item.get('accounting')) is dict, 'actual per-key capture accounting required')
         row = item['accounting']
         key = [row.get('role'), row.get('rows'), row.get('participants')]
-        require(key == catalogue['captured_keys'][index] and row.get('schema') == 'tensorfold.exact-graph-key-v1'
+        require(key == catalogue['captured_keys'][index] and row.get('schema') == 'providerone.exact-graph-key-v1'
                 and row.get('admitted') is True and type(row.get('rank')) is int and row['rank'] == local_rank
                 and type(row.get('prior_keys')) is int and row['prior_keys'] == index
                 and type(row.get('prior_bytes')) is int and row['prior_bytes'] == charged
@@ -383,12 +383,12 @@ def validate_capacity_proof(proof, *, retention, slots=24, bits=8):
             and 0 <= proof['rank'] < WORLD and type(proof['slots']) is int and proof['slots'] == slots
             and type(proof['bits']) is int and proof['bits'] == bits
             and legacy.sha(proof['retention_sha256']), 'closed full-window capacity proof required')
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     require(type(retention) is dict and proof['retention_sha256'] == digest(retention)
             and type(retention.get('keep')) is int and retention['keep'] >= 0
             and type(retention.get('recovery_points_per_piece')) is int and retention['recovery_points_per_piece'] >= 0,
             'capacity proof requires its actual issued recovery retention')
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     kv = proof['kv_pair']
     require(type(kv) is dict and set(kv) == {'key_dtype','value_dtype','identity'}
             and all(type(v) is str for v in kv.values()), 'actual typed KV formats required')
@@ -476,9 +476,9 @@ def _runtime_capacity_proof(engine, operation, retention, *, slots=24, bits=8):
 
     import torch
 
-    from tensorfold.cuda.capacity import cuda_limit_bytes
-    from tensorfold.cuda.kv_arena import mapped_bytes
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.cuda.capacity import cuda_limit_bytes
+    from providerone.cuda.kv_arena import mapped_bytes
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     graphs, prepared = engine.multi.graphs, engine._owner_preparation
     require(graphs is not None and graphs.dec is engine.multi and graphs.bound.owner is graphs
             and graphs.bound.dec is engine.multi and len(engine.multi.states) == slots and len({id(state) for state in engine.multi.states}) == slots,
@@ -527,10 +527,10 @@ def _validate_startup_capacity(profile, operation):
     require(('full_window_capacity' in profile) == (contract is not None), 'capacity contract/proof presence differs')
     if contract is None:
         return
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     proof = validate_capacity_proof(profile['full_window_capacity'], retention=profile.get('numerical_trial_retention'))
     _validate_capacity_catalogue(proof['capacity'], operation)
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     require(proof['kv_pair'] == {'key_dtype':'int8','value_dtype':'int8','identity':get_pair('int8').identity},
             'C8 teacher capacity requires its actual ordinary int8 KV pair')
     registration = profile['teacher_execution_registration']
@@ -542,7 +542,7 @@ def _validate_startup_capacity(profile, operation):
 
 
 def graph_counts(graphs):
-    from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+    from providerone.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
     require(graphs is not None and type(getattr(graphs, 'bound', None)) is ExactStateGraphs,
             'target-window teacher requires its actual exact-graph owner')
     raw = graphs.record()
@@ -573,7 +573,7 @@ class WindowTeacher:
 
         import torch
 
-        from tensorfold.cleanup import raise_failures
+        from providerone.cleanup import raise_failures
         self.engine, self.decoder, self.prepared = engine, engine.multi, prepared
         self.fail, self.raise_failures, self.profile, self.torch = fail, raise_failures, profile, torch
         self.directory = Path(output)/f'window-teacher-rank{engine.rank}'
@@ -684,7 +684,7 @@ class WindowTeacher:
         self.streams[stream.sid] = (case, stream)
         self.by_state[id(stream.st)] = stream
         frames._owned_teacher_publish(self.directory/f'admission-{index}.json', {
-            'schema': 'tensorfold.target-window-teacher-admission-v1', 'index': index,
+            'schema': 'providerone.target-window-teacher-admission-v1', 'index': index,
             'case_id': case['case_id'], 'worker_PID': frames.os.getpid(), 'rank': self.engine.rank,
             'input_sha256': self.prepared['input_sha256'], 'state': self._snapshot(stream)}, 1 << 20)
         return result
@@ -880,14 +880,14 @@ class WindowTeacher:
         buffers.staged.synchronize()
         require(buffers.ids_host[:offset].tolist() == flattened, 'actual MTP host-staged token IDs differ from gold')
         require(buffers.ids[:offset].tolist() == flattened, 'actual MTP device-staged token IDs differ from gold')
-        from tensorfold.families.qwen4_exp.cuda.compact_indexer import validate_mtp_indexer_frame
+        from providerone.families.qwen4_exp.cuda.compact_indexer import validate_mtp_indexer_frame
 
         coordinates = validate_mtp_indexer_frame(buffers, result)
         require(coordinates is not None and coordinates.tolist() == [
             [coordinate]*3 for lane in lanes
             for coordinate in range(lane['coordinate_start'], lane['coordinate_start']+len(lane['token_ids']))],
             'actual MTP staged coordinates differ from the declared text prefix')
-        record = {'schema': 'tensorfold.target-window-teacher-mtp-stage-v1', 'rank': self.engine.rank,
+        record = {'schema': 'providerone.target-window-teacher-mtp-stage-v1', 'rank': self.engine.rank,
             'worker_PID': frames.os.getpid(), 'input_sha256': self.prepared['input_sha256'],
             'stage_index': len(self.mtp_stage_refs), 'window': self.round_index if self.current is not None else None,
             'participants': len(lanes), 'rows': offset, 'lanes': lanes,
@@ -933,7 +933,7 @@ class WindowTeacher:
                 'forced_probability': 1.0, 'continuation_policy': PROPOSAL_POLICY,
                 'proposal_cap': cap, 'proposal_index': index})
             forced.append(token)
-        record = {'schema': 'tensorfold.target-window-teacher-mtp-pick-v1', 'rank': self.engine.rank,
+        record = {'schema': 'providerone.target-window-teacher-mtp-pick-v1', 'rank': self.engine.rank,
             'worker_PID': frames.os.getpid(), 'input_sha256': self.prepared['input_sha256'],
             'pick_index': len(self.mtp_pick_refs), 'stage_index': self.last_mtp_stage['stage_index'],
             'window': self.round_index if self.current is not None else None, 'branch': branch,
@@ -966,7 +966,7 @@ class WindowTeacher:
     def rounded(self):
         from contextlib import contextmanager
 
-        from tensorfold.families.qwen4_exp.cuda import decode, mtp, multi
+        from providerone.families.qwen4_exp.cuda import decode, mtp, multi
         require(self.thread is None and self.failed is None, 'nonreentrant healthy target-window round required')
         if len(self.streams) < ACTIVE:
             return []  # Explicit cold admission barrier; no prompt/cache work before all 8 requests exist.
@@ -1061,7 +1061,7 @@ class WindowTeacher:
             delta = {kind: {role: counts_after[kind][role]-counts_before[kind][role]
                             for role in ('verify', 'mtp')} for kind in counts_before}
             require(all(n >= 0 for counts in delta.values() for n in counts.values()), 'graph counters regressed')
-            self._write_window({'schema': 'tensorfold.target-window-teacher-window-v1', 'rank': self.engine.rank,
+            self._write_window({'schema': 'providerone.target-window-teacher-window-v1', 'rank': self.engine.rank,
                 'worker_PID': frames.os.getpid(), 'window': self.round_index,
                 'input_sha256': self.prepared['input_sha256'], 'schedule': self.current,
                 'before': before, 'after': after, 'frames': self.sampled, 'acceptance': self.accepted,
@@ -1182,7 +1182,7 @@ class WindowTeacher:
                 errors.append(error)
         try:
             frames._owned_teacher_json(self.directory/'summary.json', {
-                'schema': 'tensorfold.target-window-teacher-rank-result-v1', 'rank': self.engine.rank,
+                'schema': 'providerone.target-window-teacher-rank-result-v1', 'rank': self.engine.rank,
                 'worker_PID': frames.os.getpid(), 'input_sha256': self.prepared['input_sha256'],
                 'closed': retired, 'finished': sorted(self.finished), 'failed': primary is not None or bool(errors),
                 'profile': self.profile, 'runtime_sources': self.runtime_sources, 'prefill': self.prefill_refs, 'windows': self.window_refs,
@@ -1225,7 +1225,7 @@ class WindowTeacher:
             if not errors:
                 self._release()
             self.raise_failures(primary, errors)
-        return {'schema': 'tensorfold.target-window-teacher-setup-v1', 'input_sha256': self.prepared['input_sha256'],
+        return {'schema': 'providerone.target-window-teacher-setup-v1', 'input_sha256': self.prepared['input_sha256'],
                 'actual_profile': self.profile, 'runtime_sources': self.runtime_sources, 'resources': self.prepared['resources'],
                 'writer': 'existing-owned-full-vocabulary-npy-writer', 'qualification': False, 'P3_valid': False}
 
@@ -1387,7 +1387,7 @@ def _preparation_contract(value):
 
 
 def _preparation_owner(operation):
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     owner = OwnerPreparation(operation['prepared_execution'], role_rows={'decode': 120, 'mtp': 120, 'prefill': 256},
                              manifest_sha256=operation['execution_manifest_sha256'] if 'execution_manifest_sha256' in operation
                              else operation['execution_manifest']['sha256'])
@@ -1411,8 +1411,8 @@ def _validate_preparation_numerics(value, operation):
 
 def _validate_attention_provider(profile, operation):
     """Bind builtin ATen metadata and the two actual protected Torch providers."""
-    from tensorfold.cuda.sm70.attention_backends import POLICY
-    from tensorfold.cuda.sm70.attention_backends import SCHEMA as operator_schema
+    from providerone.cuda.sm70.attention_backends import POLICY
+    from providerone.cuda.sm70.attention_backends import SCHEMA as operator_schema
     provider = profile.get('attention_provider')
     require(type(provider) is dict and set(provider) == {'operator', 'libraries', 'roles'},
             'actual attention SDK/operator/role registration required')
@@ -1465,7 +1465,7 @@ def _validate_attention_provider(profile, operation):
 def _runtime_attention_provider(engine, operation, contents):
     import torch
 
-    from tensorfold.cuda.sm70.attention_backends import OwnerTiles, operator_identity
+    from providerone.cuda.sm70.attention_backends import OwnerTiles, operator_identity
     prepared = engine._owner_preparation
     paths = {'torch_C':Path(torch._C.__file__).resolve(strict=True),
              'torch_cuda':(Path(torch.__file__).resolve(strict=True).parent/'lib/libtorch_cuda.so').resolve(strict=True)}
@@ -1575,7 +1575,7 @@ def validate_teacher_client(value):
     require(type(value['mtp_confidence']) in (int, float) and math.isfinite(value['mtp_confidence'])
             and 0 <= value['mtp_confidence'] <= 1, 'explicit window confidence required')
     projected = {k: v for k, v in value.items() if k not in extra}
-    legacy.validate_teacher_client({**projected, 'schema': 'tensorfold.owned-teacher-client-v1',
+    legacy.validate_teacher_client({**projected, 'schema': 'providerone.owned-teacher-client-v1',
                                     'expected_service': dict(legacy.SERVICE)})
     return value
 
@@ -1585,7 +1585,7 @@ def validate_teacher_operation_plan(operation, plan, client, *, profile=None, **
     validate_plan(plan)
     validate_teacher_client(client)
     require(type(profile) is dict and set(profile) == {'schema', 'version', 'artifacts', 'preparation'}
-            and profile.get('schema') == 'tensorfold.execution-profile-manifest'
+            and profile.get('schema') == 'providerone.execution-profile-manifest'
             and type(profile.get('version')) is int and profile['version'] == 1
             and profile.get('preparation') == operation['prepared_execution']
             and plan['identity']['profile_sha256'] == operation['execution_manifest']['sha256']
@@ -1598,7 +1598,7 @@ def validate_teacher_operation_plan(operation, plan, client, *, profile=None, **
             and all(client[key] == operation[key] for key in
                     ('teacher_scope', 'prepared_execution', 'numerical_trial', 'selector', 'numa', 'mtp_confidence')),
             'window client/operation/plan identity differs')
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _METADATA, check_artifact_record, header_identified
+    from providerone.families.qwen4_exp.cuda.execution_identity import _METADATA, check_artifact_record, header_identified
 
     # Match the runtime loader's inventory using already validated held assets.
     # ready.json belongs to frontend preparation, not runtime model metadata.
@@ -1671,10 +1671,10 @@ def validate_host_operation(host, inner, *, numa_bundle=None):
     require(len(owners) == 1 and owners[0]['read_only'] is True, 'MTP artifact requires its unique held RO bind')
     require(numa_bundle is not None and 'verification_launcher' in host and 'numa' in host,
             'fresh actual CAP40/NUMA authority required for window execution')
-    require(host['environment'].get('TENSORFOLD_PREFILL_ROWS') == '256'
-            and host['environment'].get('TENSORFOLD_SM70_PROFILE', 'reference') == 'reference'
-            and host['environment'].get('TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN') == 'grouped-v1'
-            and host['environment'].get('TENSORFOLD_NUMA_RECEIPT_DIR') == RECEIPT_DIR
+    require(host['environment'].get('PROVIDERONE_PREFILL_ROWS') == '256'
+            and host['environment'].get('PROVIDERONE_SM70_PROFILE', 'reference') == 'reference'
+            and host['environment'].get('PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN') == 'grouped-v1'
+            and host['environment'].get('PROVIDERONE_NUMA_RECEIPT_DIR') == RECEIPT_DIR
             and host['environment'].get('NCCL_IGNORE_CPU_AFFINITY') == '0',
             'window numeric/placement environment differs')
     source = operation['numa']['placement_source']
@@ -1700,7 +1700,7 @@ def runtime_profile(engine, operation):
         from . import v100_owned_qualification as owner
     else:
         import v100_owned_qualification as owner
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest, retention_identity_payload
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest, retention_identity_payload
     profile = owner.bound_receipt(engine)
     prepared = engine._owner_preparation
     require(prepared.specification == operation['prepared_execution']
@@ -1720,7 +1720,7 @@ def runtime_profile(engine, operation):
             'actual ordinary Q8 target history required')
     local = engine._execution_bind_local
     binding = engine.capacity_plan.get('execution_profile_binding')
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import execution_source_contents
+    from providerone.families.qwen4_exp.cuda.execution_identity import execution_source_contents
     contents, content_projection = execution_source_contents(engine)
     require(type(binding) is dict and binding.get('content_passes') == 1
             and type(binding.get('hashes_reused_this_binding')) is int and binding['hashes_reused_this_binding'] == 0
@@ -1780,7 +1780,7 @@ def preflight(args, teacher, cli, *, selected, operation):
             and selected.execution_rows == 120 and not selected.reference_tiles
             and selected.dense_implementation is None
             and str(args.execution_profile_manifest) == operation['execution_manifest']['path']
-            and frames.os.environ.get('TENSORFOLD_PREFILL_ROWS') == '256',
+            and frames.os.environ.get('PROVIDERONE_PREFILL_ROWS') == '256',
             'window worker requires its exact full24/MTP4/E120/P256/graph CLI')
     expected = operation['selector']
     actual = {'gu': selected.onecat_gu_method or 'incumbent', 'down': selected.onecat_down_method,
@@ -1789,10 +1789,10 @@ def preflight(args, teacher, cli, *, selected, operation):
             and selected.onecat_device_budget_bytes == (None if expected['gu'] == 'incumbent' else 117976064)
             and selected.onecat_global_host_bytes == (None if expected['gu'] == 'incumbent' else 67108864),
             'window worker expert selector/credit differs')
-    require(frames.os.environ.get('TENSORFOLD_NUMA_PLAN') == operation['numa']['plan']['path']
-            and frames.os.environ.get('TENSORFOLD_NUMA_PLAN_SHA256') == operation['numa']['plan']['sha256']
-            and frames.os.environ.get('TENSORFOLD_NUMA_RANK') == str(args.rank)
-            and frames.os.environ.get('TENSORFOLD_NUMA_RECEIPT_DIR') == RECEIPT_DIR
+    require(frames.os.environ.get('PROVIDERONE_NUMA_PLAN') == operation['numa']['plan']['path']
+            and frames.os.environ.get('PROVIDERONE_NUMA_PLAN_SHA256') == operation['numa']['plan']['sha256']
+            and frames.os.environ.get('PROVIDERONE_NUMA_RANK') == str(args.rank)
+            and frames.os.environ.get('PROVIDERONE_NUMA_RECEIPT_DIR') == RECEIPT_DIR
             and frames.os.environ.get('NCCL_IGNORE_CPU_AFFINITY') == '0',
             'window worker bootstrap placement authority differs')
 
@@ -1883,7 +1883,7 @@ class WindowClient:
                 reply = client.call(f'window-completion-{index}', body, path='/v1/completions', read_control=control)
                 protocol.chunk_fields(reply)
                 count = protocol.completion_usage(reply['usage'], len(case['forced_ids']), prompt=True)
-                choices, runtime = reply.get('choices'), reply.get('tensorfold', {})
+                choices, runtime = reply.get('choices'), reply.get('providerone', {})
                 ids = runtime.get('token_ids')
                 require(type(choices) is list and len(choices) == 1 and type(choices[0].get('text')) is str
                         and choices[0].get('index') == 0 and choices[0].get('finish_reason') == 'length'
@@ -1925,7 +1925,7 @@ class WindowClient:
                     self.cancelled.wait(.05)
                 raw = frames._owned_teacher_read(admission, 1 << 20, control)
                 record = frames._owned_teacher_object(raw)
-                require(record.get('schema') == 'tensorfold.target-window-teacher-admission-v1'
+                require(record.get('schema') == 'providerone.target-window-teacher-admission-v1'
                         and record.get('index') == index and record.get('case_id') == case['case_id']
                         and record.get('rank') == 0 and record.get('input_sha256') == self.teacher['input_sha256'],
                         'actual ordered admission differs from declared case')
@@ -2019,7 +2019,7 @@ def validate_startup(row, selected):
         _validate_attention_provider(profile, selected)
     registration = profile.get('teacher_execution_registration', {})
     _validate_preparation_numerics(registration.get('numerics'), selected)
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     raw = profile.get('numerical_trial_retention')
     require(type(raw) is dict and registration.get('binding', {}).get('identity', {}).get('retention') == digest(raw)
             and raw.get('owner_preparation', {}).get('specification') == {
@@ -2072,7 +2072,7 @@ def validate_host_result(value, expected):
 
 
 def validate_completed_teacher_host(value, *, authority_sha256, authority_bytes, image_id=None):
-    require(type(value) is dict and value.get('schema') == 'tensorfold.native-contract-host-result-v1'
+    require(type(value) is dict and value.get('schema') == 'providerone.native-contract-host-result-v1'
             and value.get('report_complete') is True and value.get('source_match') is True
             and value.get('health_match') is True and value.get('primary_error') is None
             and value.get('cleanup_errors') == [] and type(value.get('attach_exit')) is int and value['attach_exit'] == 0,
@@ -2110,8 +2110,8 @@ def prepare_input(operation, teacher, plan_path):
     control = frames.json.dumps(operation, indent=1, ensure_ascii=True, allow_nan=False).encode()
     require(len(control) <= 8 << 20, 'window control metadata exceeds bound')
     sizes.append(len(control))
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import check_artifact_record
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import check_artifact_record
     artifacts = payloads['execution_manifest'].get('artifacts')
     require(type(artifacts) is dict and artifacts, 'actual window manifest artifact census differs')
     try:
@@ -2206,7 +2206,7 @@ def _validate_content_projection(registration, operation, rank):
             and set(projection) == {'schema','issuer_rank','local_authority_owned','cohort_content_passes',
                 'local_payload_bytes_read_this_binding','cohort_hashes_reused_this_binding',
                 'manifest_sha256','retained_host_bytes'}
-            and projection['schema'] == 'tensorfold.shared-execution-content-projection-v1'
+            and projection['schema'] == 'providerone.shared-execution-content-projection-v1'
             and type(projection['issuer_rank']) is int and projection['issuer_rank'] == 0
             and projection['local_authority_owned'] is (rank == 0)
             and type(projection['cohort_content_passes']) is int and projection['cohort_content_passes'] == 1
@@ -2223,7 +2223,7 @@ def _validate_content_projection(registration, operation, rank):
 
 def validate_runtime_records(root, model, operation, *, observer_source):
     """Bind all raw numerical registrations to closed genuine provider VMAs."""
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     registrations, startups, native_rows, pids = [], [], [], set()
     for rank in range(WORLD):
         startup = _json_ref(root, model['startup_receipts'][rank])
@@ -2232,7 +2232,7 @@ def validate_runtime_records(root, model, operation, *, observer_source):
         require(closed.get('profile') == startup['teacher_profile'], 'window profile changed before positive retirement')
         native = _json_ref(root, model['child_native_records'][rank], maximum=4 << 20)
         pid = native.get('PID')
-        require(native.get('schema') == 'tensorfold.native-elf-observation-v3'
+        require(native.get('schema') == 'providerone.native-elf-observation-v3'
                 and native.get('identity_method') == 'kernel-vma-backed-fd-v1'
                 and type(pid) is int and pid > 1 and native.get('rank') == rank and native.get('tag') == 'teacher-closed'
                 and startup.get('teacher_worker_PID') == pid and closed.get('worker_PID') == pid
@@ -2376,7 +2376,7 @@ def _comparison_side(selected, control):
     actual = validate_result_files(root, model, inner['operation'], plan=plan)
     require(actual == authority, 'window authority changed across its complete closure')
     content = frames._owned_comparison_file(root, inner['content_binding'], control)
-    require(content.get('schema') == 'tensorfold.owned-model-content-binding-v1' and content.get('completed') is True
+    require(content.get('schema') == 'providerone.owned-model-content-binding-v1' and content.get('completed') is True
             and [row.get('identity') for row in content.get('assets', [])] == operation_assets(inner['operation']),
             'window lacks actual held target/MTP/frontend/control/NUMA content lifetime proof')
     observer = source.get('tools/v100_native_contract_driver.py')
@@ -2420,8 +2420,8 @@ def _attention_preparation_changes(reference, candidate):
 def _attention_retention(row, operation, changes):
     from copy import deepcopy
 
-    from tensorfold.cuda.sm70.paged_attention import rn_preparation_identity
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.cuda.sm70.paged_attention import rn_preparation_identity
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     profile = row['teacher_profile']
     provider = _validate_attention_provider(profile, operation)
     raw = profile['numerical_trial_retention']
@@ -2520,7 +2520,7 @@ def _preparation_retention(row, operation, changes):
         return numerical._normalized_retention(row, operation)
     from copy import deepcopy
 
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     profile = row['teacher_profile']
     raw = profile['numerical_trial_retention']
     require(profile['teacher_execution_registration']['binding']['identity']['retention'] == digest(raw),
@@ -2623,9 +2623,9 @@ def compare(reference, candidate, *, control, output):
                 allowed.append('tf_sm70_family_')
         if b['numerical_trial']['native_family'] or b['numerical_trial']['owned_q8_window_prepare']:
             allowed.append('tf_sm70_family_')
-        if b['selector']['gu'] not in ('incumbent', 'tensorfold'):
+        if b['selector']['gu'] not in ('incumbent', 'providerone'):
             allowed.extend(('tf_onecat_gu_', 'tf_onecat_pack_'))
-        if b['selector']['down'] != 'tensorfold':
+        if b['selector']['down'] != 'providerone':
             allowed.append('tf_onecat_down_')
         require(all(name.startswith(tuple(allowed)) for name in new_native.keys()-old_native.keys()),
                 'window trial introduced an unrelated native library')
@@ -2642,7 +2642,7 @@ def compare(reference, candidate, *, control, output):
     row_path = Path(output)/'comparison.json'
     row_ref = {'file': row_path.name, 'bytes': row_path.stat().st_size,
                'sha256': frames._owned_teacher_hash(row_path, row_path.stat().st_size, 8 << 20, control)}
-    report.update(schema='tensorfold.target-window-teacher-owned-comparison-v4', row_report=row_ref,
+    report.update(schema='providerone.target-window-teacher-owned-comparison-v4', row_report=row_ref,
                   reference=reference, candidate=candidate, numerical_trial=b['numerical_trial'], selector=b['selector'],
                   image_id=left['inner']['image_id_declared'],
                   actual_profiles=[side['proofs']['startups'][0]['teacher_profile'] for side in (left, right)],
@@ -2683,7 +2683,7 @@ def main(argv=None):
             'exact closed window comparison input required')
     data = frames._owned_teacher_object(raw)
     require(type(data) is dict and set(data) == {'schema', 'reference', 'candidate', 'read_timeout_s'}
-            and data['schema'] == 'tensorfold.target-window-teacher-comparison-input-v4',
+            and data['schema'] == 'providerone.target-window-teacher-comparison-input-v4',
             'closed versioned window comparison DATA required')
     require(type(data['read_timeout_s']) in (int, float) and math.isfinite(data['read_timeout_s'])
             and 0 < data['read_timeout_s'] <= 7500, 'explicit bounded comparison read deadline required')

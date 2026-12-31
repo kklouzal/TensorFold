@@ -8,12 +8,12 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda import decode
-from tensorfold.families.qwen4_exp.cuda.gathered_readback import (
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda import decode
+from providerone.families.qwen4_exp.cuda.gathered_readback import (
     POLICY, GatheredReadback, layout, forecast, forecast_resources, metadata_forecast)
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation, parse_preparation
-from tensorfold.families.qwen4_exp.cuda.state import CAND
+from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation, parse_preparation
+from providerone.families.qwen4_exp.cuda.state import CAND
 
 
 class HostPacket(torch.Tensor):
@@ -286,7 +286,7 @@ def test_binding_refuses_non_vector_packet_before_mutating_owner():
 
 
 def test_materialized_or_bound_metadata_exhaustion_poison_and_retire(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gathered_readback as source
+    from providerone.families.qwen4_exp.cuda import gathered_readback as source
     owner=object.__new__(GatheredReadback)
     with monkeypatch.context()as patch:
         patch.setattr(source,'metadata_forecast',lambda *a:{'host_metadata_bound_bytes':1,'host_traversal_scratch_bound_bytes':1})
@@ -303,7 +303,7 @@ def test_materialized_or_bound_metadata_exhaustion_poison_and_retire(monkeypatch
 
 @pytest.mark.parametrize('rows',[120,160])
 def test_all_live_payloads_remain_funded_during_real_header_and_forecast_walks(rows):
-    from tensorfold.families.qwen4_exp.cuda.gathered_readback import _metadata_size
+    from providerone.families.qwen4_exp.cuda.gathered_readback import _metadata_size
     costs=forecast(8,{'decode':rows,'mtp':rows});resource=forecast_resources(costs)
     assert resource['host_persistent_bytes']>=resource['host_payload_bytes']
     # At bind/record time both roles' complete payloads are still alive. Even

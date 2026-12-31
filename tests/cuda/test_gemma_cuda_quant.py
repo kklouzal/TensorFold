@@ -7,8 +7,8 @@ import pytest
 import torch
 
 from gemma_cuda_quant_reference import pack_codes
-from tensorfold.families.gemma4.cuda.experts import ExpertLinear, Experts
-from tensorfold.families.gemma4.cuda.linear import Linear
+from providerone.families.gemma4.cuda.experts import ExpertLinear, Experts
+from providerone.families.gemma4.cuda.linear import Linear
 
 
 def _weights(shape, bits, seed):
@@ -57,7 +57,7 @@ def test_linear_preserves_native_codes_and_fp32_affine_contract(bits, n, k):
     if bits == 6:
         assert linear.weight.data_ptr() == words.data_ptr()
     else:
-        from tensorfold.cuda.kernels.qmm import unpack
+        from providerone.cuda.kernels.qmm import unpack
 
         back = unpack(linear._q4)
         assert all(torch.equal(a.view(torch.int32) if i == 0 else a, b)

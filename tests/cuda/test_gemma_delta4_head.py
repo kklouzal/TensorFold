@@ -3,13 +3,13 @@ from types import SimpleNamespace
 
 import torch
 
-from tensorfold.cuda import b16_delta4 as codec
-from tensorfold.cuda.requant import Head
-from tensorfold.families.gemma4.cuda.dflash import _packed_fp8_head
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-from tensorfold.families.gemma4.cuda.head import Delta4Table
-from tensorfold.families.qwen3_5.cuda.b16 import matmul as raw_reference
-from tensorfold.families.qwen3_5.cuda.weights import Plain
+from providerone.cuda import b16_delta4 as codec
+from providerone.cuda.requant import Head
+from providerone.families.gemma4.cuda.dflash import _packed_fp8_head
+from providerone.families.gemma4.cuda.forward import Gemma4Target
+from providerone.families.gemma4.cuda.head import Delta4Table
+from providerone.families.qwen3_5.cuda.b16 import matmul as raw_reference
+from providerone.families.qwen3_5.cuda.weights import Plain
 
 
 def bits_equal(actual, expected):

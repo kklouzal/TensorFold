@@ -14,7 +14,7 @@ Subcommands (see docs/benchmarking.md, "Serving matrix"):
 
 Per request: TTFT = first streamed text piece - send; prefill tok/s = prompt tokens / TTFT; decode tok/s =
 (completion tokens - 1) / (last piece - first piece). SSE pieces can carry several tokens (DFlash rounds), so the
-client decode rate is a text-arrival estimate; the TensorFold per-request ``tensorfold`` object (engine
+client decode rate is a text-arrival estimate; the ProviderOne per-request ``providerone`` object (engine
 ``prefill_s``/``decode_s``) is recorded beside it. Per cell repeat: prefill_agg = all prompt tokens / (last
 request's first piece - first send); decode_agg (cohort output rate) = committed tokens after excluding one first
 token per request, divided by the time between the first and last text arrivals across the cohort (at C >= 2 with
@@ -46,9 +46,9 @@ else:
     import openai_protocol as protocol
     from benchmark_output import write_json
 
-SCHEMA = "tensorfold.matrix-benchmark"
+SCHEMA = "providerone.matrix-benchmark"
 SCHEMA_VERSION = 1
-PLAN_SCHEMA = "tensorfold.matrix-plan"
+PLAN_SCHEMA = "providerone.matrix-plan"
 CORPUS_SUFFIXES = (("README.md", ""), ("docs/", ".md"), ("src/", ".py"))
 MODES = ("greedy", "sampled")
 DEFAULT_CONCURRENCY = (1, 2, 4, 8, 16)
@@ -128,7 +128,7 @@ def build_corpus(args) -> int:
         parts.append(f"===== {path} =====\n\n{text.rstrip()}\n\n")
     corpus = "".join(parts).encode("utf-8")
     args.out.write_bytes(corpus)
-    manifest = {"schema": "tensorfold.matrix-corpus", "commit": commit, "files": len(parts), "skipped": skipped,
+    manifest = {"schema": "providerone.matrix-corpus", "commit": commit, "files": len(parts), "skipped": skipped,
                 "special_tokens_neutralized": replaced, "bytes": len(corpus), "sha256": sha256(corpus),
                 "tokenizer_sha256": sha256((args.tokenizer / "tokenizer.json").read_bytes())}
     write_json(Path(str(args.out) + ".manifest.json"), manifest)
@@ -166,8 +166,8 @@ def _plan_tokenization(args, corpus):
     if args.deepseek_v41:
         from tokenizers import __version__
 
-        from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate
-        from tensorfold.token_metadata import load_tokenizer
+        from providerone.families.deepseek_v4.serving_v41 import V41ChatTemplate
+        from providerone.token_metadata import load_tokenizer
 
         tok = load_tokenizer(args.tokenizer)
         template = V41ChatTemplate(args.tokenizer)
@@ -178,7 +178,7 @@ def _plan_tokenization(args, corpus):
 
         starts = [start for start, _ in tok.encode(corpus, add_special_tokens=False).offsets]
         return count, starts, {"template_sha256": template.provenance()["sha256"],
-                               "render": "TensorFold DeepSeek-V4.1 native chat encoder, enable_thinking=False",
+                               "render": "ProviderOne DeepSeek-V4.1 native chat encoder, enable_thinking=False",
                                "tokenizers": __version__}
 
     import transformers
@@ -260,7 +260,7 @@ def http_json(url: str, timeout: float = 10.0):
 
 def server_stats(base: str):
     stats = http_json(base + "/stats")
-    if stats is not None and stats.get("object") != "tensorfold.stats":
+    if stats is not None and stats.get("object") != "providerone.stats":
         return None
     return stats
 
@@ -454,7 +454,7 @@ def server_round_metrics(requests) -> dict:
 
 def server_round_totals(requests) -> tuple[int, float, int] | None:
     """(decode tokens after each first token, engine decode seconds, engine rounds) summed over requests that all
-    report the TensorFold per-request ``decode_s`` and ``rounds``; None when any request lacks them."""
+    report the ProviderOne per-request ``decode_s`` and ``rounds``; None when any request lacks them."""
     tokens, seconds, rounds = 0, 0.0, 0
     for request in requests if type(requests) is list and requests else ():
         server = request.get("server") if type(request) is dict else None

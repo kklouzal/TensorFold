@@ -6,8 +6,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.pipeline_stage import PipelineStage
-from tensorfold.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.pipeline_stage import PipelineStage
+from providerone.families.qwen4_exp.cuda import forward
 
 
 def model(index=None):
@@ -55,7 +55,7 @@ def oracle(rows):
 
 @pytest.mark.parametrize("rows,prefill", [(1, False), (3, False), (3, True)])
 def test_split_execution_composes_full_hc_and_flushes_last_pending_once(rows, prefill, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     events = []
     monkeypatch.setattr(compact_indexer, "validate_target_indexer_frame", lambda *args: None)
@@ -112,7 +112,7 @@ def test_split_execution_composes_full_hc_and_flushes_last_pending_once(rows, pr
 
 @pytest.mark.parametrize("bad", ["missing", "one-stream", "dtype", "layout", "gradient", "device"])
 def test_stage_input_boundary_refuses_before_any_cache_or_operator_work(bad, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     w, b = model(1), buffers(2, PipelineStage(1))
     failures = []
@@ -139,7 +139,7 @@ def test_stage_input_boundary_refuses_before_any_cache_or_operator_work(bad, mon
 
 @pytest.mark.parametrize("mode", [1, 2, 3, 4])
 def test_boundary_half_storage_matches_next_hc_mode_zero_statistics(mode):
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda import glue
 
     gen = torch.Generator().manual_seed(7103 + mode)
     h = (torch.randn((3, 4 * 256), generator=gen) * 2).half()
@@ -179,7 +179,7 @@ def state_weights(index):
 
 
 def test_actual_local_state_maps_and_numerical_identity_keep_global_layer_span():
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     states = []
     for index in (0, 1):
@@ -201,7 +201,7 @@ def test_actual_local_state_maps_and_numerical_identity_keep_global_layer_span()
 
 @pytest.mark.parametrize("index", [0, 1])
 def test_actual_stage_buffers_allocate_no_input_stage_head_storage(index):
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     b = Buffers(state_weights(index), 3, 16)
     assert b.pipeline_stage == PipelineStage(index)
@@ -213,8 +213,8 @@ def test_actual_stage_buffers_allocate_no_input_stage_head_storage(index):
 
 @pytest.mark.parametrize("index", [0, 1])
 def test_actual_padded_stage_layout_uses_local_recurrent_count_without_changing_global_config(index, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda import padded_linears
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     # Isolate the CUDA selection gate, retaining actual padding allocation and
     # layout/shape checks on CPU. This is not a CUDA kernel/profile qualification.

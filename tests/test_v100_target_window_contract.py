@@ -36,7 +36,7 @@ def inputs(flags=(False, False, False)):
             'whole_timeout_s': client['whole_timeout_s']})
     client.update(schema=window.CLIENT_SCHEMA, teacher_scope=window.SCOPE, prepared_execution=copy.deepcopy(prep),
         numerical_trial=copy.deepcopy(trial), numa=copy.deepcopy(numa), mtp_confidence=0.7)
-    profile = {'schema': 'tensorfold.execution-profile-manifest', 'version': 1, 'preparation': copy.deepcopy(prep),
+    profile = {'schema': 'providerone.execution-profile-manifest', 'version': 1, 'preparation': copy.deepcopy(prep),
         # GGUF containers are header-identified; the engine checks the digest against the opened file.
         'artifacts': {**{'target/'+Path(item['path']).name: {'size': item['bytes'], 'header_sha256': '3'*64}
                          for item in operation['model_assets']},
@@ -140,7 +140,7 @@ def test_actual_parent_client_input_retains_legacy_max64_bound(tmp_path):
 
 
 def current_inputs(flags=(False, False, False)):
-    from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
+    from providerone.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
     operation, plan, client, profile = inputs(flags)
     prep = operation['prepared_execution']
     prep['exact_graph_policy'] = parse_policy(prep['exact_graph_policy'])
@@ -154,7 +154,7 @@ def current_inputs(flags=(False, False, False)):
 def test_observed_32_key_profile_matches_actual_startup_catalogue_and_keeps_legacy_closed():
     from types import SimpleNamespace
 
-    from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+    from providerone.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
     operation, _, client, _ = current_inputs()
     graph = object.__new__(ExactStateGraphs)
     graph.dec = SimpleNamespace(depth=4, buf=SimpleNamespace(rows=120), mbuf=SimpleNamespace(rows=120))
@@ -219,7 +219,7 @@ def test_extended_graph_authority_refuses_outside_actual_state_row_depth_envelop
 @pytest.mark.parametrize('options', [('descriptor_upload',), ('row_sampling_scratch',),
                                     ('descriptor_upload', 'row_sampling_scratch')])
 def test_preparation_comparison_keeps_actual_rank_lists_and_unrelated_retention_fields(options):
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     reference, *_ = current_inputs()
     candidate = copy.deepcopy(reference)
     for key in options:
@@ -229,9 +229,9 @@ def test_preparation_comparison_keeps_actual_rank_lists_and_unrelated_retention_
     def row(operation):
         from types import SimpleNamespace
 
-        from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-        from tensorfold.families.qwen4_exp.cuda.row_sampling import RowSamplingScratch
-        from tensorfold.families.qwen4_exp.kv_formats import get_pair
+        from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+        from providerone.families.qwen4_exp.cuda.row_sampling import RowSamplingScratch
+        from providerone.families.qwen4_exp.kv_formats import get_pair
         from tests.test_native_owner_adapter import _weights
 
         scratch = 'row_sampling_scratch' in operation['prepared_execution']
@@ -303,7 +303,7 @@ def test_current_preparation_contract_is_bound_to_both_actual_operation_and_clie
 def test_real_source30_raw_profile_requires_a_new_canonical_manifest_identity():
     import hashlib
 
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 
     # Exact published Source30 native-gate DATA, retained as provenance only.
     raw = (Path(__file__).parent/'fixtures/source30-ragged-profile-raw.json').read_bytes()

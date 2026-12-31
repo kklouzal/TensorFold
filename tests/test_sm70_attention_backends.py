@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_backends as backend
+from providerone.cuda.sm70 import attention_backends as backend
 
 
 def spec(**changes):

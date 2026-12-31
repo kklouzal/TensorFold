@@ -12,12 +12,12 @@ import torch
 import torch.distributed as dist
 from tokenizers import Tokenizer, models
 
-from tensorfold.cuda import capacity, geometry, kv_arena, markers, prompt_precision
-from tensorfold.cuda.geometry import live_kv as _live_kv
-from tensorfold.cuda.nvfp4 import format as nv_format
-from tensorfold.families.qwen3_5.cuda import affine_memory, distributed, exl3_load, weights
-from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
-from tensorfold.vision import qwen_cuda
+from providerone.cuda import capacity, geometry, kv_arena, markers, prompt_precision
+from providerone.cuda.geometry import live_kv as _live_kv
+from providerone.cuda.nvfp4 import format as nv_format
+from providerone.families.qwen3_5.cuda import affine_memory, distributed, exl3_load, weights
+from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
+from providerone.vision import qwen_cuda
 
 
 @pytest.fixture
@@ -171,8 +171,8 @@ def test_actual_tp_constructor_refuses_effective_eos_mismatch_before_resume_setu
 
 @pytest.fixture
 def serving(startup, monkeypatch):
-    from tensorfold.cuda import scheduler
-    from tensorfold.families.qwen3_5.cuda import multi
+    from providerone.cuda import scheduler
+    from providerone.families.qwen3_5.cuda import multi
 
     directory, _state, events, _options, _gathers = startup
     owner = object.__new__(Qwen27Engine)
@@ -287,7 +287,7 @@ def test_copy_only_admission_follows_actual_single_tp_and_multi_routes(
 
 
 def test_loaded_subclass_prepares_requests_without_running_base_loader(serving, monkeypatch):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
 
     class LoadedVariant(Qwen27Engine):
         pass
@@ -344,8 +344,8 @@ def test_actual_serving_setup_keeps_startup_failure_and_actor_retirement(serving
 
 @pytest.mark.parametrize("selected_rows", [None, 8, 0, 17])
 def test_serving_row_limit_reaches_real_decoder_before_cold_calibration(startup, monkeypatch, selected_rows):
-    from tensorfold.cuda import scheduler
-    from tensorfold.families.qwen3_5.cuda import multi
+    from providerone.cuda import scheduler
+    from providerone.families.qwen3_5.cuda import multi
 
     directory, _state, _events, _options, _gathers = startup
     decoders, constructor_options, calibration, launches = [], [], [], []

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gguf_ops
+from providerone.cuda.sm70 import gguf_ops
 
 
 def test_prepared_standalone_gu_calls_only_gu_and_publishes_its_mutations():

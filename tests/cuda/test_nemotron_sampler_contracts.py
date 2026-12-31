@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.nemotron_h.cuda import sampler as S
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.nemotron_h.cuda import sampler as S
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='CUDA primitive qualification')
 

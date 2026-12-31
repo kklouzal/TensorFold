@@ -13,7 +13,7 @@ ROOT = Path(__file__).parents[1]
 
 
 def _source(name, symbol):
-    path = ROOT / 'src/tensorfold/families/nemotron_h/cuda' / name
+    path = ROOT / 'src/providerone/families/nemotron_h/cuda' / name
     node = next(n for n in ast.parse(path.read_text()).body
                 if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name == symbol)
     return ast.fix_missing_locations(ast.Module(body=[ast.ImportFrom(module='__future__',

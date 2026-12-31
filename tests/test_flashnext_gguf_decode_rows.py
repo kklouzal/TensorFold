@@ -5,7 +5,7 @@ import pytest
 
 @pytest.mark.parametrize("world", [1, 2, 4, 8])
 def test_r32_native_launch_and_optional_splitk_scratch_fit_existing_allowance(world):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import DECODE_BYTES, GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import DECODE_BYTES, GGUFExperts
 
     width, rows, slots = 640 // world, GGUFExperts.packed_rows, 11
     assert rows == 32 and rows * slots <= 65535

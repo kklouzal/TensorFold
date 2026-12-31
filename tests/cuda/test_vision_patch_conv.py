@@ -2,7 +2,7 @@
 
 The NGC inference base omits precompiled cuDNN engines. A mixed base/wheel
 installation can pass attention tests but fail this exact BF16 Conv3d shape.
-These synthetic tests load neither TensorFold nor a checkpoint; their GPU
+These synthetic tests load neither ProviderOne nor a checkpoint; their GPU
 tensors occupy less than 16 MiB. The CPU oracle is an independent FP32 matrix
 projection, valid because each convolution kernel covers one complete patch.
 """

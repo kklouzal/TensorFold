@@ -4,10 +4,10 @@ import ast
 from collections.abc import Sequence
 from pathlib import Path
 
-from tensorfold.families.qwen3_5.cuda.draft_tree import COPY_MIN_MATCH
+from providerone.families.qwen3_5.cuda.draft_tree import COPY_MIN_MATCH
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen3_5/cuda/decode.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen3_5/cuda/decode.py"
 parsed = ast.parse(SOURCE.read_text())
 definitions = [node for node in parsed.body if isinstance(node, (ast.ClassDef, ast.FunctionDef))
                and node.name in {"CopyIndex", "copy_chain"}]

@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 
 SOURCE = Path(__file__).resolve().parents[1] / "src"
-ROTOR = SOURCE / "tensorfold/families/qwen4_exp/cuda/rotorquant_kernel.py"
+ROTOR = SOURCE / "providerone/families/qwen4_exp/cuda/rotorquant_kernel.py"
 
 
 def jit_functions(path):

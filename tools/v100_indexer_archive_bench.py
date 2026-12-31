@@ -125,7 +125,7 @@ def verify_static(stats, expected):
 
 def measurement(result, cache, wall):
     complete = live.completion(result, 512)
-    runtime = result["tensorfold"]
+    runtime = result["providerone"]
     live.require(len(complete["ids"]) == 512 and complete["finish"] == "length"
                  and result["usage"]["prompt_tokens"] == 128, "registered128/512 workload did not finish")
     live.require(runtime.get("drafts") is True and type(runtime.get("cached")) is int
@@ -171,7 +171,7 @@ def run_phase(args):
                           "max_tokens": 1, "temperature": 0, "top_p": 1, "draft": True,
                           "return_token_ids": True, "chat_template_kwargs": {"enable_thinking": False}}
                 result = client.call(f"pressure-{block}-{index}", filler)
-                report["pressure"].append({"block": block, "index": index, "runtime": result.get("tensorfold")})
+                report["pressure"].append({"block": block, "index": index, "runtime": result.get("providerone")})
             for name, body in bodies:
                 for cache in ("cold", "warm"):
                     label = f"b{block}-{name}-{cache}"

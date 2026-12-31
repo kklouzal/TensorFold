@@ -5,8 +5,8 @@ from unittest.mock import Mock
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops, owned_family
-from tensorfold.families.qwen4_exp.cuda import execution_identity, owner_preparation as preparation
+from providerone.cuda.sm70 import family_ops, owned_family
+from providerone.families.qwen4_exp.cuda import execution_identity, owner_preparation as preparation
 
 
 def specification(**extra):
@@ -40,7 +40,7 @@ def test_explicit_policy_is_separate_numerical_identity_and_default_off():
     ('_owned_expert_admin_requested', True), ('sm70_profile', 'optimized'),
     ('expert_partition', NS(etp=8))])
 def test_unsupported_engine_fails_before_native_or_state_allocation(monkeypatch, attribute, value):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     owner = preparation.OwnerPreparation(specification(native_family=owned_family.POLICY),
         role_rows={'decode': 120, 'mtp': 120, 'prefill': 256}, manifest_sha256='a' * 64)
     monkeypatch.setattr(foundation_headers, 'selected_identity', lambda: pytest.fail('reached native backend'))
@@ -57,8 +57,8 @@ def test_unsupported_engine_fails_before_native_or_state_allocation(monkeypatch,
 
 
 def test_per_buffer_dispatch_preserves_default_and_other_engine():
-    from tensorfold.families.qwen4_exp.cuda.forward import _family
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda.forward import _family
+    from providerone.families.qwen4_exp.cuda import glue
     selected = object()
     assert _family(NS(native_family=selected)) is selected
     assert _family(NS(native_family=None)) is glue
@@ -116,7 +116,7 @@ def test_no_inference_version_counter_is_required():
 
 
 def test_adoption_rejects_unbound_or_foreign_family_capability(monkeypatch):
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.cuda.sm70 import foundation_headers
     owner = preparation.OwnerPreparation(specification(native_family=owned_family.POLICY),
         role_rows={'decode': 120, 'mtp': 120, 'prefill': 256}, manifest_sha256='a' * 64)
     owner.prepared = True

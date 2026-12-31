@@ -1,5 +1,5 @@
 {
-  "schema": "tensorfold.actual-Source40-C8-HTTP-contract-fixture-v1",
+  "schema": "providerone.actual-Source40-C8-HTTP-contract-fixture-v1",
   "provenance": {
     "app_source": "991c028294a18d5a8df625357773651b467b0203",
     "tool_source": "946110420d7795a919d2ecf6c2f2cee965e5b7da",
@@ -8,7 +8,7 @@
     "raw_response_sha256": "6d9658e5c1277ac01b3032158926cec925d8fa60acc605f0f8ef5539b613ad74"
   },
   "stats": {
-    "object": "tensorfold.stats",
+    "object": "providerone.stats",
     "server": {
       "version": "0.6.6",
       "backend": "cuda",
@@ -911,7 +911,7 @@
             "pieces": 15,
             "bytes": 138412032,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 1,
@@ -934,7 +934,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 1,
@@ -957,7 +957,7 @@
             "pieces": 15,
             "bytes": 115343360,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 2,
@@ -980,7 +980,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 2,
@@ -1003,7 +1003,7 @@
             "pieces": 15,
             "bytes": 117440512,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 2,
@@ -1026,7 +1026,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 2,
@@ -1049,7 +1049,7 @@
             "pieces": 15,
             "bytes": 117440512,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 3,
@@ -1072,7 +1072,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 3,
@@ -1095,7 +1095,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 3,
@@ -1118,7 +1118,7 @@
             "pieces": 15,
             "bytes": 119537664,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 4,
@@ -1141,7 +1141,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 4,
@@ -1164,7 +1164,7 @@
             "pieces": 15,
             "bytes": 121634816,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 4,
@@ -1187,7 +1187,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 4,
@@ -1210,7 +1210,7 @@
             "pieces": 15,
             "bytes": 117440512,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 5,
@@ -1233,7 +1233,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 5,
@@ -1256,7 +1256,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 5,
@@ -1279,7 +1279,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 6,
@@ -1302,7 +1302,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 7,
@@ -1325,7 +1325,7 @@
             "pieces": 15,
             "bytes": 123731968,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 8,
@@ -1348,7 +1348,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 8,
@@ -1371,7 +1371,7 @@
             "pieces": 15,
             "bytes": 125829120,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 10,
@@ -1394,7 +1394,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 10,
@@ -1417,7 +1417,7 @@
             "pieces": 15,
             "bytes": 130023424,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 16,
@@ -1440,7 +1440,7 @@
             "pieces": 2,
             "bytes": 8388608,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 16,
@@ -1463,7 +1463,7 @@
             "pieces": 15,
             "bytes": 132120576,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 20,
@@ -1486,7 +1486,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 20,
@@ -1509,7 +1509,7 @@
             "pieces": 15,
             "bytes": 134217728,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 24,
@@ -1532,7 +1532,7 @@
             "pieces": 2,
             "bytes": 10485760,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 24,
@@ -1555,7 +1555,7 @@
             "pieces": 15,
             "bytes": 138412032,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 28,
@@ -1578,7 +1578,7 @@
             "pieces": 2,
             "bytes": 4194304,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 28,
@@ -1601,7 +1601,7 @@
             "pieces": 15,
             "bytes": 192937984,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 40,
@@ -1624,7 +1624,7 @@
             "pieces": 2,
             "bytes": 6291456,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 40,
@@ -1647,7 +1647,7 @@
             "pieces": 15,
             "bytes": 257949696,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 80,
@@ -1670,7 +1670,7 @@
             "pieces": 2,
             "bytes": 10485760,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 80,
@@ -1693,7 +1693,7 @@
             "pieces": 15,
             "bytes": 320864256,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "verify",
               "rows": 120,
@@ -1716,7 +1716,7 @@
             "pieces": 2,
             "bytes": 16777216,
             "accounting": {
-              "schema": "tensorfold.exact-graph-key-v1",
+              "schema": "providerone.exact-graph-key-v1",
               "rank": 0,
               "role": "mtp",
               "rows": 120,
@@ -2561,7 +2561,7 @@
           },
           "manifest_sha256": "c102498bbb1949437a1c45ac18fe742bb29c9c109b4d58d304fd2f2664709179",
           "profiles_installed": false,
-          "schema": "tensorfold.execution-profile-manifest",
+          "schema": "providerone.execution-profile-manifest",
           "shared_immutable_same_host": true,
           "verified_input_bytes": 86670165073,
           "verified_input_files": 7,
@@ -2571,7 +2571,7 @@
     }
   },
   "client": {
-    "schema": "tensorfold.target-window-teacher-client-v4",
+    "schema": "providerone.target-window-teacher-client-v4",
     "teacher_plan_sha256": "f292831094b169c8672d084c6eb1d710d673b1159b56ed1323e96609c6fe25a5",
     "base": "http://127.0.0.1:8000",
     "model": "providerone-sc117-expert21-teacher",
@@ -2791,13 +2791,13 @@
     },
     "selector": {
       "gu": "incumbent",
-      "down": "tensorfold",
+      "down": "providerone",
       "iq2_source": "active-frame",
-      "prefill_method": "tensorfold"
+      "prefill_method": "providerone"
     },
     "execution_manifest_sha256": "b253f81696890fa8abca04568e3959540f396d0684c9941d10b07257a09c3eea",
     "numa": {
-      "schema": "tensorfold.prepared-teacher-numa-input-v1",
+      "schema": "providerone.prepared-teacher-numa-input-v1",
       "placement_source": {
         "bytes": 28662,
         "sha256": "1976281f4f46c3a3d19cc2329abb12c3160235c82ccea389b8fda541387cf1a7"
@@ -2833,7 +2833,7 @@
     "capacity_contract": "full-window-physical-headroom-v1"
   },
   "profile": {
-    "schema": "tensorfold.execution-profile-manifest",
+    "schema": "providerone.execution-profile-manifest",
     "version": 1,
     "artifacts": {
       "target/Qwen3.8-Flash-Next-GSQ-RCO-abliterated-IQ3_S-00001-of-00002.gguf": {

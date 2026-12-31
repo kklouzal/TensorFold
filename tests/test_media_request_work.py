@@ -9,15 +9,15 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cleanup import finish, rollback
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import media_mtp, media_requests
-from tensorfold.families.qwen4_exp.cuda.media_producer import MediaInputProducer
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.replay import MediaBusy, MediaCancelled
-from tensorfold.vision.media_work import MediaWork
+from providerone.cleanup import finish, rollback
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import media_mtp, media_requests
+from providerone.families.qwen4_exp.cuda.media_producer import MediaInputProducer
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.replay import MediaBusy, MediaCancelled
+from providerone.vision.media_work import MediaWork
 from test_flashnext_media_mtp import state
 from test_flashnext_media_producer import weights
 from test_flashnext_tp_scheduler import cohort as _cohort
@@ -204,7 +204,7 @@ def test_actual_bad_work_is_retired_before_tp_publication_and_next_unit_pixels(t
                 assert store.data == {}
             else:  # Control pipes hold only their unresolved rendezvous until the first command resolves it.
                 assert leader.pipes.peers is None
-                assert all(key.startswith("tensorfold/flashnext/pipes/") for key in store.data), store.data
+                assert all(key.startswith("providerone/flashnext/pipes/") for key in store.data), store.data
         else:
             initial_ready()
             leader.admit(stream)

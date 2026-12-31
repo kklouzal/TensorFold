@@ -5,7 +5,7 @@ discontinuous (FP8 codes, top-3 routes): the oracle against itself with only its
 0.1 relative L2 end to end, and by O(1) where a route flips. So each stage starts from the oracle's state. Rows whose
 routed experts differ from the oracle's (a near tie) are counted, not bounded.
 
-``TENSORFOLD_DS41_DSPARK_ROOT``: a DSpark GGUF file or a bundle directory. As a script: OUTPUT.json gets the times of the
+``PROVIDERONE_DS41_DSPARK_ROOT``: a DSpark GGUF file or a bundle directory. As a script: OUTPUT.json gets the times of the
 draft forward and the context rows."""
 
 import json
@@ -16,14 +16,14 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
-from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
+from providerone.families.deepseek_v4.cuda import dspark_reference as ref
+from providerone.families.deepseek_v4.cuda import dspark_weights as dw
 
-ROOT = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_ROOT", "/nonexistent"))
+ROOT = Path(os.environ.get("PROVIDERONE_DS41_DSPARK_ROOT", "/nonexistent"))
 pytestmark = [
     pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                        reason="needs a V100"),
-    pytest.mark.skipif(not ROOT.exists(), reason="TENSORFOLD_DS41_DSPARK_ROOT names no DSpark head"),
+    pytest.mark.skipif(not ROOT.exists(), reason="PROVIDERONE_DS41_DSPARK_ROOT names no DSpark head"),
 ]
 # (median row, any row) of a case. A cut inside a stage (an FP8 code, an FP16 rounding) that falls the other way moves
 # single rows: on a V100 with the 1214 head up to 1.6e-2 here, and the separate kernels this head replaced moved the same
@@ -59,8 +59,8 @@ def load(device="cuda"):
 
 def build(slots=16):
     """The packed head's device programs (``DSparkHead`` without its token step, which needs the eight ranks)."""
-    from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.dspark_fused import Forward, Weights
+    from providerone.cuda.sm70 import ds41_dense
+    from providerone.families.deepseek_v4.cuda.dspark_fused import Forward, Weights
 
     w = load()
     w.packed = Weights(w, ds41_dense.Scratch("cuda", 0))
@@ -107,7 +107,7 @@ def int64(*values):
 
 @pytest.mark.parametrize("anchor,seed", [(4096, 1), (130, 2), (40, 3), (20000, 4), (700000, 5)])
 def test_a_stage_follows_the_oracle(heads, anchor, seed):
-    from tensorfold.cuda.sm70 import ds41_hc
+    from providerone.cuda.sm70 import ds41_hc
 
     head, w = heads
     slot, table = seed, embeds(seed)

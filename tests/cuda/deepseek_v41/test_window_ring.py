@@ -1,14 +1,14 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f benchmarks/deepseek_v41/tests/test_window_ring.py (blob 39a73b301495729defe144d136f2e2566c2de2f9).
-# TensorFold changes: imports; the script body is one pytest function asserting its own "ALL OK" criterion;
+# ProviderOne changes: imports; the script body is one pytest function asserting its own "ALL OK" criterion;
 # its CUDA-event timing loop is dropped (benchmark output, not a check).
 """G4 window ring vs paged window cache: identical attention over chunked prefill + decode."""
 
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import (
+from providerone.families.deepseek_v4.cuda.kernels.attention_ops import (
     WINDOW_RING,
     attend_paged_latents,
     insert_latents,

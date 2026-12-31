@@ -325,7 +325,7 @@ def fixture_archive(newline=b"\n"):
         "deploy/gb10/Dockerfile": b"ARG BASE_IMAGE=example/cuda@sha256:" + b"0" * 64 + newline,
         "pyproject.toml": b"[project]\nname='fixture'\n",
         "setup.py": b"# fixture\n",
-        "src/tensorfold/_fd_owner.c": b"/* fixture */\n",
+        "src/providerone/_fd_owner.c": b"/* fixture */\n",
     }
     stream = buffer_io.BytesIO()
     with tarfile.open(fileobj=stream, mode="w", format=tarfile.PAX_FORMAT) as archive:

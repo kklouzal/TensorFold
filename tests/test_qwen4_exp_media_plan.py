@@ -6,8 +6,8 @@ from fractions import Fraction
 import pytest
 from tokenizers import AddedToken, Tokenizer, models, pre_tokenizers
 
-from tensorfold.families.qwen4_exp.media_plan import QwenMediaPlanner
-from tensorfold.vision.replay import MediaProbe, ReplayRef
+from providerone.families.qwen4_exp.media_plan import QwenMediaPlanner
+from providerone.vision.replay import MediaProbe, ReplayRef
 
 NAMES = ("<|image_pad|>", "<|video_pad|>", "<|vision_start|>", "<|vision_end|>")
 PROCESSOR = "qwen3vl-50e35cc0-cpu-fp32-global-t-actual-pts-v1"
@@ -31,7 +31,7 @@ def planner(tokenizer, **changes):
 
 
 def test_media_contract_preserves_nonlexical_model_rows(tokenizer):
-    from tensorfold.token_metadata import bind_token_roles
+    from providerone.token_metadata import bind_token_roles
 
     lexical = tokenizer.get_vocab_size(with_added_tokens=True)
     bind_token_roles(tokenizer, {"version": 1, "vocab_size": lexical + 3,
@@ -193,7 +193,7 @@ def test_follower_factory_retains_timestamp_intermediate_guard(tokenizer, expone
 
 
 def test_startup_contract_record_roundtrip_is_checked_and_owns_immutable_values(tokenizer):
-    from tensorfold.families.qwen4_exp.media_plan import MediaPlanContract
+    from providerone.families.qwen4_exp.media_plan import MediaPlanContract
 
     original = planner(tokenizer).contract
     record = original.record()
@@ -211,7 +211,7 @@ def test_startup_contract_record_roundtrip_is_checked_and_owns_immutable_values(
 
 
 def test_each_public_entry_validates_once_without_repeating_immutable_timestamp_work(tokenizer, monkeypatch):
-    from tensorfold.families.qwen4_exp.media_plan import MediaPlanContract
+    from providerone.families.qwen4_exp.media_plan import MediaPlanContract
 
     owner = planner(tokenizer)
     _, video, start, end = NAMES

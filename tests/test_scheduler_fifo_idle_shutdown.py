@@ -6,8 +6,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda.scheduler import Scheduler
+from providerone.server.cancellation import RequestCancelled
 
 
 def wait(event):

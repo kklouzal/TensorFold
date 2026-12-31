@@ -4,8 +4,8 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import gdn, glue
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import gdn, glue
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 row invariance")
 

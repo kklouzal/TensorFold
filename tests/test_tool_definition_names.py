@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from tensorfold.server.messages import _normalize_tool_call_arguments
-from tensorfold.server.tools import active_tool_specs, normalize_tool_specs, parse_tool_calls_from_content
+from providerone.server.messages import _normalize_tool_call_arguments
+from providerone.server.tools import active_tool_specs, normalize_tool_specs, parse_tool_calls_from_content
 from tests.test_cuda_tool_choice import Engine, app_for, ask
 
 

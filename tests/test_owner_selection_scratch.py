@@ -5,10 +5,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda import geometry
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch, attention
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+from providerone.cuda import geometry
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda.attention import AttnScratch, attention
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
 from tests.test_adaptive_session_capacity import TEXT
 
 pytestmark = pytest.mark.torch

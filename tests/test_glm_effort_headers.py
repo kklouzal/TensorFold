@@ -10,9 +10,9 @@ from copy import deepcopy
 import pytest
 
 from tests import test_glm_real_frontend_protocol as real_protocol
-from tensorfold.families.glm5_next import prompts as glm
-from tensorfold.server.prompt_literals import PromptEncodingError, RenderedPrompt
-from tensorfold.server.prompt_origin import OriginText, origin_concat, trusted
+from providerone.families.glm5_next import prompts as glm
+from providerone.server.prompt_literals import PromptEncodingError, RenderedPrompt
+from providerone.server.prompt_origin import OriginText, origin_concat, trusted
 from tests.glm_prompt_reference import GlmTokenizer
 
 frontend = real_protocol.frontend  # Reuse the exact pinned fixture, not its test oracles.
@@ -93,8 +93,8 @@ def test_exact_matched_header_length_controls_unicode_ceiling_and_credit(header,
 @pytest.mark.parametrize("generation", [False, True])
 @pytest.mark.parametrize("level", ["max", "low", "high"])
 def test_both_actual_frontends_effort_modes_match_raw_template_authority(frontend, level, generation, thinking):
-    from tensorfold.families.glm5_next.cuda.app import ThinkingOffTemplate
-    from tensorfold.server.prompt_literals import HFPromptRenderer, encode_hf_prompt, render_hf_prompt
+    from providerone.families.glm5_next.cuda.app import ThinkingOffTemplate
+    from providerone.server.prompt_literals import HFPromptRenderer, encode_hf_prompt, render_hf_prompt
 
     header = "<|system|>Reasoning Effort: "+level.capitalize()
     quoted = "quoted ["+" | ".join(HEADERS)+"] "+glm.OPENED
@@ -136,9 +136,9 @@ def test_both_actual_frontends_effort_modes_match_raw_template_authority(fronten
 
 @pytest.mark.parametrize("level", ["low", "high"])
 def test_actual_shared_caller_suppresses_effort_when_off_not_an_http_test(frontend, level, monkeypatch):
-    from tensorfold.server import prompt_literals
-    from tensorfold.server.request_options import thinking_fields
-    from tensorfold.server.text import render_prompt_ids
+    from providerone.server import prompt_literals
+    from providerone.server.request_options import thinking_fields
+    from providerone.server.text import render_prompt_ids
 
     fields = thinking_fields({"reasoning_effort": level, "chat_template_kwargs": {"enable_thinking": False}},
                               frontend.inner.efforts)

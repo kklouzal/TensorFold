@@ -4,7 +4,7 @@ A file that tells the V100 server which measured kernel settings it may use, and
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/cuda/execution_identity.py`, `serving_profiles.py`, `src/tensorfold/cuda/profile_binding.py` |
+| Code | `src/providerone/families/qwen4_exp/cuda/execution_identity.py`, `serving_profiles.py`, `src/providerone/cuda/profile_binding.py` |
 | Used | only by Flash Next on eight V100s (lane paused since November 2026). Its [launch profiles](../../deploy/v100/README.md) pass `--execution-profile-manifest` with a `preparation` section; the repository contains no filled `profiles` table |
 | A change must keep | that a profile applies only when checkpoint, software, hardware and placement match |
 
@@ -26,7 +26,7 @@ quantization settings) and the complete tensor directory (names, types, shapes,
 payload offsets). Tensor payload bytes are not read or hashed; the opened file
 identities, checked on every rank before loading and again at binding, stand in
 for payload immutability. Every other input (prepared metadata, non-GGUF draft
-files, installed TensorFold source and actually loaded native libraries) is
+files, installed ProviderOne source and actually loaded native libraries) is
 content-hashed once by rank zero at binding, in 64 MiB reads. All ranks verify
 their opened identities again before publication. A different mount, changed
 file, incomplete inventory, mismatched header digest or mismatched checksum
@@ -46,14 +46,14 @@ it selects preparation only and carries no profile table or evidence receipt.
 
 ## Startup packet
 
-The JSON object has schema `tensorfold.execution-profile-manifest`, integer
+The JSON object has schema `providerone.execution-profile-manifest`, integer
 version `1`, and these fields:
 
 | Field | Meaning |
 | --- | --- |
 | `artifacts` | Exact logical filename to `{size, header_sha256}` for `.gguf` files, `{size, sha256}` (full content) otherwise |
 | `evidence` | Optional list of `{path, sha256}` receipt references relative to the packet |
-| `profiles` | Optional `tensorfold.execution-profiles` version 1 table |
+| `profiles` | Optional `providerone.execution-profiles` version 1 table |
 | `preparation` | Optional fixed native attention workspace/partial-graph preparation; see below |
 | `draft_pairing` | Only for the DFlash2 drafter: the exact pairing of drafter, target and tokenizer (`dflash2_manifest.py`) |
 
@@ -67,7 +67,7 @@ identities before weight loading and verifies they remain unchanged afterward.
 
 The effective identity includes SHA256 digests for target and draft artifact
 records (GGUF header digests, other files' content digests), tokenizer,
-codec, numerical settings, installed TensorFold source, actually loaded native
+codec, numerical settings, installed ProviderOne source, actually loaded native
 and runtime libraries, runtime dependencies/settings, hardware topology,
 retention contract, target weight encodings and actual stationary placement.
 It also includes context tokens, resident sessions, history layout and method.
@@ -175,9 +175,9 @@ Publication restores direct callables; serving adds no construction wait or
 context lookup to these native submission paths.
 
 On the selected source foundation, SM70 builds consume the protected
-`/opt/tensorfold-pins/v100-source-foundation.json` v1 installation receipt.
+`/opt/providerone-pins/v100-source-foundation.json` v1 installation receipt.
 Packaging can select another canonical absolute receipt with
-`TENSORFOLD_SM70_FOUNDATION_MANIFEST`. Its `include_roots` must name `cccl` and
+`PROVIDERONE_SM70_FOUNDATION_MANIFEST`. Its `include_roots` must name `cccl` and
 `cutlass`, and `artifacts` must cover every regular file under both directories,
 including metadata. The consumer verifies actual bytes before compilation;
 the explicit include roots precede toolkit/framework includes. Module names
@@ -206,18 +206,18 @@ loaded profile and cannot be changed by a later `profile_manifest` registration.
 
 ## Evidence receipts
 
-An evidence receipt has schema `tensorfold.execution-profile-evidence`, integer
+An evidence receipt has schema `providerone.execution-profile-evidence`, integer
 version `1`, a `kind` of `correctness`, `resources` or `performance`, the exact
 `identity`, `workload` and `execution` scope, `qualification: "live"`, and
 `verdict: "passed"`. Its `proof` contains:
 
-- `protocol`: `tensorfold.execution-profile-<kind>-v1`.
+- `protocol`: `providerone.execution-profile-<kind>-v1`.
 - `record_sha256`: the verified artifact containing the role's raw measurement record.
 - `artifacts`: nonempty `{path, size, sha256}` references to actual raw files.
 
 Receipt references hash the exact JSON file bytes. Raw artifacts are separately
 streamed and verified before registration. The named raw JSON record must
-use schema `tensorfold.execution-profile-<kind>`, integer version `1`, and the
+use schema `providerone.execution-profile-<kind>`, integer version `1`, and the
 same identity/workload/execution scope. Its `measurements` must contain the
 following role data:
 

@@ -7,8 +7,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.cuda import moe
-from tensorfold.families.qwen3_5.cuda.weights import Weights
+from providerone.cuda import moe
+from providerone.families.qwen3_5.cuda.weights import Weights
 
 
 def _weights(layers=64, **kwargs):

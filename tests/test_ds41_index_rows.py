@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-import tensorfold.families.deepseek_v4.cuda.kernels.attention_ops as ops
+import providerone.families.deepseek_v4.cuda.kernels.attention_ops as ops
 
 WORLD = 8
 
@@ -21,7 +21,7 @@ def test_every_chunk_length_splits_into_groups_that_hold_it():
 
 def test_the_ranking_scratch_grows_in_few_steps():
     """Chunks of every length up to 8,192 rows leave two sets of ``index_topk_rows``' scratch, not one for each row count."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import index_topk
+    from providerone.families.deepseek_v4.cuda.kernels import index_topk
 
     work = index_topk._RowsWork()
     for tokens in range(9, 8193):
@@ -35,7 +35,7 @@ def test_the_ranking_scratch_grows_in_few_steps():
 
 @pytest.mark.parametrize("rows,split", [(9, False), (32, False), (33, True), (64, True), (128, True)])
 def test_which_prompt_chunks_are_split(monkeypatch, rows, split):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed
 
     ways = []
     picks = lambda name: lambda q, *_, **__: (ways.append(name), torch.zeros(len(q), 512, dtype=torch.int32, device=q.device))[1]

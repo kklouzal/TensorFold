@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from tensorfold.tool_parameters import decode_parameter, typed_parameter
-from tensorfold.server.tools import parse_tool_calls_from_content
-from tensorfold.engine.tool_draft import ToolCallStreamer
+from providerone.tool_parameters import decode_parameter, typed_parameter
+from providerone.server.tools import parse_tool_calls_from_content
+from providerone.engine.tool_draft import ToolCallStreamer
 
 
 @pytest.mark.parametrize('schema', [

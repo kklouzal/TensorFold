@@ -6,7 +6,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda import glue  # noqa: E402
+from providerone.families.qwen3_5.cuda import glue  # noqa: E402
 
 dev = "cuda"
 

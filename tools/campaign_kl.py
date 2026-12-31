@@ -1,7 +1,7 @@
-"""Teacher-forced next-token distributions of a TensorFold CUDA configuration, and KL / greedy agreement between two.
+"""Teacher-forced next-token distributions of a ProviderOne CUDA configuration, and KL / greedy agreement between two.
 
 The HTTP server returns log-probabilities only for engines with ``supports_logprobs`` (Flash Next) and at most 20 per
-token, so this tool measures in process: it runs ``tensorfold serve`` with the exact flags under test, intercepts the
+token, so this tool measures in process: it runs ``providerone serve`` with the exact flags under test, intercepts the
 CLI's final ``serve`` call (the engine and App are built exactly as in production, then no HTTP request is served),
 and replaces the CUDA target sampler while it teacher-forces fixed token sequences through the serial path
 (``draft=False``). At each forced position it records the full-vocabulary log-softmax of the logits the engine
@@ -184,14 +184,14 @@ class Capture:
 
 @contextlib.contextmanager
 def sampler_replaced(replacement):
-    """Point every loaded TensorFold reference to the CUDA ``sample_rows`` at ``replacement`` for the block (this
+    """Point every loaded ProviderOne reference to the CUDA ``sample_rows`` at ``replacement`` for the block (this
     tool's capture, campaign_trace's marker), then restore the original."""
 
-    import tensorfold.cuda.sampling as sampling
+    import providerone.cuda.sampling as sampling
 
     original = sampling.sample_rows
     modules = [module for name, module in list(sys.modules.items())
-               if name.startswith("tensorfold") and getattr(module, "sample_rows", None) is original]
+               if name.startswith("providerone") and getattr(module, "sample_rows", None) is original]
     for module in modules:
         module.sample_rows = replacement
     try:
@@ -278,7 +278,7 @@ def build_eval(app, args) -> dict:
         it.update(prompt=list(prepared.prompt), answer=out[:args.answer_tokens], sampling=body)
         print(json.dumps({"item": it["name"], "prompt": len(it["prompt"]), "answer": len(it["answer"])}), flush=True)
     return {"version": 1, "created_unix_s": int(time.time()), "items": items,
-            "built_by": {"serve_args": args.serve, "source_revision": os.environ.get("TENSORFOLD_SOURCE_REVISION"),
+            "built_by": {"serve_args": args.serve, "source_revision": os.environ.get("PROVIDERONE_SOURCE_REVISION"),
                          "tool_sha256": file_sha256(__file__),
                          "corpus_sha256": file_sha256(args.corpus) if args.corpus else None}}
 
@@ -371,19 +371,19 @@ def dump(app, args, loaded: tuple[dict, str] | None) -> None:
             "top_k": args.top_k, "logits_dtype": capture.dtype, "names": [it["name"] for it in data["items"]],
             "reference": args.reference,
             "reference_sha256": file_sha256(args.reference) if args.reference else None,
-            "source_revision": os.environ.get("TENSORFOLD_SOURCE_REVISION"),
+            "source_revision": os.environ.get("PROVIDERONE_SOURCE_REVISION"),
             "tool_sha256": file_sha256(__file__)}
     save_dump(args.out, rows, offsets, meta)
     print(json.dumps({"out": args.out, "positions": len(rows), **{k: meta[k] for k in ("logits_dtype", "top_k")}}))
 
 
 def with_app(serve_args: list[str], port: int, work) -> None:
-    """Build the engine and App through the production CLI (``tensorfold serve`` with these flags), then call
+    """Build the engine and App through the production CLI (``providerone serve`` with these flags), then call
     ``work(app)`` in place of serving HTTP; the CLI closes the engine afterwards. The CLI binds its socket on
     127.0.0.1:``port`` before serving, so the port must be free; no request is accepted on it."""
 
-    from tensorfold import cli
-    from tensorfold.cuda import server
+    from providerone import cli
+    from providerone.cuda import server
 
     argv = list(serve_args)
     for flag, value in (("--host", "127.0.0.1"), ("--port", str(port))):

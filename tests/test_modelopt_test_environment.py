@@ -398,7 +398,7 @@ first=load('first_tool',{str(source)!r});second=load('second_tool',{str(source)!
 prefix=Path({str(tmp_path / 'producer')!r});(prefix/'prefix').mkdir(parents=True)
 for tool in (first,second):
  tool.TEST_APP=Path(sys.prefix);tool.PRODUCER=prefix
-baseline={{'foundation':'/opt/tensorfold-foundation'}}
+baseline={{'foundation':'/opt/providerone-foundation'}}
 sys.path.append(str(prefix/'prefix'))
 before=first.declared_namespace_catalogue(role,baseline)
 import setuptools.build_meta

@@ -4,11 +4,11 @@ from dataclasses import FrozenInstanceError, replace
 import numpy as np
 import pytest
 
-from tensorfold.engine.exact_sampling import Sampling, choose, uniform
-from tensorfold.engine.penalties import History, Penalties, bias_workspace, penalize
-from tensorfold.engine.rejection import ChainPacket, ProbabilityRow, verify
-from tensorfold.server.errors import RequestError
-from tensorfold.server.request_options import parse_logit_bias
+from providerone.engine.exact_sampling import Sampling, choose, uniform
+from providerone.engine.penalties import History, Penalties, bias_workspace, penalize
+from providerone.engine.rejection import ChainPacket, ProbabilityRow, verify
+from providerone.server.errors import RequestError
+from providerone.server.request_options import parse_logit_bias
 
 torch = pytest.importorskip("torch")
 
@@ -107,7 +107,7 @@ def test_bias_only_after_commits_skips_identity_gather_but_retains_counts_and_pa
 
 
 def test_bias_changes_greedy_and_sampled_scores_before_filters_without_mutating_cache(cpu_sampling):
-    from tensorfold.cuda.sampling import sample_rows
+    from providerone.cuda.sampling import sample_rows
 
     raw = torch.tensor([[3., 2., 1., -2.]])
     saved = raw.clone()
@@ -131,7 +131,7 @@ def test_bias_changes_greedy_and_sampled_scores_before_filters_without_mutating_
 
 
 def test_actual_target_p_rejects_an_unmodified_proposal_under_strong_bias(cpu_sampling):
-    from tensorfold.cuda.sampling import effective_rows
+    from providerone.cuda.sampling import effective_rows
 
     raw = torch.tensor([[2., 1.], [2., 1.]])
     policy = Sampling(11, .1, 2, 1, 0)

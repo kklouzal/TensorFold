@@ -130,7 +130,7 @@ pilot are recorded below.
 The canonical correctness pilot ran all 15 generation exchanges on immutable
 image `sha256:05f24dc72f14b8221095f438fe36e8f1105737be78a7d2724dc19fc841b7acc1`
 with tools commit `6d5dba660dc93fbb4719e4493429a957fee175a2`. With
-`TENSORFOLD_PREFILL_ROWS=256`, all generation bodies and output token IDs,
+`PROVIDERONE_PREFILL_ROWS=256`, all generation bodies and output token IDs,
 messages, finishes and token SHAs matched the retained default 4 baseline. All seven
 serial/MTP pairs were cold-serial/exact-parity checks and structured SSE matched
 its nonstream result. The canonical client correctly exited 1: five of seven
@@ -140,7 +140,7 @@ original failures and full output IDs are preserved.
 
 Independent CPU llama.cpp commit `f2918cabbffe8abf8e2a90c1c089085fa116c2cf`
 using the same acquired GGUF and exact input IDs matched all output IDs for
-three cases in both TensorFold modes, including both wrong answers. This
+three cases in both ProviderOne modes, including both wrong answers. This
 supports checkpoint/model behavior for these samples; different arithmetic and
 three short cases do not establish full numerical, model-quality or import
 qualification, or exclude every shared converter/architecture problem.
@@ -185,7 +185,7 @@ Evidence:
 | `sm-v100-startup-repeat-v1/startup-comparison-actual-gate-v2.json` | `80c49245087901ba444debc736149d59ab402347c4703559120f87d4f6bcaaea` |
 
 The maintained Compose and candidate Bash recipe expose this backend knob as
-optional `TF_PREFILL_ROWS`; `tensorfold serve --prefill-rows N` sets the same value.
+optional `TF_PREFILL_ROWS`; `providerone serve --prefill-rows N` sets the same value.
 At the time of this pilot, unset/empty kept the engine's own plan (2,048). Since
 2026-11-18 it resolves to 1,024 on SM70. See
 [the prefill-rows configuration](../../deploy/v100/README.md#prefill-rows-prompt-piece-size).
@@ -509,7 +509,7 @@ path, startup preparation and `half_partial_policy` receipt were deleted. The
 record below is historical; recover the trial from git history.
 
 The process-start private selector
-`TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL=native-half-v1` reuses the existing SM70
+`PROVIDERONE_PRIVATE_SM70_MOE_PARTIAL=native-half-v1` reuses the existing SM70
 CUDA kernel for ordered Half expert partials. It retains the original separate
 FP32 multiply/add sequence (`--fmad=false`), output storage and row bounds.
 There is no new kernel or tensor allocation. The selector applies only to CUDA
@@ -564,7 +564,7 @@ Gate: `half-app-5fcc-v1/genuine-half-only-installed-gate-v1.json`, SHA256
 Removed 2026-11-20: never adopted; the switch, shortcut and `empty_prefix_policy`
 receipt were deleted. The record below is historical.
 
-`TENSORFOLD_PRIVATE_SM70_EMPTY_PREFIX=cpu-empty-v1` is a process-fixed,
+`PROVIDERONE_PRIVATE_SM70_EMPTY_PREFIX=cpu-empty-v1` is a process-fixed,
 default-off component trial. Unset or `inherit` retains the existing reference
 path; invalid values fail closed. It uses the current CPU page table of an
 exact `OwnedKVCache` to recognize a positive visible prefix wholly within its
@@ -625,7 +625,7 @@ These are independent, default-off source candidates for the existing
 TP8/ETP4/PP1 profile. They do not change context, precision, MTP, administrator
 caps or the public serving API. Full ProviderOne delivery remains incomplete.
 
-`TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` selects the private grouped
+`PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` selects the private grouped
 expert-down implementation at process start; unset or `inherit` preserves the
 incumbent, and invalid values fail closed. It groups owned expert assignments
 while retaining each expert's original 16-column arithmetic, original slot
@@ -890,7 +890,7 @@ the same arithmetic and were removed, together with the private launcher's
 `private_router_policy` receipt (`97fe5483`, 2026-11-20); current source has no
 router-logit selector. The history that follows describes the original trials.
 
-`TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS=native-serial-v1` selects the existing
+`PROVIDERONE_PRIVATE_SM70_ROUTER_LOGITS=native-serial-v1` selects the existing
 native router-logit operator independently of the broader execution profile.
 The import-time default `inherit` preserves that profile's existing flag;
 invalid values fail closed and later environment edits do not change the
@@ -992,9 +992,9 @@ The source/CPU seal is `source-checks-final-v2.json`, SHA256
 ## Neutral artifact I/O boundary (A1)
 
 The source now separates bounded container/file validation from model and device
-selection. `tensorfold.tensor_file` is the unchanged shared stdlib file-boundary
+selection. `providerone.tensor_file` is the unchanged shared stdlib file-boundary
 implementation moved out of the CUDA package, with its owned callers updated.
-`tensorfold.gguf_file` owns the existing GGUF formats, immutable inventories,
+`providerone.gguf_file` owns the existing GGUF formats, immutable inventories,
 shard/extent validation, packed-byte spans and path resolution. Neither neutral
 module imports a model family or accelerator runtime. Flash Next retains its
 architecture guard, token-ID identity domain, semantic configuration and CPU
@@ -1013,7 +1013,7 @@ A fresh built-image check then recorded **1,264 passed, 12 failed and four
 skipped** in 17.17 seconds. All five new boundary cases passed. The same 778
 installed runtime-file hashes were present before and after the check, with no
 runtime source overlay, neutral-module origins under the active purelib, and the
-old `tensorfold.cuda.tensor_file` module absent. Native construction used the
+old `providerone.cuda.tensor_file` module absent. Native construction used the
 current owned C source, exposing `memfd`; rebuilding the native helper resolved
 36 stale-FD failures from the source-test SDK without changing source or tests.
 CUDA remained uninitialized, and the source-foundation check exited zero.
@@ -1031,7 +1031,7 @@ Exact installed evidence scope:
 - Built source UID: `23eb2c5a3058ce73e709e348bde358ec06b5d6c49f5fc6d218db12b3c439da89`.
 - Runtime image: `sha256:fce3dc00acc4c5aab8de1a1d26bd57c8be120705f097c4d3ce04169723dac53b`.
 - Verification image: `sha256:c2d6a9ccd4acbdbb92a119e2f4d1f4527033567690d6923b95a8e141badd2421`.
-- Active package origin: `/opt/tensorfold-venv/lib/python3.12/site-packages/tensorfold/__init__.py`.
+- Active package origin: `/opt/providerone-venv/lib/python3.12/site-packages/providerone/__init__.py`.
 - Native C source SHA256: `f85d2c923adfaa14e819250e8def3c3166b8c8624295a37572916e62ad20c1f2`.
 - Installed gate SHA256: `b77dcc5a5fc3cfbd7918e1cecd116f271687210dc381de29f3a02e5f34c8566b`; per-cause triage SHA256: `0f6f5fbe95015f6c3fb95c7c4d8115c5ecf8a510c73c0818e86ea0ca8fd745e1`.
 
@@ -1308,7 +1308,7 @@ and verification image
 `sha256:f5503d631aeb101112bc5f3ed719a22c88dc1a48bf0685f13cf4adb8b7926fcf`.
 All 778 installed runtime-file hashes matched before and after the check, with
 no runtime source overlay. Changed Engine, Multi and server-runtime module
-origins were under `/opt/tensorfold-venv/lib/python3.12/site-packages/tensorfold/`;
+origins were under `/opt/providerone-venv/lib/python3.12/site-packages/providerone/`;
 the current native helper was freshly built from C-source SHA256
 `f85d2c923adfaa14e819250e8def3c3166b8c8624295a37572916e62ad20c1f2`.
 The installed gate SHA256 is
@@ -2017,7 +2017,7 @@ NCCL 2.32.3, image
 and `V100_HOST` driver 580.178.04. All 12 worker rank/PID NCCL and loader
 initialization traces are retained. Provider files were hashed separately from
 the same immutable application/SDK/prefix; these are not worker memory hashes.
-Host-driver injection sources retain separate identities. No TensorFold native
+Host-driver injection sources retain separate identities. No ProviderOne native
 JIT test was selected, and loading a driver PTX-JIT library does not establish
 application JIT execution.
 
@@ -2202,7 +2202,7 @@ Runtime image:
 `sha256:fe87f4d5e5ce210991a1780f1601abf46c0c8a0a98f169864b8fbe2cb7f6ee10`;
 verification image:
 `sha256:f3a65e6f33edc806b583a1fbfb82c81c012a29bb7ee6614be6c9a916172da3ce`.
-Inherited `org.tensorfold.*` image labels describe the qualified base lineage;
+Inherited `org.providerone.*` image labels describe the qualified base lineage;
 the current application uses the recorded deployment source UID/revision.
 The final evidence-only validation-record update changes no packaged runtime
 or root README input.
@@ -2260,7 +2260,7 @@ scales per 32 values. Existing `rotorquant-signed128-4` and
 The initial `rotorquant-iso4-sm70-v1` format pins the CUDA ISO4 implementation
 at `llama-cpp-turboquant` commit
 `08e025c06ab521e4fa9e5c08b80af57614543e53`. A 128-value block has 64 code bytes,
-an FP16 norm, and a reserved FP16 field. TensorFold stores code bytes and the
+an FP16 norm, and a reserved FP16 field. ProviderOne stores code bytes and the
 opaque four-byte metadata word separately; wire controls verify their combined
 68-byte representation. ISO4 uses the pinned 32 quaternion rotations.
 The distinct `rotorquant-planar4-sm70-v1` remains the first later equal-memory
@@ -2282,7 +2282,7 @@ DSpark and DFlash2 are separately implemented methods. A DFlash checkpoint is
 not inferred from a model name or classified as stock MTP. The current
 `--draft-method dflash2`/`--drafter` path uses the same Engine and prepared
 serving-profile lifecycle, with exact `draft_pairing` content authority before
-CUDA allocation. Its [provider/runtime](../../src/tensorfold/families/qwen4_exp/cuda/dflash2_runtime.py)
+CUDA allocation. Its [provider/runtime](../../src/providerone/families/qwen4_exp/cuda/dflash2_runtime.py)
 implements completed-HC feature conditioning, target embedding/head aliases,
 bounded FP16 draft windows, accepted-prefix recovery and warm maintenance.
 The implemented block is four rows, with one to three proposals selected

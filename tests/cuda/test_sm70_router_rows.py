@@ -8,7 +8,7 @@ decode path otherwise issues, and must not depend on how many rows share the cal
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import routing_native
+from providerone.cuda.sm70 import routing_native
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="needs an SM70 GPU")

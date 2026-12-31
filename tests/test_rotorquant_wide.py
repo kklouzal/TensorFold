@@ -12,7 +12,7 @@ import struct
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
 MASK = 0x42F85949E46A0359
 COS = struct.unpack("<f", struct.pack("<f", math.sqrt(.5)))[0]

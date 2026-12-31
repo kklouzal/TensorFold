@@ -5,7 +5,7 @@ from types import MappingProxyType
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.pipeline_stage import PipelineStage, for_weights
+from providerone.families.qwen4_exp.pipeline_stage import PipelineStage, for_weights
 
 
 def _actual_storage_bytes(value):
@@ -61,7 +61,7 @@ def test_stage_index_is_fixed_and_typed(index):
 @pytest.mark.parametrize("etp", [8, 4, 2])
 @pytest.mark.parametrize("rank", range(8))
 def test_two_actual_stage_plans_partition_the_complete_inventory(checkpoint, etp, rank):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan, weight_byte_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan, weight_byte_plan
 
     full, whole = model_plan(checkpoint, (rank, 8), expert_tensor_parallel_size=etp)
     stages, plans = [], []
@@ -106,10 +106,10 @@ def test_two_actual_stage_plans_partition_the_complete_inventory(checkpoint, etp
 @pytest.mark.parametrize("stage_index", [0, 1])
 def test_actual_loader_materializes_only_owned_coefficients_on_cpu(checkpoint, stage_index, monkeypatch):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as module
-    from tensorfold.families.qwen4_exp.cuda.gguf_mtp_weights import _cpu_dense
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
-    from tensorfold.gguf_file import PackedTensor
+    from providerone.families.qwen4_exp.cuda import gguf_weights as module
+    from providerone.families.qwen4_exp.cuda.gguf_mtp_weights import _cpu_dense
+    from providerone.families.qwen4_exp.gguf import decode_rows
+    from providerone.gguf_file import PackedTensor
 
     stage = PipelineStage(stage_index)
     prototype, planner = module.model_plan(checkpoint, (0, 8), expert_tensor_parallel_size=4, _pipeline_stage=stage)
@@ -162,8 +162,8 @@ def test_actual_loader_materializes_only_owned_coefficients_on_cpu(checkpoint, s
 @pytest.mark.torch
 @pytest.mark.parametrize("mutation", ["unknown_complement", "missing_complement", "later_ple"])
 def test_complement_is_explicitly_validated_before_any_plan_allocation(checkpoint, monkeypatch, mutation):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as module
-    from tensorfold.gguf_file import GGUFCheckpoint
+    from providerone.families.qwen4_exp.cuda import gguf_weights as module
+    from providerone.gguf_file import GGUFCheckpoint
 
     inventory = module.open_checkpoint(checkpoint)
     tensors = dict(inventory.tensors)
@@ -184,7 +184,7 @@ def test_complement_is_explicitly_validated_before_any_plan_allocation(checkpoin
 @pytest.mark.torch
 @pytest.mark.parametrize("method", [{"mtp": True}, {"mtp_model_dir": "companion"}, {"draft_vocab": "default"}])
 def test_private_partial_import_rejects_methods_before_payload_io(checkpoint, method, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as module
+    from providerone.families.qwen4_exp.cuda import gguf_weights as module
 
     monkeypatch.setattr(module, "Reader", lambda: pytest.fail("method service missing; no payload reader allowed"))
     with pytest.raises(ValueError, match="owner lookup|partial pipeline"):
@@ -193,7 +193,7 @@ def test_private_partial_import_rejects_methods_before_payload_io(checkpoint, me
 
 @pytest.mark.torch
 def test_stage_descriptor_rejects_missing_endpoints_and_bad_identity(checkpoint):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
 
     weights, _ = model_plan(checkpoint, (0, 8), _pipeline_stage=PipelineStage(0))
     weights.head = object()
@@ -227,9 +227,9 @@ def test_storage_oracle_counts_containers_and_deduplicates_views():
 def test_real_input_ple_table_and_global_ordinal_stay_exclusive_to_stage_zero(tmp_path, monkeypatch):
     import struct
     from gguf_fixture import tiny_model
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as module
-    from tensorfold.families.qwen4_exp.cuda.gguf_mtp_weights import _cpu_dense
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
+    from providerone.families.qwen4_exp.cuda import gguf_weights as module
+    from providerone.families.qwen4_exp.cuda.gguf_mtp_weights import _cpu_dense
+    from providerone.families.qwen4_exp.gguf import decode_rows
 
     path = tiny_model(tmp_path / "with-ple.gguf", experts=4, layers=48, attention_interval=4, ple_layer=1)
     inventory = module.open_checkpoint(path)

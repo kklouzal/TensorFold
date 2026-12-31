@@ -9,9 +9,9 @@ import torch
 from functools import lru_cache
 import os
 import hashlib
-from tensorfold.gguf_file import GGUFCheckpoint, FORMATS
-from tensorfold.families.qwen4_exp.gguf import decode_rows
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import (
+from providerone.gguf_file import GGUFCheckpoint, FORMATS
+from providerone.families.qwen4_exp.gguf import decode_rows
+from providerone.families.qwen4_exp.cuda.gguf_weights import (
     GGUFPacked,
     GGUFExperts,
     GGUFDense,
@@ -167,12 +167,12 @@ def test_common_full_state_actual_banks_match_original_with_graph_partial_commit
 ):
     from test_flashnext_sm70_family import _small_weights
     from test_sm70_gguf_prepared import dense_fixture
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
-    from tensorfold.families.qwen4_exp.cuda.decode import prefill
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, stage
-    from tensorfold.families.qwen4_exp.cuda.multi import _slot
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import padded_linears
+    from providerone.families.qwen4_exp.cuda.decode import prefill
+    from providerone.families.qwen4_exp.cuda.forward import commit, compute, stage
+    from providerone.families.qwen4_exp.cuda.multi import _slot
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     monkeypatch.setattr(family_ops, "_NATIVE_ATTENTION", False)

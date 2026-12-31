@@ -45,9 +45,9 @@ def load(config_path, layer):
     """Every rank's (wo_a Group, wo_b Group, wo_b planes) of ``layer`` (one Scratch: one stream order)."""
     from pathlib import Path
 
-    from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.staging import Staging
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader, Shards
+    from providerone.cuda.sm70 import ds41_dense
+    from providerone.families.deepseek_v4.cuda.staging import Staging
+    from providerone.families.deepseek_v4.cuda.weights import Geometry, Loader, Shards
 
     raw = json.loads(Path(config_path).read_text())
     g = Geometry.from_config(raw)
@@ -130,7 +130,7 @@ def accuracy(ranks, tokens):
 
 def timing(ranks, tokens, reps):
     """(old ms, new ms, old peak bytes, new peak bytes) of rank 0's tail after wo_a."""
-    from tensorfold.families.deepseek_v4.cuda.target import SP_MIN, Shard
+    from providerone.families.deepseek_v4.cuda.target import SP_MIN, Shard
 
     wo_b, n = ranks[0][1], ranks[0][2].n
     p = torch.randn(tokens, ranks[0][2].k, device="cuda").half()
@@ -204,7 +204,7 @@ def main():
     parser.add_argument("--reps", type=int, default=50, help="calls per timed round (0: accuracy only)")
     args = parser.parse_args()
 
-    from tensorfold.cuda.sm70 import ds41_dense
+    from providerone.cuda.sm70 import ds41_dense
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False       # as engine.py sets it
     ds41_dense.prepare()
     results, timings = {}, {}

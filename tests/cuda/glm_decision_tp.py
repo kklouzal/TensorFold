@@ -8,7 +8,7 @@ from pathlib import Path
 
 from test_glm_engine import _checkpoint, _drafter, _generate
 
-from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+from providerone.families.glm5_next.cuda.engine import GlmEngine
 
 
 class BudgetEngine(GlmEngine):

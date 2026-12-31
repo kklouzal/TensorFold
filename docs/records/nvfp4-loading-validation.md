@@ -31,7 +31,7 @@ Outside a managed foundation, NCCL library resolution honors `TF_NCCL_LIB` first
 | Verification image | `sha256:8a7765e9655fa10f60956c26c21442f64164d45bf431b0490e74cd157b39ca0c` |
 | Installed project wheel SHA256 | `943ff1a2dc099c31c25a2db692dbebf95b74f65ab9abe1d4bf5e5d4a30288b96` |
 
-Historical capture `final-capture-abb67d62/attempts/final-03` completed on native LinuxAMD64. Both audits matched 531 installed package files and the source/native-owner identities; runtime matched 542 baked files and verification 1261. The native file-owner extension is `e8199a960dd762f77555016a004308310e0bdba7a76ce04205be29237c868ff1`. NCCL 2.30.7/native23007 loaded from the active `/opt/tensorfold-venv` package directory. These audits did not initialize CUDA or run a model.
+Historical capture `final-capture-abb67d62/attempts/final-03` completed on native LinuxAMD64. Both audits matched 531 installed package files and the source/native-owner identities; runtime matched 542 baked files and verification 1261. The native file-owner extension is `e8199a960dd762f77555016a004308310e0bdba7a76ce04205be29237c868ff1`. NCCL 2.30.7/native23007 loaded from the active `/opt/providerone-venv` package directory. These audits did not initialize CUDA or run a model.
 
 The stack is CPython 3.12.3, Torch 2.16.0.dev20261006+cu134, CUDA 13.4, Triton 3.9.0+gitaad2a60d, xgrammar 0.2.8, tokenizers 0.23.1, Jinja 3.1.6 and NumPy 2.1.0. Build identity and dependency pins remain source-specific; existing 099 timing numbers are not relabeled as results for these new images.
 

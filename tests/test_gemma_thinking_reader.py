@@ -14,9 +14,9 @@ import random
 
 import pytest
 
-from tensorfold.cuda.reply_text import StopStrings
-from tensorfold.server import gemma_values
-from tensorfold.server.gemma_values import (GemmaCallHider, GemmaThinkingReader, hide_gemma_calls,
+from providerone.cuda.reply_text import StopStrings
+from providerone.server import gemma_values
+from providerone.server.gemma_values import (GemmaCallHider, GemmaThinkingReader, hide_gemma_calls,
                                             split_gemma_thinking)
 
 PIECES = ["<|channel>", "thought", "\n", "<channel|>", "<|tool_call>", "call:get_weather{", "city:", '<|"|>',
@@ -130,7 +130,7 @@ def test_a_read_appends_only_after_a_settled_end(text, settled):
 def test_every_marker_the_split_reads_starts_and_spans_as_the_reader_assumes():
     """``_settled`` treats a tail from the last ``<`` as a possible marker only when it starts like one
     (``_MARKER_START``) and is no longer than ``_MARKER_SPAN`` (namespace openers: ``partial_call_suffix``)."""
-    from tensorfold.markup_lex import CALL_MARKS, GEMMA_STRING, partial_call_suffix
+    from providerone.markup_lex import CALL_MARKS, GEMMA_STRING, partial_call_suffix
 
     markers = [*(marker for pair in CALL_MARKS for marker in pair), GEMMA_STRING, *gemma_values._CONTROL,
                gemma_values.THOUGHT_CLOSE, "</think>", "<parameter=", "</parameter>", "<function=", "</function>",

@@ -18,14 +18,14 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import ProbabilityRow
-from tensorfold.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
-from tensorfold.families.qwen4_exp.cuda.dflash2_features import FeatureFrame
-from tensorfold.families.qwen4_exp.cuda import dflash2_ops as ops
-from tensorfold.families.qwen4_exp.cuda.dflash2_provider import DFlash2Provider, selector_chain, selector_lattice
-from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime, DraftWindow
-from tensorfold.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan, load_shard, plan_weights, tensor_shapes
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import ProbabilityRow
+from providerone.families.qwen4_exp.cuda.dflash2_config import DFlash2Config
+from providerone.families.qwen4_exp.cuda.dflash2_features import FeatureFrame
+from providerone.families.qwen4_exp.cuda import dflash2_ops as ops
+from providerone.families.qwen4_exp.cuda.dflash2_provider import DFlash2Provider, selector_chain, selector_lattice
+from providerone.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime, DraftWindow
+from providerone.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan, load_shard, plan_weights, tensor_shapes
 
 FIXTURES = Path(__file__).with_name("fixtures") / "dflash2"
 
@@ -165,7 +165,7 @@ def test_bounded_f16_loader_keeps_all_shard_arrays_f16_and_shares_target_objects
 
 
 def test_source_hash_fallback_bounds_a_continuously_growing_input_before_tensor_allocation(tmp_path, monkeypatch):
-    from tensorfold.engine import model_identity
+    from providerone.engine import model_identity
 
     make_weights(tmp_path)
     plan = DFlash2Plan.read(tmp_path, tp=(0, 1))
@@ -188,7 +188,7 @@ def test_source_hash_fallback_bounds_a_continuously_growing_input_before_tensor_
 
 
 def test_config_capture_bounds_growth_and_never_uses_an_unbounded_second_read(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import dflash2_weights as loader
+    from providerone.families.qwen4_exp.cuda import dflash2_weights as loader
 
     make_weights(tmp_path)
     path = tmp_path / "config.json"
@@ -222,7 +222,7 @@ def test_config_capture_bounds_growth_and_never_uses_an_unbounded_second_read(tm
 
 
 def test_config_hash_parse_and_header_admission_reject_separate_versions(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import dflash2_weights as loader
+    from providerone.families.qwen4_exp.cuda import dflash2_weights as loader
 
     make_weights(tmp_path)
     original = loader._metadata_object
@@ -246,7 +246,7 @@ def test_config_hash_parse_and_header_admission_reject_separate_versions(tmp_pat
 
 
 def test_config_version_is_held_through_tensor_header_planning(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import dflash2_weights as loader
+    from providerone.families.qwen4_exp.cuda import dflash2_weights as loader
 
     make_weights(tmp_path)
     original = loader.read_header
@@ -264,7 +264,7 @@ def test_config_version_is_held_through_tensor_header_planning(tmp_path, monkeyp
 
 @pytest.mark.parametrize("kind", ["duplicate-key", "oversize"])
 def test_same_open_config_capture_preserves_existing_strict_json_boundary(tmp_path, monkeypatch, kind):
-    from tensorfold.families.qwen4_exp.cuda import dflash2_weights as loader
+    from providerone.families.qwen4_exp.cuda import dflash2_weights as loader
 
     make_weights(tmp_path)
     path = tmp_path / "config.json"
@@ -506,7 +506,7 @@ def test_partial_load_failure_remains_published_and_owned_until_close(tmp_path):
 
 
 def test_completed_hc_capture_applies_eight_rank_pending_partials_without_mutating_target(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import forward
 
     c = replace(DFlash2Config.from_dict(initial_config()), hidden=256)
     cfg = SimpleNamespace(hidden=256, streams=4)
@@ -580,10 +580,10 @@ def test_completed_hc_capture_applies_eight_rank_pending_partials_without_mutati
     assert torch.equal(features, separate)
 
 
-@pytest.mark.skipif(not os.environ.get("TENSORFOLD_DFLASH2_ARTIFACT"), reason="optional exact large artifact was not supplied")
+@pytest.mark.skipif(not os.environ.get("PROVIDERONE_DFLASH2_ARTIFACT"), reason="optional exact large artifact was not supplied")
 def test_actual_pinned_bf16_artifact_loads_one_exact_tp8_f16_shard():
-    directory = os.environ["TENSORFOLD_DFLASH2_ARTIFACT"]
-    filename = os.environ.get("TENSORFOLD_DFLASH2_TENSOR_FILE", "model.safetensors")
+    directory = os.environ["PROVIDERONE_DFLASH2_ARTIFACT"]
+    filename = os.environ.get("PROVIDERONE_DFLASH2_TENSOR_FILE", "model.safetensors")
     plan = DFlash2Plan.read(directory, filename=filename,
         expected_sha256="d6723f2a359eaf33ec0c95f22ae8edda896774020c552296a85e1913b4d3186f", tp=(0, 8))
     loaded = load_shard(plan, device="cpu")

@@ -112,7 +112,7 @@ post-export check then rejected an omitted legacy config field, leaving the
 stage unqualified. HF 5.17 consumes `global_head_dim` into `per_layer_config`
 and normalizes the vision RoPE spelling `default` to `axial`; these translations
 are not changes to the native model's effective behavior. Postprocessing now
-restores missing source declarations required by TensorFold's geometry reader,
+restores missing source declarations required by ProviderOne's geometry reader,
 compares both configurations through the pinned native `Gemma4Config`, and
 retains canonical quantization semantics and group ordering. It removes only
 the exporter's inert `.gitattributes` copy from the model artifact. A read-only

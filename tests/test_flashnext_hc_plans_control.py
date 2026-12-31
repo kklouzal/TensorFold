@@ -13,7 +13,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def maintained():
-    path = ROOT/'src/tensorfold/families/qwen4_exp/cuda/hc_plans.py'
+    path = ROOT/'src/providerone/families/qwen4_exp/cuda/hc_plans.py'
     nodes = [node for node in ast.parse(path.read_bytes()).body if isinstance(node, ast.ClassDef)]
     namespace = {'dataclass': dataclass}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(path), 'exec'), namespace)
@@ -118,7 +118,7 @@ def test_close_failed_fence_retains_owners_then_retry_releases():
 
 
 def test_forward_uses_owned_plan_only_when_enabled():
-    path = ROOT/'src/tensorfold/families/qwen4_exp/cuda/forward.py'
+    path = ROOT/'src/providerone/families/qwen4_exp/cuda/forward.py'
     tree = ast.parse(path.read_bytes()).body
     fn = next(n for n in tree if isinstance(n, ast.FunctionDef) and n.name == '_readout_plain')
     # the real kernel-family selector: no native family on these buffers, so the glue stand-in

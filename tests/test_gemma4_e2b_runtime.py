@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 
-from tensorfold.families.gemma4.cuda.e2b_runtime import (
+from providerone.families.gemma4.cuda.e2b_runtime import (
     require_runtime, TORCH_COMMIT, TRANSFORMERS_VERSION, TRITON_VERSION,
 )
 

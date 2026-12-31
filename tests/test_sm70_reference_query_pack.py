@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.history_owner import _reference_query_rows
+from providerone.families.qwen4_exp.cuda.history_owner import _reference_query_rows
 
 pytestmark = pytest.mark.torch
 
@@ -64,7 +64,7 @@ def test_invalid_group_refuses_without_mutation(group):
 
 
 def test_actual_private_caller_packs_once_and_reuses_rows(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import history_owner as module
+    from providerone.families.qwen4_exp.cuda import history_owner as module
     from tests.test_sm70_global_normalization import test_actual_reference_layer_selects_batch_and_preserves_four_phase_order
     calls = []
     original = module._reference_query_rows
@@ -77,7 +77,7 @@ def test_actual_private_caller_packs_once_and_reuses_rows(monkeypatch):
 
 
 def test_default_none_caller_keeps_original_row_path(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import history_owner as module
+    from providerone.families.qwen4_exp.cuda import history_owner as module
     from tests.test_flashnext_history_placement import test_real_owner_layer_routes_both_tp_head_groups_with_batched_collectives
     monkeypatch.setattr(module, '_reference_query_rows', lambda *a: pytest.fail('legacy selection packed queries'))
     test_real_owner_layer_routes_both_tp_head_groups_with_batched_collectives(4, 'int8', 8, 0)

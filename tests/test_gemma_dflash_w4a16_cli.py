@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
+from providerone import cli, families
+from providerone.families import gemma4
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
 
@@ -68,8 +68,8 @@ def test_nonboolean_is_rejected_before_metadata(monkeypatch,tmp_path,value):
 @pytest.mark.parametrize('method',['compressed-tensors','modelopt'])
 @pytest.mark.parametrize('selected',[None,False,True])
 def test_actual_family_forwards_only_true_preserving_serving_arguments(monkeypatch,tmp_path,method,selected):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine
     monkeypatch.setattr(families,'read_config',lambda *_:raw(method))
     monkeypatch.setattr(precision,'mode',lambda:precision.CHECKPOINT)
     seen=[];monkeypatch.setattr(engine,'Gemma4Engine',lambda *args,**kwargs:seen.append(kwargs) or 'loaded')
@@ -86,8 +86,8 @@ def test_actual_family_forwards_only_true_preserving_serving_arguments(monkeypat
 
 @pytest.mark.parametrize('selected',[False,True])
 def test_native_server_app_forwards_only_explicit_true(monkeypatch,tmp_path,request,selected):
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
     seen=[]
     def engine(*args,**kwargs):seen.append(kwargs);return cuda_cli_engine(max_len=8192,w=NS(fast_prefill=False))
     found=NS(title='fixture',model_type='fixture',package=NS(cuda_engine=engine,CUDA_DFLASH_HEAD_W4A16=True,CUDA_DRAFTER_BITS=True))

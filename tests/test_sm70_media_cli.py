@@ -1,7 +1,7 @@
 """Explicit media flags reach only the new resident SM70 startup path."""
 import pytest
 
-from tensorfold import cli
+from providerone import cli
 from test_position_cli import gguf_source
 
 
@@ -41,8 +41,8 @@ def test_profile_refuses_legacy_limits_and_offload(tmp_path, monkeypatch, extra)
 
 
 def test_family_preserves_new_options_and_automatic_full_window_capacity(tmp_path, monkeypatch):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
 
     source = gguf_source(tmp_path / "source")
     seen = []
@@ -69,7 +69,7 @@ def test_principal_limit_rejects_nonpositive_count_before_startup(tmp_path, monk
 
 
 def test_principal_limit_requires_explicit_total_limit():
-    from tensorfold.serve_options import check_numbers
+    from providerone.serve_options import check_numbers
 
     args = cli.build_parser().parse_args(["serve", "model", "--max-pending-requests-per-principal", "2"])
     with pytest.raises(ValueError, match="requires --max-pending-requests"):

@@ -3,7 +3,7 @@ import pytest
 from jinja2 import TemplateError
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from tensorfold.chat_capabilities import discover_chat_capabilities
+from providerone.chat_capabilities import discover_chat_capabilities
 
 SOURCE = ("{% if enable_thinking %}THINK{% else %}DIRECT{% endif %}"
           "{% set ns = namespace(last=-1) %}{% for m in messages %}"

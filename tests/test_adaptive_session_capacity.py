@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
-from tensorfold.cuda.capacity import Geometry, Weights, fit_sessions
-from tensorfold.cuda.geometry import indexed_stream_geometry
-from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+from providerone.cuda import capacity
+from providerone.cuda.capacity import Geometry, Weights, fit_sessions
+from providerone.cuda.geometry import indexed_stream_geometry
+from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
 
 
 @pytest.mark.parametrize("maximum", [1, 3, 18, 24, 33, 40, 127])
@@ -42,7 +42,7 @@ def test_invalid_ceiling_is_not_coerced(ceiling):
 
 @pytest.fixture
 def admission(monkeypatch):
-    from tensorfold.cuda import build
+    from providerone.cuda import build
 
     monkeypatch.setattr(build, "refuse_old_gpu", lambda *a: None)
     monkeypatch.setattr(capacity, "floor", lambda p: (7, 0))
@@ -167,14 +167,14 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     import numpy as np
     import torch
     from gguf_fixture import tiny_model, write
-    from tensorfold.cuda import chat_template
-    from tensorfold.cuda.geometry import PREFILL_ROWS, indexed_prefill_rows
-    from tensorfold.cuda.sm70 import attention_qualification, execution_policy, family_ops
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold.families.qwen4_exp.cuda import engine, exl3_pack, gguf_admission, padded_linears, retention_resources
-    from tensorfold.families.qwen4_exp.cuda.history_placement import coordinate_source_host_bytes
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
-    from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+    from providerone.cuda import chat_template
+    from providerone.cuda.geometry import PREFILL_ROWS, indexed_prefill_rows
+    from providerone.cuda.sm70 import attention_qualification, execution_policy, family_ops
+    from providerone.families.qwen4_exp import gguf
+    from providerone.families.qwen4_exp.cuda import engine, exl3_pack, gguf_admission, padded_linears, retention_resources
+    from providerone.families.qwen4_exp.cuda.history_placement import coordinate_source_host_bytes
+    from providerone.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
 
     monkeypatch.setattr(retention_resources, "require_native_payload_runtime", lambda: {"hard_nofile": 1024})
 
@@ -223,13 +223,13 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
     # available (indexed_prefill_rows, b0eb1cba); present the same SM70 device.
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "mem_get_info", lambda: (24 * 2**30, 32 * 2**30))
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", str(reserve_gib))
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", str(reserve_gib))
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", False)
     monkeypatch.setattr(family_ops, "_NATIVE_ATTENTION", False)
     monkeypatch.setattr(padded_linears, "_ENABLED", False)
     monkeypatch.setattr(gguf_admission, "capacity_options", lambda *a, **kw: {})
-    import tensorfold.cuda.comm as comm
-    from tensorfold.families.qwen4_exp.cuda import stage_topology
+    import providerone.cuda.comm as comm
+    from providerone.families.qwen4_exp.cuda import stage_topology
 
     order = []
     startup_store = SimpleNamespace(host="test")
@@ -288,8 +288,8 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
         # Independent selected-ABI source bound at W=8,c=1024: native data
         # payload 33c plus eight 11,080-byte header/reallocation/NUL allowances.
         # Pinned+ordinary staging stays the explicitly supplied 16,384 bytes.
-        from tensorfold.cuda.rank_protocol import MAX_ACK_BYTES, tp_frame_bytes
-        from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+        from providerone.cuda.rank_protocol import MAX_ACK_BYTES, tp_frame_bytes
+        from providerone.families.qwen4_exp.cuda.retention_resources import (
             native_sync_fixed_payload, native_sync_prefix_payload, retention_header_resources,
         )
         # The engine sizes TP commands/ACKs for its logical context (e788db80), not the global cap.
@@ -305,7 +305,7 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
                 32768 if retention_tier == "ram" else 0)
         else:
             assert "retained_idle_recovery" not in b and "retained_restore_overlap" not in b
-        from tensorfold.cuda.geometry import multi_static_domains
+        from providerone.cuda.geometry import multi_static_domains
 
         coordinate_rows = max(prefill_rows, min(40 * (depth + 1), execution_rows))
         expected_host = 8 * (multi_static_domains(text, 40, depth + 1, False)[1] + 8 * 40 * 8
@@ -319,7 +319,7 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
         raise Inspected
 
     monkeypatch.setattr(capacity, "admit", inspect)
-    from tensorfold.cuda.sm70 import compact_indexer
+    from providerone.cuda.sm70 import compact_indexer
     monkeypatch.setattr(compact_indexer, "prepare", lambda device: None)
     owner = engine.FlashNextEngine.__new__(engine.FlashNextEngine)
     owner._startup_store = owner._owner_preparation = owner._dflash_pairing = None
@@ -349,8 +349,8 @@ def test_actual_sm70_constructor_supplies_owned_full_window_session_geometry(mon
 @pytest.mark.parametrize("mtp", [False, True])
 def test_host_mirrors_are_charged_to_host_not_device_using_real_table_constructors(mtp, monkeypatch):
     import torch
-    from tensorfold.cuda.geometry import multi_static_domains
-    from tensorfold.families.qwen4_exp.cuda import attn_multi, gdn_multi
+    from providerone.cuda.geometry import multi_static_domains
+    from providerone.families.qwen4_exp.cuda import attn_multi, gdn_multi
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
     owner = SimpleNamespace(device=torch.device("cpu"),

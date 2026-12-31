@@ -13,10 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cleanup import finish
-from tensorfold.cuda import scheduler as scheduling
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import Stream
+from providerone.cleanup import finish
+from providerone.cuda import scheduler as scheduling
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import Stream
 
 
 class Filling:
@@ -97,7 +97,7 @@ def test_a_queued_request_whose_client_left_is_never_admitted(ticking):
 def test_a_cancelled_prompt_keeps_the_state_its_passes_committed():
     pytest.importorskip("torch")
     pytest.importorskip("triton")
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     def decoder(*streams, at=700, mtp=True):
         dec = object.__new__(MultiDecoder)

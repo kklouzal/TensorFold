@@ -1,4 +1,4 @@
-"""The universal EXL3 routed-expert kernels (``tensorfold/cuda/exl3/experts``) on synthetic layers.
+"""The universal EXL3 routed-expert kernels (``providerone/cuda/exl3/experts``) on synthetic layers.
 
 - The kernels' lane decode against a bit-by-bit decoder written from the format description, for every codebook
   and every bit width (and against ExLlamaV3's own ``reconstruct`` when ExLlamaV3 is importable).
@@ -78,7 +78,7 @@ CASES = [(cb, k2) for cb in (0, 1, 2) for k2 in range(2, 17)]
 
 @pytest.mark.parametrize("cb,k2", CASES)
 def test_decode_matches_the_bitstream(cb, k2):
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     g = torch.Generator().manual_seed(100 * cb + k2)
     t = _trellis(32, 48, k2, g)
@@ -97,7 +97,7 @@ def test_decode_matches_exllamav3_reconstruct(cb, k2):
     if k2 in (9, 11, 13, 15):
         pytest.skip("this ExLlamaV3 fork's reconstruct instantiates only 1.5/2.5/3.5 (the kernel also covers 4.5..7.5)")
     ext = pytest.importorskip("exllamav3.ext").exllamav3_ext
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     g = torch.Generator().manual_seed(7 + 100 * cb + k2)
     t = _trellis(256, 512, k2, g)
@@ -111,7 +111,7 @@ def test_decode_matches_exllamav3_reconstruct(cb, k2):
 def _layer(E, D, I, k2s, cb, seed):
     """k2s: list of (gate, up, down) half-bit widths a expert."""
 
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     g = torch.Generator().manual_seed(seed)
     gate, up, down = [], [], []
@@ -137,7 +137,7 @@ def _rot(v, H):
 def _reference(x, sel, wts, mats, cb):
     """float64 routed output from the decoded W_q (the kernels' decode is checked bit-exact above)."""
 
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     H = _hadamard(x.device)
     gate, up, down = mats
@@ -180,7 +180,7 @@ MIXED = [
 
 @pytest.mark.parametrize("name,cb,kfun", MIXED, ids=[m[0] + str(i) for i, m in enumerate(MIXED)])
 def test_mixed_k_rows_are_independent_and_match_the_reference(name, cb, kfun):
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     E, D, I, TOPK = 24, 512, 256, 6
     ex, mats = _layer(E, D, I, [kfun(e) for e in range(E)], cb, seed=11 + cb)
@@ -206,9 +206,9 @@ def test_mixed_k_rows_are_independent_and_match_the_reference(name, cb, kfun):
 
 
 def _glm_case(E, D, NI, rows_list, seed):
-    from tensorfold.cuda import experts as grouped
-    from tensorfold.cuda.exl3 import experts
-    from tensorfold.families.glm5_next.cuda import exl3_mm, glue
+    from providerone.cuda import experts as grouped
+    from providerone.cuda.exl3 import experts
+    from providerone.families.glm5_next.cuda import exl3_mm, glue
 
     g = torch.Generator().manual_seed(seed)
 
@@ -264,7 +264,7 @@ def test_graph_replay_equals_eager_at_1_2_4_8_rows():
     replay is torch.equal to the eager call on the same inputs. A graph keeps device addresses, so this also pins
     that routed() allocates nothing and reads its inputs, tables and scratch where the caller keeps them."""
 
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     E, D, I, TOPK, SLOTS = 32, 512, 256, 6, 7
     _, cb, kfun = MIXED[1]                                       # mul1, 1..8 bits and half-integer widths
@@ -313,7 +313,7 @@ def test_fused_down_and_combine_equal_the_separate_launches(slots):
     per-slot outputs and the combined rows are bit-identical to the two launches, with a non-routed slot whose
     output the caller left in y, 1 to 16 rows and 1 to 32 slots."""
 
-    from tensorfold.cuda.exl3 import experts
+    from providerone.cuda.exl3 import experts
 
     E, D, I = 40, 512, 256
     _, cb, kfun = MIXED[1]
@@ -350,8 +350,8 @@ def test_combine_preserves_the_family_rounding_contract(slots):
     the oracle is independent of CUDA/Triton contraction and their kernels.
     Non-routed slots stay caller-owned through the fused down/combine launch.
     """
-    from tensorfold.cuda.exl3 import experts
-    from tensorfold.families.glm5_next.cuda import glue
+    from providerone.cuda.exl3 import experts
+    from providerone.families.glm5_next.cuda import glue
 
     R, D = 2, 512
     yc = np.zeros((R, slots, D), dtype=np.float32)

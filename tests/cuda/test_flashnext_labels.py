@@ -4,9 +4,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill_begin, prefill_chunk
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.multi import _tensors
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill_begin, prefill_chunk
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.multi import _tensors
 from test_flashnext_tp import PROMPT, V, _checkpoint
 
 
@@ -39,7 +39,7 @@ def _retained(engine):
 
 @pytest.mark.parametrize("streams", [1, 2])
 def test_public_score_labels_matches_target_head_and_preserves_prefixes(tmp_path, monkeypatch, streams):
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", "256")
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", "256")
     _checkpoint(tmp_path)
     engine = FlashNextEngine(tmp_path, depth=2, confidence=0.0, draft_vocab=None,
                              max_len=128, prefetch=False, graphs=False, streams=streams)

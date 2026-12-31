@@ -95,7 +95,7 @@ worker seccomp profile derived from the running Docker default. Each rank binds
 CPU cores and host-memory allocation to its GPU's PCI-local node before exec of
 Torch/CUDA, then verifies actual placement again after CUDA and startup. The
 unprivileged container permission, eight-rank CPU/exec and actual eight-GPU
-Torch/CUDA/NCCL/page/thread placement gates pass. The frozen Source18 TensorFold
+Torch/CUDA/NCCL/page/thread placement gates pass. The frozen Source18 ProviderOne
 reference, maximal 1Cat combination and capture-only GDN Value8 variant passed
 the bounded full-model NUMA gate with TP8/ETP4,
 24 full 262,144-token Q8 windows, MTP4 and a paid graph catalogue. Its six requests
@@ -425,8 +425,8 @@ math/workspace/device descriptor and remain ineligible for that candidate.
 ### Architecture increments A1–A7
 
 Shared artifact I/O now has a neutral source boundary: bounded GGUF inventory
-and path resolution live in `tensorfold.gguf_file`; common safetensors/JSON
-file checks live in `tensorfold.tensor_file`. Flash Next still owns its model
+and path resolution live in `providerone.gguf_file`; common safetensors/JSON
+file checks live in `providerone.tensor_file`. Flash Next still owns its model
 configuration, architecture admission and decode recipes. Reading another GGUF
 architecture's inventory does not add inference support. The move preserves
 existing format and numerical contracts. Focused boundary controls and static
@@ -536,7 +536,7 @@ and reuses the existing grouped down-projection and shared-output publication.
 Serving dispatch is unchanged; model qualification remains separate from the
 component contract checks.
 
-The private TP8/ETP4 expert comparison now selects TensorFold or 1Cat gate/up
+The private TP8/ETP4 expert comparison now selects ProviderOne or 1Cat gate/up
 and down paths independently, including direct raw-IQ2 gate/up. The 1Cat down
 candidate uses explicit Q8_1 activation quantization; its output differences are
 measured separately from throughput. Stock MTP retains its original FP32 expert
@@ -603,7 +603,7 @@ handoff precedes serving. This retains the separate normalized-Half/F32-LSE
 numerical profile and its mass-loss limitation. Frozen Source20 passed a bounded
 eight-V100 TP8/ETP4 model run with panel16, all 24 full-context Q8 windows,
 MTP4, paid graph replay and all 24 NUMA receipts. Six complete outputs match the
-Source19 TensorFold reference; broader numerical quality and matched P3 remain pending. See the
+Source19 ProviderOne reference; broader numerical quality and matched P3 remain pending. See the
 [Flash contract](optimization-validation.md#private-sealed-flash-attention-owner).
 
 The private startup receipt now checks the retained Q8 preparation capability
@@ -807,7 +807,7 @@ per-row FP32 GEMV reference at every row count, `tests/cuda/test_sm70_router_row
 and `tests/cuda/test_sm70_router_logits.py`). Prefill keeps the batched reference
 GEMM, and other devices, geometries and layouts keep the per-row reference. The
 former private selectors for the same arithmetic, the
-`TENSORFOLD_PRIVATE_SM70_ROUTER_LOGITS` environment variable and the
+`PROVIDERONE_PRIVATE_SM70_ROUTER_LOGITS` environment variable and the
 `prepared_router: owned-serial-router-v1` preparation field (with the campaign's
 `--prepared-router`), are removed; manifests carrying the field are rejected as
 unknown preparation. The private launcher records the selector as absent
@@ -910,7 +910,7 @@ See [candidate status](development-checkpoint.md#additional-v100-library-candida
 
 The unique-history graph
 candidate captures expert, linear and HC GPU pieces around live attention,
-recurrent-state and PLE handoffs. The frozen source15 TensorFold reference
+recurrent-state and PLE handoffs. The frozen source15 ProviderOne reference
 passed bounded MTP4 serving with a paid graph catalog, all 24 full-context
 windows admitted, and exact 64-token serial/MTP agreement. Full 1Cat model
 quality and matched performance qualification remain pending. The frozen repaired image

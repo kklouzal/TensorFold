@@ -11,9 +11,9 @@ import torch
 
 
 def _status_cohort_oracle(owner):
-    from tensorfold.families.qwen4_exp.cuda.forward import _kv_check
-    from tensorfold.families.qwen4_exp.cuda.kv_status import KVStatusCohort
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State
+    from providerone.families.qwen4_exp.cuda.forward import _kv_check
+    from providerone.families.qwen4_exp.cuda.kv_status import KVStatusCohort
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError, State
 
     workspace = KVStatusCohort(6, owner, "cuda")
     states = []
@@ -52,7 +52,7 @@ def _status_cohort_oracle(owner):
 
 def _collectives(rank, world, port, outcomes):
     """One process owns each CUDA context and communicator through retirement."""
-    from tensorfold.cuda.comm import NCCL, agree_eos, validate_store_origin
+    from providerone.cuda.comm import NCCL, agree_eos, validate_store_origin
 
     owner = NCCL()
     failed = False

@@ -3,8 +3,8 @@ import logging
 
 import pytest
 
-from tensorfold.server.gemma_values import split_gemma_thinking
-from tensorfold.server.text import CHANNEL_MARKERS, THINK_MARKERS, split_thinking
+from providerone.server.gemma_values import split_gemma_thinking
+from providerone.server.text import CHANNEL_MARKERS, THINK_MARKERS, split_thinking
 
 
 def monotonic(raw, expected, **options):
@@ -69,7 +69,7 @@ def test_headers_and_markers_inside_ordinary_quoted_regions_are_held_during_stre
 
 def test_unknown_logs_finished_only_once_per_name_with_bounded_records(caplog):
     raw = ''.join('<|channel>'+name+'\nR<channel|>' for name in ['alien', 'alien', *[f'x{i}' for i in range(20)]])
-    with caplog.at_level(logging.WARNING, logger='tensorfold.server.gemma_values'):
+    with caplog.at_level(logging.WARNING, logger='providerone.server.gemma_values'):
         for at in range(len(raw)+1):
             split_gemma_thinking(raw[:at], finished=False)
         assert not caplog.records
@@ -130,7 +130,7 @@ def test_channel_tool_context_option_does_not_change_other_marker_parser():
 @pytest.mark.parametrize('header', ['<|channel>thought', '<|channel>analysis\n', '<|channel>final\r\n',
                                     '<|channel>\n', '<|channel>', '<|channel>  \t🦉.分析 \t\r\n', '<|channel>thought\u00a0\n'])
 def test_trusted_prompt_terminal_any_header_establishes_open_nonfinal_phase(header):
-    from tensorfold.server.gemma_values import prompt_opens_thought
+    from providerone.server.gemma_values import prompt_opens_thought
     assert prompt_opens_thought('<|turn>model\n'+header)
 
 
@@ -138,7 +138,7 @@ def test_trusted_prompt_terminal_any_header_establishes_open_nonfinal_phase(head
                                     '<|channel>analysis\n<turn|>', '<|channel>analysis\n<|turn>model\n',
                                     'No native header', '<|channel>analysis body'])
 def test_prompt_helper_never_infers_from_body_or_closed_or_previous_turn(suffix):
-    from tensorfold.server.gemma_values import prompt_opens_thought
+    from providerone.server.gemma_values import prompt_opens_thought
     assert not prompt_opens_thought(suffix)
 
 

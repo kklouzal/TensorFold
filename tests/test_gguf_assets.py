@@ -5,9 +5,9 @@ import os
 
 import pytest
 
-from tensorfold.families.qwen4_exp import gguf_assets
-from tensorfold.families.qwen4_exp.kv_formats import get, get_pair
-from tensorfold.token_metadata import decode_presentation, load_tokenizer, tokenizer_identity, tokenizer_vocab_size
+from providerone.families.qwen4_exp import gguf_assets
+from providerone.families.qwen4_exp.kv_formats import get, get_pair
+from providerone.token_metadata import decode_presentation, load_tokenizer, tokenizer_identity, tokenizer_vocab_size
 
 
 def metadata():
@@ -88,7 +88,7 @@ def test_control_user_defined_and_unused_have_independent_recognition_and_visibi
 def test_prepared_role_metadata_survives_native_serialization(tmp_path):
     tok = gguf_assets.tokenizer_from_metadata(role_metadata())
     tok.save(str(tmp_path / "tokenizer.json"))
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tensorfold_token_roles": tok.prepared_token_roles}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"providerone_token_roles": tok.prepared_token_roles}))
     loaded = load_tokenizer(tmp_path)
     assert tokenizer_identity(loaded) == tokenizer_identity(tok)
     assert loaded.unused_token_ids == frozenset({6})
@@ -103,14 +103,14 @@ def test_prepared_roles_cannot_redefine_native_token_meaning(tmp_path, change):
     tok = gguf_assets.tokenizer_from_metadata(role_metadata())
     tok.save(str(tmp_path / "tokenizer.json"))
     roles = {**tok.prepared_token_roles, **change}
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tensorfold_token_roles": roles}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"providerone_token_roles": roles}))
     with pytest.raises(ValueError):
         load_tokenizer(tmp_path)
 
 
 def test_streams_stop_matching_and_probabilities_apply_prepared_presentation_only():
-    from tensorfold.cuda.reply_text import StopStrings, StreamDecoder, stop_prefix_limit
-    from tensorfold.server.probabilities import TokenBytes
+    from providerone.cuda.reply_text import StopStrings, StreamDecoder, stop_prefix_limit
+    from providerone.server.probabilities import TokenBytes
 
     tok = gguf_assets.tokenizer_from_metadata(role_metadata())
     ids = [2, 4, 5, 6, 3]
@@ -154,7 +154,7 @@ def test_qwen35_pipeline_requires_bound_or_explicit_normalization():
 
 
 def test_unknown_token_inventory_never_invents_generation_eos_from_ple_or_padding():
-    from tensorfold.families.qwen4_exp.frontend_metadata import generation_defaults
+    from providerone.families.qwen4_exp.frontend_metadata import generation_defaults
 
     unknown = {**metadata(), "tokenizer.ggml.pre": "qwen35", "tokenizer.ggml.normalizer.nfc": True,
                "tokenizer.ggml.padding_token_id": 0, "qwen4exp.ple.eos_token_id": 1}
@@ -164,7 +164,7 @@ def test_unknown_token_inventory_never_invents_generation_eos_from_ple_or_paddin
 def actual_gguf_frontend(path):
     import numpy as np
     from gguf_fixture import tiny_model, write
-    from tensorfold.gguf_file import GGUFCheckpoint
+    from providerone.gguf_file import GGUFCheckpoint
 
     tiny_model(path)
     checkpoint = GGUFCheckpoint.open(path)
@@ -220,9 +220,9 @@ def test_source_change_during_tokenizer_preparation_is_not_published(tmp_path, m
 
 
 def test_missing_generation_eos_is_not_inferred_from_ple_metadata(tmp_path, monkeypatch):
-    from tensorfold.gguf_file import GGUFCheckpoint
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
-    from tensorfold.token_metadata import resolve_eos
+    from providerone.gguf_file import GGUFCheckpoint
+    from providerone.families.qwen4_exp.gguf import metadata_config
+    from providerone.token_metadata import resolve_eos
 
     path = actual_gguf_frontend(tmp_path / "model.gguf")
     checkpoint = GGUFCheckpoint.open(path)
@@ -240,8 +240,8 @@ def test_missing_generation_eos_is_not_inferred_from_ple_metadata(tmp_path, monk
 
 
 def test_required_ple_segmentation_is_not_inferred_from_generation_eos(tmp_path, monkeypatch):
-    from tensorfold.gguf_file import GGUFCheckpoint
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
+    from providerone.gguf_file import GGUFCheckpoint
+    from providerone.families.qwen4_exp.gguf import metadata_config
 
     path = actual_gguf_frontend(tmp_path / "model.gguf")
     checkpoint = GGUFCheckpoint.open(path)
@@ -282,7 +282,7 @@ def test_created_temporary_directory_is_owned_before_path_conversion(tmp_path, m
     if cleanup_fails:
         assert len(pending) == 1
         assert primary.__cause__ is cleanup_error
-        assert primary._tensorfold_retained_owners == [str(pending[0])]
+        assert primary._providerone_retained_owners == [str(pending[0])]
     else:
         assert not pending
 
@@ -290,7 +290,7 @@ def test_created_temporary_directory_is_owned_before_path_conversion(tmp_path, m
 def test_actual_app_token_strings_preserve_raw_lexemes_and_empty_nonlexical_rows(tmp_path):
     from types import SimpleNamespace
     from tokenizers import processors
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     data = role_metadata()
     data["tokenizer.ggml.tokens"] = (*data["tokenizer.ggml.tokens"], "Ġ", "Ġhi")
@@ -302,7 +302,7 @@ def test_actual_app_token_strings_preserve_raw_lexemes_and_empty_nonlexical_rows
     tokenizer.post_processor = processors.TemplateProcessing(single="$A <internal-unused>",
                                                               special_tokens=[("<internal-unused>", 6)])
     tokenizer.save(str(tmp_path / "tokenizer.json"))
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tensorfold_token_roles": tokenizer.prepared_token_roles}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"providerone_token_roles": tokenizer.prepared_token_roles}))
     tokenizer = load_tokenizer(tmp_path)
     app = App.__new__(App)
     app.tok, app.engine = tokenizer, SimpleNamespace()

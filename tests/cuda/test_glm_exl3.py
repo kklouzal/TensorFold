@@ -11,7 +11,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.exl3 import format as fmt
+from providerone.cuda.exl3 import format as fmt
 
 
 def _trellis(kt: int, nt: int, seed: int) -> np.ndarray:
@@ -52,7 +52,7 @@ def test_bf16_matmul_rows_are_independent_and_exact():
     """The BF16 matmul (EXL3 checkpoints' non-expert weights): a row alone equals the same row in any window, and the
     fp32 sums match a float64 reference to fp32 rounding."""
 
-    from tensorfold.families.glm5_next.cuda import qmm
+    from providerone.families.glm5_next.cuda import qmm
 
     gen = torch.Generator().manual_seed(1)
     for n, k in ((384, 512), (1024, 4096), (4096, 1024)):
@@ -71,7 +71,7 @@ def test_bf16_matmul_of_a_prompt_chunk_keeps_each_rows_bits():
     """A prompt chunk (hundreds of rows, past the 128-row bucket) through the BF16 matmul, split-K or not, strided or
     not: each row equals its one-row call. 0.3.5.1 refused any EXL3 prompt past 128 tokens here."""
 
-    from tensorfold.families.glm5_next.cuda import qmm
+    from providerone.families.glm5_next.cuda import qmm
 
     gen = torch.Generator().manual_seed(53)
     for n, k in ((512, 1024), (4096, 1024)):
@@ -90,8 +90,8 @@ def test_exl3_experts_match_the_reference_and_rows_are_independent():
     """A layer's routed experts (rotations, trellis GEMVs, SwiGLU) against the float64 reference with the kernels'
     roundings, on synthetic experts; each row alone gives the bits it gets inside a window."""
 
-    from tensorfold.cuda import experts as grouped
-    from tensorfold.families.glm5_next.cuda import exl3_mm
+    from providerone.cuda import experts as grouped
+    from providerone.families.glm5_next.cuda import exl3_mm
 
     D, NI, E, SLOTS, LIMIT = 512, 128, 6, 3, 10.0
     rng = np.random.default_rng(7)

@@ -7,7 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda import padded_linears as prepared  # noqa: E402
+from providerone.families.qwen4_exp.cuda import padded_linears as prepared  # noqa: E402
 
 
 def metadata():

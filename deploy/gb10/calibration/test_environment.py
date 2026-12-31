@@ -34,10 +34,10 @@ from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-ROLE_FILE = Path('/opt/tensorfold-calibration/tools/role.py')
-PRODUCER = Path('/opt/tensorfold-calibration')
-TEST_APP = Path('/opt/tensorfold-modelopt-test')
-TEST_STATE = Path('/opt/tensorfold-modelopt-test-state')
+ROLE_FILE = Path('/opt/providerone-calibration/tools/role.py')
+PRODUCER = Path('/opt/providerone-calibration')
+TEST_APP = Path('/opt/providerone-modelopt-test')
+TEST_STATE = Path('/opt/providerone-modelopt-test-state')
 ROOTS = frozenset(('pytest', 'coverage', 'pytest-cov', 'pytest-instafail', 'pytest-rerunfailures', 'pytest-timeout'))
 REPLACE = frozenset(('pytest',))
 TEST_FILE = 'tests/gpu/torch/quantization/test_tensor_quant_cuda.py'

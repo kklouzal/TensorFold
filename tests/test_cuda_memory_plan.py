@@ -2,8 +2,8 @@
 
 import pytest
 
-from tensorfold.cuda import capacity, geometry
-from tensorfold.families.qwen3_5.cuda.affine_memory import draft_bytes, draft_weights, weight_transform
+from providerone.cuda import capacity, geometry
+from providerone.families.qwen3_5.cuda.affine_memory import draft_bytes, draft_weights, weight_transform
 
 from cuda_27b_headers import TEXT, drafter, target
 

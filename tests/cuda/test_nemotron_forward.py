@@ -11,12 +11,12 @@ if not torch.cuda.is_available():
 
 from nemotron_fakes import tiny_weights  # noqa: E402
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.nemotron_h.cuda import reference as ref  # noqa: E402
-from tensorfold.families.nemotron_h.cuda.decode import CopyIndex, draft_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.nemotron_h.cuda import glue as G  # noqa: E402
-from tensorfold.families.nemotron_h.cuda.engine import Engine  # noqa: E402
-from tensorfold.families.nemotron_h.cuda.mtp import MTPHead  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.nemotron_h.cuda import reference as ref  # noqa: E402
+from providerone.families.nemotron_h.cuda.decode import CopyIndex, draft_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.nemotron_h.cuda import glue as G  # noqa: E402
+from providerone.families.nemotron_h.cuda.engine import Engine  # noqa: E402
+from providerone.families.nemotron_h.cuda.mtp import MTPHead  # noqa: E402
 
 MODEL = os.environ.get("TF_NEMOTRON_MODEL", "/models/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit")
 
@@ -239,8 +239,8 @@ def test_draft_id_subset_equals_serial(tiny, greedy):
 
 
 def test_gpu_sampler_matches_host_rule():
-    from tensorfold.engine.exact_sampling import choose_rows
-    from tensorfold.families.nemotron_h.cuda import sampler as S
+    from providerone.engine.exact_sampling import choose_rows
+    from providerone.families.nemotron_h.cuda import sampler as S
 
     g = torch.Generator(device="cuda").manual_seed(11)
     rows, vocab = 64, 131072
@@ -264,7 +264,7 @@ def test_gpu_sampler_matches_host_rule():
 
 @pytest.mark.skipif(not Path(MODEL, "config.json").is_file(), reason="real checkpoint not mounted")
 def test_real_checkpoint_drafted_equals_serial():
-    from tensorfold.families.nemotron_h.cuda.weights import load
+    from providerone.families.nemotron_h.cuda.weights import load
 
     w = load(MODEL)
     eng = Engine(w, max_len=2048)

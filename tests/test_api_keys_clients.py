@@ -1,8 +1,8 @@
 """Serving and monitoring clients handle credentials without logging them."""
 
-from tensorfold.control.safety import redact
-from tensorfold.control.telemetry import Client
-from tensorfold.cli import build_parser
+from providerone.control.safety import redact
+from providerone.control.telemetry import Client
+from providerone.cli import build_parser
 
 
 def test_serve_accepts_repeated_keys_and_metrics_exception():

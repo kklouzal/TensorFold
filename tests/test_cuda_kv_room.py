@@ -4,9 +4,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity, geometry, kv_arena
-from tensorfold.cuda.streams import KVRoom, PrefixCache
-from tensorfold.families.qwen3_5.cuda.affine_memory import draft_weights, weight_transform
+from providerone.cuda import capacity, geometry, kv_arena
+from providerone.cuda.streams import KVRoom, PrefixCache
+from providerone.families.qwen3_5.cuda.affine_memory import draft_weights, weight_transform
 
 from cuda_27b_headers import DRAFT, TEXT, drafter, target
 

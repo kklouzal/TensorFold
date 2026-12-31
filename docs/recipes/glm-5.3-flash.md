@@ -18,9 +18,9 @@ Contents: [start](#cuda), [EXL3](#exl3), [draft policies](#draft-policies), [con
 Use the [two-rank container setup](../../RUNBOOK.md#nvidia-gpus) and pull the same checkpoint on both ranks:
 
 ```bash
-tensorfold pull TensorFold/GLM-5.3-Flash-MLX-4bit-MTP
-tensorfold serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
+providerone pull TensorFold/GLM-5.3-Flash-MLX-4bit-MTP
+providerone serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 1 --master 192.0.2.1
+providerone serve TensorFold/GLM-5.3-Flash-MLX-4bit-MTP --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
 ```
 
 Rank 1 starts first and rank 0 serves HTTP. Use the same context and drafting settings on both ranks. `--prefill-fp8` is refused: neither checkpoint has an
@@ -155,4 +155,4 @@ The numbers above are from the original project's releases 0.3.x. To measure aga
 note the model and runtime revisions and the draft policy.
 
 The results of the removed MLX backend are in the
-[recipe of that time](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#apple-silicon-mlx).
+[recipe of that time](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#apple-silicon-mlx).

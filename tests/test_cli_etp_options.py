@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, families, hub, serve_options
+from providerone import cli, families, hub, serve_options
 
 
 def parsed(model, degree=None):
@@ -29,7 +29,7 @@ def test_parser_rejects_excluded_degrees(degree):
 
 @pytest.mark.parametrize("degree", [True, False, 2.0, "4", 1, 16])
 def test_programmatic_cli_namespace_rejects_invalid_degrees_before_source_io(degree, monkeypatch):
-    from tensorfold import gguf_file
+    from providerone import gguf_file
 
     args = parsed("checkpoint", 2)
     args.expert_tensor_parallel_size = degree
@@ -48,7 +48,7 @@ def test_programmatic_cli_namespace_rejects_invalid_degrees_before_source_io(deg
     ({"indexer_history": "ram"}, "qwen4_exp"),
 ])
 def test_etp_refuses_incompatible_service_ownership_before_source_io(changes, model_type, monkeypatch):
-    from tensorfold import gguf_file
+    from providerone import gguf_file
 
     args = parsed("checkpoint", 4)
     vars(args).update(changes)
@@ -69,7 +69,7 @@ def test_real_gguf_metadata_passes_service_preflight(tmp_path, degree):
 
 @pytest.mark.parametrize("degree", [None, 2, 4, 8])
 def test_cli_passes_explicit_degree_to_family_factory_only(degree, tmp_path, monkeypatch):
-    from tensorfold.cuda import precision, prompt_precision
+    from providerone.cuda import precision, prompt_precision
 
     class ReachedFactory(Exception):
         pass
@@ -97,8 +97,8 @@ def test_cli_passes_explicit_degree_to_family_factory_only(degree, tmp_path, mon
 @pytest.mark.parametrize("degree", [None, 2, 4, 8])
 def test_family_forwards_explicit_degree_to_engine_only(tmp_path, degree, monkeypatch):
     from gguf_fixture import tiny_model
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
 
     path = tiny_model(tmp_path / "target.gguf", experts=8)
     seen = {}
@@ -134,8 +134,8 @@ def test_family_forwards_explicit_degree_to_engine_only(tmp_path, degree, monkey
 ])
 def test_direct_family_boundary_rejects_invalid_partition_before_engine(tmp_path, changes, monkeypatch):
     from gguf_fixture import tiny_model
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
 
     path = tiny_model(tmp_path / "target.gguf", experts=8)
     monkeypatch.setattr(engine, "FlashNextEngine", lambda *args, **kwargs: pytest.fail("invalid profile reached engine"))
@@ -150,8 +150,8 @@ def test_prepared_manifest_refuses_invalid_degree_before_model_resolution(tmp_pa
     import json
     from test_serving_profile_manifest import profile_files
     from test_serving_profile_positions import UNIQUE_DEPLOYMENT
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.serving_profiles import prepare
 
     root, path, raw = profile_files(tmp_path)
     raw["options"]["expert_tensor_parallel_size"] = degree
@@ -168,10 +168,10 @@ def test_prepared_manifest_validates_actual_partition_before_loading(tmp_path, d
     from gguf_fixture import write
     from test_serving_profile_manifest import profile_files
     from test_serving_profile_positions import UNIQUE_DEPLOYMENT
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
-    from tensorfold.gguf_file import GGUFCheckpoint
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.serving_profiles import prepare
+    from providerone.families.qwen4_exp.gguf import metadata_config
+    from providerone.gguf_file import GGUFCheckpoint
 
     root, path, raw = profile_files(tmp_path)
     source = root / "target/model.gguf"
@@ -196,8 +196,8 @@ def test_prepared_manifest_rejects_incompatible_expert_coverage(tmp_path):
     import json
     from test_serving_profile_manifest import profile_files
     from test_serving_profile_positions import UNIQUE_DEPLOYMENT
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.serving_profiles import prepare
 
     root, path, raw = profile_files(tmp_path)  # Two experts cannot cover four EP groups.
     raw["options"]["expert_tensor_parallel_size"] = 2
@@ -208,8 +208,8 @@ def test_prepared_manifest_rejects_incompatible_expert_coverage(tmp_path):
 
 def test_expert_degree_is_not_a_live_runtime_execution_setting():
     from test_adaptive_runtime import app_for
-    from tensorfold.server import runtime
-    from tensorfold.server.errors import RequestError
+    from providerone.server import runtime
+    from providerone.server.errors import RequestError
 
     app = app_for()
     before = runtime.snapshot(app)

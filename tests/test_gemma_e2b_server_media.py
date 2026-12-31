@@ -3,14 +3,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server.errors import RequestError
-from tensorfold.server.failure_capture import redact_media
-from tensorfold.server.messages import audio_capable, normalize_messages, validate_modalities
-from tensorfold.server import prompts
-from tensorfold.server.responses_translate import _content, messages
-from tensorfold.server.responses import _media_options
-from tensorfold.vision.audio import AudioSource
-from tensorfold.vision.images import split_images
+from providerone.server.errors import RequestError
+from providerone.server.failure_capture import redact_media
+from providerone.server.messages import audio_capable, normalize_messages, validate_modalities
+from providerone.server import prompts
+from providerone.server.responses_translate import _content, messages
+from providerone.server.responses import _media_options
+from providerone.vision.audio import AudioSource
+from providerone.vision.images import split_images
 
 
 def audio_message():
@@ -127,7 +127,7 @@ def test_vision_only_frontend_owns_video_preparation_without_claiming_audio(monk
         return SimpleNamespace(token_ids=(5,6),blocks=((1,2),))
     def legacy_decoder(*args, **kwargs):
         raise AssertionError('owned frontend must preserve its native video timestamps')
-    monkeypatch.setattr('tensorfold.vision.videos.load_videos',legacy_decoder)
+    monkeypatch.setattr('providerone.vision.videos.load_videos',legacy_decoder)
     frontend = SimpleNamespace(audio=False,videos=True,prepare_messages=prepare)
     result = prompts.prepare_images(frontend,value,str,context_limit=8192)
     assert result.tokens == [5,6] and result.vision.blocks == ((1,2),)
@@ -150,7 +150,7 @@ def test_legacy_video_route_forwards_explicit_pts_capability_and_retires_slot(mo
     def prepare(text,images,**kwargs):
         assert kwargs['videos'] == ['validated-video']
         return SimpleNamespace(token_ids=(7,8))
-    monkeypatch.setattr('tensorfold.vision.videos.load_videos',decode)
+    monkeypatch.setattr('providerone.vision.videos.load_videos',decode)
     frontend = SimpleNamespace(videos=True,allow_urls=False,preserve_video_timestamps=preserve,
                                 video_size=lambda *args: (48,48),prepare=prepare)
     if decoder_fails:
@@ -164,8 +164,8 @@ def test_legacy_video_route_forwards_explicit_pts_capability_and_retires_slot(mo
 
 
 def test_actual_gemma_cuda_responses_video_uses_chat_processor_route_without_audio(monkeypatch):
-    from tensorfold.families.gemma4.cuda.vision import GemmaCudaVision
-    from tensorfold.server.api_record_media import video_capable
+    from providerone.families.gemma4.cuda.vision import GemmaCudaVision
+    from providerone.server.api_record_media import video_capable
     # Exercise the actual wrapper methods without allocating the GPU-only tower.
     wrapper = object.__new__(GemmaCudaVision)
     wrapper.videos = True
@@ -179,7 +179,7 @@ def test_actual_gemma_cuda_responses_video_uses_chat_processor_route_without_aud
         seen['decode'] = kwargs
         assert len(clips) == 1
         return ['validated-pts-video']
-    monkeypatch.setattr('tensorfold.vision.videos.load_videos',decode)
+    monkeypatch.setattr('providerone.vision.videos.load_videos',decode)
     app = SimpleNamespace(vision=wrapper)
     options = _media_options(app,SimpleNamespace(durable_conversations=False))
     assert video_capable(app) and options == {'allow_video':True,'allow_audio':False}

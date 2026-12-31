@@ -15,17 +15,17 @@ import sys
 import unittest
 from unittest.mock import patch
 
-from tensorfold.checkpoint_metadata import read_config
-from tensorfold.checkpoint_quantization import effective_config
+from providerone.checkpoint_metadata import read_config
+from providerone.checkpoint_quantization import effective_config
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / "src/tensorfold/families/qwen3_5/cuda"
-spec = importlib.util.spec_from_file_location("qwen35_config_real_metadata", ROOT / "src/tensorfold/tensor_file.py")
+SOURCE = ROOT / "src/providerone/families/qwen3_5/cuda"
+spec = importlib.util.spec_from_file_location("qwen35_config_real_metadata", ROOT / "src/providerone/tensor_file.py")
 HEADER = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(HEADER)
 
 
-spec = importlib.util.spec_from_file_location("qwen35_config_python_file_scope", ROOT / "src/tensorfold/file_io.py")
+spec = importlib.util.spec_from_file_location("qwen35_config_python_file_scope", ROOT / "src/providerone/file_io.py")
 FILE_IO = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(FILE_IO)
 
@@ -65,7 +65,7 @@ def config(path):
 
 
 def format_api(family):
-    path = ROOT / f"src/tensorfold/cuda/{family}/format.py"
+    path = ROOT / f"src/providerone/cuda/{family}/format.py"
     names = ({"read_header", "read_scalar", "config_fields", "is_exl3", "scan", "Checkpoint"} if family == "exl3"
              else {"config_block", "is_quantized"})
     nodes = [n for n in ast.parse(path.read_text()).body if isinstance(n, (ast.FunctionDef, ast.ClassDef)) and n.name in names]
@@ -104,7 +104,7 @@ def reference():
 class ConfigMetadataControls(unittest.TestCase):
     def setUp(self):
         self.owner_patch = patch.object(FILE_IO, "_owned_slot", PythonDescriptorOwner)
-        self.module_patch = patch.dict(sys.modules, {"tensorfold.file_io": FILE_IO})
+        self.module_patch = patch.dict(sys.modules, {"providerone.file_io": FILE_IO})
         self.owner_patch.start()
         self.module_patch.start()
         self.addCleanup(self.owner_patch.stop)
@@ -296,7 +296,7 @@ class ConfigMetadataControls(unittest.TestCase):
                     function(model)
 
     def test_every_reopened_family_configuration_uses_shared_reader(self):
-        for path in [SOURCE / name for name in ("weights.py", "nvfp4_load.py", "exl3_load.py")] + [ROOT / f"src/tensorfold/cuda/{family}/format.py" for family in ("exl3", "nvfp4")]:
+        for path in [SOURCE / name for name in ("weights.py", "nvfp4_load.py", "exl3_load.py")] + [ROOT / f"src/providerone/cuda/{family}/format.py" for family in ("exl3", "nvfp4")]:
             tree = ast.parse(path.read_text())
             self.assertFalse(any(isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute)
                                  and n.func.attr in ("loads", "load", "read_text")

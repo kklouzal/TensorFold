@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda import comm
+from providerone.cuda import comm
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="NCCL is outside the native Windows runtime contract")
 

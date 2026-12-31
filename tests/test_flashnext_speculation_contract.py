@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry, checkpoint_method
+from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry, checkpoint_method
 
 
 @pytest.mark.parametrize("depth,rows", [(0, 1), (1, 2), (2, 3), (3, 4), (15, 16)])
@@ -69,7 +69,7 @@ def test_stock_mtp_optional_null_architectures_remains_valid(tmp_path):
 @pytest.fixture
 def decoder(monkeypatch):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda import decode
+    from providerone.families.qwen4_exp.cuda import decode
 
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     consumed, proposals, maintenance = [], [], []
@@ -190,7 +190,7 @@ def test_invalid_precommit_stop_decisions_fail_before_state_publication(decoder,
 @pytest.mark.parametrize("rank", [0, 1])
 def test_serial_tensor_parallel_stop_decision_uses_only_leader_and_same_boundary(rank):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda.speculation import collective_prefix_limit
+    from providerone.families.qwen4_exp.cuda.speculation import collective_prefix_limit
 
     calls = []
 
@@ -209,7 +209,7 @@ def test_serial_tensor_parallel_stop_decision_uses_only_leader_and_same_boundary
 
 def test_leader_tokenizer_failure_publishes_error_status_before_propagation():
     pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda.speculation import collective_prefix_limit
+    from providerone.families.qwen4_exp.cuda.speculation import collective_prefix_limit
 
     sent = []
 
@@ -230,7 +230,7 @@ def test_leader_tokenizer_failure_publishes_error_status_before_propagation():
 
 
 def test_background_continuation_keeps_pure_stop_policy_over_the_whole_reply():
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
     seen = []
 

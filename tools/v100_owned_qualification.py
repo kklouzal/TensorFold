@@ -19,8 +19,8 @@ import math
 import resource
 import time
 
-from tensorfold.cleanup import raise_failures, rollback
-from tensorfold.cuda.cohort import FAILURE_FD_ENV, notify_failure
+from providerone.cleanup import raise_failures, rollback
+from providerone.cuda.cohort import FAILURE_FD_ENV, notify_failure
 
 if __package__:
     from .benchmark_output import write_json
@@ -45,7 +45,7 @@ def _prompt_digest(tokens):
 def _history_input(path, capacity=None, context=None):
     # This deliberately small DATA schema carries no request bodies or gold.
     # Five names/scalars plus C fixed-width SHA strings fit this ASCII bound.
-    from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+    from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
     limit = MAX_MESSAGE_BYTES if capacity is None else 1024 + 256 * capacity
     with Path(path).open("rb") as source:
         raw = source.read(limit + 1)
@@ -77,7 +77,7 @@ def _history_input(path, capacity=None, context=None):
 
 
 def _history_resources(capacity, input_limit):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy, _json_parse_payload, _json_tree_payload,
         _python_layout, _streamed_json_encoding_payload,
     )
@@ -127,7 +127,7 @@ def _router_input(path):
         raise ValueError("router-row input exceeds 4096 bytes")
     data = object_json(raw)
     if (set(data) != {"schema", "run_identity", "prompt_token_ids_sha256"}
-            or data["schema"] != "tensorfold.router-row-input-v1"
+            or data["schema"] != "providerone.router-row-input-v1"
             or type(data["run_identity"]) is not str or len(data["run_identity"]) != 32
             or any(c not in "0123456789abcdef" for c in data["run_identity"])):
         raise ValueError("router-row input requires its fresh bounded run identity")
@@ -242,7 +242,7 @@ class _RouterRows:
             raise ValueError("router stage marker exceeds 512 bytes")
         marker = object_json(raw)
         if (set(marker) != {"schema", "run_identity", "stage"}
-                or marker["schema"] != "tensorfold.router-row-stage-v1"
+                or marker["schema"] != "providerone.router-row-stage-v1"
                 or marker["run_identity"] != self.data["run_identity"]
                 or marker["stage"] not in {"baseline-c8-mtp", "baseline-c8-mtp-repeat", "alone-2-mtp",
                                             "alone-2-serial", "alone-7-mtp", "alone-7-serial", "baseline-c8-serial"}):
@@ -336,9 +336,9 @@ class _RouterRows:
                     raise ValueError("router capture lacks successful target submission")
                 self.records.extend(self.pending)
                 self.pending = []
-                from tensorfold.server.stats import INSTANCE_ID
+                from providerone.server.stats import INSTANCE_ID
                 receipt = {
-                    "schema": "tensorfold.router-row-capture-v1", "diagnostic_only": True,
+                    "schema": "providerone.router-row-capture-v1", "diagnostic_only": True,
                     "rank": self.engine.rank, "run_identity": self.data["run_identity"], "server_instance": INSTANCE_ID,
                     "input_sha256": self.input_sha, "stage_path": str((self.output / "router-row-stage.json").absolute()),
                     "resources": self.resources, "weights": self.weight_record,
@@ -393,7 +393,7 @@ def _ragged_input(path):
         raw = source.read(limit + 1)
     if len(raw) > limit:
         raise ValueError('ragged replay input exceeds fixed byte bound')
-    expected = {'schema': 'tensorfold.native-ragged-replay-input-v2', 'key': [28, 8],
+    expected = {'schema': 'providerone.native-ragged-replay-input-v2', 'key': [28, 8],
                 'layouts': [list(counts) for counts in _ragged_module().LAYOUTS],
                 'slots': 10, 'maximum_context_rows': 10, 'comparison': 'bit-exact',
                 'mtp_single_row_groups': list(_ragged_module().MTP_SINGLE_ROW_GROUPS)}
@@ -411,13 +411,13 @@ def _ragged_input(path):
 
 
 def _ragged_resources(args, cli, path):
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Config
+    from providerone.families.qwen4_exp.cuda.weight_types import Config
     if (args.draft_method != 'mtp' or args.mtp_drafts != 4 or args.no_drafts or args.no_graphs
             or str(args.parallel).lower() == 'auto' or cli._parallel(args.parallel) != 24
             or args.context != 262144):
         raise ValueError('ragged oracle requires explicit MTP4/graphs/24/full262144 before construction')
-    if any(os.environ.get(name) for name in ('TENSORFOLD_MEMORY_RESERVE_GIB',
-            'TENSORFOLD_CUDA_MEMORY_RESERVE_GIB', 'TENSORFOLD_CUDA_MEMORY_LIMIT_GB', 'TENSORFOLD_MULTI_GRAPH_MIB')):
+    if any(os.environ.get(name) for name in ('PROVIDERONE_MEMORY_RESERVE_GIB',
+            'PROVIDERONE_CUDA_MEMORY_RESERVE_GIB', 'PROVIDERONE_CUDA_MEMORY_LIMIT_GB', 'PROVIDERONE_MULTI_GRAPH_MIB')):
         raise ValueError('ragged oracle requires unchanged default memory floors and AUTO graphs')
     digest = _ragged_input(path)
     cfg = Config.read(cli._config_dir(args.model))
@@ -452,8 +452,8 @@ def _ragged_accounting(record, capacity, *, rank, graph_budget, sample, states):
     Capture-settlement allocator fields retain their original startup timing;
     sample is a separate fresh, quiescent before/after-probe CUDA observation.
     """
-    from tensorfold.cuda.capacity import cuda_reserve_bytes
-    from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
+    from providerone.cuda.capacity import cuda_reserve_bytes
+    from providerone.families.qwen4_exp.cuda.exact_graph_policy import parse_policy
 
     def integers(source, names, *, signed=()):
         result = {}
@@ -502,7 +502,7 @@ def _ragged_accounting(record, capacity, *, rank, graph_budget, sample, states):
             signed=('physical_delta_bytes', 'allocated_delta_bytes', 'reserved_delta_bytes'))
         # A round-captured key's single capture reports its role as "<role>-round".
         key = (observed['role'].removesuffix('-round'), row['rows'], row['participants'])
-        if (observed['schema'] != 'tensorfold.exact-graph-key-v1' or observed['admitted'] is not True
+        if (observed['schema'] != 'providerone.exact-graph-key-v1' or observed['admitted'] is not True
                 or key not in expected or row['rank'] != rank or row['prior_keys'] != index
                 or row['prior_bytes'] != charged or row['budget_bytes'] != graph_budget or row['pieces'] <= 0
                 or item_fields['bytes'] != max(0, row['physical_delta_bytes']) or item_fields['pieces'] != row['pieces']):
@@ -572,7 +572,7 @@ def _ragged_accounting(record, capacity, *, rank, graph_budget, sample, states):
             or [row['capacity'] for row in state_rows] != capacities
             or any(row['logical_context'] != 262144 or row['pos'] or row['mtp_len'] for row in state_rows)):
         raise ValueError('ragged accounting actual States differ from full reserved clean idle windows')
-    return {'schema': 'tensorfold.native-ragged-accounting-v2', 'rank': rank,
+    return {'schema': 'providerone.native-ragged-accounting-v2', 'rank': rank,
             'capture_settlement': {**totals, 'allocator': pool, 'keys': observations},
             'catalogue': {'policy': policy['policy'], 'evidence_sha256': policy['evidence_sha256'], **shapes, 'declined_keys': []},
             'capacity': {**commitments, 'startup_capacities': list(capacities), 'future_service': future,
@@ -717,7 +717,7 @@ class _PreparedFeatures:
             "private_pool_spare_bytes": None if request is None else _feature_integer(
                 preparation.private_spare_bytes, "preparation pool spare", optional=True),
             "source_sha256": source}
-        self.marker = {"schema": "tensorfold.prepared-features-v1", "rank": engine.rank,
+        self.marker = {"schema": "providerone.prepared-features-v1", "rank": engine.rank,
             "directory": self.directory.name, "expected_roles": list(self.graphs),
             "grouped_gate_up": self.grouped_gate_up, "preparation": self.preparation,
             "roles": records if self.graphs else None, "resources": dict(resources),
@@ -867,7 +867,7 @@ def _gdn_batch_preflight(args, cli):
 
 
 def _gdn_batch_resources(plan, output):
-    from tensorfold.cuda.sm70 import gdn_native
+    from providerone.cuda.sm70 import gdn_native
     if not all(callable(getattr(gdn_native, name, None)) for name in ('batch_chain', 'chain')):
         raise ValueError('installed runtime lacks GDN batch/scalar witness before construction')
     if not any(c['level'] == 24 and not c['warmup'] for c in plan['cohorts']):
@@ -933,7 +933,7 @@ class _GDNBatchParity:
     def __init__(self, engine, resources, output, *, module=None, allocator=None, writer=None):
         import torch
         from types import SimpleNamespace
-        from tensorfold.cuda.sm70 import gdn_native
+        from providerone.cuda.sm70 import gdn_native
         self.engine, self.resources, self.rank = engine, resources, engine.rank
         self.module = gdn_native if module is None else module
         self.original, self.scalar = self.module.batch_chain, self.module.chain
@@ -979,7 +979,7 @@ class _GDNBatchParity:
         self._publish()
 
     def _publish(self):
-        self.published = {'schema': 'tensorfold.gdn-batch-parity-v1', 'rank': self.rank,
+        self.published = {'schema': 'providerone.gdn-batch-parity-v1', 'rank': self.rank,
             'closed': self.closed, 'failed': self.failed, 'calls': self.calls, 'maximum_states': self.maximum_states,
             'counts': [dict(x) for x in self.counts], 'segment_count': self.segment_count,
             'segment_rows': self.segment_rows, 'sources': dict(self.sources),
@@ -1299,7 +1299,7 @@ def prepare_gdn_batch_parity(engine, resources, output):
 def _normalization_resources(output):
     # OwnerBuffers.from_text caps every prepared role at min(rows,256).
     rows = 256
-    from tensorfold.cuda.sm70 import reference_owner_tiles
+    from providerone.cuda.sm70 import reference_owner_tiles
     if not all(callable(getattr(reference_owner_tiles, name, None)) for name in
                ('merge_global_statistics', 'global_normalization_workspace_bytes')):
         raise ValueError('installed runtime lacks normalization parity capability before construction')
@@ -1307,7 +1307,7 @@ def _normalization_resources(output):
     base = _history_resources(3 * 49 + 16 + (path_chars + 1023) // 1024, 4096)
     # One same-dtype D2H file at a time; binary payload, streaming writer/hash,
     # bounded source-file identities and metadata, never JSON float arrays.
-    from tensorfold.families.qwen4_exp.cuda import history_owner
+    from providerone.families.qwen4_exp.cuda import history_owner
     source_bytes = sum(Path(path).stat().st_size for path in
                        (__file__, reference_owner_tiles.__file__, history_owner.__file__))
     extra = 8 * rows * 12 * 2 * 4 + 2 * 65536 + source_bytes
@@ -1319,7 +1319,7 @@ def _normalization_resources(output):
 
 
 def _q8_parity_resources(plan, output):
-    from tensorfold.families.qwen4_exp.cuda import history_owner
+    from providerone.families.qwen4_exp.cuda import history_owner
     if not callable(getattr(history_owner, '_prepare_reference', None)):
         raise ValueError('installed Q8 witness lacks the retained reference before construction')
     cohort = next((c for c in plan['cohorts'] if not c['warmup'] and c['level'] == 24), None)
@@ -1375,8 +1375,8 @@ class _Q8PreparationParity:
 
     def __init__(self, engine, resources, output, *, module=None, reference=None, allocator=None, fence=None):
         import torch
-        from tensorfold.cuda.sm70 import family_ops
-        from tensorfold.families.qwen4_exp.cuda import history_owner
+        from providerone.cuda.sm70 import family_ops
+        from providerone.families.qwen4_exp.cuda import history_owner
         self.engine, self.resources, self.rank = engine, resources, engine.rank
         self.decoder = _q8_witness_region(engine)
         self.module = family_ops if module is None else module
@@ -1431,7 +1431,7 @@ class _Q8PreparationParity:
         self._publish()
 
     def _publish(self):
-        self.published = {'schema': 'tensorfold.q8-preparation-parity-v1', 'rank': self.rank,
+        self.published = {'schema': 'providerone.q8-preparation-parity-v1', 'rank': self.rank,
             'selected': self.selected, 'completed': self.completed, 'closed': self.closed, 'failed': self.failed,
             'calls': self.calls, 'matched': self.matches, 'counts': list(self.counts),
             'cohort_id': self.resources['cohort_id'], 'benchmark_plan_sha256': self.resources.get('input_sha256'),
@@ -1692,8 +1692,8 @@ class _NormalizationParity:
     """Same-input all-rank diagnostic; never installed by ordinary serving."""
     def __init__(self, engine, output, resources, *, module=None, scalar=None, writer=None):
         import torch
-        from tensorfold.cuda.sm70 import reference_owner_tiles
-        from tensorfold.families.qwen4_exp.cuda.history_owner import merge_statistics
+        from providerone.cuda.sm70 import reference_owner_tiles
+        from providerone.families.qwen4_exp.cuda.history_owner import merge_statistics
         self.engine, self.output, self.resources = engine, Path(output), resources
         self.rank = engine.rank
         self.module = reference_owner_tiles if module is None else module
@@ -1761,7 +1761,7 @@ class _NormalizationParity:
         self._publish()
 
     def _publish(self):
-        self.published = {'schema': 'tensorfold.normalization-parity-v1', 'diagnostic_only': True,
+        self.published = {'schema': 'providerone.normalization-parity-v1', 'diagnostic_only': True,
             'rank': self.rank, 'sources': dict(self.sources), 'failed': self.failed,
             'resources': dict(self.resources), 'closed': self.closed,
             'role_layouts': dict(self.role_layouts), 'geometry': {k: dict(v) for k, v in self.geometry.items()},
@@ -2002,7 +2002,7 @@ def _observer_failure(engine, primary):
         rank = getattr(engine, "rank", None)
         record = {"rank": rank if type(rank) is int else None, "type": type(primary).__name__[:128],
                   "message": message, "where": where}
-        print("[tensorfold] private observer failure " + json.dumps(record, allow_nan=False),
+        print("[providerone] private observer failure " + json.dumps(record, allow_nan=False),
               file=sys.stderr, flush=True)
     except BaseException as error:  # noqa: BLE001 - retained and raised with the primary after notification
         errors[0] = error
@@ -2134,7 +2134,7 @@ class _HistoryAttestation:
                        for key in ("wire", "slot", "slot_generation", "cached_length"))
                 or type(tp.prefix_operation) is not int or tp.prefix_operation < 0):
             raise ValueError("history attestation corpus, wire, slot or generation mismatch")
-        return {"schema": "tensorfold.private-owned-history-v1", "rank": engine.rank, "world": engine.tp,
+        return {"schema": "providerone.private-owned-history-v1", "rank": engine.rank, "world": engine.tp,
                 "prefix_sequence": tp.prefix_operation, "input_sha256": self.input_sha,
                 "C": data["C"], "N": data["N"], "R": data["R"], "L": data["L"],
                 "coordinate_profile_identity": coordinate, "plan_identity": list(engine._owned_expert_plan.identity),
@@ -2505,8 +2505,8 @@ class _SchedulerTrace:
         setattr(owner, name, wrapped)
 
     def install(self, observer):
-        from tensorfold.families.qwen4_exp.cuda import history_owner
-        from tensorfold.cuda.sm70 import family_ops
+        from providerone.families.qwen4_exp.cuda import history_owner
+        from providerone.cuda.sm70 import family_ops
 
         adapter, decoder = self.engine.tp_decoder, observer.decoder
         for owner, name, label in ((adapter, "_invoke", "TP.publish_execute_vote_retire"),
@@ -2571,8 +2571,8 @@ class _SchedulerTrace:
 
 def _trace_inventory(engine, output, *, writer=None):
     if writer is None:writer=write_json
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat, GGUFPacked
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat, GGUFPacked
+    from providerone.cuda.sm70 import family_ops
     buffers = {}
     for name in ("buf", "pbuf", "mbuf"):
         buf = getattr(engine.multi, name)
@@ -2633,7 +2633,7 @@ class _BenchmarkObserver:
     """Private current-stream inclusive envelopes; four events reused per cohort."""
     def __init__(self, engine, plan, *, events=None, timed=True, strict=False, segment_journal=None, preparation_witness=None, commit_trace=None):
         import torch
-        from tensorfold.server.stats import INSTANCE_ID
+        from providerone.server.stats import INSTANCE_ID
         self.server_instance_id = INSTANCE_ID
         self.engine, self.plan = engine, plan
         self.decoder, self.observations = engine.multi, engine.multi.controller.work_observations
@@ -2651,7 +2651,7 @@ class _BenchmarkObserver:
         self.cases = {tuple(request["prefix"]): (cohort, request)
                       for cohort in plan["cohorts"] for request in cohort["requests"]}
         self.prefix_lengths = sorted({len(prefix) for prefix in self.cases})
-        self.published = {"schema": "tensorfold.private-benchmark-v1", "run_identity": plan["run_identity"],
+        self.published = {"schema": "providerone.private-benchmark-v1", "run_identity": plan["run_identity"],
                           "server_instance_id": self.server_instance_id, "cohorts": {}}
         self.stream = None
         self._publish()
@@ -2745,7 +2745,7 @@ class _BenchmarkObserver:
             rows[str(key)].update(completed=len(record["done"]), prompt_hashes=sorted(record["hashes"]))
             for name in ("prefill_ms", "decode_ms"):
                 rows[str(key)][name] = record.get(name)
-        self.published = {"schema": "tensorfold.private-benchmark-v1", "run_identity": self.plan["run_identity"],
+        self.published = {"schema": "providerone.private-benchmark-v1", "run_identity": self.plan["run_identity"],
                           "server_instance_id": self.server_instance_id,
                           "clock": "rank0 actual CUDA current stream; overlapping inclusive envelopes/host gaps, no TP token multiplier", "cohorts": rows}
         if self.segment_journal is not None:
@@ -3028,7 +3028,7 @@ def _prepared_teacher_input(operation, teacher, plan_path):
     if len(control) > 8 << 20:
         raise ValueError('prepared teacher control exceeds bounded metadata envelope')
     sizes.append(len(control))
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     artifacts = payloads['execution_manifest'].get('artifacts')
     if (type(artifacts) is not dict or not artifacts or any(type(row) is not dict
             or type(row.get('size')) is not int or row['size'] < 0 for row in artifacts.values())):
@@ -3044,7 +3044,7 @@ def _prepared_teacher_input(operation, teacher, plan_path):
 
 
 def _prepared_teacher_credit(teacher, selected):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_parse_payload,
         _json_payload_policy,
         _json_tree_payload,
@@ -3085,7 +3085,7 @@ def _teacher_client_credit(teacher, client_bytes):
     """Parent-only client working set; original loading/serving bind pays it."""
     if type(client_bytes) is not int or not 0 < client_bytes <= 8 << 20:
         raise ValueError('bounded teacher client declaration required')
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy, _json_parse_payload, _json_tree_payload,
         _http_json_encoding_payload, _streamed_json_encoding_payload, _python_layout,
     )
@@ -3113,7 +3113,7 @@ def _teacher_client_credit(teacher, client_bytes):
 
 
 def _owned_model_startup_fields(engine, profile, observer, role):
-    from tensorfold.server.stats import INSTANCE_ID
+    from providerone.server.stats import INSTANCE_ID
     states = engine.multi.states
     fields = {role + '_profile': profile, role + '_worker_PID': os.getpid(), role + '_server_instance_id': INSTANCE_ID,
         role + '_windows': {'full_resident': engine.multi.full_resident, 'slots': len(states),
@@ -3126,7 +3126,7 @@ def _owned_model_startup_fields(engine, profile, observer, role):
 
 
 def _owned_client_service(stats, spec, instance, role, *, prepared_manifest=None):
-    if spec.get('schema') == 'tensorfold.target-window-teacher-client-v4':
+    if spec.get('schema') == 'providerone.target-window-teacher-client-v4':
         return _model_contract().prepared_teacher_contract(window=True).validate_service(
             stats, spec, instance, prepared_manifest=prepared_manifest)
     if __package__:
@@ -3139,8 +3139,8 @@ def _owned_client_service(stats, spec, instance, role, *, prepared_manifest=None
     expected = spec['expected_service']
     expert = stats['capacity_plan']['expert_parallel']
     families = stats['runtime']['execution']['execution_families']
-    prepared_teacher = spec.get('schema') in ('tensorfold.prepared-expert-teacher-client-v1',
-                                             'tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
+    prepared_teacher = spec.get('schema') in ('providerone.prepared-expert-teacher-client-v1',
+                                             'providerone.prepared-expert-teacher-numa-client-v2', 'providerone.numerical-teacher-client-v3')
     expected_trial = ({key: expected[key] for key in ('kernel_family', 'graph_family')}
                       if prepared_teacher else None)
     if (effective['instance_id'] != instance or effective['model']['id'] != spec['model']
@@ -3193,11 +3193,11 @@ def _owned_client_open(owner, role, *, deadline=None):
     for rank in range(8):
         row = _teacher_module()._owned_teacher_object(_teacher_module()._owned_teacher_read(owner.output / f'rank-{rank}.json', 8 << 20))
         windows, expected = row.get(role + '_windows', {}), spec['expected_service']
-        if spec.get('schema') == 'tensorfold.target-window-teacher-client-v4':
+        if spec.get('schema') == 'providerone.target-window-teacher-client-v4':
             _model_contract().prepared_teacher_contract(window=True).validate_startup(row, spec)
         else:
-            if spec.get('schema') in ('tensorfold.prepared-expert-teacher-client-v1',
-                                      'tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3'):
+            if spec.get('schema') in ('providerone.prepared-expert-teacher-client-v1',
+                                      'providerone.prepared-expert-teacher-numa-client-v2', 'providerone.numerical-teacher-client-v3'):
                 _prepared_teacher_startup(row, spec)
             if (row.get('rank') != rank or row.get('mtp_banks') != 0 or windows.get('full_resident') is not True
                     or windows.get('slots') != expected['resident_capacity']
@@ -3251,7 +3251,7 @@ class _TeacherClient:
             import openai_protocol as protocol
         spec, plan = self.selected['data'], self.teacher['data']
         client, control, before, instance = _owned_client_open(self, 'teacher')
-        numa = spec.get('schema') in ('tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
+        numa = spec.get('schema') in ('providerone.prepared-expert-teacher-numa-client-v2', 'providerone.numerical-teacher-client-v3')
         if numa:
             control.check()
             contract = _model_contract().prepared_teacher_contract(numa=True, numerical='numerical_trial' in spec)
@@ -3264,7 +3264,7 @@ class _TeacherClient:
         reply = client.call('teacher-completion', body, path='/v1/completions', read_control=control)
         protocol.chunk_fields(reply)
         count = protocol.completion_usage(reply['usage'], plan['max_frames'], prompt=True)
-        choices, runtime = reply.get('choices'), reply.get('tensorfold', {})
+        choices, runtime = reply.get('choices'), reply.get('providerone', {})
         ids = runtime.get('token_ids')
         if (type(choices) is not list or len(choices) != 1 or type(choices[0].get('text')) is not str
                 or choices[0].get('index') != 0 or choices[0].get('finish_reason') not in ('stop', 'length')
@@ -3283,7 +3283,7 @@ class _TeacherClient:
                     _owned_client_service(final, spec, instance, 'teacher', prepared_manifest=prepared_manifest))
         if observed != before:
             raise ValueError('teacher service identity/configuration changed during its one request')
-        self.result = {'schema': (contract.CLIENT_REPORT_SCHEMA if numa else 'tensorfold.owned-teacher-client-report-v1'),
+        self.result = {'schema': (contract.CLIENT_REPORT_SCHEMA if numa else 'providerone.owned-teacher-client-report-v1'),
                        'complete': True,
                        'post_attempts': self.post_attempts, 'teacher_plan_sha256': self.teacher['input_sha256'],
                        'teacher_client_sha256': self.selected['sha256'], 'mode': plan['mode'],
@@ -3326,7 +3326,7 @@ def _teacher_model_observer(output):
     return _owned_model_observer(output, 'teacher')
 
 def _teacher_operation_credit(teacher, client_bytes, observer):
-    if teacher['data'].get('schema') == 'tensorfold.target-window-teacher-plan-v1':
+    if teacher['data'].get('schema') == 'providerone.target-window-teacher-plan-v1':
         _model_contract().prepared_teacher_contract(window=True).client_credit(teacher, client_bytes)
     else:
         _teacher_client_credit(teacher, client_bytes)
@@ -3454,7 +3454,7 @@ def _teacher_model_result(output, teacher, selected, observer, authority):
                 or record.get('observer', {}).get('sha256') != observer['source']['sha256']):
             raise ValueError('teacher child native record differs from its actual worker/source/contract')
         native.append(_teacher_file(paths[0], root, rank=rank))
-    numa = selected['data'].get('schema') in ('tensorfold.prepared-expert-teacher-numa-client-v2', 'tensorfold.numerical-teacher-client-v3')
+    numa = selected['data'].get('schema') in ('providerone.prepared-expert-teacher-numa-client-v2', 'providerone.numerical-teacher-client-v3')
     contract = _model_contract().prepared_teacher_contract(numa=True, numerical=
         'numerical_trial' in selected['data']) if numa else _model_contract()
     result = {'schema': contract.RESULT_SCHEMA, 'teacher_plan_sha256': teacher['input_sha256'],
@@ -3493,7 +3493,7 @@ def _benchmark_client_input(path, plan_sha):
 
 
 def _benchmark_resources(plan, plan_bytes, selected, trace, native):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy, _json_parse_payload, _json_tree_payload, _http_json_encoding_payload,
     )
     policy = _json_payload_policy()
@@ -3544,7 +3544,7 @@ def _benchmark_headroom(engine, trace):
 
 
 def _prepare_closed_benchmark(engine, observer, prepared):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     decoder, expected = engine.multi, _model_contract().SERVICE
     states = decoder.states
     obligation = (prepared['resources']['global_host_obligation_bytes'], prepared['plan_sha256'])
@@ -3592,7 +3592,7 @@ def _prepare_closed_benchmark(engine, observer, prepared):
                     'prompt_hashes': sorted(observer.records.get(c['id'], {}).get('hashes', ()))}
                    for c in observer.plan['cohorts']]
         write_json(observer.directory / 'summary.json', {
-            'schema': 'tensorfold.owned-benchmark-rank-result-v1', 'rank': engine.rank, 'world': engine.tp,
+            'schema': 'providerone.owned-benchmark-rank-result-v1', 'rank': engine.rank, 'world': engine.tp,
             'closed': retired, 'finished': observer.finished, 'failed': observer.failed is not None or not retired or not observer.finished,
             'benchmark_plan_sha256': prepared['plan_sha256'], 'benchmark_client_sha256': prepared['client']['sha256'],
             'run_identity': observer.plan['run_identity'], 'server_instance_id': observer.server_instance_id,
@@ -3673,7 +3673,7 @@ class _BenchmarkClient:
         _benchmark_trace_files(self.output, plan, self.prepared['trace'])
         if _source_sha(module.__file__) != source or _source_sha(__file__) != self.producer_sha:
             raise ValueError('closed benchmark source changed during client work')
-        self.result = {'schema': 'tensorfold.owned-benchmark-client-report-v1', 'complete': True,
+        self.result = {'schema': 'providerone.owned-benchmark-client-report-v1', 'complete': True,
             'client_protocol_passed': True, 'benchmark_plan_sha256': self.prepared['plan_sha256'],
             'benchmark_client_sha256': self.selected['sha256'], 'run_identity': plan['run_identity'],
             'server_instance_id': instance, 'matrix_passed': True, 'observed_trace': True,
@@ -3694,7 +3694,7 @@ def _benchmark_model_result(output, prepared):
         if len(paths) != 1:
             raise ValueError('benchmark requires one actual closed native record per rank')
         observed = _teacher_module()._owned_teacher_object(_teacher_module()._owned_teacher_read(paths[0], 4 << 20))
-        if (record.get('schema') != 'tensorfold.owned-benchmark-rank-result-v1'
+        if (record.get('schema') != 'providerone.owned-benchmark-rank-result-v1'
                 or record.get('rank') != rank or record.get('world') != 8 or record.get('closed') is not True
                 or record.get('finished') is not True or record.get('failed') is not False
                 or record.get('benchmark_plan_sha256') != prepared['plan_sha256']
@@ -3756,23 +3756,23 @@ def _teacher_preflight(args, teacher, cli, *, prepared_operation=None, selected=
         grouped = selected.grouped_gate_up_rows
         if (actual != expected or grouped != (4 if expected['gu'] == 'incumbent' else None)
                 or not args.no_graphs or cli._parallel(args.parallel) != 24
-                or os.environ.get('TENSORFOLD_PREFILL_ROWS') != '256'
+                or os.environ.get('PROVIDERONE_PREFILL_ROWS') != '256'
                 or str(args.execution_profile_manifest) != prepared_operation['execution_manifest']['path']
                 or selected.execution_rows is not None or selected.reference_tiles
                 or selected.dense_implementation is not None
                 or selected.onecat_device_budget_bytes != (None if expected['gu'] == 'incumbent' else 117976064)
                 or selected.onecat_global_host_bytes != (None if expected['gu'] == 'incumbent' else 67108864)):
             raise ValueError('prepared teacher requires its exact expert selector and P256/E24/NONE CLI')
-        if 'numa' in prepared_operation and (os.environ.get('TENSORFOLD_NUMA_PLAN') != prepared_operation['numa']['plan']['path']
-                or os.environ.get('TENSORFOLD_NUMA_PLAN_SHA256') != prepared_operation['numa']['plan']['sha256']
-                or os.environ.get('TENSORFOLD_NUMA_RANK') != str(args.rank)
-                or os.environ.get('TENSORFOLD_NUMA_RECEIPT_DIR') != '/evidence/numa'
+        if 'numa' in prepared_operation and (os.environ.get('PROVIDERONE_NUMA_PLAN') != prepared_operation['numa']['plan']['path']
+                or os.environ.get('PROVIDERONE_NUMA_PLAN_SHA256') != prepared_operation['numa']['plan']['sha256']
+                or os.environ.get('PROVIDERONE_NUMA_RANK') != str(args.rank)
+                or os.environ.get('PROVIDERONE_NUMA_RECEIPT_DIR') != '/evidence/numa'
                 or os.environ.get('NCCL_IGNORE_CPU_AFFINITY') != '0'):
             raise ValueError('prepared teacher worker did not inherit its exact NUMA bootstrap authority')
     if not args.no_graphs:
         # This admits intent only. The typed, funded HC catalogue is mandatory
         # after construction and before any teacher hook can be installed.
-        from tensorfold.cuda.sm70.execution_policy import PROFILE_ENV
+        from providerone.cuda.sm70.execution_policy import PROFILE_ENV
         if (getattr(args, 'indexer_history', 'gpu') != 'gpu'
                 or getattr(args, 'vram_experts', None) is not None
                 or os.environ.get(PROFILE_ENV, 'reference') != 'reference'):
@@ -3800,7 +3800,7 @@ def prepare_owned_teacher(engine, prepared, output, *, hc_graphs=False):
         _model_contract().prepared_teacher_contract(numerical=True).validate_engine(engine, operation)
     profile = bound_receipt(engine)
     if operation is not None:
-        from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+        from providerone.families.qwen4_exp.cuda.execution_identity import digest
         local = engine._execution_bind_local
         binding = engine.capacity_plan.get('execution_profile_binding')
         contents = {}
@@ -3823,7 +3823,7 @@ def prepare_owned_teacher(engine, prepared, output, *, hc_graphs=False):
         profile['teacher_execution_registration'] = _teacher_module()._owned_teacher_object(json.dumps({
             'binding': binding, 'numerics': local['numerics'], 'contents': contents}, allow_nan=False))
         if 'numerical_trial' in operation:
-            from tensorfold.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
+            from providerone.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
             retention = retention_identity_payload(engine)
             if binding['identity']['retention'] != digest(retention):
                 raise ValueError('numerical retention evidence differs from actual issued fingerprint')
@@ -3839,9 +3839,9 @@ def prepare_owned_teacher(engine, prepared, output, *, hc_graphs=False):
 
 def bound_receipt(engine):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
-    from tensorfold.families.qwen4_exp.cuda.position_coordinates import _digest
+    from providerone.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.position_coordinates import _digest
 
     w, plan, decoder = engine.w, engine._owned_expert_plan, engine.multi
     if (type(plan) is not Plan or w.meta.get("owned_expert_plan") is not plan
@@ -3874,7 +3874,7 @@ def bound_receipt(engine):
             coordinate_marker not in state.kv_identity or state.coordinate_profile_identity != coordinate
             for state in decoder.states):
         raise ValueError("actual State numerical identity differs from the native plan")
-    return {"schema": "tensorfold.private-owned-qualification-v1", "rank": engine.rank, "world": engine.tp,
+    return {"schema": "providerone.private-owned-qualification-v1", "rank": engine.rank, "world": engine.tp,
             "policy": POLICY, "plan_identity": list(plan.identity), "expert_partition": plan.partition.identity(),
             "target_banks": len(w.layers), "mtp_banks": int(plan.mtp), "resources": resources,
             "coordinate_profile_identity": coordinate, "state_count": len(decoder.states),
@@ -3901,7 +3901,7 @@ def _reference_tile_receipt(engine, requested):
         raise ValueError("reference tile request differs from actual Engine preparation")
     if not requested:
         return {"requested": False, "configured": False}
-    from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles, preparation_identity
+    from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles, preparation_identity
     preparation = engine._owner_preparation
     identity = preparation_identity()
     if (preparation is None or preparation.reference_preparation != identity
@@ -3937,13 +3937,13 @@ def _onecat_capability_from_args(args):
             "prepared_feature_receipts", "normalization_parity", "gdn_batch_parity", "q8_preparation_parity")):
         raise ValueError("graph-use receipts exclude parity/prepared-feature close observers")
     method = args.onecat_gu_method
-    down_method = getattr(args, "onecat_down_method", "tensorfold")
+    down_method = getattr(args, "onecat_down_method", "providerone")
     iq2_source = getattr(args, "onecat_iq2_source", "active-frame")
-    prefill_method = getattr(args, "onecat_prefill_method", "tensorfold")
+    prefill_method = getattr(args, "onecat_prefill_method", "providerone")
     device, host = args.onecat_device_budget_bytes, args.onecat_global_host_bytes
     if method is None:
-        if (device is not None or host is not None or down_method != "tensorfold"
-                or iq2_source != "active-frame" or prefill_method != "tensorfold"):
+        if (device is not None or host is not None or down_method != "providerone"
+                or iq2_source != "active-frame" or prefill_method != "providerone"):
             raise ValueError("1Cat credits require an explicit private method")
         return None
     if args.grouped_gate_up_rows is not None:
@@ -3952,9 +3952,9 @@ def _onecat_capability_from_args(args):
         raise ValueError("1Cat has a distinct cold receipt; prepared-feature intersection is unqualified")
     return _onecat_qualification_module().create_capability(
         method, device_budget_bytes=device, global_host_bytes=host,
-        **({"down_method": down_method} if down_method != "tensorfold" else {}),
+        **({"down_method": down_method} if down_method != "providerone" else {}),
         **({"iq2_source": iq2_source} if iq2_source != "active-frame" else {}),
-        **({"prefill_method": prefill_method} if prefill_method != "tensorfold" else {}))
+        **({"prefill_method": prefill_method} if prefill_method != "providerone" else {}))
 
 
 def _grouped_gate_up_capability(cli, rows):
@@ -3963,8 +3963,8 @@ def _grouped_gate_up_capability(cli, rows):
     if "grouped_gate_up" not in cli._OwnedExpertQualification.__dataclass_fields__:
         raise ValueError("installed application lacks private grouped gate/up preparation")
     import inspect
-    from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     if "_owned_expert_gate_up" not in inspect.signature(FlashNextEngine.__init__).parameters:
         raise ValueError("installed application lacks private grouped gate/up preparation")
@@ -3979,8 +3979,8 @@ def _grouped_gate_up_receipt(engine, requested):
         if selection is not None or actual is not None:
             raise ValueError("unrequested grouped gate/up is active in actual Engine")
     else:
-        from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
-        from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan
+        from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
+        from providerone.families.qwen4_exp.cuda.owned_experts import Plan
 
         if (type(requested) is not int or requested not in (2, 4)
                 or type(selection) is not _GroupedGateUp or selection.rows != requested
@@ -3997,8 +3997,8 @@ def _owned_q8_preparation_receipt(engine):
     module = getattr(owner, 'owned_q8_preparation', None)
     if module is None:
         return None  # Baseline profiles retain their existing receipt shape.
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import (
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+    from providerone.families.qwen4_exp.cuda.owner_execution import (
         RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY, FLASH_KERNEL_FAMILY, UNCAPTURED,
     )
     preparation = getattr(engine, '_owner_preparation', None)
@@ -4022,7 +4022,7 @@ def _owned_q8_preparation_receipt(engine):
     if family == RN_KERNEL_FAMILY:
         family_matches = record.get('kernel_family') == family
     else:
-        from tensorfold.cuda.sm70.attention_backends import OwnerTiles, FlashOwnerTiles
+        from providerone.cuda.sm70.attention_backends import OwnerTiles, FlashOwnerTiles
         name, expected = ('aten_tiles', OwnerTiles) if family == ATEN_KERNEL_FAMILY else ('flash_tiles', FlashOwnerTiles)
         tiles, retained = getattr(owner, name), record.get(name)
         family_matches = (type(tiles) is expected and not tiles.closed
@@ -4070,7 +4070,7 @@ def _owned_q8_preparation_receipt(engine):
                     'qualified': False}:
                 raise ValueError('owned Q8 window record differs from its retained capability')
             window[role] = capability
-    return {'schema': 'tensorfold.owned-q8-preparation-selection-v1',
+    return {'schema': 'providerone.owned-q8-preparation-selection-v1',
             'policy': policy, 'state_count': len(states), 'row_capacity': owner.rows,
             'kernel_family': buffers.owner_kernel_family, 'graph_family': buffers.owner_graph_family,
             'native_module': {'name': name, 'path': path},
@@ -4152,7 +4152,7 @@ def _qualification_failure_record(engine, primary, requested_rows):
         effective["controller_" + key] = integer(value.get("row_budget")) if type(value) is dict else None
     args = BaseException.args.__get__(primary)
     message = args[0][:2048] if type(args) is tuple and len(args) == 1 and type(args[0]) is str else "compound/non-string exception arguments; retained in propagated failure"
-    record = {"schema": "tensorfold.qualification-startup-failure-v1", "rank": integer(getattr(engine, "rank", None)),
+    record = {"schema": "providerone.qualification-startup-failure-v1", "rank": integer(getattr(engine, "rank", None)),
               "world": integer(getattr(engine, "tp", None)), "failed": True, "qualification": False,
               "error": {"type": type(primary).__name__[:128], "message": message},
               "requested_execution_rows": integer(requested_rows), "effective_execution_rows": effective,
@@ -4181,7 +4181,7 @@ def _publish_qualification_failure(engine, output, primary, requested_rows):
         error = dict(record["error"]) if record is not None else {"type": type(primary).__name__[:128],
             "message": "qualification diagnostic unavailable; retained primary failure"}
         error["diagnostic_publication_error_type"] = None if errors[0] is None else type(errors[0]).__name__[:128]
-        print("[tensorfold] private qualification failure " + json.dumps(error, allow_nan=False), file=sys.stderr, flush=True)
+        print("[providerone] private qualification failure " + json.dumps(error, allow_nan=False), file=sys.stderr, flush=True)
     except BaseException as error:
         errors[1] = error
     try:
@@ -4202,7 +4202,7 @@ def _prepared_m32_receipt(engine):
         return None
     if actual is None or actual is not preparation.prepared_m32 or not actual.bound_weights:
         raise ValueError('prepared M32 differs from its bound pre-State owner')
-    from tensorfold.families.qwen4_exp.cuda.padded_linears import owned_numerical_identity
+    from providerone.families.qwen4_exp.cuda.padded_linears import owned_numerical_identity
     if engine.w.meta.get('private_prepared_m32_policy') != owned_numerical_identity():
         raise ValueError('prepared M32 numerical identity differs from its bound provider')
     roles = {}
@@ -4250,7 +4250,7 @@ def publish_receipt(engine, output, *, dense_implementation=None,
                     execution_rows=None, reference_tiles=False, normalization_parity=None, gdn_batch_parity=None, q8_preparation_parity=None, grouped_gate_up=None, onecat_gu=None, prepared_features=None,
                     teacher_profile=None):
     try:
-        from tensorfold import cli
+        from providerone import cli
         receipt = bound_receipt(engine)
         prepared_m32 = _prepared_m32_receipt(engine)
         if prepared_m32 is not None:
@@ -4285,7 +4285,7 @@ def publish_receipt(engine, output, *, dense_implementation=None,
             receipt['q8_preparation_parity'] = q8_preparation_parity
         if execution_rows is not None:
             receipt["execution_rows"] = _execution_rows_receipt(engine, execution_rows)
-        from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+        from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
         actual = GGUFDense.implementation
         if dense_implementation is not None and (
                 actual != dense_implementation or GGUFConcat.implementation != "reference"
@@ -4305,7 +4305,7 @@ def publish_receipt(engine, output, *, dense_implementation=None,
         if target.exists() or target.is_symlink():
             raise ValueError("qualification rank receipt already exists")
         write_json(target, receipt)  # Existing atomic file+directory durability owner.
-        print(f"[tensorfold] private owned qualification rank={engine.rank}/8 bound; receipt={target.name}", flush=True)
+        print(f"[providerone] private owned qualification rank={engine.rank}/8 bound; receipt={target.name}", flush=True)
         engine.comm.ready("owned_expert_qualification")  # All eight receipts precede follower/listener publication.
     except BaseException as primary:
         engine._abort_comm = True
@@ -4338,7 +4338,7 @@ def _attach_graph_use_observer(engine, output, capability, grouped_gate_up):
     if target.exists() or target.is_symlink():
         raise ValueError("graph-use rank receipt already exists")
     selector = ({"gu": "incumbent", "grouped_gate_up_rows": grouped_gate_up,
-                 "down": "tensorfold", "iq2_source": "not-applicable", "prefill_method": "tensorfold"} if capability is None else
+                 "down": "providerone", "iq2_source": "not-applicable", "prefill_method": "providerone"} if capability is None else
                 {"gu": capability.method, "down": capability.down_method,
                  "iq2_source": capability.iq2_source, "prefill_method": capability.prefill_method,
                  "identity": capability.identity})
@@ -4398,7 +4398,7 @@ def _attach_graph_use_observer(engine, output, capability, grouped_gate_up):
         except BaseException as error:
             primary = error
         try:
-            report = {"schema": "tensorfold.graph-use-rank-v1", "rank": engine.rank, "world": engine.tp,
+            report = {"schema": "providerone.graph-use-rank-v1", "rank": engine.rank, "world": engine.tp,
                 "closed": primary is None, "failed": primary is not None, "mtp_depth": engine.depth,
                 "mtp_active": engine.w.mtp is not None, "selector": selector,
                 "startup_receipt_sha256": startup_sha, "runtime_sources": sources, "graph_use": snapshot,
@@ -4439,11 +4439,11 @@ def _add_trial_arguments(parser):
     parser.add_argument("--grouped-gate-up-rows", type=int, choices=(2, 4),
                         help="private prepared grouped gate/up trial; requires grouped down")
     parser.add_argument("--onecat-gu-method", help="private typed 1Cat GU trial; explicit credits required")
-    parser.add_argument("--onecat-down-method", choices=("tensorfold", "onecat-q8-slots"), default="tensorfold",
-                        help="target down projection; Q8_1 candidate applies only to IQ4_NL, MTP remains TensorFold FP32")
+    parser.add_argument("--onecat-down-method", choices=("providerone", "onecat-q8-slots"), default="providerone",
+                        help="target down projection; Q8_1 candidate applies only to IQ4_NL, MTP remains ProviderOne FP32")
     parser.add_argument("--onecat-iq2-source", choices=("active-frame", "raw"), default="active-frame",
                         help="IQ2_S target GU source; raw bypasses active-frame packing for that format")
-    parser.add_argument("--onecat-prefill-method", choices=("tensorfold", "candidate"), default="tensorfold",
+    parser.add_argument("--onecat-prefill-method", choices=("providerone", "candidate"), default="providerone",
                         help="target prefill expert implementation; candidate uses the selected GU/down path in bounded panels")
     parser.add_argument("--graph-use-receipts", action="store_true",
                         help="bounded per-rank serving graph counters at positive Engine retirement")
@@ -4496,7 +4496,7 @@ def worker(argv):
     onecat_gu = _onecat_capability_from_args(selected)
     commit_spec = _commit_trace_spec(selected)
     scheduler_grants=_scheduler_diagnostic_spec(selected)
-    if scheduler_grants is not None and (not os.environ.get('TENSORFOLD_NUMA_PLAN') or os.environ.get('KINETO_LOG_LEVEL')!='0'):
+    if scheduler_grants is not None and (not os.environ.get('PROVIDERONE_NUMA_PLAN') or os.environ.get('KINETO_LOG_LEVEL')!='0'):
         raise ValueError('scheduler diagnostic requires the inherited NUMA region and explicit Kineto loss logging')
     if selected.benchmark_client is not None and (selected.benchmark_plan is None or selected.scheduler_trace is None
             or selected.benchmark_trace_data is None or selected.teacher_plan is not None or selected.gdn_batch_parity):
@@ -4568,7 +4568,7 @@ def worker(argv):
                     raise
             if prepared is not None:
                 try:
-                    from tensorfold.server.stats import INSTANCE_ID
+                    from providerone.server.stats import INSTANCE_ID
                     engine._history_run_identity = selected.history_run_id
                     engine._history_server_instance = INSTANCE_ID
                     prepare_history(engine, prepared, selected.out)
@@ -4672,7 +4672,7 @@ def worker(argv):
             size = selected.benchmark_plan.stat().st_size
             benchmark_resources = _history_resources(sum(c["level"] for c in benchmark["cohorts"]), size)
             if selected.benchmark_client is not None:
-                from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+                from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
                 plan_sha = _source_sha(selected.benchmark_plan, MAX_MESSAGE_BYTES)
                 client_input = _benchmark_client_input(selected.benchmark_client, plan_sha)
                 model_observer = _owned_model_observer(selected.out, 'benchmark')
@@ -4737,7 +4737,7 @@ def worker(argv):
             if selected.teacher_client_bytes is not None:
                 model_observer = _teacher_model_observer(selected.out)
                 _teacher_operation_credit(teacher, selected.teacher_client_bytes, model_observer)
-        from tensorfold import cli
+        from providerone import cli
         args = cli.build_parser().parse_args(["serve", *tail])
         if selected.ragged_replay_input is not None:
             if any((selected.benchmark_plan is not None, selected.teacher_plan is not None,
@@ -4774,8 +4774,8 @@ def worker(argv):
             if not each <= selected.execution_rows <= min(65535, slots * each):
                 raise ValueError("private execution rows must fit the explicit complete-window envelope")
         if selected.dense_implementation is not None:
-            from tensorfold.cuda.sm70.execution_policy import PROFILE_ENV
-            from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+            from providerone.cuda.sm70.execution_policy import PROFILE_ENV
+            from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
             if os.environ.get(PROFILE_ENV, "reference") != "reference":
                 raise ValueError("private dense trial requires the reference SM70 profile")
             # Each supervised rank selects once, before construction, weight preparation and warmup.
@@ -4800,7 +4800,7 @@ def worker(argv):
             obligation=((obligation[0]if obligation else 0)+scheduler_grants.host_obligation_bytes,binding)
         capability = ({"grouped_gate_up": onecat_gu} if onecat_gu is not None else
                       _grouped_gate_up_capability(cli, selected.grouped_gate_up_rows))
-        if teacher is not None and teacher['data'].get('schema') == 'tensorfold.target-window-teacher-plan-v1':
+        if teacher is not None and teacher['data'].get('schema') == 'providerone.target-window-teacher-plan-v1':
             if 'device_obligation' not in cli._OwnedExpertQualification.__dataclass_fields__:
                 raise ValueError('installed CLI lacks explicit window-teacher device admission')
             capability['device_obligation'] = (teacher['resources']['additional_project_device_bytes'], teacher['input_sha256'])
@@ -4843,7 +4843,7 @@ def accept_history(output, client_report):
         from . import v100_adaptive_exercise as exercise
     else:
         import v100_adaptive_exercise as exercise
-    from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+    from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
     def read(path, limit):
         with Path(path).open("rb") as source:
             raw = source.read(limit + 1)
@@ -4874,7 +4874,7 @@ def accept_history(output, client_report):
         expected = result["oracles"][name]["expected"]
         replies = [pair["serial"], pair["mtp"], next(row["reply"] for row in concurrent if row["request"] == name)]
         for index, reply in enumerate(replies):
-            stats = reply["tensorfold"]
+            stats = reply["providerone"]
             if (stats.get("drafts") is not (index != 0) or any(type(stats.get(key, 0)) is not int
                     or stats.get(key, 0) < 0 for key in ("drafted", "accepted"))):
                 raise ValueError("client actual draft dispatch/counters differ from requested modes")
@@ -4888,7 +4888,7 @@ def accept_history(output, client_report):
                 raise ValueError("client prompt geometry differs from its oracle")
             if not exercise.live.compare(replies[0], reply, result["declared_reply_tokens"])["passed"]:
                 raise ValueError("client parity evidence differs")
-        if (pair["serial"]["tensorfold"].get("cached") != 0
+        if (pair["serial"]["providerone"].get("cached") != 0
                 or pair["serial"]["usage"].get("prompt_tokens_details", {}).get("cached_tokens") != 0):
             raise ValueError("client serial oracle was not cold")
     if drafted_total <= 0 or drafted_total != result["drafted_total"]:
@@ -4897,10 +4897,10 @@ def accept_history(output, client_report):
     for rank in range(8):
         receipt = read(Path(output) / f"history-rank-{rank}.json", 4096 + 1024 * capacity)
         startup = read(Path(output) / f"rank-{rank}.json", MAX_MESSAGE_BYTES)
-        if (startup.get("schema") != "tensorfold.private-owned-qualification-v1"
+        if (startup.get("schema") != "providerone.private-owned-qualification-v1"
                 or type(startup.get("rank")) is not int or startup["rank"] != rank or startup.get("world") != 8
                 or receipt["server_instance_id"] != startup["server_instance_id"]
-                or receipt["schema"] != "tensorfold.private-owned-history-v1" or type(receipt["rank"]) is not int or receipt["rank"] != rank
+                or receipt["schema"] != "providerone.private-owned-history-v1" or type(receipt["rank"]) is not int or receipt["rank"] != rank
                 or receipt["world"] != 8 or receipt["C"] != capacity
                 or receipt["N"] != result["prompt_tokens"] or receipt["R"] != result["declared_reply_tokens"]
                 or receipt["L"] != result["context_tokens"] or receipt["N"] + receipt["R"] != receipt["L"]
@@ -4928,7 +4928,7 @@ def accept_history(output, client_report):
         if common is not None and facts != common:
             raise ValueError("worker receipts do not share one logical prefix boundary")
         common = facts
-    return {"schema": "tensorfold.private-owned-history-acceptance-v1", "passed": True,
+    return {"schema": "providerone.private-owned-history-acceptance-v1", "passed": True,
             "run_identity": run, "server_instance_id": instance, "facts": common,
             "client_report_sha256": hashlib.sha256(Path(client_report).read_bytes()).hexdigest(),
             "scope": "coherent logical owner/device-stream ordering plus completed client parity; not GPU wall-clock simultaneity"}
@@ -4993,7 +4993,7 @@ def _run_owned_client(client, command, prefix, output, *, role, plan_sha, client
             primary = task.error
     if primary is not None:
         try:
-            failed_report = {'schema': 'tensorfold.owned-' + role + '-client-report-v1', 'complete': False,
+            failed_report = {'schema': 'providerone.owned-' + role + '-client-report-v1', 'complete': False,
                 'post_attempts': client.post_attempts if role == 'teacher' else None, 'launch_exit': result, role + '_plan_sha256': plan_sha,
                 role + '_client_sha256': client_sha, 'mode': mode,
                 'client_protocol_passed': False, 'quality_acceptance': False, 'P3_valid': False,
@@ -5062,7 +5062,7 @@ def main(argv=None, *, _benchmark_operation=None, _prepared_teacher_operation=No
                 or _benchmark_operation is None or args.normalization_parity or args.prepared_feature_receipts or args.gdn_batch_parity
                 or args.router_row_input is not None or args.history_input is not None):
             parser.error('benchmark client requires the trusted closed benchmark/trace operation')
-        from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
+        from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
         operation = _model_contract().validate_benchmark_operation(_benchmark_operation)
         for name, path in (('benchmark_plan', args.benchmark_plan), ('benchmark_client', args.benchmark_client)):
             item = operation[name]
@@ -5118,7 +5118,7 @@ def main(argv=None, *, _benchmark_operation=None, _prepared_teacher_operation=No
                 if 'numa' in _prepared_teacher_operation:
                     numa = _prepared_teacher_operation['numa']
                     if (str(args.numa_plan) != numa['plan']['path'] or args.numa_plan_sha256 != numa['plan']['sha256']
-                            or os.environ.get('TENSORFOLD_NUMA_RECEIPT_DIR') != '/evidence/numa'
+                            or os.environ.get('PROVIDERONE_NUMA_RECEIPT_DIR') != '/evidence/numa'
                             or os.environ.get('NCCL_IGNORE_CPU_AFFINITY') != '0'):
                         raise ValueError('prepared teacher parent lacks its exact common NUMA launcher plan')
                     selected_client['prepared_operation'] = _prepared_teacher_operation
@@ -5240,7 +5240,7 @@ def main(argv=None, *, _benchmark_operation=None, _prepared_teacher_operation=No
             plan_sha=closed_benchmark['plan_sha256'], client_sha=selected_client['sha256'], mode='diagnostic')
         _benchmark_model_result(output, closed_benchmark)
         return result
-    if teacher['data'].get('schema') == 'tensorfold.target-window-teacher-plan-v1':
+    if teacher['data'].get('schema') == 'providerone.target-window-teacher-plan-v1':
         contract = _model_contract().prepared_teacher_contract(window=True)
         client = contract.WindowClient(teacher, selected_client, output)
         result = _run_owned_client(client, command, prefix, output, role='teacher',

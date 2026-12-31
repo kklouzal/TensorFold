@@ -9,9 +9,9 @@ if not torch.cuda.is_available():
 from test_flashnext_forward import _model
 from test_flashnext_fork_lanes import fresh
 from test_flashnext_prompt_cache import _prompt
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.cuda.streams import Stream
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
 
 @pytest.mark.parametrize("dtype", ["bf16", "int8", "int4"])

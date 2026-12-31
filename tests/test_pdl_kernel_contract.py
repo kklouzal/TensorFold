@@ -1,4 +1,4 @@
-"""Source contract of programmatic dependent launch (tensorfold/cuda/pdl.py): every kernel that can be launched with
+"""Source contract of programmatic dependent launch (providerone/cuda/pdl.py): every kernel that can be launched with
 PDL waits for its predecessor as its first operation, on every path, and every launch passes the same policy to the
 kernel and to the launcher. Checked mechanically over the converted sources (no GPU)."""
 
@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1] / "src" / "tensorfold"
+ROOT = Path(__file__).resolve().parents[1] / "src" / "providerone"
 TRITON = ["cuda/moe.py", "families/qwen4_exp/cuda/glue.py", "families/qwen4_exp/cuda/qmm.py",
           "families/qwen4_exp/cuda/attn_multi.py", "families/qwen4_exp/cuda/attention.py",
           "families/qwen4_exp/cuda/forward.py"]
@@ -56,7 +56,7 @@ def test_cuda_kernels_wait_before_any_other_statement(path, names):
     for name in names:
         match = re.search(r"\b" + name + r"\s*\([^{]*\)\s*\{\s*(?://[^\n]*\n\s*)*([^\n;]*;)", text)
         assert match, (path, name)
-        assert match.group(1).strip() == "tensorfold::pdl_wait();", (path, name, match.group(1))
+        assert match.group(1).strip() == "providerone::pdl_wait();", (path, name, match.group(1))
     assert "<<<" not in text, f"{path}: a plain <<<>>> launch bypasses the PDL launcher"
 
 

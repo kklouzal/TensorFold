@@ -2,10 +2,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import expert_live
-from tensorfold.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
-from tensorfold.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal, placement_digest
-from tensorfold.families.deepseek_v4.cuda.expert_transfer import (
+from providerone.families.deepseek_v4.cuda import expert_live
+from providerone.families.deepseek_v4.cuda.expert_live import LiveExpertPlacement
+from providerone.families.deepseek_v4.cuda.expert_rebalance_wire import PeerRefusal, Phase, Refusal, placement_digest
+from providerone.families.deepseek_v4.cuda.expert_transfer import (
     expert_groups_changed,
     local_expert_layout,
     plan_expert_transfers,
@@ -181,7 +181,7 @@ def test_live_placement_poisons_the_cohort_after_a_partial_apply():
 
 @pytest.mark.parametrize("degree", (None, 1, 2, 4))
 def test_live_placement_uses_one_model_sidecar_for_every_degree(tmp_path, monkeypatch, degree):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     options = []
     monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model_dir, **kw: options.append(kw))
@@ -196,7 +196,7 @@ def test_live_placement_uses_one_model_sidecar_for_every_degree(tmp_path, monkey
 
 
 def test_expert_balance_opt_out_ignores_model_sidecar(tmp_path, monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     options = []
     monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model_dir, **kw: options.append(kw))
@@ -210,7 +210,7 @@ def test_expert_balance_opt_out_ignores_model_sidecar(tmp_path, monkeypatch):
 
 
 def test_expert_shutdown_flushes_both_snapshots_without_proposing():
-    from tensorfold.families.deepseek_v4.cuda.expert_observer import ExpertObserver
+    from providerone.families.deepseek_v4.cuda.expert_observer import ExpertObserver
 
     actions = []
     observations = iter(([1], [2]))
@@ -238,7 +238,7 @@ def test_expert_shutdown_flushes_both_snapshots_without_proposing():
 def test_expert_placement_pause_lands_a_pending_snapshot_behind_its_copy_stream():
     """The scheduler's fence covers the serving stream only: a snapshot requested before it lands through the
     private copy stream, so the pause waits for that landing before polling, then fences its own boundary copy."""
-    from tensorfold.families.deepseek_v4.cuda.expert_observer import ExpertObserver
+    from providerone.families.deepseek_v4.cuda.expert_observer import ExpertObserver
 
     actions = []
     observations = iter(([1], [2]))

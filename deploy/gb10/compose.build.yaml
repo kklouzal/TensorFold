@@ -1,7 +1,7 @@
 # Optional native build overlay for either maintained service Compose profile.
 # Pass both generated native inputs; the serving-only profiles need no build dirs.
 services:
-  tensorfold:
+  providerone:
     build:
       context: ../..
       dockerfile: deploy/gb10/Dockerfile

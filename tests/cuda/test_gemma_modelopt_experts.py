@@ -20,11 +20,11 @@ from modelopt_a4_inputs import PREFIX, Reader
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("Gemma ModelOpt A4 requires CUDA SM12", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4 import checkpoint
-from tensorfold.cuda.nvfp4.linear import Fp4Linear
-from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
-from tensorfold.families.gemma4.cuda.modelopt_experts import ModelOptExperts
-from tensorfold.families.gemma4.cuda.nvfp4_experts import geglu
+from providerone.cuda.nvfp4 import checkpoint
+from providerone.cuda.nvfp4.linear import Fp4Linear
+from providerone.cuda.nvfp4.modelopt_experts import load_modelopt_a4
+from providerone.families.gemma4.cuda.modelopt_experts import ModelOptExperts
+from providerone.families.gemma4.cuda.nvfp4_experts import geglu
 
 
 def _projection_reference(source, expert, *, prefix):
@@ -108,10 +108,10 @@ def test_real_26b_layer0_direct_scales_geglu_and_ordered_combine():
     directory = os.environ.get("TF_GEMMA_MODELOPT_TEST_MODEL")
     if not directory:
         pytest.skip("set TF_GEMMA_MODELOPT_TEST_MODEL to the verified pinned 26B snapshot")
-    from tensorfold.checkpoint_metadata import read_config, read_json
-    from tensorfold.cuda.direct_read import SafeTensors
-    from tensorfold.tensor_file import checkpoint_path
-    from tensorfold.families.gemma4.cuda.modelopt_weights import validate_headers
+    from providerone.checkpoint_metadata import read_config, read_json
+    from providerone.cuda.direct_read import SafeTensors
+    from providerone.tensor_file import checkpoint_path
+    from providerone.families.gemma4.cuda.modelopt_weights import validate_headers
 
     root = Path(directory)
     raw = read_config(root)
@@ -154,7 +154,7 @@ def test_real_26b_layer0_direct_scales_geglu_and_ordered_combine():
     finally:
         # Do not close the reader after failed CUDA retirement. This bounded
         # test is process-terminal on such failure; Root owns process teardown.
-        from tensorfold.cleanup import raise_failures
+        from providerone.cleanup import raise_failures
 
         try:
             torch.cuda.synchronize()

@@ -6,8 +6,8 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda.exl3 import host_experts as host
-from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack
+from providerone.cuda.exl3 import host_experts as host
+from providerone.families.qwen4_exp.cuda.exl3_pack import Pack
 from flashnext_exl3_fixture import write_checkpoint
 from test_exl3_host_experts import Checkpoint, PREFIX, SHARED, PROJECTIONS, failure_nodes
 

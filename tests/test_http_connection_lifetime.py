@@ -13,10 +13,10 @@ from unittest.mock import patch
 
 from http_import_control import assert_accelerator_free_imports
 
-from tensorfold import cli
-from tensorfold.server.cancellation import socket_cancellation
-from tensorfold.cuda.http import make_handler
-from tensorfold.server.http import Server
+from providerone import cli
+from providerone.server.cancellation import socket_cancellation
+from providerone.cuda.http import make_handler
+from providerone.server.http import Server
 
 
 def launch(function):
@@ -85,7 +85,7 @@ class Lifetime(unittest.TestCase):
             server.server_close()
 
     def test_real_partial_body_shutdown_unblocks_reader_without_client_help(self):
-        from tensorfold.server import request_body
+        from providerone.server import request_body
         entered = threading.Event()
 
         class Handler(BaseHTTPRequestHandler):
@@ -341,7 +341,7 @@ class Lifetime(unittest.TestCase):
             server.server_close()
 
     def test_shutdown_waits_for_owned_loop_even_before_selector_startup(self):
-        from tensorfold.server import http
+        from providerone.server import http
         entered, release = threading.Event(), threading.Event()
         real_selector = getattr(http.selectors, "PollSelector", http.selectors.SelectSelector)
 
@@ -474,7 +474,7 @@ class Lifetime(unittest.TestCase):
         self.assertTrue(server.handlers_drained)
 
     def test_no_accelerator_imports(self):
-        assert_accelerator_free_imports("tensorfold.cli", "tensorfold.server.http", "tensorfold.server.cancellation")
+        assert_accelerator_free_imports("providerone.cli", "providerone.server.http", "providerone.server.cancellation")
 
 
 if __name__ == "__main__":

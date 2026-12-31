@@ -9,14 +9,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
-from tensorfold.cuda.read_budget import READER_HOST_RING_BYTES, pinned_backing_bytes, reader_host_bytes
-from tensorfold.families.qwen3_5.cuda import nvfp4_memory
-from tensorfold.families.qwen4_exp import ram_experts
+from providerone.cuda import capacity
+from providerone.cuda.read_budget import READER_HOST_RING_BYTES, pinned_backing_bytes, reader_host_bytes
+from providerone.families.qwen3_5.cuda import nvfp4_memory
+from providerone.families.qwen4_exp import ram_experts
 
 
 def test_physical_reader_bound_matches_existing_owned_allocation_geometry():
-    path = Path(__file__).parents[1] / "src/tensorfold/cuda/direct_read.py"
+    path = Path(__file__).parents[1] / "src/providerone/cuda/direct_read.py"
     tree = ast.parse(path.read_text())
     values = {node.targets[0].id: node.value for node in tree.body if isinstance(node, ast.Assign)
               and isinstance(node.targets[0], ast.Name) and node.targets[0].id in ("PIECE", "ALIGN")}
@@ -134,7 +134,7 @@ def _source_assignment(path, target, *, required_key=None):
 @pytest.mark.parametrize("ranks", [1, 2, 4])
 @pytest.mark.parametrize("kind", ["nvfp4", "affine4"])
 def test_actual_group_and_leader_source_charge_each_reader_owner_once(ranks, kind):
-    root = Path(__file__).parents[1] / "src/tensorfold/families/qwen4_exp/cuda"
+    root = Path(__file__).parents[1] / "src/providerone/families/qwen4_exp/cuda"
     loading = (256 << 20) + 64 if kind == "nvfp4" else 64
     base = SimpleNamespace(host_bytes=1000, staging_bytes=20, loading_bytes=loading,
                            metadata_host_bytes=30, control_host_bytes=40, gpu_bytes=50,

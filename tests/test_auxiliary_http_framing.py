@@ -8,7 +8,7 @@ from http.server import ThreadingHTTPServer
 
 import pytest
 
-from tensorfold.cuda.http import make_handler as cuda_handler
+from providerone.cuda.http import make_handler as cuda_handler
 from tests.test_token_routes import cuda_app
 
 CHAT = {"model": "local-model", "max_tokens": 8,

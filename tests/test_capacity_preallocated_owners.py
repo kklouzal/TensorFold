@@ -7,14 +7,14 @@ import pytest
 
 @pytest.fixture
 def planner(monkeypatch):
-    from tensorfold.cuda import build, capacity
+    from providerone.cuda import build, capacity
 
     gib = capacity.GIB
     monkeypatch.setattr(build, "refuse_old_gpu", lambda floor: None)
     monkeypatch.setattr(capacity, "floor", lambda model: (7, 0))
     monkeypatch.setattr(capacity, "config", lambda model: {"max_position_embeddings": 8})
     monkeypatch.setattr(capacity, "_meminfo", lambda: None)
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "4")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "4")
 
     def run(free, *, preallocated=0):
         runtime = NS(cuda=NS(mem_get_info=lambda: (free * gib, 40 * gib),

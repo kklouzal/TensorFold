@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from tensorfold.families.qwen4_exp.cuda import qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda import qmm  # noqa: E402
 
 N, K = 64, 256                       # 8 groups of 32 inputs
 

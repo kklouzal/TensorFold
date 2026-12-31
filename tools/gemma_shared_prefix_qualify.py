@@ -26,7 +26,7 @@ else:
 
 CAP = 6 * 1024 * 1024
 TIMEOUT = 300
-SCHEMA = "tensorfold.gemma-shared-prefix-qualification-v1"
+SCHEMA = "providerone.gemma-shared-prefix-qualification-v1"
 REQUESTS = ("cache-A-first", "cache-A-extended", "clock-call-stream", "clock-followup-stream")
 
 
@@ -205,12 +205,12 @@ def normalize(raw, streaming, responses=False):
                 message["tool_calls"].append({"id": item["call_id"], "type": "function",
                     "function": {"name": item["name"], "arguments": item["arguments"]}})
         return {"message": message, "finish": reply["status"], "usage": reply["usage"],
-                "tensorfold": reply.get("tensorfold", {}), "response": reply}
+                "providerone": reply.get("providerone", {}), "response": reply}
     message, finish, usage, stats, calls = {"role": "assistant", "content": "", "reasoning_content": ""}, None, None, {}, {}
     for event in events:
         require("error" not in event, "server reported an error")
         usage = event.get("usage") or usage
-        stats = event.get("tensorfold") or stats
+        stats = event.get("providerone") or stats
         for choice in event.get("choices", []):
             require(choice.get("index", 0) == 0, "one output choice required")
             delta = choice.get("delta") if streaming else choice.get("message", {"content": choice.get("text", "")})
@@ -228,7 +228,7 @@ def normalize(raw, streaming, responses=False):
             finish = choice.get("finish_reason") or finish
     require(finish is not None and usage is not None and (not streaming or done), "terminal/usage/DONE missing")
     message["tool_calls"] = [calls[index] for index in sorted(calls)]
-    return {"message": message, "finish": finish, "usage": usage, "tensorfold": stats}
+    return {"message": message, "finish": finish, "usage": usage, "providerone": stats}
 
 
 class Client:
@@ -380,7 +380,7 @@ class Client:
         cached = integer(usage.get("input_tokens_details" if responses else "prompt_tokens_details", {}).get("cached_tokens"),
                          "cached usage")
         require(cached <= prompt and output > 0, "invalid completed work/usage")
-        ids = result["tensorfold"].get("token_ids")
+        ids = result["providerone"].get("token_ids")
         if body.get("return_token_ids"):
             require(type(ids) is list and len(ids) == output and all(type(token) is int for token in ids),
                     "actual accepted output IDs missing")
@@ -388,7 +388,7 @@ class Client:
         require(not any(marker in (message.get(key) or "") for marker in ("<|channel>", "<channel|>")
                         for key in ("content", "reasoning_content")), "structural channel leaked")
         record = {"name": name, "prompt_tokens": prompt, "output_tokens": output, "cached_tokens": cached, "uncached_original_input_tokens": prompt - cached,
-                  "timing": marks, "server": result["tensorfold"], "message": message, "finish": result["finish"]}
+                  "timing": marks, "server": result["providerone"], "message": message, "finish": result["finish"]}
         self.out.save(tag + "-result.json", record)
         self.results.append({key: value for key, value in record.items() if key not in ("message", "server")})
         self.stats(name + "-settled")
@@ -412,8 +412,8 @@ def assistant(result):
 
 def same(first, second):
     require(first["message"] == second["message"] and first["finish"] == second["finish"], "deterministic output differs")
-    if "token_ids" in first["tensorfold"] or "token_ids" in second["tensorfold"]:
-        require(first["tensorfold"].get("token_ids") == second["tensorfold"].get("token_ids"),
+    if "token_ids" in first["providerone"] or "token_ids" in second["providerone"]:
+        require(first["providerone"].get("token_ids") == second["providerone"].get("token_ids"),
                 "accepted output IDs differ")
 
 
@@ -470,7 +470,7 @@ def run_raw(client, spec, cases):
     closed = {**suffix, "messages": suffix["messages"][:-1], "add_generation_prompt": False}
     before, after = client.tokens("raw-suffix-closed", closed), client.tokens("raw-suffix-open", suffix)
     require(after[:len(before)] == before, "actual suffix framing is not append-only")
-    output = first["tensorfold"]["token_ids"]
+    output = first["providerone"]["token_ids"]
     require(first["finish"] == "stop", "raw continuation needs normal completed source turn")
     continuation = a + output + after[len(before):]
     grown = client.generate("raw-A-output-continuation", "/v1/completions", {**controls, "prompt": continuation})
@@ -538,7 +538,7 @@ def run_canonical(client, spec, requests):
     for stream in (False, True):
         response_body = {**copy.deepcopy(spec["responses_body"]), "stream": stream}
         result = client.generate("response-first-" + str(stream), "/v1/responses", response_body)
-        publication = result["tensorfold"].get("cache_publication")
+        publication = result["providerone"].get("cache_publication")
         frontier = publication.get("materialized_tokens") if type(publication) is dict else None
         published = (type(publication) is dict and publication.get("mode") == "frontend"
                      and publication.get("complete") is True and type(frontier) is int and frontier > 0)

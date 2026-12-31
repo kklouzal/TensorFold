@@ -9,7 +9,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.allocation_bound import UnsupportedAllocator, pool_allocation_bound
+from providerone.cuda.allocation_bound import UnsupportedAllocator, pool_allocation_bound
 
 MIB = 1 << 20
 

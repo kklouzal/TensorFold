@@ -4,7 +4,7 @@ How the V100 lane fixes the position limits (RoPE and YaRN) of target and drafte
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/position_profile.py`, `cuda/position_coordinates.py` |
+| Code | `src/providerone/families/qwen4_exp/position_profile.py`, `cuda/position_coordinates.py` |
 | Used | only by Flash Next on eight V100s (lane paused since November 2026). The file is optional; without it the server uses the values of the checkpoint |
 | A change must keep | separate limits per role, and no change while states exist |
 
@@ -63,7 +63,7 @@ separately implemented draft recipe; its physical ring does not extend absolute
 position support.
 
 The public preparation API is
-`tensorfold.families.qwen4_exp.position_profile.resolve_position_profile`.
+`providerone.families.qwen4_exp.position_profile.resolve_position_profile`.
 It accepts `requested_context`, optional `yarn_factor`/`manifest_path`, and
 `companion_configs` mapping actual MTP/DFlash source paths. Its resolved role
 records expose the actual configuration SHA256 values, source input closure,

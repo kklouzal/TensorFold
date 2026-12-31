@@ -16,19 +16,19 @@ from types import SimpleNamespace
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.state import State
 from tools.v100_gdn_chunk64_trial import ObservedCUDAEvent, same_storage_bits
 
 CAPACITY = 256
 LAYERS = 2
 SHAPES = {"tails": (63, 64, 65), "packed24": (63, 64, 65, *([3] * 20), 4), "packed32": (63, 64, 65, *([2] * 28), 8)}
-INPUT_SCHEMA = "tensorfold.g3-packed-native-input-v1"
+INPUT_SCHEMA = "providerone.g3-packed-native-input-v1"
 
 
 def load_input():
-    path = Path(os.environ["TENSORFOLD_G3_NATIVE_INPUT"])
-    expected = os.environ["TENSORFOLD_G3_NATIVE_INPUT_SHA256"]
-    size = int(os.environ["TENSORFOLD_G3_NATIVE_INPUT_BYTES"])
+    path = Path(os.environ["PROVIDERONE_G3_NATIVE_INPUT"])
+    expected = os.environ["PROVIDERONE_G3_NATIVE_INPUT_SHA256"]
+    size = int(os.environ["PROVIDERONE_G3_NATIVE_INPUT_BYTES"])
     if not 0 < size <= 65536:
         raise ValueError("G3 native input exceeds its fixed metadata bound")
     with path.open("rb") as stream:

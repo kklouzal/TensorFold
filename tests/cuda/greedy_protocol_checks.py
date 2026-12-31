@@ -13,7 +13,7 @@ def check_four_rank_protocol(_qualify):
     world = 4
     if torch.cuda.device_count() < world:
         pytest.skip("requires four CUDA devices")
-    from tensorfold.cuda.sm70 import attention_native, family_native, gdn_native
+    from providerone.cuda.sm70 import attention_native, family_native, gdn_native
 
     family_native.extension()
     attention_native.extension()

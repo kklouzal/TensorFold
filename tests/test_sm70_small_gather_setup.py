@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.cuda import small_gather
+from providerone.cuda import small_gather
 
 
 @pytest.mark.parametrize("raw,expected", [("", 0), ("  ", 0), ("0", 0), ("8", 8), ("131072", 131072),

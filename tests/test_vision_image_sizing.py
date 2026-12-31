@@ -14,8 +14,8 @@ import pytest
 transformers = pytest.importorskip("transformers")
 pytest.importorskip("PIL")
 
-from tensorfold.vision.images import ImageInput
-from tensorfold.vision.qwen_processing import QwenImageProcessor, _processor_options
+from providerone.vision.images import ImageInput
+from providerone.vision.qwen_processing import QwenImageProcessor, _processor_options
 from tests.test_qwen_vision_processor import CONFIG, Tokenizer
 
 # the Qwen3.8 checkpoint's preprocessor_config.json: 64 to 16,384 merged tokens an image

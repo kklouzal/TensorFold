@@ -8,9 +8,9 @@ import pytest
 import torch
 from test_ds41_hc_transition import inputs
 
-from tensorfold.cuda.sm70 import ds41_hc
-from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
-from tensorfold.families.deepseek_v4.cuda.kernels.mhc import expand_hc
+from providerone.cuda.sm70 import ds41_hc
+from providerone.families.deepseek_v4.cuda.kernels import mhc_fused
+from providerone.families.deepseek_v4.cuda.kernels.mhc import expand_hc
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")

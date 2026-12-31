@@ -1,6 +1,6 @@
 # GB10 deployment guide
 
-How to build, start, check, update and roll back a TensorFold container on a GB10 (DGX Spark: native ARM64 Linux, one SM 12.1
+How to build, start, check, update and roll back a ProviderOne container on a GB10 (DGX Spark: native ARM64 Linux, one SM 12.1
 GPU, 128 GB of memory shared by CPU and GPU).
 
 What the GB10 serves: **Gemma 4 26B-A4B** (AEON NVFP4 with its DFlash drafter), on port 8888. Its full-attention KV cache is
@@ -39,9 +39,9 @@ Run one at a time, on a trusted network or with `--api-key-file` ([API](../../do
 | `--delta4-head --prepare-global-prompt --dflash-head-w4a16 --clip-sampled-verification` | not set | set (recorded 2026-11-11) |
 
 The profile passes no `--chat-template`, so the model directory's own template is used. For the recommended
-[`gemma4-chat-template-tensorfold-20261218.jinja`](gemma4-chat-template-tensorfold-20261218.jinja), copy the Compose file, mount
+[`gemma4-chat-template-providerone-20261218.jinja`](gemma4-chat-template-providerone-20261218.jinja), copy the Compose file, mount
 the template read-only and pass its path in the container ([what it
-changes](../../docs/records/gemma4-cuda-validation.md#chat-template-tensorfold-20261218); checked on V100s, not yet run on a
+changes](../../docs/records/gemma4-cuda-validation.md#chat-template-providerone-20261218); checked on V100s, not yet run on a
 GB10).
 
 A desktop machine with a separate GPU uses the [discrete GPU profile](../discrete-gpu/README.md) instead. The memory limits, CPU
@@ -70,7 +70,7 @@ set and context sizes here fit only a GB10.
 | `HF_CACHE` | `/models/hf` | the container's Hugging Face home |
 | `HF_TOKEN_FILE` | `$HOME/.cache/huggingface/token` (with `sudo`, `HOME` may be another folder: set the variable) | the same home, read-only; the file must exist |
 | `KERNEL_CACHE` | `$HOME/services/qwen3.8-flash-next/cache-python-0.6-bw-a05c3219`, the directory of an old image: set your own | `/cache` |
-| `TENSORFOLD_IMAGE` | `tensorfold-gb10-fork:local` | |
+| `PROVIDERONE_IMAGE` | `providerone-gb10-fork:local` | |
 
 The other profiles have no defaults for paths. Compose stops with a message that names the missing variable.
 
@@ -83,11 +83,11 @@ Run all commands from the repository root on a native ARM64 machine, in one Bash
 1. Run the [input preparation](foundation.md#prepare-the-tracked-selected-inputs) with `TF_BUILD_ARCH=arm64`. It copies the seven
    pinned lock files, downloads three pinned archives, checks their hashes and exports the variables for the build.
 2. In the same shell, run the [build command](foundation.md#build-and-audit) with `--target runtime` and your own tag, for example
-   `--tag tensorfold-gb10-fork:candidate`.
+   `--tag providerone-gb10-fork:candidate`.
 3. Print the image ID. Use it, not the tag, in the settings file, so that a later build cannot replace the image unnoticed:
 
    ```bash
-   docker image inspect --format '{{.Id}}' tensorfold-gb10-fork:candidate
+   docker image inspect --format '{{.Id}}' providerone-gb10-fork:candidate
    ```
 
 What is in the image and how the pins work: [managed CUDA foundation](foundation.md). `MAX_JOBS` (build argument and container
@@ -95,19 +95,19 @@ variable, 8 by default) limits the compiler jobs.
 
 ### Application-only rebuild
 
-If only TensorFold's own code changed and the dependency locks did not, [`Dockerfile.application`](Dockerfile.application)
-replaces the TensorFold package in an existing runtime image. It builds the whole wheel with its native extension, installs it
+If only ProviderOne's own code changed and the dependency locks did not, [`Dockerfile.application`](Dockerfile.application)
+replaces the ProviderOne package in an existing runtime image. It builds the whole wheel with its native extension, installs it
 through the guarded installer and audits the unchanged foundation. A change of any dependency needs the full build.
 
 Build from a clean checkout, because the whole directory is copied into the image:
 
 ```bash
-TF_BASE=tensorfold-gb10-fork:local           # a runtime image with matching dependencies; a tag, not an ID
+TF_BASE=providerone-gb10-fork:local           # a runtime image with matching dependencies; a tag, not an ID
 docker image inspect --format '{{.Id}}' "$TF_BASE"
 test -z "$(git status --porcelain)" && docker build --pull=false \
   --build-arg APPLICATION_BASE_IMAGE="$TF_BASE" \
   --build-arg SOURCE_REVISION="$(git rev-parse HEAD)" \
-  --target runtime --tag tensorfold-gb10-fork:candidate \
+  --target runtime --tag providerone-gb10-fork:candidate \
   --file deploy/gb10/Dockerfile.application .
 ```
 
@@ -126,7 +126,7 @@ cp deploy/gb10/gemma4.env.example "$TF_ENV"
 
 docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" config --quiet
 docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" up -d
-docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" logs --tail 100 -f tensorfold
+docker compose --env-file "$TF_ENV" -f "$TF_PROFILE" logs --tail 100 -f providerone
 ```
 
 The first start of an image compiles kernels and can take many minutes. The health check waits 15 minutes before it counts failures.
@@ -141,12 +141,12 @@ curl -fsS http://127.0.0.1:8888/v1/chat/completions -H 'Content-Type: applicatio
 ```
 
 `/health` reports the context that the server admitted; the reply must contain 391. For the model name of another profile, see
-`/v1/models`. `stop tensorfold`, `start tensorfold` and `restart tensorfold` keep the container and its settings; `up -d` applies
+`/v1/models`. `stop providerone`, `start providerone` and `restart providerone` keep the container and its settings; `up -d` applies
 changed ones.
 
-The entrypoint is [`tensorfold_harness.py`](tensorfold_harness.py), a launcher for the Harness client. It runs the normal
-`tensorfold serve` and only replaces `POST /v1/tokenize`, which counts a chat prompt without generating and reports what the chat
-template supports ([API](../../docs/api.md)). It requires the installed TensorFold version that it names. Thinking settings of the
+The entrypoint is [`providerone_harness.py`](providerone_harness.py), a launcher for the Harness client. It runs the normal
+`providerone serve` and only replaces `POST /v1/tokenize`, which counts a chat prompt without generating and reports what the chat
+template supports ([API](../../docs/api.md)). It requires the installed ProviderOne version that it names. Thinking settings of the
 command line are defaults; a request can override them.
 
 ## Update and roll back
@@ -155,14 +155,14 @@ command line are defaults; a request can override them.
 2. Build the new image under a new tag and [test it](#test-an-image).
 3. Put the new image ID into the settings file and run `config --quiet`, then `up -d`. Compose replaces the container, so requests
    in flight end.
-4. Repeat the checks above, then `restart tensorfold` and check once more.
+4. Repeat the checks above, then `restart providerone` and check once more.
 5. To roll back, put the old image ID back and run `up -d` again.
 
 Two rules learned on this machine:
 
 - Do not keep an old container by renaming it. Compose finds its containers by label, not by name, and removed one that way on
   2026-10-10. Keep the image and the settings file instead.
-- Never update packages in a running container. `tensorfold update` refuses to change a managed image.
+- Never update packages in a running container. `providerone update` refuses to change a managed image.
 
 After a change of defaults, pins or settings, update the root [README](../../README.md) and this guide in the same change
 ([CONTRIBUTING](../../CONTRIBUTING.md)).
@@ -174,7 +174,7 @@ After a change of defaults, pins or settings, update the root [README](../../REA
 CPU and GPU share one memory, and GPU allocations are not charged to the container's memory limit. In October 2026 the GB10 hung
 once and went down once when that memory ran out. Watch the host's `MemAvailable`, not only `docker stats`.
 
-- `TENSORFOLD_MEMORY_RESERVE_GIB` is what startup keeps free: 16 in the Gemma profiles, 8 in the Flash Next profiles; without it,
+- `PROVIDERONE_MEMORY_RESERVE_GIB` is what startup keeps free: 16 in the Gemma profiles, 8 in the Flash Next profiles; without it,
   the larger of 4 GiB and a tenth of the memory. Another program can still take memory later, and the cache of a single request
   may grow past the limit.
 - The number of slots is not a promise that so many full contexts fit. With YaRN factor 4 and Q8, one full window of
@@ -185,7 +185,7 @@ once and went down once when that memory ran out. Watch the host's `MemAvailable
 
 ### Kernel cache
 
-Compiled kernels live in `/cache/<key>`. The key covers the toolchain, the packages and the TensorFold wheel, so two images never
+Compiled kernels live in `/cache/<key>`. The key covers the toolchain, the packages and the ProviderOne wheel, so two images never
 share kernels and an old image finds its own again after a rollback. Do not set `TRITON_CACHE_DIR`, `CUDA_CACHE_PATH` or similar
 variables. A `lock` file that nobody holds is normal; do not delete it.
 
@@ -195,7 +195,7 @@ The image runs as root. With `--user`, that user must be able to read the model 
 
 ### Failure captures
 
-Only `compose.yaml` sets `TENSORFOLD_FAILURE_CAPTURE_DIR=/cache/failure-captures`. When a reply ends with its think block still
+Only `compose.yaml` sets `PROVIDERONE_FAILURE_CAPTURE_DIR=/cache/failure-captures`. When a reply ends with its think block still
 open (finish `stop`, reasoning and no answer), the server always prints one warning line with the request ID. With the variable
 set it also writes the request, the generated token IDs and the statistics to that directory. Image, video and audio data are left
 out, but the prompts are user data. The directory holds at most 32 files and 256 MiB; then further captures are skipped with a
@@ -213,7 +213,7 @@ A tool marked `strict` whose schema uses an [unsupported keyword](../../docs/api
 
 ## Test an image
 
-Build the `verification` target with the [build command](foundation.md#build-and-audit), tagged `tensorfold-fork:verification`. It
+Build the `verification` target with the [build command](foundation.md#build-and-audit), tagged `providerone-fork:verification`. It
 adds pytest, Git, the tests and the tools to the same foundation, and no model weights.
 
 CPU tests:
@@ -221,7 +221,7 @@ CPU tests:
 ```bash
 docker run --rm --network none --entrypoint python3 \
   -e NVIDIA_VISIBLE_DEVICES=void -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
-  tensorfold-fork:verification /opt/tensorfold-pins/foundation_guard.py run -- \
+  providerone-fork:verification /opt/providerone-pins/foundation_guard.py run -- \
   python3 -m pytest -o pythonpath=tests \
   tests/test_native_ssd.py tests/test_harness_tokenizer.py \
   tests/test_qwen4_exp_yarn.py -q
@@ -234,7 +234,7 @@ Do not run them beside a service that needs the memory:
 docker run --rm --network none --gpus all \
   -e MAX_JOBS="$TF_BUILD_JOBS" -e OMP_NUM_THREADS=1 -e OPENBLAS_NUM_THREADS=1 \
   --entrypoint python3 \
-  tensorfold-fork:verification /opt/harness/cuda_entrypoint.py python3 -m pytest \
+  providerone-fork:verification /opt/harness/cuda_entrypoint.py python3 -m pytest \
   -o pythonpath=tests \
   tests/cuda/test_flashnext_yarn.py tests/cuda/test_flashnext_vision.py \
   tests/cuda/test_flashnext_forward.py tests/cuda/test_grammar_mask.py \

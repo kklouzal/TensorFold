@@ -15,8 +15,8 @@ torch = pytest.importorskip('torch')
     ('exl3', {'ple_on_ssd': True, 'vram_experts': 1.}, '--ple-on-ssd'),
 ])
 def test_unsupported_combinations_refuse_before_rope_ram_cuda_or_weights(monkeypatch, tmp_path, storage, options, message):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine, weights
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine, weights
 
     metadata = {'model_type': 'qwen4_exp'}
     if storage == 'exl3':
@@ -41,8 +41,8 @@ def test_unsupported_combinations_refuse_before_rope_ram_cuda_or_weights(monkeyp
 
 
 def test_invalid_pair_rejects_before_supported_mode_or_shape_setup(monkeypatch, tmp_path):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
 
     def forbidden(*args, **kwargs):
         raise AssertionError('invalid pair reached shape validation or accelerator setup')
@@ -55,8 +55,8 @@ def test_invalid_pair_rejects_before_supported_mode_or_shape_setup(monkeypatch, 
 
 @pytest.mark.parametrize('mode', [None, False, 0, 'cpu', 'RAM'])
 def test_invalid_indexer_history_mode_refuses_before_model_or_cuda(monkeypatch, tmp_path, mode):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda import engine
 
     def forbidden(*args, **kwargs):
         pytest.fail('invalid indexer history reached model or accelerator setup')
@@ -68,9 +68,9 @@ def test_invalid_indexer_history_mode_refuses_before_model_or_cuda(monkeypatch, 
 
 
 def test_ram_indexer_history_requires_gguf_before_model_or_cuda(monkeypatch, tmp_path):
-    from tensorfold.cuda import chat_template
-    from tensorfold import gguf_file as gguf
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.cuda import chat_template
+    from providerone import gguf_file as gguf
+    from providerone.families.qwen4_exp.cuda import engine
 
     def forbidden(*args, **kwargs):
         pytest.fail('unsupported RAM indexer history reached model or accelerator setup')
@@ -85,9 +85,9 @@ def test_ram_indexer_history_requires_gguf_before_model_or_cuda(monkeypatch, tmp
 @pytest.mark.parametrize('key,value', [('fp16', 'fp16'), ('fp16', 'int8'), ('int8', 'fp16'), ('int8', 'int8'),
                                        ('rotorquant8', 'rotorquant8')])  # symmetric RotorQuant Q8 (01a19e02)
 def test_sm70_accepts_qualified_cache_sides_before_model_setup(monkeypatch, tmp_path, key, value):
-    from tensorfold.cuda import chat_template
-    from tensorfold import gguf_file as gguf
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.cuda import chat_template
+    from providerone import gguf_file as gguf
+    from providerone.families.qwen4_exp.cuda import engine
 
     class NextStage(Exception):
         pass
@@ -109,9 +109,9 @@ def test_sm70_accepts_qualified_cache_sides_before_model_setup(monkeypatch, tmp_
     (False, {'kv_key_dtype': 'fp16', 'kv_value_dtype': 'int8'}),
 ])
 def test_execution_provider_refuses_incompatible_cache_payload_before_cuda(monkeypatch, tmp_path, gguf, options):
-    from tensorfold.cuda import chat_template
-    from tensorfold import gguf_file as gguf_module
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.cuda import chat_template
+    from providerone import gguf_file as gguf_module
+    from providerone.families.qwen4_exp.cuda import engine
 
     def forbidden(*args, **kwargs):
         raise AssertionError('incompatible cache payload reached model or CUDA setup')
@@ -125,8 +125,8 @@ def test_execution_provider_refuses_incompatible_cache_payload_before_cuda(monke
 
 @pytest.mark.parametrize('world,rows', [(1, 17), (4, 256), (8, 2048)])
 def test_sm70_prompt_replay_scratch_admission_matches_allocated_tensor_payload(world, rows):
-    from tensorfold.families.qwen4_exp.cuda.engine import _sm70_prefill_gdn_bytes
-    from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch
+    from providerone.families.qwen4_exp.cuda.engine import _sm70_prefill_gdn_bytes
+    from providerone.families.qwen4_exp.cuda.gdn import GDNScratch
 
     metadata = {'linear_num_key_heads': 16, 'linear_num_value_heads': 48,
                 'linear_key_head_dim': 128, 'linear_value_head_dim': 128}
@@ -141,10 +141,10 @@ def test_sm70_prompt_replay_scratch_admission_matches_allocated_tensor_payload(w
     {'kv_key_dtype': 'int8', 'kv_value_dtype': 'rotorquant-planar4-sm70-v1'},
 ])
 def test_compact_codec_rejects_modern_provider_before_target_metadata_or_weights(monkeypatch, tmp_path, options):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families import qwen4_exp
-    from tensorfold import gguf_file as gguf
-    from tensorfold.families.qwen4_exp.cuda import engine, weights
+    from providerone.cuda import chat_template
+    from providerone.families import qwen4_exp
+    from providerone import gguf_file as gguf
+    from providerone.families.qwen4_exp.cuda import engine, weights
 
     def forbidden(*args, **kwargs):
         pytest.fail('compact codec reached modern target metadata, CUDA setup, or weights')
@@ -160,12 +160,12 @@ def test_compact_codec_rejects_modern_provider_before_target_metadata_or_weights
 
 def test_compact_gguf_refuses_blackwell_before_provider_setup_or_weight_loading(monkeypatch, tmp_path):
     from gguf_fixture import tiny_model
-    from tensorfold.cuda import chat_template, capacity
-    from tensorfold.cuda.sm70 import execution_policy
-    from tensorfold.families import qwen4_exp
-    from tensorfold import gguf_file as gguf
-    from tensorfold.families.qwen4_exp.cuda import engine, weights
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.cuda import chat_template, capacity
+    from providerone.cuda.sm70 import execution_policy
+    from providerone.families import qwen4_exp
+    from providerone import gguf_file as gguf
+    from providerone.families.qwen4_exp.cuda import engine, weights
+    from providerone.families.qwen4_exp.rope import RopeParameters
     from tests.test_cuda_capacity import small_config
 
     text = small_config()

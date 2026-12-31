@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import foundation_tools as tools
+from providerone.cuda import foundation_tools as tools
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="foundation fixtures require POSIX shell, signals and FIFOs")
@@ -56,8 +56,8 @@ def foundation(tmp_path):
     (home / "extras/CUPTI/lib64/libcupti.so").write_bytes(b"owned CUPTI")
     script = (ROOT / "deploy/gb10/foundation_compiler.py").read_text()
     wrappers = tmp_path / "compiler aliases"
-    cc_alias = executable(wrappers / "tensorfold-cc", script)
-    cxx_alias = executable(wrappers / "tensorfold-cxx", script)
+    cc_alias = executable(wrappers / "providerone-cc", script)
+    cxx_alias = executable(wrappers / "providerone-cxx", script)
     shutil.copyfile(tools.__file__, wrappers / "foundation_tools.py")
     compiler = executable(tmp_path / "compiler", "#!" + sys.executable + " -S\n"
                           "import json,os,sys\n"

@@ -31,7 +31,7 @@ KINDS = (16, 17, 29)
 
 @pytest.fixture(scope="module")
 def lane():
-    from tensorfold.cuda.sm70 import ds41_decode_moe, ds41_experts
+    from providerone.cuda.sm70 import ds41_decode_moe, ds41_experts
 
     separate = ds41_decode_moe.Workspace("cuda")
     return separate, ds41_experts.Workspace(separate), {kind: Carriers(kind) for kind in KINDS}
@@ -58,7 +58,7 @@ def operands(lane, g, d, rank):
 @cache
 def one_group():
     """The place of the experts 0 .. LOCAL - 1 for a group that holds them all."""
-    from tensorfold.cuda.sm70.ds41_experts import placed
+    from providerone.cuda.sm70.ds41_experts import placed
 
     return placed({expert: expert for expert in range(LOCAL)}).cuda()
 
@@ -152,7 +152,7 @@ def work(routes):
 
 @pytest.mark.parametrize("twice", (0, 1, 2, 5))
 def test_two_groups_compute_each_route_once_in_the_best_split(lane, twice):
-    from tensorfold.cuda.sm70.ds41_experts import placed
+    from providerone.cuda.sm70.ds41_experts import placed
 
     _, one, _ = lane
     generator = torch.Generator().manual_seed(twice)
@@ -189,7 +189,7 @@ def test_two_groups_compute_each_route_once_in_the_best_split(lane, twice):
 
 
 def test_refusals(lane):
-    from tensorfold.cuda.sm70.ds41_experts import placed
+    from providerone.cuda.sm70.ds41_experts import placed
 
     _, one, _ = lane
     (gate, up, down, g, d, left), _ = operands(lane, 16, 16, 1)
@@ -215,7 +215,7 @@ def cases(rows, skew, calls=40, keep=1.0):
     """(types, rows, the calls of ``calls`` launches, the group's mean units and routes) by the types of gate / up and down.
     Each launch has routes of its own to 384 experts, of which the group holds half (random bytes: 0.4 GB of them, so that the
     weights come from HBM)."""
-    from tensorfold.cuda.sm70 import ds41_decode_moe, ds41_experts
+    from providerone.cuda.sm70 import ds41_decode_moe, ds41_experts
 
     one, local = ds41_experts.Workspace(ds41_decode_moe.Workspace("cuda")), 192
     place = ds41_experts.placed({expert: expert for expert in range(local)}).cuda(), 0

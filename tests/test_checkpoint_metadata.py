@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import checkpoint_metadata as metadata
-from tensorfold.cli import _generation_config, _reply_tokens, _sampling_defaults, build_parser
+from providerone import checkpoint_metadata as metadata
+from providerone.cli import _generation_config, _reply_tokens, _sampling_defaults, build_parser
 
 
 def test_optional_files_and_host_only_import(tmp_path):
@@ -19,8 +19,8 @@ def test_optional_files_and_host_only_import(tmp_path):
     assert metadata.read_text(tmp_path, "optional.jinja") is None
     with pytest.raises(FileNotFoundError):
         metadata.read_json(tmp_path, "config.json", required=True)
-    code = (f"import sys,tensorfold; tensorfold.__path__.insert(0,{str(Path(metadata.__file__).parent)!r}); "
-            "import tensorfold.checkpoint_metadata; "
+    code = (f"import sys,providerone; providerone.__path__.insert(0,{str(Path(metadata.__file__).parent)!r}); "
+            "import providerone.checkpoint_metadata; "
             "assert not any(k in sys.modules for k in ('torch', 'mlx', 'triton'))")
     result = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=False)
     assert result.returncode == 0, result.stderr
@@ -136,7 +136,7 @@ def test_hub_fetches_ancillary_files_before_preflight_at_cached_revision(tmp_pat
     import huggingface_hub
     from huggingface_hub import constants
 
-    from tensorfold import hub
+    from providerone import hub
 
     snapshot = tmp_path / "models--Vontra--name--with-dashes" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents=True)
@@ -160,7 +160,7 @@ def test_hub_fetches_ancillary_files_before_preflight_at_cached_revision(tmp_pat
         return str(snapshot)
 
     monkeypatch.setattr(huggingface_hub, "snapshot_download", fetch)
-    assert hub.metadata("TensorFold/name--with-dashes") == snapshot
+    assert hub.metadata("ProviderOne/name--with-dashes") == snapshot
     repo_id, options = calls.pop()
     assert repo_id == "Vontra/name--with-dashes"
     assert infos == [(repo_id, {"revision": snapshot.name})]
@@ -171,7 +171,7 @@ def test_hub_fetches_ancillary_files_before_preflight_at_cached_revision(tmp_pat
         set(options["allow_patterns"])
     assert not any("safetensors" in name for name in options["allow_patterns"])
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
-    assert hub.metadata("TensorFold/name--with-dashes") == snapshot
+    assert hub.metadata("ProviderOne/name--with-dashes") == snapshot
     assert calls == []
     assert len(infos) == 1
 
@@ -180,7 +180,7 @@ def test_online_metadata_failure_cannot_become_cached_absence(tmp_path, monkeypa
     import huggingface_hub
     from huggingface_hub import constants
 
-    from tensorfold import hub
+    from providerone import hub
 
     snapshot = tmp_path / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents=True)
@@ -203,7 +203,7 @@ def test_latest_metadata_resolves_new_revision_then_pins_download(tmp_path, monk
     import huggingface_hub
     from huggingface_hub import constants
 
-    from tensorfold import hub
+    from providerone import hub
 
     old = tmp_path / "models--owner--model" / "snapshots" / ("a" * 40)
     new = old.with_name("b" * 40)
@@ -230,7 +230,7 @@ def test_hub_metadata_inventory_and_revision_are_binding(tmp_path, monkeypatch, 
     import huggingface_hub
     from huggingface_hub import constants
 
-    from tensorfold import hub
+    from providerone import hub
 
     snapshot = tmp_path / ("a" * 40)
     snapshot.mkdir()
@@ -258,7 +258,7 @@ def test_cache_preserves_selected_partial_revision_and_io_error(tmp_path, monkey
     import huggingface_hub
     from huggingface_hub.utils import LocalEntryNotFoundError
 
-    from tensorfold import hub
+    from providerone import hub
 
     snapshot = tmp_path / "models--owner--model" / "snapshots" / ("a" * 40)
     snapshot.mkdir(parents=True)
@@ -289,7 +289,7 @@ def test_offline_metadata_never_looks_up_unknown_revision(tmp_path, monkeypatch)
     import huggingface_hub
     from huggingface_hub import constants
 
-    from tensorfold import hub
+    from providerone import hub
 
     monkeypatch.setattr(constants, "HF_HUB_OFFLINE", True)
     monkeypatch.setattr(hub, "cached", lambda *a, **kw: None)
@@ -301,7 +301,7 @@ def test_offline_metadata_never_looks_up_unknown_revision(tmp_path, monkeypatch)
 @pytest.mark.parametrize("filename", ["quantization_config.json", "quant_config.json"])
 @pytest.mark.parametrize("method", ["EXL3", "gptq", "awq"])
 def test_explicit_sidecar_only_format_is_visible_to_early_preflight(tmp_path, filename, method):
-    from tensorfold.families import quant_method
+    from providerone.families import quant_method
 
     (tmp_path / "config.json").write_text('{"model_type":"qwen3_5"}')
     (tmp_path / filename).write_text(json.dumps({"quant_method": method, "bits": 3, "head_bits": 6,
@@ -384,7 +384,7 @@ def test_invalid_explicit_sidecar_method_is_not_absence(tmp_path, method):
 
 
 def test_hub_full_pull_uses_preflight_revision(tmp_path, monkeypatch):
-    from tensorfold import hub
+    from providerone import hub
 
     snapshot = tmp_path / "snapshot"
     snapshot.mkdir()
@@ -400,7 +400,7 @@ def test_hub_full_pull_uses_preflight_revision(tmp_path, monkeypatch):
 @pytest.mark.parametrize("flags, reason", [(["--eos-token-id", "8"], "vocabulary"),
                                           (["--chat-template-name", "missing"], "selected chat template")])
 def test_invalid_explicit_model_binding_stops_before_weights(tmp_path, monkeypatch, flags, reason):
-    from tensorfold import cli, families, hub
+    from providerone import cli, families, hub
 
     (tmp_path / "config.json").write_text('{"vocab_size":8}')
     family = SimpleNamespace(title="fixture", model_type="fixture",

@@ -18,7 +18,7 @@ def toy(vocab: int):
 
     import xgrammar as xgr
 
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
 
     words = [""] + [spell(t) for t in range(1, vocab)]
     grammars = grammar.Grammars(xgr.TokenizerInfo(words, xgr.VocabType.RAW, vocab_size=vocab, stop_token_ids=[0]))
@@ -50,8 +50,8 @@ def toy_tools(vocab: int, *, required: bool = False, parallel: bool = True):
 
     import xgrammar as xgr
 
-    from tensorfold.engine import grammar
-    from tensorfold.server.strict_tools import Plan
+    from providerone.engine import grammar
+    from providerone.server.strict_tools import Plan
 
     words = [""] + [tool_spell(t) for t in range(1, vocab)]
     grammars = grammar.Grammars(xgr.TokenizerInfo(words, xgr.VocabType.RAW, vocab_size=vocab, stop_token_ids=[0]))

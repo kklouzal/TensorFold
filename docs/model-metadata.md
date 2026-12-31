@@ -1,11 +1,11 @@
 # Checkpoint metadata and launch overrides
 
-Which settings the server takes from a checkpoint, and which flag replaces each. TensorFold reads them once, during startup.
+Which settings the server takes from a checkpoint, and which flag replaces each. ProviderOne reads them once, during startup.
 
 - `config.json` describes the architecture and the weight format. Tensor headers and scales must agree with it; the other files
   add to it. A contradiction is an error: weights are never read in another way to make them fit.
 - Do not change checkpoint files, or a template or tokenizer file that you named, while the server loads or runs.
-- `tensorfold info MODEL` shows format and sampling. The startup log shows the effective end tokens, the template's source and
+- `providerone info MODEL` shows format and sampling. The startup log shows the effective end tokens, the template's source and
   hash, and the reply limit.
 
 | Setting | Automatic input | Explicit override |
@@ -23,7 +23,7 @@ Which settings the server takes from a checkpoint, and which flag replaces each.
 
 CUDA uses the checkpoint tokenizer's vocabulary, normalizer, special tokens and
 postprocessor, or the text handling of an admitted `--tokenizer` file. Saved
-padding/truncation settings describe batch preparation; TensorFold disables them
+padding/truncation settings describe batch preparation; ProviderOne disables them
 on its private inference tokenizer so short prompts are not padded and longer
 prompts are never silently shortened. Token counting sees
 the complete sequence. Generation retains the server's explicit context
@@ -79,7 +79,7 @@ must also remain finite in the actual runtime's FP32 storage.
 
 Explicit zero/false sampling settings remain overrides. `do_sample: false`
 selects greedy generation unless a launch/request temperature overrides it.
-`max_length` includes the input in Transformers, so TensorFold does not mistake it
+`max_length` includes the input in Transformers, so ProviderOne does not mistake it
 for a reply-only limit. Other Transformers generation processors and decoding
 algorithms are not automatically implemented by reading their configuration.
 Inherited `max_new_tokens` must be a positive integer. A `--max-tokens` of zero or

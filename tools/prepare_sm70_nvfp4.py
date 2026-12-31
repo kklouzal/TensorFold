@@ -6,10 +6,10 @@ import os
 from pathlib import Path
 import tempfile
 
-from tensorfold.families.qwen4_exp.cuda.sm70_weight_manifest import prepare
-from tensorfold.cuda.sm70.nvfp4_layout import EXPERT_DEVICE, EXPERT_REFERENCE, LINEAR_REFERENCE, LINEAR_WMMA
-from tensorfold.tensor_file import read_metadata_json
-from tensorfold.cleanup import finish, raise_failures
+from providerone.families.qwen4_exp.cuda.sm70_weight_manifest import prepare
+from providerone.cuda.sm70.nvfp4_layout import EXPERT_DEVICE, EXPERT_REFERENCE, LINEAR_REFERENCE, LINEAR_WMMA
+from providerone.tensor_file import read_metadata_json
+from providerone.cleanup import finish, raise_failures
 
 
 def _same(path, body):

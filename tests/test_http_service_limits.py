@@ -25,9 +25,9 @@ def _sources():
     guard = _NoSDK()
     sys.meta_path.insert(0, guard)
     try:
-        from tensorfold.cuda.http import make_handler as cuda_handler
-        from tensorfold.server.http import Server
-        from tensorfold.server.errors import CapacityError
+        from providerone.cuda.http import make_handler as cuda_handler
+        from providerone.server.http import Server
+        from providerone.server.errors import CapacityError
     finally:
         sys.meta_path.remove(guard)
     return Server, cuda_handler, CapacityError
@@ -35,7 +35,7 @@ def _sources():
 
 @contextmanager
 def _running(handler, *, limit=None, poll=.01):
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
     Server, _, _ = _sources()
     server = Server(('127.0.0.1', 0), handler, max_connections=limit)
     failures = []
@@ -194,7 +194,7 @@ class HTTPServiceLimits(unittest.TestCase):
         owner.end_headers = lambda: None
         value = {'count': 7, 'text': 'café'}
         encoded = json.dumps(value).encode()
-        with patch('tensorfold.cuda.http.json.dumps', side_effect=AssertionError('duplicate serializer')):
+        with patch('providerone.cuda.http.json.dumps', side_effect=AssertionError('duplicate serializer')):
             owner._json(200, value, encoded=encoded)
         self.assertEqual(owner.wfile.getvalue(), encoded)
         self.assertIn(('Content-Length', str(len(encoded))), headers)
@@ -244,7 +244,7 @@ class HTTPServiceLimits(unittest.TestCase):
             self.assertEqual(failures, [])
     def test_platform_selection_preserves_stock_parser_outside_linux(self):
         from http.server import BaseHTTPRequestHandler
-        source = (Path(__file__).resolve().parents[1] / 'src/tensorfold/server/stacks.py').read_text()
+        source = (Path(__file__).resolve().parents[1] / 'src/providerone/server/stacks.py').read_text()
         observed = {}
         for platform in ('linux', 'darwin', 'win32'):
             original_import = builtins.__import__
@@ -259,7 +259,7 @@ class HTTPServiceLimits(unittest.TestCase):
         self.assertIsNone(observed['darwin'])
         self.assertIsNone(observed['win32'])
     def test_configured_health_and_metrics_report_owned_policy_counts(self):
-        from tensorfold.server.request_limits import RequestLimit
+        from providerone.server.request_limits import RequestLimit
         app = _App(limit=3)
         app._request_limit = RequestLimit(3)
         with app._request_limit.request():
@@ -276,7 +276,7 @@ class HTTPServiceLimits(unittest.TestCase):
                     text = client.getresponse().read().decode()
                     for value in ('http_connections_in_use 1', 'http_connections_limit 2',
                                   'request_admission_in_use 1', 'request_admission_limit 3'):
-                        self.assertIn('tensorfold:' + value, text)
+                        self.assertIn('providerone:' + value, text)
                     self.assertEqual(failures, [])
                 finally:
                     client.close()
@@ -300,7 +300,7 @@ class HTTPServiceLimits(unittest.TestCase):
                 first.request('GET', '/v1/models')
                 listed = json.loads(first.getresponse().read())
                 self.assertEqual([(m['id'], m['object'], m['owned_by']) for m in listed['data']],
-                                 [('source-fixture', 'model', 'tensorfold')])
+                                 [('source-fixture', 'model', 'providerone')])
                 self.assertEqual(server.connection_snapshot(), {'in_use': 1, 'limit': 1})
                 second = socket.create_connection(('127.0.0.1', server.server_port), timeout=3)
                 second.sendall(b'GET /v1/models HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n')
@@ -317,7 +317,7 @@ class HTTPServiceLimits(unittest.TestCase):
                 if second is not None:
                     second.close()
     def test_retirement_before_full_observation_is_not_discarded_by_event_clear(self):
-        from tensorfold.cleanup import raise_failures
+        from providerone.cleanup import raise_failures
         Server = _sources()[0]
         server = Server(('127.0.0.1', 0), self._models_handler(), max_connections=1)
         server._capacity_poll = 30

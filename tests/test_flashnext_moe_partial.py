@@ -8,8 +8,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.cuda.sm70 import family_native, family_ops
-from tensorfold.families.qwen4_exp.cuda import glue
+from providerone.cuda.sm70 import family_native, family_ops
+from providerone.families.qwen4_exp.cuda import glue
 
 
 def partial_case(dtype, rows=3, width=7):

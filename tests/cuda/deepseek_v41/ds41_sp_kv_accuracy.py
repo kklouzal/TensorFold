@@ -95,7 +95,7 @@ class _Backends:
     """dense_backends candidates at one geometry per plan (``--backends``)."""
 
     def __init__(self, names):
-        from tensorfold.cuda.sm70 import dense_backends
+        from providerone.cuda.sm70 import dense_backends
         self.mod, self.names = dense_backends, names
 
     def run(self, name, xs, weight):
@@ -112,8 +112,8 @@ class _Backends:
 
 
 def evaluate(label, qa_kv, kv_member, kv_norm_w, x_all, eps, backends):
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.target import SP_MIN, Shard
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.target import SP_MIN, Shard
 
     k = x_all.shape[1]
     weight = kv_member.restore(torch.empty(kv_member.n, k, dtype=torch.float16, device=x_all.device))
@@ -178,8 +178,8 @@ def evaluate(label, qa_kv, kv_member, kv_norm_w, x_all, eps, backends):
 
 def synthetic():
     """ds41_sp_rows_check.py's operands: the same seeds and draw order (unused draws kept to align the streams)."""
-    from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.cuda.sm70 import ds41_dense
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
     from ds41_sp_rows_check import EPS, _q8_rows
 
     rng = np.random.default_rng(5)
@@ -204,10 +204,10 @@ def real(config_path, tokens_path, layers):
     """Yield (layer, qa_kv group, kv planes, kv_norm weight, attention input rows, eps) from the checkpoint."""
     from pathlib import Path
 
-    from tensorfold.cuda.sm70 import ds41_dense
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import collapse_hc
-    from tensorfold.families.deepseek_v4.cuda.staging import Staging
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader, Shards
+    from providerone.cuda.sm70 import ds41_dense
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import collapse_hc
+    from providerone.families.deepseek_v4.cuda.staging import Staging
+    from providerone.families.deepseek_v4.cuda.weights import Geometry, Loader, Shards
 
     raw = json.loads(Path(config_path).read_text())
     g = Geometry.from_config(raw)
@@ -268,7 +268,7 @@ def main():
     parser.add_argument("--backends", action="store_true", help="also run dense_backends cublaslt and cutlass")
     args = parser.parse_args()
 
-    from tensorfold.cuda.sm70 import ds41_dense
+    from providerone.cuda.sm70 import ds41_dense
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False       # as engine.py sets it
     ds41_dense.prepare()
     backends = _Backends(("cublaslt", "cutlass")) if args.backends else None

@@ -20,7 +20,7 @@ A JSON object with exactly these keys:
 
 | Key | Content |
 | --- | --- |
-| `schema`, `version` | `tensorfold.serving-profile`, `1` |
+| `schema`, `version` | `providerone.serving-profile`, `1` |
 | `id` | The profile's name |
 | `model_dir` | The local checkpoint |
 | `options` | Engine options. `max_len` (prompt plus reply) is required. Others: `kv_dtype` and the ordered key and value formats, the highest draft `depth`, draft directories, execution bounds, `position_profile_manifest` |

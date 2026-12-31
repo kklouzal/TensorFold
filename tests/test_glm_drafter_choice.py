@@ -24,7 +24,7 @@ def run(choice, keeps):
 
 
 def test_a_drafter_left_after_a_bad_stretch_comes_back_when_it_is_better(allocations):  # noqa: F811
-    mod = importlib.import_module("tensorfold.families.glm5_next.cuda.drafter_choice")
+    mod = importlib.import_module("providerone.families.glm5_next.cuda.drafter_choice")
     # the reply's rounds 7-8 are hard for either drafter; afterwards DFlash2 keeps all 6 rows, MTP its 4
     keeps = lambda arm, i: 1 if i in (7, 8) else (6 if arm == "f" else 4)       # noqa: E731
     arms = run(mod.DrafterChoice(COSTS, first="f"), keeps)
@@ -33,7 +33,7 @@ def test_a_drafter_left_after_a_bad_stretch_comes_back_when_it_is_better(allocat
 
 
 def test_a_better_drafter_is_kept_after_its_probe(allocations):  # noqa: F811
-    mod = importlib.import_module("tensorfold.families.glm5_next.cuda.drafter_choice")
+    mod = importlib.import_module("providerone.families.glm5_next.cuda.drafter_choice")
     keeps = lambda arm, i: 4 if arm == "m" else 2                                # noqa: E731  MTP better throughout
     arms = run(mod.DrafterChoice(COSTS, first="f"), keeps)
     assert arms[4:].count("f") <= 2

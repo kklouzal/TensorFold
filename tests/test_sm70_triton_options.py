@@ -5,12 +5,12 @@ import sys
 
 import pytest
 
-from tensorfold.cuda.sm70 import triton_options
-from tensorfold.families.qwen4_exp.cuda import glue
+from providerone.cuda.sm70 import triton_options
+from providerone.families.qwen4_exp.cuda import glue
 
 
 def test_default_compiler_options_are_empty_immutable_and_need_no_provider_probe(monkeypatch):
-    monkeypatch.delenv("TENSORFOLD_SM70_TRITON_PROFILE", raising=False)
+    monkeypatch.delenv("PROVIDERONE_SM70_TRITON_PROFILE", raising=False)
     monkeypatch.setattr(triton_options.importlib.metadata, "version", lambda name: pytest.fail("unused provider probe"))
     options = triton_options.compiler_options()
     assert dict(options) == {}
@@ -19,7 +19,7 @@ def test_default_compiler_options_are_empty_immutable_and_need_no_provider_probe
 
 
 def test_explicit_profile_selects_supported_isa_without_rewriting_toolkit_version(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_SM70_TRITON_PROFILE", "sm70-triton32-v1")
+    monkeypatch.setenv("PROVIDERONE_SM70_TRITON_PROFILE", "sm70-triton32-v1")
     monkeypatch.setitem(sys.modules, "triton", SimpleNamespace(__version__="3.2.0"))
     monkeypatch.setattr(triton_options.importlib.metadata, "version", lambda name: "3.2.0")
     monkeypatch.setenv("CUDA_VERSION", "12.9.2")
@@ -34,7 +34,7 @@ def test_explicit_profile_selects_supported_isa_without_rewriting_toolkit_versio
 @pytest.mark.parametrize("profile,module,metadata", [("unknown", "3.2.0", "3.2.0"),
     ("sm70-triton32-v1", "3.9.0", "3.2.0"), ("sm70-triton32-v1", "3.2.0", "3.9.0")])
 def test_explicit_profile_and_actual_provider_must_agree(monkeypatch, profile, module, metadata):
-    monkeypatch.setenv("TENSORFOLD_SM70_TRITON_PROFILE", profile)
+    monkeypatch.setenv("PROVIDERONE_SM70_TRITON_PROFILE", profile)
     monkeypatch.setitem(sys.modules, "triton", SimpleNamespace(__version__=module))
     monkeypatch.setattr(triton_options.importlib.metadata, "version", lambda name: metadata)
     with pytest.raises(ValueError):

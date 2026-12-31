@@ -7,7 +7,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.qwen3_5.cuda import reference
+from providerone.families.qwen3_5.cuda import reference
 
 
 def test_zero_position_scales_only_the_rotary_dimensions_and_preserves_default_bits():

@@ -11,10 +11,10 @@ from foundation_tools import CONTRACT_ENV, compiler_command
 
 
 def main() -> None:
-    roles = {"tensorfold-cc": "cc", "tensorfold-cxx": "cxx"}
+    roles = {"providerone-cc": "cc", "providerone-cxx": "cxx"}
     role = roles.get(Path(sys.argv[0]).name)
     if role is None:
-        raise ValueError("invoke the owned tensorfold-cc or tensorfold-cxx alias")
+        raise ValueError("invoke the owned providerone-cc or providerone-cxx alias")
     path = os.environ.get(CONTRACT_ENV)
     if path is None or not Path(path).is_absolute():
         raise ValueError("foundation compiler requires its absolute sealed manifest path")

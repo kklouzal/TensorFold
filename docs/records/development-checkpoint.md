@@ -47,20 +47,20 @@ remain separate development work, without a serving selection claim.
 
 ## Current expert comparison implementation
 
-The private qualification selector independently binds TensorFold Grouped 4 or
-1Cat gate/up, TensorFold or IQ4_NL Q8_1/DP4A down, and packed or direct raw-IQ2
-input. Q2_0 down retains its declared TensorFold implementation. The original
-combined TensorFold Grouped 4 operation remains an independent benchmark control;
-a split TensorFold gate/up+down call does not replace that control by assumption.
+The private qualification selector independently binds ProviderOne Grouped 4 or
+1Cat gate/up, ProviderOne or IQ4_NL Q8_1/DP4A down, and packed or direct raw-IQ2
+input. Q2_0 down retains its declared ProviderOne implementation. The original
+combined ProviderOne Grouped 4 operation remains an independent benchmark control;
+a split ProviderOne gate/up+down call does not replace that control by assumption.
 Both down providers publish unweighted slots and preserve the original shared
 expert and outer weighting/reduction boundary. Additional quantization and
 epilogue rounding remain explicit numerical choices, not equivalence claims.
 
 Target verification and optional candidate prefill use sequential32-row panels. The
-separate MTP expert bank retains the declared TensorFold FP32 implementation;
+separate MTP expert bank retains the declared ProviderOne FP32 implementation;
 no Half conversion or approximate down path is installed on it. Candidate Q8
 scratch belongs to each selected target/prefill role, with one panel per role
-admitted before loading. TensorFold prefill remains an independent control and
+admitted before loading. ProviderOne prefill remains an independent control and
 is selected unless the candidate prefill is explicitly requested.
 
 The unique-history graph implementation captures State-independent expert,
@@ -95,7 +95,7 @@ representation. Integration and quality acceptance remain open.
 BitBLAS 0.1.0.post1 direct-shape pilots exposed unsafe generated tails; those
 original failures remain evidence. The corrected bounded physical-padding
 exports passed all 20 native value, changed-input capture and Compute Sanitizer
-memcheck cases. Row-shape-dependent arithmetic differs from TensorFold and
+memcheck cases. Row-shape-dependent arithmetic differs from ProviderOne and
 between SIMT/WMMA variants; the fixed-M32 adapter remains a separate required
 control before model use. No quality or performance acceptance is claimed.
 
@@ -110,7 +110,7 @@ GDN owner/admission integration remain separate gates.
 Flash's frozen Source20 panel16 model subsequently passed bounded TP8/ETP4
 NUMA/MTP4 serving with all 24 full 262144-token Q8 windows and paid graph replay.
 All 24 placement receipts validated before generation, and all eight ranks
-closed with 75 verify/62 MTP hits. Six complete outputs match the Source19 TensorFold
+closed with 75 verify/62 MTP hits. Six complete outputs match the Source19 ProviderOne
 reference, including the 64-token serial/MTP pair; draft acceptance counts
 differ, so intermediate numerical identity is not claimed. The installed gate
 passed 1570 tests and 235 subtests with one existing Compose availability skip.
@@ -127,7 +127,7 @@ the real CUDA 12.9 assembler accepted an SM70 compilation without initializing
 CUDA. The source10 image then passed two actual V100 controls: bit-exact ordered
 FP32 FMA with changed-input graph replay, and a 64x64 FP16 dot product checked
 against an independent integer oracle with Volta MMA PTX/CUBIN provenance.
-The frozen Source19 NUMA TensorFold reference subsequently passed with actual
+The frozen Source19 NUMA ProviderOne reference subsequently passed with actual
 Triton 3.2.0/PTX8.3, native CUDA 12.9 compiler binding, TP8/ETP4, 24 allocated
 262144-token Q8 windows, MTP4 and the 10-key paid graph catalogue. All 24 placement receipts
 validated before generation and all eight ranks closed with 75 verify/66 MTP
@@ -231,7 +231,7 @@ The original short-only paid-catalog run remains a failed MTP-coverage result.
 ## Bounded graph/MTP serving milestone
 
 Frozen source15 (`344f93e6`, source UID `20bb0dff`, image `a2ed1829`)
-passed the six-request functional protocol with the TensorFold expert reference,
+passed the six-request functional protocol with the ProviderOne expert reference,
 TP8/ETP4, MTP4, all 24 full262144-token windows and unchanged resource reserves.
 Its paid catalog captured seven target and 15 MTP keys (1320 MiB within its
 1441 MiB allowance); eight other target keys retain eager execution. Every rank
@@ -298,7 +298,7 @@ allowances, the derived policy, read-only plan and all 24 bootstrap/post-CUDA/re
 receipts, including GPU UUID, same worker PID, current thread CPU masks and owned
 anonymous/pinned-page locality. The actual eight-GPU Torch/CUDA/NCCL test now
 passes all 24 receipts, local anonymous/pinned pages and helper-thread masks.
-The frozen Source18 TensorFold reference now passes the bounded full-model
+The frozen Source18 ProviderOne reference now passes the bounded full-model
 NUMA gate: TP8/ETP4, 24 full 262,144-token Q8 windows, MTP4, prefill 256/execution120
 and the 10-key paid graph catalogue. All 24 placement receipts validated before any
 generation and remained unchanged through clean retirement. Six requests
@@ -315,9 +315,9 @@ settings rejection are retained.
 
 The same image and NUMA authority also passed the maximal 1Cat profile
 (half-epilogue GU, Q8-slot down, raw IQ2 and candidate prefill) and the separate
-TensorFold capture-only GDN Value8 profile. Each validated all 24 placement
+ProviderOne capture-only GDN Value8 profile. Each validated all 24 placement
 receipts before generation and closed all eight ranks cleanly. All six complete
-texts and token-ID arrays match the fresh TensorFold reference, including the
+texts and token-ID arrays match the fresh ProviderOne reference, including the
 64-token serial/MTP pair. The 1Cat run recorded 75 verify and 62 MTP serving
 hits per rank; Value8 recorded 75 and 66. Value8 reuses 122,880 bytes of existing
 Q scratch with no additional workspace tensor allocation, while graph storage
@@ -326,8 +326,8 @@ equivalence. Broader model quality, all remaining expert combinations and
 matched new-region performance qualification remain pending.
 Shared file-cache pages and necessary TP8 traffic are outside a zero-UPI claim.
 
-The initial unbound TensorFold timing arm completed, but the matching 1Cat arm
+The initial unbound ProviderOne timing arm completed, but the matching 1Cat arm
 was cleanly cancelled after C8 when NUMA became a required region. Both remain
 diagnostic evidence; incomplete candidate results cannot establish a winner.
-The NUMA region now has a fresh TensorFold functional baseline; matched timing
+The NUMA region now has a fresh ProviderOne functional baseline; matched timing
 and candidate qualification remain required.

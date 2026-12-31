@@ -8,8 +8,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda import b16_delta4_vector as vector
-from tensorfold.cuda import b16_delta4 as codec
+from providerone.cuda import b16_delta4_vector as vector
+from providerone.cuda import b16_delta4 as codec
 
 
 @pytest.mark.parametrize('rows', [True, False, 0, 3, 32, 1.0, None])

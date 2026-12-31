@@ -18,7 +18,7 @@ import sys
 import torch
 import v41_hc_transition_oracle as oracle
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused as new
+from providerone.families.deepseek_v4.cuda.kernels import mhc_fused as new
 
 dev = torch.device("cuda")
 H, CHUNKS, COLS = 5120, 20, 256

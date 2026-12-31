@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import torch
 
-from tensorfold.cuda.nvfp4.format import LinearMetadata
+from providerone.cuda.nvfp4.format import LinearMetadata
 
 PREFIX = "model.language_model.layers.0.mlp"
 
@@ -97,7 +97,7 @@ def ct_quant_reference(x, raw_multiplier):
 
 
 def linears(ctx, expert):
-    from tensorfold.cuda.nvfp4.linear import Fp4Linear
+    from providerone.cuda.nvfp4.linear import Fp4Linear
 
     result = []
     for projection in ("gate_proj", "up_proj", "down_proj"):
@@ -116,7 +116,7 @@ def individual_reference(ctx, x, picks, *, prefill):
     Each row/slot executes alone, with its original expert's three independent
     globals and two separate BF16 operations before down quantization.
     """
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4 import checkpoint
 
     outputs = torch.zeros((*picks.shape, ctx.cfg.hidden), dtype=torch.bfloat16 if prefill else torch.float32,
                           device=x.device)

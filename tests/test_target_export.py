@@ -9,7 +9,7 @@ import warnings
 
 import pytest
 
-from tensorfold.offline_quantization import target_export as target
+from providerone.offline_quantization import target_export as target
 
 
 def sha(raw):
@@ -148,7 +148,7 @@ def test_restore_omitted_source_config_fields_preserves_quantization_and_rejects
     if contradiction:
         with pytest.raises(ValueError, match='semantics'):
             s.run()
-        assert not (s.stage/'tensorfold_quantization_manifest.json').exists()
+        assert not (s.stage/'providerone_quantization_manifest.json').exists()
     else:
         s.run()
         restored = json.loads((s.stage/'config.json').read_text())
@@ -192,10 +192,10 @@ def test_provider_failure_retains_original_and_mutated_owner_without_retry(scena
     with pytest.raises(RuntimeError) as caught:
         scenario.run()
     assert caught.value is primary
-    assert primary._tensorfold_calibrated_target is scenario.owner
+    assert primary._providerone_calibrated_target is scenario.owner
     assert scenario.owner.export_transition['warnings'] == ['partial producer warning']
     assert scenario.owner.export_transition['status'].startswith('export-failed')
-    assert not (scenario.stage/'tensorfold_quantization_manifest.json').exists()
+    assert not (scenario.stage/'providerone_quantization_manifest.json').exists()
     with pytest.raises(ValueError, match='single-use'):
         scenario.run()
 
@@ -204,7 +204,7 @@ def test_provider_failure_retains_original_and_mutated_owner_without_retry(scena
 def test_foreign_exception_refusing_failure_annotations_does_not_replace_primary(scenario, native_cause):
     class Primary(RuntimeError):
         def __setattr__(self, name, value):
-            if name.startswith('_tensorfold'):
+            if name.startswith('_providerone'):
                 raise MemoryError('foreign annotation failure')
             super().__setattr__(name, value)
     primary = Primary('real public export failure')
@@ -233,7 +233,7 @@ def test_warning_is_not_silent_layout_fallback(scenario):
     scenario.module.export_hf_checkpoint = warn
     with pytest.raises(ValueError, match='warnings'):
         scenario.run()
-    assert not (scenario.stage/'tensorfold_quantization_manifest.json').exists()
+    assert not (scenario.stage/'providerone_quantization_manifest.json').exists()
 
 
 @pytest.mark.parametrize('change', ['symlink', 'source-hardlink', 'unknown', 'config', 'no-sidecar'])
@@ -257,7 +257,7 @@ def test_invalid_provider_output_remains_private_unqualified(scenario, change):
     with pytest.raises(ValueError):
         scenario.run()
     assert scenario.owner.model is not None
-    assert not (scenario.stage/'tensorfold_quantization_manifest.json').exists()
+    assert not (scenario.stage/'providerone_quantization_manifest.json').exists()
 
 
 def test_after_manifest_guard_failure_retains_complete_unpublished_stage(scenario, monkeypatch):
@@ -268,7 +268,7 @@ def test_after_manifest_guard_failure_retains_complete_unpublished_stage(scenari
     monkeypatch.setattr(target, '_phase', phase)
     with pytest.raises(MemoryError):
         scenario.run()
-    assert (scenario.stage/'tensorfold_quantization_manifest.json').is_file()
+    assert (scenario.stage/'providerone_quantization_manifest.json').is_file()
     assert scenario.owner.export_transition['status'].startswith('export-failed')
 
 
@@ -298,8 +298,8 @@ def test_asset_write_and_retirement_failures_preserve_primary_and_io_owner(scena
     assert secondary in causes
     if native_cause:
         assert original_cause in causes
-    assert isinstance(primary._tensorfold_export_io_scope, Scope)
-    assert primary._tensorfold_calibrated_target is scenario.owner
+    assert isinstance(primary._providerone_export_io_scope, Scope)
+    assert primary._providerone_calibrated_target is scenario.owner
 
 
 def test_optional_unused_hashes_read_only_selected_raw_payloads(tmp_path):
@@ -335,7 +335,7 @@ def test_native_gemma_vision_rope_normalization_preserves_effective_semantics():
 
 @pytest.fixture
 def inventory_case(monkeypatch):
-    from tensorfold.families.gemma4.cuda import dense_loader
+    from providerone.families.gemma4.cuda import dense_loader
     # Header-only synthetic258 contract, not an actual E4B checkpoint/model.
     modules = [f'model.language_model.layers.{i}.mlp.gate_proj' for i in range(258)]
     active = {name+'.weight' for name in modules}

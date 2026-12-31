@@ -12,9 +12,9 @@ comparison of its quality with the BF16 model on held-out data is recorded here.
 3.12, 2026-10-30), which is not published. [`role.py`](role.py) checks that ID. For a new base image, change the ID there and
 repeat all steps.
 
-There is no public command for a conversion: `tensorfold quantize plan` only writes a plan
+There is no public command for a conversion: `providerone quantize plan` only writes a plan
 ([guide](../../../docs/quantization.md#offline-nvfp4-planning)). The code that ran the conversion is in
-[`src/tensorfold/offline_quantization`](../../../src/tensorfold/offline_quantization/).
+[`src/providerone/offline_quantization`](../../../src/providerone/offline_quantization/).
 
 | Page or file | Content |
 | --- | --- |
@@ -28,7 +28,7 @@ There is no public command for a conversion: `tensorfold quantize plan` only wri
 
 The image uses fork commit `a851b028ecbd5f843eb1fc05b93cc2d0abed0de3`. It exists only in the
 [bundle](modelopt-fork/modelopt-triton39.bundle) in this repository (SHA256
-`adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d`), not on NVIDIA's or TensorFold's remote. It is based on
+`adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d`), not on NVIDIA's or ProviderOne's remote. It is based on
 NVIDIA's `e352caca3c36236fc15adea2627a9d42788380c4`. The [source record](modelopt-fork/source.json) has all hashes.
 
 - Its Hugging Face extra accepts Transformers `>=5.5,<5.19`, which includes the `5.17.0` of the base image used in October 2026; stable
@@ -49,19 +49,19 @@ only for metadata/wheel acquisition, bounded memory/no swap and a two-CPU quota.
 Record the CPU set that the container really gets; a host service may change the requested one.
 The original runtime's constraints remain in force. The source checkout/archive
 and built wheel are operator-provided immutable inputs, not an editable copy of
-TensorFold. Preserve the exact archive SHA256, source commit, wheel SHA256,
+ProviderOne. Preserve the exact archive SHA256, source commit, wheel SHA256,
 build-tool versions/command/log and actual checkout-derived wheel version.
 Do not invent a release number or edit ModelOpt metadata. Its setuptools build
 requires `setuptools>=80` and `setuptools-scm>=8`; missing build dependencies
 need their own constrained, hashed isolated build-tool solution. Do not install
 them in the sealed baseline or use build isolation that silently changes Torch.
 
-This exact base contains an older TensorFold application. The initial smoke
+This exact base contains an older ProviderOne application. The initial smoke
 tests ModelOpt APIs without claiming the new producer pipeline is installed.
-Before building a runnable new TensorFold producer, update the owned application
+Before building a runnable new ProviderOne producer, update the owned application
 wheel first through `Dockerfile.application`, retain its image/source identity,
 then capture a new baseline and explicitly admit that image in this role's
-versioned base pin. Updating TensorFold after the producer seal invalidates its
+versioned base pin. Updating ProviderOne after the producer seal invalidates its
 baseline. A source-mounted development run must be labeled separately.
 
 ### Bootstrap the wheel builder
@@ -149,7 +149,7 @@ Before the source build, run the prerequisite
 check in the same CPU environment/user as the forthcoming build:
 
 ```bash
-python3 /opt/tensorfold-calibration/tools/wheel_preflight.py \
+python3 /opt/providerone-calibration/tools/wheel_preflight.py \
   --source /source/Model-Optimizer --output /work/new-wheel-output
 ```
 
@@ -162,8 +162,8 @@ and version. A preflight pass is not a source/build/SCM-version qualification.
 Then build the wheel in CPU mode:
 
 ```bash
-python3 /opt/tensorfold-calibration/tools/role.py run \
-  /opt/tensorfold-calibration/tools/build_wheel.py \
+python3 /opt/providerone-calibration/tools/role.py run \
+  /opt/providerone-calibration/tools/build_wheel.py \
   --source /source/Model-Optimizer --output /work/new-wheel-output \
   --source-archive-sha256 ACTUAL_ARCHIVE_SHA256
 ```
@@ -227,7 +227,7 @@ Put `manifest.json`, `requirements.lock` and `wheels/` into one directory, the n
 
 ```bash
 set -euo pipefail
-TF_CALIBRATION_BASE=local/tensorfold-e2b-verification-base:20261030
+TF_CALIBRATION_BASE=local/providerone-e2b-verification-base:20261030
 TF_CALIBRATION_BASE_ID=sha256:2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c
 test "$(docker image inspect --format '{{.Id}}' "$TF_CALIBRATION_BASE")" = "$TF_CALIBRATION_BASE_ID"
 # Use the inspected default docker driver; a separate docker-container builder
@@ -235,7 +235,7 @@ test "$(docker image inspect --format '{{.Id}}' "$TF_CALIBRATION_BASE")" = "$TF_
 docker buildx build --builder default --pull=false --load --network=none \
   --build-arg CALIBRATION_BASE_IMAGE="$TF_CALIBRATION_BASE" \
   --build-context producer-inputs=/ABSOLUTE/GENERATED_INPUT_CONTEXT \
-  -f deploy/gb10/Dockerfile.calibration -t local/tensorfold-calibration:candidate .
+  -f deploy/gb10/Dockerfile.calibration -t local/providerone-calibration:candidate .
 test "$(docker image inspect --format '{{.Id}}' "$TF_CALIBRATION_BASE")" = "$TF_CALIBRATION_BASE_ID"
 ```
 
@@ -281,7 +281,7 @@ numerical behavior.
 
 For a GPU run, keep the **original** chain of CUDA entrypoint, NVIDIA entrypoint and
 `foundation_guard.py checked-run`, and pass
-`python3 /opt/tensorfold-calibration/tools/role.py run SCRIPT` as the final
+`python3 /opt/providerone-calibration/tools/role.py run SCRIPT` as the final
 consumer. Never substitute a bare Python entrypoint. The producer appends its
 prefix only after managed foundation activation. Actual weights, calibration
 data, resource guard, recipe/export coverage and quality gates remain separate.

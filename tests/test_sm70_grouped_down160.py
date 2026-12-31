@@ -7,7 +7,7 @@ import sys
 
 import pytest
 
-from tensorfold.cuda.sm70.gguf_ops import grouped_workspace_words
+from providerone.cuda.sm70.gguf_ops import grouped_workspace_words
 
 
 @pytest.mark.parametrize("pairs", [0, 1, 15, 16, 17, 31, 32, 33, 352, 2816, 65535])
@@ -43,8 +43,8 @@ def test_layout_rejects_unbounded_or_wrong_domains(pairs, experts):
 def _prepare():
     import torch
     from types import SimpleNamespace as NS
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
     plan = Plan(ExpertPartition(8, 0, 512, 640, 4), 2560, 11, 32, 256, True)
     owners = []
@@ -81,11 +81,11 @@ def _prepare():
 
 @pytest.mark.parametrize("policy", ["inherit", "grouped-v1", "bad"])
 def test_process_fixed_policy_prepares_exact_paid_disjoint_role_scratch(policy):
-    env = dict(os.environ, TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=policy, OMP_NUM_THREADS='1')
+    env = dict(os.environ, PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=policy, OMP_NUM_THREADS='1')
     r = subprocess.run([sys.executable, '-c', 'from tests.test_sm70_grouped_down160 import _prepare; _prepare()'],
                        cwd=Path(__file__).parents[1], env=env, capture_output=True, text=True, timeout=30)
     if policy == 'bad':
-        assert r.returncode != 0 and 'TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN requires' in r.stderr
+        assert r.returncode != 0 and 'PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN requires' in r.stderr
     else:
         assert r.returncode == 0, r.stdout + r.stderr
         assert json.loads(r.stdout.splitlines()[-1])['grouped_down'] == policy

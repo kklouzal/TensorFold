@@ -9,8 +9,8 @@ import pytest
 import torch
 
 from gguf_fixture import blocks
-from tensorfold.cuda.sm70 import gguf_ops
-from tensorfold.gguf_file import FORMATS
+from providerone.cuda.sm70 import gguf_ops
+from providerone.gguf_file import FORMATS
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='requires actual SM70 grouped down160 qualification')

@@ -3,11 +3,11 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gguf_ops, onecat_moe_gu, onecat_gpu_packing
-from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFExperts, GGUFPacked
-from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatGU, _Bank, _Lease
-from tensorfold.families.qwen4_exp.cuda.onecat_frame_experts import _View
+from providerone.cuda.sm70 import gguf_ops, onecat_moe_gu, onecat_gpu_packing
+from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFExperts, GGUFPacked
+from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatGU, _Bank, _Lease
+from providerone.families.qwen4_exp.cuda.onecat_frame_experts import _View
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="SM70 1Cat runtime composition")
 

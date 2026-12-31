@@ -10,7 +10,7 @@ import pytest
 from tools import v100_full32_q4_gate as gate
 from tools import v100_target_window_teacher as shared
 from tests.test_v100_target_window_capacity import proof
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 
 def write_asset(path,value):
@@ -20,7 +20,7 @@ def write_asset(path,value):
 
 
 def profile():
-    return {'schema':'tensorfold.execution-profile-manifest','version':1,'artifacts':{'model':{'size':1,'sha256':'a'*64}},
+    return {'schema':'providerone.execution-profile-manifest','version':1,'artifacts':{'model':{'size':1,'sha256':'a'*64}},
         'preparation':{'kernel_family':'sm70-paged-owner-rn-ex2-p2051-v1','graph_family':'uncaptured',
             'graph_budget_bytes':0,'trial':True,'collective_family':'tp8-allgather-v1','rn_heads_per_block':12,
             'native_gdn_capture':True,'native_hc_writeback_capture':True,
@@ -30,7 +30,7 @@ def profile():
 @pytest.fixture
 def operation(tmp_path):
     checked=tmp_path/'installed'
-    wheel={'source_uid':'a'*64,'members':{'tensorfold/example.py':{'bytes':1,'sha256':'1'*64}},
+    wheel={'source_uid':'a'*64,'members':{'providerone/example.py':{'bytes':1,'sha256':'1'*64}},
            'fd_owner_source':{'sha256':'2'*64}}
     return {'schema':gate.SCHEMA,'application':{'root':str(tmp_path/'app'),'source_uid':'a'*64},
         'tools':{'root':str(tmp_path/'tools'),'source_uid':'b'*64},'image':'sha256:'+'c'*64,
@@ -144,7 +144,7 @@ def test_supervisor_deadline_is_not_renewed_and_clock_epoch_is_required(operatio
 
 def test_deadline_during_real_acquisition_stops_before_next_child_and_retires_first(operation,tmp_path,monkeypatch):
     from tools import launch_cuda_tp
-    from tensorfold.cuda import expert_launch
+    from providerone.cuda import expert_launch
     raw=json.dumps(operation).encode();path=tmp_path/'operation.json';path.write_bytes(raw)
     digest=hashlib.sha256(raw).hexdigest();clock=[time.monotonic()];deadline=clock[0]+1
     monkeypatch.setattr(gate,'time',NS(monotonic=lambda:clock[0]))
@@ -216,13 +216,13 @@ def valid_rows(output,spec,app,tools):
             'operation_sha256':spec['_operation_sha256'],'capacity':value,'retention':retention,
             'numerical_trial':{'dense':'reference','concat':'reference','native_family':False,
                 'prepared_linears':False,'owned_q8_window_prepare':False},
-            'startup':{'schema':'tensorfold.private-owned-qualification-v1','state_count':32,'world':8,'rank':rank,
+            'startup':{'schema':'providerone.private-owned-qualification-v1','state_count':32,'world':8,'rank':rank,
                 'target_banks':48,'mtp_banks':1,'capability':[7,0]},
             'process':{'Uid':'1000 1000 1000 1000','Gid':'1000 1000 1000 1000',
                 **{name:'0000000000000000'for name in ('CapEff','CapPrm','CapInh','CapAmb')}},
             'installed':{'wheel_members':len(wheel['members']),'wheel_sha256':hashlib.sha256(json.dumps(wheel,sort_keys=True).encode()).hexdigest(),
                 'FD_source_sha256':wheel['fd_owner_source']['sha256']},
-            'runtime_cli_sha256':app['files']['src/tensorfold/cli.py']['sha256'],
+            'runtime_cli_sha256':app['files']['src/providerone/cli.py']['sha256'],
             'producer_sha256':tools['files']['tools/v100_target_window_teacher.py']['sha256'],
             'owned_observer_sha256':tools['files']['tools/v100_owned_qualification.py']['sha256'],
             'observer_sha256':tools['files']['tools/v100_full32_q4_gate.py']['sha256'],'scope':'ordinary capacity only'}
@@ -231,7 +231,7 @@ def valid_rows(output,spec,app,tools):
 
 @pytest.fixture
 def ready(operation,tmp_path):
-    app={'files':{'src/tensorfold/cli.py':{'sha256':'6'*64}}}
+    app={'files':{'src/providerone/cli.py':{'sha256':'6'*64}}}
     tools={'files':{f'tools/{name}.py':{'sha256':str(index)*64}for index,name in enumerate(
         ('v100_target_window_teacher','v100_owned_qualification','v100_full32_q4_gate'),7)}}
     # Use legal hexadecimal identities; fixture counters are not serialized integers.
@@ -278,7 +278,7 @@ def test_ordinary_ready_retirement_retains_failures_and_never_forces_success(ope
     tool_files={f'tools/{name}.py':{'sha256':str(index)*64}for index,name in enumerate(
         ('v100_target_window_teacher','v100_owned_qualification'),7)}
     tool_files['tools/v100_full32_q4_gate.py']={'sha256':gate.campaign.identity(Path(gate.__file__))['sha256']}
-    tools={'source_uid':'b'*64,'files':tool_files};app={'source_uid':'a'*64,'files':{'src/tensorfold/cli.py':{'sha256':'6'*64}}}
+    tools={'source_uid':'b'*64,'files':tool_files};app={'source_uid':'a'*64,'files':{'src/providerone/cli.py':{'sha256':'6'*64}}}
     monkeypatch.setattr(gate.campaign,'frozen',lambda root:app if root==Path(operation['application']['root']) else tools)
     monkeypatch.setattr(gate.campaign,'immutable_image',lambda image:{'id':image})
     monkeypatch.setattr(gate.campaign,'installed_check_receipt',lambda *a:{'accepted':True})
@@ -377,13 +377,13 @@ def test_application_collision_requires_exact_root_member_and_does_not_hide_fore
     directory=tmp_path/'tools';directory.mkdir()
     own=directory/'v100_full32_q4_gate.py';own.write_text('# gate\n');own.chmod(0o444)
     helper=directory/'collision.py';helper.write_text('# tool\n');helper.chmod(0o444)
-    package=tmp_path/'installed/tensorfold';(package/'cuda').mkdir(parents=True)
+    package=tmp_path/'installed/providerone';(package/'cuda').mkdir(parents=True)
     app=package/'cuda/collision.py';app.write_text('# application\n')
     foreign=tmp_path/'collision.py';foreign.write_bytes(helper.read_bytes());foreign.chmod(0o444)
     monkeypatch.setattr(gate,'__file__',str(own));monkeypatch.setattr(gate.ordinary,'helper_paths',lambda:{'collision.py':helper})
     record={'files':{'tools/'+p.name:{'type':'file',**gate.campaign.identity(p)}for p in (own,helper)}}
-    authority=(package,{'tensorfold/cuda/collision.py':gate.campaign.identity(app)})
-    monkeypatch.setitem(gate.sys.modules,'tensorfold.cuda.collision',NS(__file__=str(app)))
+    authority=(package,{'providerone/cuda/collision.py':gate.campaign.identity(app)})
+    monkeypatch.setitem(gate.sys.modules,'providerone.cuda.collision',NS(__file__=str(app)))
     gate._verify_tool_helpers(directory,record,application=authority)
     with pytest.raises(ValueError,match='authority'):gate._verify_tool_helpers(directory,record)
     with pytest.raises(ValueError,match='origin'):gate._verify_tool_helpers(directory,record,application=(tmp_path/'other',authority[1]))

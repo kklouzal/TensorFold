@@ -133,7 +133,7 @@ def check_packages(manifest: dict, foundation: Path, application: Path) -> None:
             raise ValueError(f"unapproved accelerator distribution: {name}")
     allowed = manifest["roles"]["runtime"] | manifest["roles"]["verification"]
     for name, rows in active.items():
-        if name == "tensorfold":
+        if name == "providerone":
             continue
         if name not in allowed or len(rows) != 1 or rows[0].version != allowed[name]["version"]:
             raise ValueError(f"unapproved application distribution/version: {name}")
@@ -236,14 +236,14 @@ def seal(*, manifest_path: Path, foundation: Path, application: Path, sdk_baseli
     check_packages(manifest, foundation, application)
     site = site_directory(application)
     site.mkdir(parents=True, exist_ok=True)
-    activation = site / "00_tensorfold_foundation.pth"
-    bootstrap = site / "tensorfold_foundation_bootstrap.py"
-    runtime_helper = site / "tensorfold_foundation_runtime.py"
+    activation = site / "00_providerone_foundation.pth"
+    bootstrap = site / "providerone_foundation_bootstrap.py"
+    runtime_helper = site / "providerone_foundation_runtime.py"
     policy_helper = site / "foundation_policy.py"
     shutil.copyfile(Path(__file__).with_name("foundation_runtime.py"), runtime_helper)
     shutil.copyfile(Path(__file__).with_name("foundation_policy.py"), policy_helper)
     shutil.copyfile(Path(__file__).with_name("foundation_bootstrap.py"), bootstrap)
-    hook = "try:\n import tensorfold_foundation_bootstrap\nexcept BaseException:\n import os; os._exit(78)"
+    hook = "try:\n import providerone_foundation_bootstrap\nexcept BaseException:\n import os; os._exit(78)"
     activation.write_text(f"import sys; sys.path.insert(0, {str(site_directory(foundation))!r}); exec({hook!r})\n")
     # --no-deps managed role installs own only app files. Constraints also guard
     # an ordinary resolver invocation; deliberate --isolated/--no-deps bypasses
@@ -303,7 +303,7 @@ def publish_state(state: dict, path: Path) -> None:
                   TF_FOUNDATION_RUNTIME_PROFILE=state["runtime_profile_path"], TF_FOUNDATION_CPU_DRIVER=state["cpu_driver"],
                   TORCH_USE_RTLD_GLOBAL="1", CUDA_PATH=state["toolchain"]["cuda_home"],
                   PYTHONNOUSERSITE="1", PYTHONDONTWRITEBYTECODE="1")
-    environment_file = site_directory(Path(state["application"])) / "tensorfold-foundation-environment.json"
+    environment_file = site_directory(Path(state["application"])) / "providerone-foundation-environment.json"
     write_json(environment_file, values)
     state["files"][str(environment_file)] = identity(environment_file, full=True)
     state["state_digest"] = state_digest(state)
@@ -379,7 +379,7 @@ def vision_proof(torch, torchvision) -> dict:
 def native_proof(state: dict) -> dict:
     """Inspect the same-process prepared profile before and after actual consumers."""
     from foundation_runtime import mapped_runtime
-    bootstrap = sys.modules.get("tensorfold_foundation_bootstrap")
+    bootstrap = sys.modules.get("providerone_foundation_bootstrap")
     expected = state["files"][state["runtime_profile_path"]]["sha256"]
     if (bootstrap is None or not bootstrap.RUNTIME_OWNERS or expected != bootstrap.ACTIVE_PROFILE_SHA256):
         raise ValueError("native proof requires same-process foundation activation through guard run or the CUDA launcher")
@@ -396,7 +396,7 @@ def native_proof(state: dict) -> dict:
         raise ValueError("TF_NCCL_LIB conflicts with selected foundation provider")
     import ctypes
 
-    from tensorfold.cuda.comm import _library
+    from providerone.cuda.comm import _library
     nccl = _library()
     nccl.ncclGetVersion.argtypes, nccl.ncclGetVersion.restype = [ctypes.POINTER(ctypes.c_int)], ctypes.c_int
     version = ctypes.c_int()
@@ -496,8 +496,8 @@ def install_application(state: dict, wheel: Path) -> None:
         if len(candidates) != 1:
             raise ValueError("application wheel requires exactly one METADATA")
         package = BytesParser().parsebytes(archive.read(candidates[0]))
-        if canonical_name(package["Name"]) != "tensorfold":
-            raise ValueError("only the owned TensorFold wheel is accepted as application")
+        if canonical_name(package["Name"]) != "providerone":
+            raise ValueError("only the owned ProviderOne wheel is accepted as application")
         if any(name.startswith(("torch/", "triton/", "nvidia/")) or name.startswith("/")
                or ".." in Path(name).parts for name in names):
             raise ValueError("application wheel contains a protected or escaping payload")
@@ -513,13 +513,13 @@ def install_application(state: dict, wheel: Path) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=("seal", "verify", "audit", "environment", "native-proof", "install", "application", "native-addons", "run", "checked-run"))
-    parser.add_argument("--state", type=Path, default=Path(os.environ.get(STATE_ENV, "/opt/tensorfold-pins/foundation-state.json")))
-    parser.add_argument("--manifest", type=Path, default=Path("/opt/tensorfold-pins/foundation-manifest.json"))
-    parser.add_argument("--foundation", type=Path, default=Path("/opt/tensorfold-foundation"))
-    parser.add_argument("--application", type=Path, default=Path("/opt/tensorfold-venv"))
-    parser.add_argument("--sdk-baseline", type=Path, default=Path("/opt/tensorfold-pins/base-sdk.tsv"))
-    parser.add_argument("--sdk-pattern", type=Path, default=Path("/opt/tensorfold-pins/foundation-sdk-pattern.txt"))
-    parser.add_argument("--artifacts", type=Path, default=Path("/opt/tensorfold-foundation-artifacts"))
+    parser.add_argument("--state", type=Path, default=Path(os.environ.get(STATE_ENV, "/opt/providerone-pins/foundation-state.json")))
+    parser.add_argument("--manifest", type=Path, default=Path("/opt/providerone-pins/foundation-manifest.json"))
+    parser.add_argument("--foundation", type=Path, default=Path("/opt/providerone-foundation"))
+    parser.add_argument("--application", type=Path, default=Path("/opt/providerone-venv"))
+    parser.add_argument("--sdk-baseline", type=Path, default=Path("/opt/providerone-pins/base-sdk.tsv"))
+    parser.add_argument("--sdk-pattern", type=Path, default=Path("/opt/providerone-pins/foundation-sdk-pattern.txt"))
+    parser.add_argument("--artifacts", type=Path, default=Path("/opt/providerone-foundation-artifacts"))
     parser.add_argument("--role", choices=("runtime", "verification"))
     parser.add_argument("--lock", type=Path)
     parser.add_argument("--wheel", type=Path)
@@ -534,8 +534,8 @@ def main() -> None:
     elif args.command == "seal":
         from foundation_tools import capture_toolchain
         toolchain = capture_toolchain(cuda_home="/usr/local/cuda", cc="/usr/bin/gcc", cxx="/usr/bin/g++",
-                    wrapper_cc="/opt/tensorfold-foundation-tools/tensorfold-cc",
-                    wrapper_cxx="/opt/tensorfold-foundation-tools/tensorfold-cxx", contract_path=str(args.state))
+                    wrapper_cc="/opt/providerone-foundation-tools/providerone-cc",
+                    wrapper_cxx="/opt/providerone-foundation-tools/providerone-cxx", contract_path=str(args.state))
         seal(manifest_path=args.manifest, foundation=args.foundation, application=args.application,
              sdk_baseline=args.sdk_baseline, pattern_path=args.sdk_pattern, state_path=args.state,
              artifacts=args.artifacts, toolchain=toolchain)

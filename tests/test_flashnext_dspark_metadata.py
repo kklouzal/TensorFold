@@ -9,8 +9,8 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import (
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_weights import (
     tensor_shapes,
     plan_weights,
     load_reference,

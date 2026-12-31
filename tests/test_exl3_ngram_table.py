@@ -17,7 +17,7 @@ pytestmark = pytest.mark.torch
 def test_the_exl3_ngram_table_reports_bytes_and_gathers_layouts(tmp_path, consolidated, bits):
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda import exl3_pack
+    from providerone.families.qwen4_exp.cuda import exl3_pack
 
     words, rows = 1 + 160 * bits // 16, [3, 5]                    # 4-bit rows: a scale word and 160 values
     data = np.arange(sum(rows) * words, dtype=np.int16).reshape(sum(rows), words)
@@ -44,7 +44,7 @@ def test_the_exl3_ngram_table_reports_bytes_and_gathers_layouts(tmp_path, consol
 @pytest.mark.parametrize("shape,dtype,end", [([0, 61], "I16", 0), ([3, 61], "F16", 366),
                                             ([3, 61], "I16", 364), ([3, 62], "I16", 372)])
 def test_ngram_table_rejects_invalid_packed_segments(tmp_path, shape, dtype, end):
-    from tensorfold.families.qwen4_exp.cuda import exl3_pack
+    from providerone.families.qwen4_exp.cuda import exl3_pack
 
     (tmp_path / "rows").write_bytes(bytes(1024))
     pk = SimpleNamespace(dir=tmp_path, entry={"t.trellis": ("rows", 0, end, dtype, shape)}.__getitem__)
@@ -54,7 +54,7 @@ def test_ngram_table_rejects_invalid_packed_segments(tmp_path, shape, dtype, end
 
 def real_pack(tmp_path, *, consolidated=True):
     """Real indexed safetensors and production Pack/Reader, with independent row bytes."""
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack
+    from providerone.families.qwen4_exp.cuda.exl3_pack import Pack
 
     data = (np.arange(8 * 41, dtype=np.int16).reshape(8, 41) * 17 - 1200).astype(np.int16)
     tensors = ({"t.trellis": ("I16", data)} if consolidated else {
@@ -78,7 +78,7 @@ def real_pack(tmp_path, *, consolidated=True):
 
 @pytest.mark.parametrize("consolidated", [False, True])
 def test_actual_pack_prefetch_pin_gather_and_explicit_close(tmp_path, consolidated):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
 
     pk, expected = real_pack(tmp_path, consolidated=consolidated)
     table = NgramTable(pk, "t.", 2, "cpu")
@@ -105,8 +105,8 @@ def test_actual_pack_prefetch_pin_gather_and_explicit_close(tmp_path, consolidat
 
 
 def test_actual_prefetch_borrower_finishes_before_concurrent_close(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
-    from tensorfold.families.qwen4_exp import host_table
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp import host_table
 
     pk, expected = real_pack(tmp_path)
     table = NgramTable(pk, "t.", 2, "cpu")
@@ -142,8 +142,8 @@ def test_actual_prefetch_borrower_finishes_before_concurrent_close(tmp_path, mon
 
 
 def test_constructor_failure_retires_all_previously_mapped_arrays(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
-    from tensorfold.families.qwen4_exp.host_table import _MappedTable
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp.host_table import _MappedTable
 
     pk, _ = real_pack(tmp_path, consolidated=False)
     original, captured = _MappedTable._arrays, []
@@ -172,7 +172,7 @@ def test_constructor_failure_retires_all_previously_mapped_arrays(tmp_path, monk
 
 
 def test_actual_gather_borrower_finishes_before_concurrent_close(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
 
     pk, expected = real_pack(tmp_path)
     table = NgramTable(pk, "t.", 2, "cpu")
@@ -208,7 +208,7 @@ def test_actual_gather_borrower_finishes_before_concurrent_close(tmp_path, monke
 
 
 def test_failed_unlock_retains_real_pin_authority_until_explicit_retry(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
 
     pk, expected = real_pack(tmp_path)
     table = NgramTable(pk, "t.", 2, "cpu")
@@ -236,8 +236,8 @@ def test_failed_unlock_retains_real_pin_authority_until_explicit_retry(tmp_path)
 
 
 def test_exl3_table_satisfies_shared_read_ahead_owned_gather_contract(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import NgramTable
-    from tensorfold.families.qwen4_exp.read_ahead import ReadAhead
+    from providerone.families.qwen4_exp.cuda.exl3_pack import NgramTable
+    from providerone.families.qwen4_exp.read_ahead import ReadAhead
 
     pk, expected = real_pack(tmp_path)
     table = NgramTable(pk, "t.", 2, "cpu")

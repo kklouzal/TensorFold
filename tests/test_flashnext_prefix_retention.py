@@ -7,8 +7,8 @@ was fully kept, and a long tool loop pushed out every point before the user mess
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 class Slot:

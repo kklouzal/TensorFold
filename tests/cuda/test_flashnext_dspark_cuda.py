@@ -7,11 +7,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights, DraftSample, gqa_attention
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
-from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
+from providerone.families.qwen4_exp.cuda import dspark_reference as ref
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights, DraftSample, gqa_attention
+from providerone.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
+from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import Dense
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native SM70 DSpark gate")
 
@@ -234,7 +234,7 @@ def test_native_capture_declines_before_any_status_readback():
 
 
 def test_native_typed_target_taps_stage_independent_context_before_reuse():
-    from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+    from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
     c = replace(tiny_config(), hidden=256)
     p = tiny_provider(c)
     states = [p.make_state(target_state(), capacity=64) for _ in range(6)]

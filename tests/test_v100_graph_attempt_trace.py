@@ -21,7 +21,7 @@ class Replay:
 
 
 def fixture(monkeypatch, *, replay_count=2):
-    from tensorfold.families.qwen4_exp.cuda import exact_graphs, compact_indexer
+    from providerone.families.qwen4_exp.cuda import exact_graphs, compact_indexer
     bound, states = owner(slots=8, rows=40)
     bound.owner.retain_failure = lambda error: setattr(bound.owner, 'failure', error)
     decoder = bound.dec
@@ -101,7 +101,7 @@ def test_binding_credit_refuses_installation_before_mutation(monkeypatch):
 
 @pytest.mark.parametrize('after_replay', [False, True])
 def test_original_error_propagates_without_retry_and_reports_replay_progress(monkeypatch, after_replay):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
     dec, bound, segs, _, graphs = fixture(monkeypatch)
     primary = ValueError('controlled original failure')
     if after_replay:
@@ -216,4 +216,4 @@ def test_legacy_commit_mode_never_uses_or_changes_graph_binding_credit(monkeypat
     monkeypatch.setattr(module, '_binding_slot_bytes', lambda: pytest.fail('legacy mode measured graph bindings'))
     assert module.resources(4)['retained_event_bytes'] == 4 * 6 * 8
     assert 'graph_binding_credit_policy' not in module.resources(4)
-    assert module.CommitTrace(4).report()['schema'] == 'tensorfold.commit-batch-diagnostic-v1'
+    assert module.CommitTrace(4).report()['schema'] == 'providerone.commit-batch-diagnostic-v1'

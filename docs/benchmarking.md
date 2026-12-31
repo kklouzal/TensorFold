@@ -1,6 +1,6 @@
 # Benchmarking
 
-How to measure a TensorFold server and compare two of them. The [testing methodology](testing-methodology.md) says which of these
+How to measure a ProviderOne server and compare two of them. The [testing methodology](testing-methodology.md) says which of these
 measurements a change needs and what decides; this page has the workloads, the metrics, the scoring rules and the commands.
 
 | Task | Section |
@@ -63,7 +63,7 @@ when building the plan and running each arm.
 Per request: TTFT = first streamed text piece − send; prefill tok/s = prompt
 tokens / TTFT; decode tok/s = (completion tokens − 1) / (last piece − first
 piece). DFlash pieces can carry several tokens, so client decode is a
-text-arrival estimate; the TensorFold per-request `tensorfold` object (engine
+text-arrival estimate; the ProviderOne per-request `providerone` object (engine
 `prefill_s`, `decode_s`, `decode_tps`, rounds, drafted/accepted) is stored beside
 it, and `/stats` totals are differenced around each cell. Per cell repeat:
 
@@ -91,7 +91,7 @@ it, and `/stats` totals are differenced around each cell. Per cell repeat:
   cell's requests (wall time per round over each request's decode, so at C ≥ 2
   it still includes rounds stalled by other requests' prompt fills) and
   `server_tokens_per_round` = Σ(completion tokens − 1) / Σ `rounds` (draft
-  acceptance), from the per-request `tensorfold` object;
+  acceptance), from the per-request `providerone` object;
 - `total_tps` = (prompt + completion tokens) / makespan and `output_tps`
   (reported, not scored).
 
@@ -268,7 +268,7 @@ M=/models/hf/hub/models--AEON-7--Gemma-4-26B-A4B-it-Uncensored-NVFP4/snapshots/9
 python3 tools/matrix_benchmark.py corpus --commit 0913d721 --tokenizer $M --out corpus.txt
 # in the serving image (transformers available):
 python tools/matrix_benchmark.py plan --corpus corpus.txt --tokenizer $M \
-  --template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --out plan-8k.json --jobs 16
+  --template deploy/gb10/gemma4-chat-template-providerone-20261218.jinja --out plan-8k.json --jobs 16
 # against a server launched as in the recipe, with --parallel 16:
 python3 tools/matrix_benchmark.py run --model gemma4-26b-a4b --plan plan-8k.json --corpus corpus.txt \
   --label SOURCE-AND-CONFIG --source-dir SERVED_SRC --out result.json --reps 5
@@ -303,7 +303,7 @@ system context cut from the corpus, one `read_section` tool, and a fixed number
 of turns. A reply that calls the tool gets the next corpus section (600-2,000
 characters) as its result. Every turn is streamed and records time to first
 token, decode rate, cached prompt tokens, and the server's per-request draft
-trace (launch the server with `TENSORFOLD_DS41_DRAFT_TRACE=1`). Turn 0 of each
+trace (launch the server with `PROVIDERONE_DS41_DRAFT_TRACE=1`). Turn 0 of each
 session is a cold fill and is excluded from the warm metrics.
 
 Any change to drafting, draft admission, bypass widths, scheduling, prefix

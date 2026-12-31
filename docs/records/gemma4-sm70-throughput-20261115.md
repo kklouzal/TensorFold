@@ -51,12 +51,12 @@ commit alone. The private source archives and manifests retain the exact trees.
 The `ef97c31d` checkpoint's six-file runtime source digest is
 `88d4dea83a5ce68a7b9bbb7d40f4a92692219a1293fe8ac1e2f12ca49f28797d`:
 SHA256 of each path, a NUL byte, and file bytes, in this order:
-`src/tensorfold/cuda/sm70/gemma4.cu`,
-`src/tensorfold/cuda/sm70/gemma4_bindings.cpp`,
-`src/tensorfold/families/gemma4/sm70/target.py`,
-`src/tensorfold/families/gemma4/sm70/graphs.py`,
-`src/tensorfold/markup_lex.py`,
-`src/tensorfold/server/gemma_values.py`.
+`src/providerone/cuda/sm70/gemma4.cu`,
+`src/providerone/cuda/sm70/gemma4_bindings.cpp`,
+`src/providerone/families/gemma4/sm70/target.py`,
+`src/providerone/families/gemma4/sm70/graphs.py`,
+`src/providerone/markup_lex.py`,
+`src/providerone/server/gemma_values.py`.
 
 - Eight V100-SXM2-32GB GPUs, driver 580.178.04, 150 W cap per GPU.
 - Runtime image `sha256:cf8c0ff6baf353ce6a2a548330855631dee1c09906885968b77154b50296e11b`,
@@ -126,8 +126,8 @@ not an assumption of bitwise equivalence for every projection.
 Its seven-file runtime digest is
 `bc06443852d9e8717bc8b1550af332a4a2a94f5acfc9fa953d93e7bd22df5add`,
 using the six paths and hashing method above with
-`src/tensorfold/families/gemma4/sm70/dflash.py` inserted immediately after
-`src/tensorfold/families/gemma4/sm70/graphs.py`. The same runtime and dirty-source
+`src/providerone/families/gemma4/sm70/dflash.py` inserted immediately after
+`src/providerone/families/gemma4/sm70/graphs.py`. The same runtime and dirty-source
 qualification limits apply. Comparisons below use the preserved pre-bank source,
 not the original `98c535f6` baseline, with 32K allocated context.
 
@@ -170,7 +170,7 @@ staging and context-KV changes. The model, image, host, TP8/ETP4, FP16 KV and
 drafting. The seven-file runtime digest is
 `4243ee119b8c224703e98cbc64fc34b376e3f1b1e26901a858f0245bc4edab1e`;
 use the six-file order above with
-`src/tensorfold/families/gemma4/sm70/dflash.py` inserted immediately after
+`src/providerone/families/gemma4/sm70/dflash.py` inserted immediately after
 `graphs.py`. The same pre-existing communication changes remain outside this
 commit, so this is source-mounted qualification, not a clean installed image.
 

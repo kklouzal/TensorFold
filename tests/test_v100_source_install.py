@@ -25,7 +25,7 @@ def runtime():
             "framework_nccl": [2, 32, 3], "framework_cudnn": 91002, "nccl_backend_available": True,
             "nccl": 23203, "mapped_libraries": ["/usr/local/cuda-12.9/lib64/libcublas.so.12.9.2.10",
             "/usr/lib/x86_64-linux-gnu/libcudnn.so.9.10.2",
-            "/opt/tensorfold-native/nccl-2.32.3/lib/libnccl.so.2.32.3"]}
+            "/opt/providerone-native/nccl-2.32.3/lib/libnccl.so.2.32.3"]}
 
 
 @pytest.mark.parametrize("field,value", [("torch", "2.14.1+cu126"), ("cuda", "12.6"),
@@ -78,7 +78,7 @@ def test_audit_policy_revision_preserves_and_checks_original_build_bytes(tmp_pat
     (prior / "audit-process.json").write_text('{"historical":"actual prior audit retained"}')
     pins = {"immutable": "source"}
     identity = {"torch_path": str(library), "mapped_libraries": [str(library)]}
-    manifest = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+    manifest = {"schema": "providerone.v100-source-foundation-install", "version": 2,
                 "runtime_policy": SOURCE.RUNTIME_POLICY, "mapping_policy": "unknown" if change == "mapping-policy" else mapping_policy,
                 "pins_sha256": hashlib.sha256(SOURCE.canonical(pins)).hexdigest(),
                 "evidence_class": "source-built-software-identity", "release_qualified": False,
@@ -166,7 +166,7 @@ def test_audit_binds_actual_native_bytes_and_never_claims_release_qualification(
     monkeypatch.setattr(SOURCE, "verify_pristine_base", lambda expected=None: {})
     monkeypatch.setattr(SOURCE, "runtime_identity", lambda pins: copy.deepcopy(identity))
     monkeypatch.setattr(SOURCE, "validate_runtime", lambda value, pins: None)
-    manifest = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+    manifest = {"schema": "providerone.v100-source-foundation-install", "version": 2,
                 "runtime_policy": SOURCE.RUNTIME_POLICY, "mapping_policy": SOURCE.MAPPING_POLICY,
                 "pins_sha256": hashlib.sha256(SOURCE.canonical(pins)).hexdigest(),
                 "evidence_class": "source-built-software-identity", "release_qualified": False,
@@ -191,7 +191,7 @@ def process_fixture(tmp_path, monkeypatch):
     library.write_bytes(b"sealed source library")
     identity = {"torch_path": str(library), "mapped_libraries": [str(library)], "actual": "source-built"}
     pins = {"immutable": "source"}
-    manifest = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+    manifest = {"schema": "providerone.v100-source-foundation-install", "version": 2,
                 "runtime_policy": SOURCE.RUNTIME_POLICY, "mapping_policy": SOURCE.MAPPING_POLICY,
                 "pins_sha256": hashlib.sha256(SOURCE.canonical(pins)).hexdigest(),
                 "evidence_class": "source-built-software-identity", "release_qualified": False,
@@ -214,7 +214,7 @@ def test_process_audit_binds_extra_code_without_weakening_strict_construction_au
     with pytest.raises(ValueError, match="actual loaded"):
         SOURCE.audit_install(manifest, pins)
     result = SOURCE.audit_process(manifest, pins)
-    assert result["schema"] == "tensorfold.v100-source-foundation-process-audit"
+    assert result["schema"] == "providerone.v100-source-foundation-process-audit"
     assert result["additional_process_libraries"] == [{"path": str(extra), **SOURCE.file_identity(extra)}]
     assert result["release_qualified"] is False and result["pending_gates"] == ["compiler-6111901"]
     extra.write_bytes(b"different extra JIT code")
@@ -332,9 +332,9 @@ def test_new_selected_framework_and_nccl_are_validated_without_admitting_old_pro
     identity = runtime()
     identity.update(torch="2.16.0.dev20261111+tfcu129sm70", distribution="2.16.0.dev20261111+tfcu129sm70",
                     nccl=23206, framework_nccl=[2, 32, 6])
-    identity["mapped_libraries"][-1] = "/opt/tensorfold-native/nccl-2.32.6/lib/libnccl.so.2.32.6"
+    identity["mapped_libraries"][-1] = "/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2.32.6"
     SOURCE.validate_runtime(identity, pins)
-    identity["mapped_libraries"][-1] = "/opt/tensorfold-native/nccl-2.32.3/lib/libnccl.so.2.32.3"
+    identity["mapped_libraries"][-1] = "/opt/providerone-native/nccl-2.32.3/lib/libnccl.so.2.32.3"
     with pytest.raises(ValueError, match="mapped provider escaped"):
         SOURCE.validate_runtime(identity, pins)
     pins["targets"]["cuda"] = "13.4.3"
@@ -362,7 +362,7 @@ def test_framework_wheel_is_verified_against_owned_receipt_before_dependency_ins
             "sources": {"pytorch": {"commit": "a" * 40, "effective_commit": "b" * 40}}}
     wheel = tmp_path / "torch-2.16.0.dev20261111+tfcu129sm70-cp315-cp315-linux_x86_64.whl"
     wheel.write_bytes(b"independent owned-wheel boundary fixture")
-    build = {"schema": "tensorfold.v100-source-build", "version": 1, "targets": pins["targets"],
+    build = {"schema": "providerone.v100-source-build", "version": 1, "targets": pins["targets"],
              "source_commits": {"pytorch": "b" * 40},
              "wheel": {"artifact": wheel.name, **SOURCE.file_identity(wheel)}}
     SOURCE.verify_framework_wheel(pins, build, wheel)

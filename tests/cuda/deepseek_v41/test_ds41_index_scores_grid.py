@@ -19,11 +19,11 @@ import torch
 from test_ds41_index_occupancy import CB, POOL, SENTINEL, WORLD, bits, generator, key_cache, unowned_slots
 from test_ds41_indexer_glue import candidate_rows
 
-from tensorfold.cuda.sm70 import ds41_index_scores
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from providerone.cuda.sm70 import ds41_index_scores
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 pytestmark = pytest.mark.skipif(
     INTERPRET or not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0), reason="SM70 only")

@@ -8,9 +8,9 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import history_owner as history
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import history_owner as history
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='owned Q8 preparation requires actual SM70')

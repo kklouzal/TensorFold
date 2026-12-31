@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server.authentication import KeyStore, configure
+from providerone.server.authentication import KeyStore, configure
 
 
 def file_at(tmp_path, text="alpha: fixture-first\n"):
@@ -34,7 +34,7 @@ def test_sources_are_additive_and_only_digests_survive(tmp_path):
 
 
 def test_every_digest_is_compared_for_first_last_and_wrong_keys(monkeypatch):
-    import tensorfold.server.authentication as auth
+    import providerone.server.authentication as auth
 
     original = auth.hmac.compare_digest
     calls = []
@@ -108,9 +108,9 @@ def test_invalid_rotation_fails_closed_and_recovers(tmp_path, damage, capsys):
 
 def test_configuration_clears_plaintext_sources_and_warns_once(monkeypatch, capsys):
     args = SimpleNamespace(api_key=["fixture-command"], host="0.0.0.0")
-    monkeypatch.setenv("TENSORFOLD_API_KEY", "fixture-environment")
+    monkeypatch.setenv("PROVIDERONE_API_KEY", "fixture-environment")
     store = configure(args)
-    assert args.api_key == [] and "TENSORFOLD_API_KEY" not in os.environ
+    assert args.api_key == [] and "PROVIDERONE_API_KEY" not in os.environ
     assert store.match(bearer("fixture-environment")) == "env-1"
     assert not capsys.readouterr().out
     configure(SimpleNamespace(host="0.0.0.0"))

@@ -7,8 +7,8 @@ import threading
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from cuda_http_fixtures import events
 
@@ -108,7 +108,7 @@ def test_a_required_call_is_written_and_drafted_equals_serial(tmp_path, stops, t
         lead = Tokens().encode("\n<function=").ids
         assert kept[-len(lead) - 1:] == [OPEN, *lead] and first[2] == then[2] == draft
         assert kept == ([ord(c) for c in "the user wants hi"] + [END, 10, 10] if thinking else []) + [OPEN, *lead]
-        replies.append((payload["tensorfold"]["token_sha"], payload["usage"]["completion_tokens"]))
+        replies.append((payload["providerone"]["token_sha"], payload["usage"]["completion_tokens"]))
     assert replies[0] == replies[1]
 
 

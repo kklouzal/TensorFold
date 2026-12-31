@@ -12,7 +12,7 @@ This page is closed. New results go into the affected recipe, the experiments pa
 ## DeepSeek-V4.1 on eight V100s
 
 DeepSeek-V4.1 profile names below give the DSpark bypass width
-(now built in; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` overrides it): W*n* decodes ordinarily from
+(now built in; `PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` overrides it): W*n* decodes ordinarily from
 *n* admitted requests and may draft below that. The W8 profile in the first table
 is therefore not the current deployment, which drafts below 13 streams
 (bypass width 13; see [current configuration](#the-deepseek-v41-deployment-on-2026-12-24)).
@@ -188,9 +188,9 @@ to 15 tokens ([Rows by confidence](deepseek-v41-v100-diary.md#rows-by-confidence
 fills over several turns, rounds run ordinarily from six admitted requests
 ([Drafting beside a long prompt](deepseek-v41-v100-diary.md#drafting-beside-a-long-prompt-2026-12-22)). These
 are the code defaults at every ETP degree, measured at ETP4 only, so production needs no environment settings for them;
-the startup log prints the effective values. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS`,
-`TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH`, `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` and
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` override them one by one for experiments
+the startup log prints the effective values. `PROVIDERONE_DS41_EXPERIMENT_DRAFT_ROWS`,
+`PROVIDERONE_DS41_EXPERIMENT_COPY_DEPTH`, `PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH` and
+`PROVIDERONE_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` override them one by one for experiments
 ([DSpark settings](../recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context)).
 Past the candidate-pool cutoff the pool layers score a prompt row's pool only, not the whole context
 ([Prompt index scans at long context](../recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)).
@@ -220,21 +220,21 @@ profile "W8 drafting"; by the naming above it is bypass width 9.
 Gemma 4 26B-A4B (CT NVFP4) on one GPU accepts `--kv-dtype rotorquant8-norm` or `rotorquant-iso64-norm4` for its
 full-attention KV (Q8 64%, Q4 33% of BF16's bytes; [Gemma recipe](../recipes/gemma-4.md#original-aeon-nvfp4-on-cuda));
 GB10 GPU tests pass (131, Triton 3.9.0); GB10 serves Q8 since 2026-12-10: startup estimate 27.5 GiB instead of 37.5 (with a one-session prefix cache), decode -2.5% short to +16% at 169K tokens, cold 169K prefill -27%; the teacher-forced quality gate against BF16 is pending.
-DeepSeek-V4.1 prompts are [TensorFold's version of DeepSeek's encoder](../recipes/deepseek-v41-v100.md#the-prompt),
+DeepSeek-V4.1 prompts are [ProviderOne's version of DeepSeek's encoder](../recipes/deepseek-v41-v100.md#the-prompt),
 built in: its output equals DeepSeek's production toolkit's on 20 stored requests. With tools, or with thinking off, a
 conversation's next prompt or count renders and encodes
 [only the messages after its last prompt](../recipes/deepseek-v41-v100.md#what-runs).
 Gemma 4's recommended chat template for both lanes is
-[`gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja)
+[`gemma4-chat-template-providerone-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-providerone-20261218.jinja)
 (`--chat-template`): tool declarations spell out JSON Schema (`$ref`, `anyOf`, type lists, enums of any type, bounds)
 where Google's renderer wrote empty types, and prompts re-render replies as the model wrote them, so agent steps and,
 with thinking off, new user turns extend the previous prompt
-([what it changes](gemma4-cuda-validation.md#chat-template-tensorfold-20261218)). CPU-tested; live-checked on
+([what it changes](gemma4-cuda-validation.md#chat-template-providerone-20261218)). CPU-tested; live-checked on
 8x V100 with greedy agent scenarios; serving on the V100 production server since 2026-12-18 (now `fab3d03f`); not yet run on GB10.
 `--thinking-loop-guard` (off by default; a request's `thinking_loop_guard` overrides it) closes a CUDA chat reply's
 thought once its text repeats itself, as a thinking budget closes it, so a model looping in its reasoning (Gemma 4
 26B-A4B can loop for 100K tokens or more) goes on to its answer; the reply reports the close in
-`tensorfold.thinking_loop`, and `/stats` and `/metrics` count closes by rule
+`providerone.thinking_loop`, and `/stats` and `/metrics` count closes by rule
 ([thinking loop guard](../api.md#thinking-loop-guard)). Thresholds calibrated offline on recorded Gemma 4 roleplay
 thoughts only (CPU-tested; enabled on the V100 production server since 2026-12-19 (now `fab3d03f`) for live trial, no loop
 close observed or verified on GPU yet; coding/maths calibration pending).
@@ -269,13 +269,13 @@ measurable startup cost (rank-0 load 51.2/51.6 s against 52.1/51.4 s, KV budget 
 startup ran its first 1,024-row chunk in 2 groups (base 15, L18 29), TTFT 8.27 s against 8.38 s, gap p99 150.6 ms
 against 154.3 ms, replies identical ([concurrent serving](gemma4-sm70-concurrency.md#scheduling)).
 It also takes DeepSeek-V4.1's run-ahead decode rounds, its drafting bypass while a prompt fills
-(`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width) and GPU-timed DFlash/serial costs. P2H
+(`PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` overrides the width) and GPU-timed DFlash/serial costs. P2H
 (2026-12-09, 8x V100 TP8, `--parallel 32`, image of c72119be against c7a029e8, 10-cell greedy matrix, 2+2 sessions):
 decode tail +3.6%, decode median +2.6%, prefill +0.8%, C1 decode +2.1-2.4%, no cell regressed; a 16K newcomer's TTFT
 3.96 -> 3.67 s and decode gap p99 137 -> 132 ms with 7 requests decoding; replies identical.
 DFlash rounds of seven or more requests (buckets of 8 and up) verify at most 2 rows per request (one draft), rounds of 3 to 6 requests (buckets of 3, 4 and 6) at
 most 3, and rounds of 1 or 2 requests `--draft-rows` (default 6 since 2026-12-19, previously 4, originally 3), as DeepSeek-V4.1 drafts
-shallower at wider batches; `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width. Rounds of 4 or
+shallower at wider batches; `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS` overrides the rows by batch width. Rounds of 4 or
 more verify rows adapt their depth (2026-12-19): each round takes those rows or any fewer down to 3, whichever the drafting
 requests' recent draft acceptance and the round costs (calibrated, scaled by GPU-timed rounds) expect to yield more
 tokens per ms; a run-ahead keeps its depth unless switching pays the host decision it would expose. D11b (default 6 against 4, 2026-12-19, 8x V100 TP8 at 200 W, `--parallel 32`, prod flags, image of 2659afe1

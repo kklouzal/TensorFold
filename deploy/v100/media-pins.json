@@ -1,5 +1,5 @@
 {
-  "schema": "tensorfold.v100-media-inputs",
+  "schema": "providerone.v100-media-inputs",
   "version": 1,
   "specification_sha256": "14fda30044e8f74b15fa7dec6dbcab3ddb71a4463a922d87e8b4ddf6b3e5c526",
   "status": "source/software build candidate; no media/device/model qualification",

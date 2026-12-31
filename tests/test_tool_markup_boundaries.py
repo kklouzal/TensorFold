@@ -4,11 +4,11 @@ import json
 
 import pytest
 
-from tensorfold.engine.tool_draft import ToolCallStreamer
-from tensorfold.server.tools import normalize_qwen_tool_markup, parse_tool_calls_from_content
-from tensorfold.server.text import hide_tool_calls
-from tensorfold.server.tool_policy import ToolCallPolicy
-from tensorfold.cuda.reply_text import parse_tool_calls as parse_cuda
+from providerone.engine.tool_draft import ToolCallStreamer
+from providerone.server.tools import normalize_qwen_tool_markup, parse_tool_calls_from_content
+from providerone.server.text import hide_tool_calls
+from providerone.server.tool_policy import ToolCallPolicy
+from providerone.cuda.reply_text import parse_tool_calls as parse_cuda
 
 TOOLS = [{'type': 'function', 'function': {'name': 'echo', 'parameters': {
     'type': 'object', 'properties': {'text': {'type': 'string'}}}}}]
@@ -107,7 +107,7 @@ def test_partial_xml_noncall_or_quoted_data_remains_exact(raw):
 @pytest.mark.parametrize('kind', ['object', 'string'])
 @pytest.mark.parametrize('step', [1, 7, 10000])
 def test_json_parameter_delimiter_literal_does_not_swallow_complete_envelope(kind, step, value):
-    from tensorfold.markup_lex import markup_regions
+    from providerone.markup_lex import markup_regions
     raw = '<tool_call><function=echo><parameter=text>' + value + '</parameter></function></tool_call>'
     tools = [{'type': 'function', 'function': {'name': 'echo', 'parameters': {
         'type': 'object', 'properties': {'text': {'type': kind}}}}}]
@@ -133,7 +133,7 @@ def test_json_parameter_delimiter_literal_does_not_swallow_complete_envelope(kin
 @pytest.mark.parametrize('value', ['{"a":"cut', '"raw unmatched', "'raw unmatched"])
 @pytest.mark.parametrize('kind', ['object', 'string'])
 def test_malformed_quoted_value_preserves_exact_raw_data_only_at_normal_finality(value, kind):
-    from tensorfold.markup_lex import markup_regions
+    from providerone.markup_lex import markup_regions
     tools = [{'type': 'function', 'function': {'name': 'echo', 'parameters': {
         'type': 'object', 'properties': {'text': {'type': kind}}}}}]
     raw = '<tool_call><function=echo><parameter=text>' + value + '</parameter></function></tool_call>'
@@ -210,7 +210,7 @@ def test_valid_repaired_json_and_python_triple_string_keep_whole_envelope_bytes(
 @pytest.mark.parametrize('ended', [False, True])
 @pytest.mark.parametrize('prior', [False, True])
 def test_tool_parse_finality_preserves_prior_calls(ended, prior):
-    from tensorfold.server.tools import tool_calls_complete
+    from providerone.server.tools import tool_calls_complete
     value = '"raw unmatched'
     raw = '<tool_call><function=echo><parameter=text>' + value + '</parameter></function></tool_call>'
     text = (XML if prior else '') + raw
@@ -232,7 +232,7 @@ def test_tool_parse_finality_preserves_prior_calls(ended, prior):
 
 
 def test_unambiguous_complete_and_quoted_example_do_not_require_eos_for_call_availability():
-    from tensorfold.server.tools import tool_calls_complete
+    from providerone.server.tools import tool_calls_complete
     for text in (XML, 'Before ' + XML, '`<tool_call><function=echo><parameter=text>"cut`'):
         assert tool_calls_complete(text, TOOLS, finished=False)
     _, result = parse_tool_calls_from_content(XML, TOOLS, finished=False)

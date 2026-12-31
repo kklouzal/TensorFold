@@ -6,11 +6,11 @@ import pytest
 import torch
 
 from gemma_cuda_target_metadata_test import tiny_config
-from tensorfold.families.gemma4.cuda import attention, capacity
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-from tensorfold.families.gemma4.cuda.state import State, capacity_bytes, derived_capacity_bytes
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda import attention, capacity
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda.forward import Gemma4Target
+from providerone.families.gemma4.cuda.state import State, capacity_bytes, derived_capacity_bytes
+from providerone.families.gemma4.cuda.weights import Config
 from test_gemma_cuda_modelopt_integration import _capacity_boundary
 
 
@@ -131,8 +131,8 @@ def test_foreign_preparation_owner_is_rejected_without_writes():
 
 @pytest.mark.parametrize('mode,expected', [('k', 1342177280), ('kv', 2684354560)])
 def test_five_layer_live_admission_not_snapshot_multiplied(monkeypatch, tmp_path, mode, expected):
-    from tensorfold.families.gemma4.cuda import nvfp4_weights
-    import tensorfold.families as families
+    from providerone.families.gemma4.cuda import nvfp4_weights
+    import providerone.families as families
     _capacity_boundary(monkeypatch, uma=True)
     cfg = replace(config(), layers=30, max_position=131072,
                   layer_types=('sliding_attention',) * 25 + ('full_attention',) * 5)
@@ -154,7 +154,7 @@ def test_five_layer_live_admission_not_snapshot_multiplied(monkeypatch, tmp_path
 
 @pytest.mark.parametrize('entry', ['forward', 'forward_staged', 'graph'])
 def test_all_execution_entries_prepare_before_work(monkeypatch, entry):
-    from tensorfold.families.gemma4.cuda.graphs import Graphs
+    from providerone.families.gemma4.cuda.graphs import Graphs
     state = State(config(), 'cpu', 128, rows=5, global_cache='k', cache_owner=object())
     state.keys.zero_()
     state.values.zero_()
@@ -279,8 +279,8 @@ def test_prompt_policy_rejects_missing_or_redundant_owners(kwargs, tmp_path):
 
 @pytest.mark.parametrize('mode', ['k', 'kv'])
 def test_prompt_policy_constructor_and_admission_have_no_added_buffers(monkeypatch, tmp_path, mode):
-    from tensorfold.families.gemma4.cuda import nvfp4_weights
-    import tensorfold.families as families
+    from providerone.families.gemma4.cuda import nvfp4_weights
+    import providerone.families as families
     cfg = config()
     weights = SimpleNamespace(numerics='ct_nvfp4', config=cfg, norm=torch.ones(cfg.hidden),
                               embed=SimpleNamespace(weight=torch.empty((1, cfg.hidden))))

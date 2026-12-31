@@ -9,11 +9,11 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.engine.prefix_lookup import _resume as resume_prefix
+from providerone.cuda.scheduler import Scheduler
+from providerone.engine.prefix_lookup import _resume as resume_prefix
 
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen4_exp/cuda/engine.py"
 
 
 def engine_type():

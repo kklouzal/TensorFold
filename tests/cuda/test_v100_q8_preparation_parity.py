@@ -7,7 +7,7 @@ import pytest
 import torch
 
 from tools import v100_owned_qualification as owned
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 from tests.cuda.test_sm70_owned_q8_preparation import fixture
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

@@ -15,9 +15,9 @@ pytest.importorskip("jinja2")
 
 from cuda_http_fixtures import model_directory
 
-from tensorfold.cuda import server
-from tensorfold.families.glm5_next.cuda.app import GlmApp
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.cuda import server
+from providerone.families.glm5_next.cuda.app import GlmApp
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
 
 class Engine:
@@ -336,7 +336,7 @@ def test_unrelated_engine_error_is_not_request_error(model_dir, error_type):
 def test_unset_sampling_falls_back_as_documented(model_dir):
     """What generation_config.json and the flags leave unset falls back to documented greedy defaults and
     top-k and top-p off; the CUDA server once sampled top-20 / top-p 0.95 for checkpoints that name neither."""
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     bare = server.App(Engine(), model_dir, "test")
     assert bare.sampling_for({}) is None                                     # temperature 0: greedy
@@ -348,8 +348,8 @@ def test_unset_sampling_falls_back_as_documented(model_dir):
 
 def test_a_server_top_k_below_zero_turns_top_k_off(model_dir):
     """docs/api.md: top_k at zero or below disables top-k filtering, a server default (--top-k) as a request's."""
-    from tensorfold.cuda.sampling import validate_policy
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.cuda.sampling import validate_policy
+    from providerone.engine.exact_sampling import Sampling
 
     app = server.App(Engine(), model_dir, "test", sampling={"temperature": 1.0, "top_k": -1, "top_p": 0.9})
     sampling = app.sampling_for({"seed": 5})

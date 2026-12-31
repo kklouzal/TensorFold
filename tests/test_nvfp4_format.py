@@ -5,7 +5,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from tensorfold.cuda.nvfp4 import format as fmt
+from providerone.cuda.nvfp4 import format as fmt
 
 E2M1_VALUES = [0, 0.5, 1, 1.5, 2, 3, 4, 6]
 
@@ -237,7 +237,7 @@ def _channel(n=8, k=64, *, scale_shape=None, input_scale=False):
 
 
 def _per_token_policy(activation=None, *, strategy="channel", algo="FP8_PER_CHANNEL_PER_TOKEN"):
-    from tensorfold.checkpoint_quantization import effective_config
+    from providerone.checkpoint_quantization import effective_config
 
     group = {"targets": ["mlp"], "weights": {"dynamic": False, "num_bits": 8, "type": "float", "strategy": strategy},
              "input_activations": activation or {"dynamic": False, "num_bits": 8, "type": "float"}}

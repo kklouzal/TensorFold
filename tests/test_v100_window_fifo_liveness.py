@@ -10,11 +10,11 @@ from types import MethodType, SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import decode, multi
-from tensorfold.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import decode, multi
+from providerone.families.qwen4_exp.cuda.exact_graphs import ExactStateGraphs
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 from tests.test_v100_target_window_teacher import plan
 from tools import v100_target_window_teacher as window
 

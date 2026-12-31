@@ -13,11 +13,11 @@ import pytest
 torch = pytest.importorskip("torch")
 from torch.distributed import TCPStore
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.state import State
-from tensorfold.families.qwen4_exp.cuda.state_retention import state_inventory
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.retained_catalog import LogicalReference, make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.state_retention import state_inventory
 from test_flashnext_history_placement import _seed_zero_indexer_prefix
 from test_sm70_rotorquant_state import model
 

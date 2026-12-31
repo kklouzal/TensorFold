@@ -9,8 +9,8 @@ from nvfp4_a4_inputs import PREFIX, Context, individual_reference, swiglu
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native activation FP4 requires SM12", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4.experts_a4 import PlanBuffers
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4
+from providerone.cuda.nvfp4.experts_a4 import PlanBuffers
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4
 
 
 def _picks(rows, slots, count, seed):
@@ -107,7 +107,7 @@ def test_plan_refuses_out_of_range_expert_ids_on_the_device(rows, bad):
     # ranking pass (1032 pairs, over the 1024-pair one-block limit) each refuse an id outside [0, 4).
     code = textwrap.dedent(f"""
         import torch
-        from tensorfold.cuda.experts import Plan, route
+        from providerone.cuda.experts import Plan, route
         plan = Plan({rows}, 8, 4, "cuda")
         picks = torch.zeros(({rows}, 8), dtype=torch.int32, device="cuda")
         picks[-1, -1] = {bad}
@@ -124,9 +124,9 @@ def test_plan_refuses_out_of_range_expert_ids_on_the_device(rows, bad):
 def test_retained_moe_buffer_and_plan_scratch_match_qwen_admission(prefill, rows):
     from types import SimpleNamespace
 
-    from tensorfold.cuda.experts import TILE, route
-    from tensorfold.cuda.moe import MoEBuffers
-    from tensorfold.families.qwen3_5_moe.ram_experts import _moe_buffers
+    from providerone.cuda.experts import TILE, route
+    from providerone.cuda.moe import MoEBuffers
+    from providerone.families.qwen3_5_moe.ram_experts import _moe_buffers
 
     count, width, dims, top_k = 9, 128, 256, 3
     ctx = Context(count=count, width=width, dims=dims, uniform=True)
@@ -155,9 +155,9 @@ def test_shared_expert_cell_matches_the_separate_shared_projections(prefill, row
 
     from nvfp4_a4_inputs import linears
 
-    from tensorfold.cuda.experts import TILE, route
-    from tensorfold.cuda.moe import MoEBuffers
-    from tensorfold.cuda.nvfp4 import checkpoint
+    from providerone.cuda.experts import TILE, route
+    from providerone.cuda.moe import MoEBuffers
+    from providerone.cuda.nvfp4 import checkpoint
 
     count, width, dims, top_k = 6, 128, 256, 3
 
@@ -211,8 +211,8 @@ def test_shared_expert_of_another_width_stays_out_of_the_bank():
 
 
 def _route(buf, rows, tile):
-    from tensorfold.cuda import pdl
-    from tensorfold.cuda.experts import _ext as plan_ext
+    from providerone.cuda import pdl
+    from providerone.cuda.experts import _ext as plan_ext
 
     plan = buf.plan
     plan.tile = tile
@@ -224,7 +224,7 @@ def _route(buf, rows, tile):
 @pytest.mark.parametrize("uniform", [False, True])
 @pytest.mark.parametrize("prefill,rows", [(False, 1), (False, 7), (True, 3), (True, 40), (True, 300)])
 def test_16_and_64_pair_items_equal_the_host_window_path(activation, uniform, prefill, rows):
-    from tensorfold.families.gemma4.cuda.nvfp4_experts import geglu
+    from providerone.families.gemma4.cuda.nvfp4_experts import geglu
 
     count, width, dims, slots = 12, 192, 1024, 8          # decode gate/up: two K slices (split_k)
     ctx = Context(count=count, width=width, dims=dims, uniform=uniform)

@@ -5,8 +5,8 @@ import json
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import prefill_dense_simt as simt, prefill_dense as pedantic
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+from providerone.cuda.sm70 import prefill_dense_simt as simt, prefill_dense as pedantic
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
 from test_sm70_gguf_dense32 import _frozen_m32
 from tests.sm70_native_rn_oracle import bits_to_fraction, gamma, round_fraction
 

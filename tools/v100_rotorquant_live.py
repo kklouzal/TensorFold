@@ -103,7 +103,7 @@ def completion(response, maximum):
     require(set(message) <= {"role", "content", "reasoning_content"}, "unsupported message fields in text-only procedure")
     require("content" in message and (message["content"] is None or type(message["content"]) is str), "invalid message content")
     require("reasoning_content" not in message or type(message["reasoning_content"]) is str, "invalid reasoning content")
-    runtime = response.get("tensorfold") or {}
+    runtime = response.get("providerone") or {}
     ids = runtime.get("token_ids")
     require(type(ids) is list and len(ids) == n and all(integer(token) for token in ids), "complete token IDs must match usage")
     return {"ids": ids, "message": message, "finish": choice["finish_reason"]}
@@ -118,7 +118,7 @@ def compare(reference, candidate, maximum):
 
 def prefix_receipt(response, mode, *, recovery=False):
     """Validate the declared prefix contract without changing any identity gate."""
-    cached = (response.get("tensorfold") or {}).get("cached")
+    cached = (response.get("providerone") or {}).get("cached")
     if mode == "cold":
         require(type(cached) is int and cached == 0, "cold prefix mode requires cached==0 in every completed drafted reply")
     elif mode == "qualified":
@@ -131,7 +131,7 @@ def prefix_receipt(response, mode, *, recovery=False):
 
 def capacity_proof(stats, *, parallel, kv_dtype, context=None):
     """Validate ordinary public allocation receipts, not inferred free VRAM."""
-    require(stats.get("object") == "tensorfold.stats", "ordinary public stats required")
+    require(stats.get("object") == "providerone.stats", "ordinary public stats required")
     model, plan = stats.get("model") or {}, stats.get("capacity_plan") or {}
     require(model.get("kv_dtype") == kv_dtype and kv_dtype in Q4_FORMATS, "service cache format differs from the selected Q4 format")
     selected = model.get("context_length")
@@ -171,7 +171,7 @@ class ReadControl:
     An in-flight read can last one acquisition-time socket timeout. DNS/status/
     header acquisition has that socket inactivity limit, not a whole-wall bound.
     The response-owning caller must retire before this control is discarded.
-    Opt-in cancellation requires the direct TensorFold response framing (fixed
+    Opt-in cancellation requires the direct ProviderOne response framing (fixed
     length or connection-close). Chunked header/trailer parsing can perform
     multiple reads inside HTTPResponse.read1 and is rejected under this policy.
     """
@@ -317,7 +317,7 @@ class Client:
         message = {"role": "assistant", "content": "".join(content) or None}
         if reasoning:
             message["reasoning_content"] = "".join(reasoning)
-        result = {"choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage, "tensorfold": runtime,
+        result = {"choices": [{"index": 0, "message": message, "finish_reason": finish}], "usage": usage, "providerone": runtime,
                   "sse_events": events, "sse_done": True}
         completion(result, body["max_tokens"])
         return result

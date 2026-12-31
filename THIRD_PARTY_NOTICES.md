@@ -2,7 +2,7 @@
 
 ## 1Cat SM70 GGUF expert component
 
-`src/tensorfold/cuda/sm70/onecat_dmv13_core.cuh` retains the original header
+`src/providerone/cuda/sm70/onecat_dmv13_core.cuh` retains the original header
 from [1CatAI/1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM/tree/1b57260a834d40faa32bfc6ac18f050414a8f042),
 revision `1b57260a834d40faa32bfc6ac18f050414a8f042`.
 `onecat_moe_gu.cu` adapts its grouped expert kernel with owned expert-ID
@@ -26,44 +26,44 @@ extract of that revision's MIT-licensed `lattice_codebooks.h` (GGML tables,
 [GGML MIT notice](LICENSES/GGML-MIT.txt)); its GGML dequantizer follows
 llama.cpp `ggml-quants.c` (MIT). Blob ids and changes are in the notice below.
 These files retain the upstream Apache-2.0 SPDX and copyright notices.
-The bundled [license](src/tensorfold/cuda/sm70/onecat_LICENSE.txt) and
-[provenance notice](src/tensorfold/cuda/sm70/onecat_NOTICE.txt) accompany the
+The bundled [license](src/providerone/cuda/sm70/onecat_LICENSE.txt) and
+[provenance notice](src/providerone/cuda/sm70/onecat_NOTICE.txt) accompany the
 component in package data. Inclusion does not qualify or select a serving path.
 
 ## 1Cat DeepSeek-V4.1 Triton kernels
 
-`src/tensorfold/families/deepseek_v4/cuda/kernels/` vendors the DeepSeek-V4.1 Triton kernels of
+`src/providerone/families/deepseek_v4/cuda/kernels/` vendors the DeepSeek-V4.1 Triton kernels of
 [1CatAI/1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM/tree/4d57473db67eb77a13018d179e4d95169e82044f),
 revision `4d57473db67eb77a13018d179e4d95169e82044f` (mHC, router, C2 compression, Engram hashing, attention,
 RoPE/QDQ, norm, indexer top-k, KV packing, SwiGLU, Markov drafting and the software FP8 helpers), and the
 multi-request slot, paged, packed, reindex and top-k kernels of a 1Cat overlay snapshot (`mu_*.py`), all under
-the Apache License 2.0 with their original SPDX lines. `src/tensorfold/cuda/sm70/ds41_pool_scores.cu` adapts the
-candidate score kernel of that overlay's patch 191 (Apache-2.0 SPDX) to TP8's head groups. TensorFold replaces the
+the Apache License 2.0 with their original SPDX lines. `src/providerone/cuda/sm70/ds41_pool_scores.cu` adapts the
+candidate score kernel of that overlay's patch 191 (Apache-2.0 SPDX) to TP8's head groups. ProviderOne replaces the
 vLLM imports and environment flags with plain Triton and fixed production constants and records each change and
-Triton 3.2 rewrite in the file header. The [license](src/tensorfold/families/deepseek_v4/cuda/kernels/onecat_v41_LICENSE.txt) and
-[provenance notice](src/tensorfold/families/deepseek_v4/cuda/kernels/onecat_v41_NOTICE.txt), with each file's
+Triton 3.2 rewrite in the file header. The [license](src/providerone/families/deepseek_v4/cuda/kernels/onecat_v41_LICENSE.txt) and
+[provenance notice](src/providerone/families/deepseek_v4/cuda/kernels/onecat_v41_NOTICE.txt), with each file's
 Git blob or SHA-256, accompany the component. Inclusion does not qualify or select a serving path.
 
 ## 1Cat DeepSeek-V4.1 TurboMind lattice prefill experts
 
-`src/tensorfold/cuda/sm70/ds41_lattice/` vendors the SM70 TurboMind grouped-GEMM templates of
+`src/providerone/cuda/sm70/ds41_lattice/` vendors the SM70 TurboMind grouped-GEMM templates of
 [1CatAI/1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM/tree/4d57473db67eb77a13018d179e4d95169e82044f) revision
 `4d57473db67eb77a13018d179e4d95169e82044f` (TurboMind/LMDeploy, Copyright (c) OpenMMLab, Apache License 2.0, with
 1Cat's GGUF lattice quant types; `lattice_codebooks.h` carries GGML tables under the
 [GGML MIT notice](LICENSES/GGML-MIT.txt)) and the tile-variant op of a 1Cat overlay
-snapshot (patch 340, Apache-2.0 SPDX). `ds41_lattice_moe.cu` ports the glue kernels of overlay patch 140. TensorFold
+snapshot (patch 340, Apache-2.0 SPDX). `ds41_lattice_moe.cu` ports the glue kernels of overlay patch 140. ProviderOne
 rewrites the quoted include paths relative to each file, replaces the `TORCH_LIBRARY` registration with plain
-entry points, replaces the weight operand by an exact decode of the GGUF fields in registers and builds only its variants (the notice lists each modified file). The [license](src/tensorfold/cuda/sm70/ds41_lattice/LICENSE.txt) and
-[provenance notice](src/tensorfold/cuda/sm70/ds41_lattice/NOTICE.txt), with each file's upstream SHA-256,
+entry points, replaces the weight operand by an exact decode of the GGUF fields in registers and builds only its variants (the notice lists each modified file). The [license](src/providerone/cuda/sm70/ds41_lattice/LICENSE.txt) and
+[provenance notice](src/providerone/cuda/sm70/ds41_lattice/NOTICE.txt), with each file's upstream SHA-256,
 accompany the component. Inclusion does not qualify or select a serving path.
 
 ## Gemma E4B EAGLE3 adapter
 
-The first-layer boundary in `src/tensorfold/families/gemma4/cuda/eagle3.py` and
+The first-layer boundary in `src/providerone/families/gemma4/cuda/eagle3.py` and
 the independent reference in `tests/test_gemma_eagle3.py` adapt the ordered
 operations from [Speculators v0.8.0](https://github.com/vllm-project/speculators/tree/894e71f96e0550c3b4cf3915fe6211aab09cadbb),
 `src/speculators/models/eagle3/model_definitions.py`, under the Apache License
-2.0. See [the license text](LICENSES/Apache-2.0.txt). TensorFold supplies its own
+2.0. See [the license text](LICENSES/Apache-2.0.txt). ProviderOne supplies its own
 committed recurrent-cache ownership, shifted token/feature alignment,
 vocabulary-offset validation and rejection-sampling integration. Native Llama
 attention, normalization, rotary and MLP operations are provided by the
@@ -73,15 +73,15 @@ license to those weights.
 
 ## Historical MLX and mlx-lm adaptations
 
-The [former Apple Silicon runtime](https://github.com/kklouzal/TensorFold/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd)
+The [former Apple Silicon runtime](https://github.com/kklouzal/ProviderOne/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd)
 used [MLX](https://github.com/ml-explore/mlx) and
 [mlx-lm](https://github.com/ml-explore/mlx-lm), MIT License, Copyright © 2023 Apple Inc.
-Its DeltaNet implementation in `src/tensorfold/kernels/qwen/dense/v1/lane_tree.py` adapted
+Its DeltaNet implementation in `src/providerone/kernels/qwen/dense/v1/lane_tree.py` adapted
 mlx-lm's `qwen3_5` and `gated_delta` model math and kernels under its MIT License.
 
 ## Qwen Flash Next
 
-The n-gram ID helpers in `src/tensorfold/families/qwen4_exp/cuda/ngram.py` translate
+The n-gram ID helpers in `src/providerone/families/qwen4_exp/cuda/ngram.py` translate
 Hugging Face transformers' `models/qwen4_exp/modeling_qwen4_exp.py` into NumPy with renamed identifiers.
 The historical Apple Silicon runtime translated the same helpers into MLX.
 Copyright 2026 The Qwen Team and The HuggingFace Inc. team, Apache License 2.0.
@@ -90,9 +90,9 @@ See [the license text](LICENSES/Apache-2.0.txt). The same helpers appear in mlx-
 
 ## Historical GLM-5.3-Flash engine for Apple Silicon
 
-The former MLX engine of `glm5_next` (`src/tensorfold/families/glm5_next/`: the forward pass in `model.py`,
+The former MLX engine of `glm5_next` (`src/providerone/families/glm5_next/`: the forward pass in `model.py`,
 `kda.py`, `mla.py` and `mlp.py`, the draft head in `mtp.py`, `runtime.py`) and its Metal kernels
-(`src/tensorfold/kernels/glm/flash/v1/`) were written for TensorFold with the following sources.
+(`src/providerone/kernels/glm/flash/v1/`) were written for ProviderOne with the following sources.
 
 - The forward pass follows, op for op on its prefill path, the GLM-5.3-Flash (`glm5_next`)
   implementation added to [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) by PR #2030 (by Lazarus-931; MIT License,
@@ -100,16 +100,16 @@ The former MLX engine of `glm5_next` (`src/tensorfold/families/glm5_next/`: the 
   imported from either at runtime.
 - `kernels/glm/flash/v1/kda.py` is ported from mlx-vlm PR #2105 ("glm5_next: fuse the KDA decode chain into one
   Metal kernel", by avlp12; `mlx_vlm/models/glm5_next/fused_kda.py`; closed without merging, MIT License,
-  Copyright (c) 2025 Prince Canuma): the whole KDA decode step in one Metal kernel. TensorFold runs a window of
+  Copyright (c) 2025 Prince Canuma): the whole KDA decode step in one Metal kernel. ProviderOne runs a window of
   rows in order inside the launch, folds the 4-bit `f_b` / `g_b` projections in with MLX's one-row `qmv_quad`
   arithmetic, and keeps its own rounding points. Its precision rules (precise exp, uncontracted sums of squares)
   are also used in `fused.py`, `moe.py` and `hc.py`.
 - `kernels/glm/flash/v1/sparse_attention.py` is mlx-vlm's `indexed_sparse_attention` kernel
   (`mlx_vlm/models/sparse_attention.py`) as extended by mlx-vlm PR #2245 ("Fix GLM-5.3 cached decode batch
   invariance", by raullenchai; closed without merging, MIT License, Copyright (c) 2025 Prince Canuma), adapted to
-  TensorFold's single latent cache.
+  ProviderOne's single latent cache.
 - mlx-vlm PR #2107 (the sparse indexer's incremental decode and a stale-pool fix, by avlp12) needed no code:
-  TensorFold's cache already pools once per completed block. Its stale-pool case is pinned by
+  ProviderOne's cache already pools once per completed block. Its stale-pool case is pinned by
   `tests/test_glm5_ported_kernels.py`.
 - The hyper-connection kernel `_HC_SPLIT` in `kernels/glm/flash/v1/kernels.py`, and the sinkhorn and collapse in
   `hc.py`, repeat the `hc_sinkhorn_collapse` kernel of mlx-vlm's `mlx_vlm/models/deepseek_v4/hyper_connection.py`
@@ -147,33 +147,33 @@ without including that source. Its draft inputs and thinking-off rendering follo
 from Mia-AiLab without including recipe code.
 
 GLM EXL3 (`families/glm5_next/cuda/exl3.cu`, `exl3_mm.py`), the shared EXL3 module
-(`src/tensorfold/cuda/exl3/`) and the EXL3 loaders of Qwen3.8-27B and Qwen3.8 Flash Next
+(`src/providerone/cuda/exl3/`) and the EXL3 loaders of Qwen3.8-27B and Qwen3.8 Flash Next
 (`families/qwen3_5/cuda/exl3_load.py`, `families/qwen4_exp/cuda/exl3.py`) read
 [ExLlamaV3](https://github.com/turboderp-org/exllamav3)'s EXL3 format: its trellis layout and bitstream, its
 "3inst", "mcg" and "mul1" codebooks, its half-integer bit widths and its tensor-core fragment order. Flash
 Next's packs also carry ExLlamaV3's n-gram row codec, read as its `ngram_dequant` reads it. ExLlamaV3 uses the
-MIT License, Copyright © 2025 Turboderp. TensorFold's decoders and kernels are separate implementations,
+MIT License, Copyright © 2025 Turboderp. ProviderOne's decoders and kernels are separate implementations,
 checked bit for bit against ExLlamaV3's dequantization.
 
-Flash Next's optional int8 and int4 KV caches (`families/qwen4_exp/cuda/kvcache.py`) follow the cache quantization scheme of [ExLlamaV3](https://github.com/turboderp-org/exllamav3) `-cq 8` and `-cq 4` (MIT License, Copyright (c) 2025 Turboderp, text below): groups of 32, one fp16 absmax scale per group, the group rotated by a 32-point Hadamard, midpoint-grid codes, `compand_a == 0`. 8-bit stores each code as a signed int8 (`q - 128`). 4-bit stores two unsigned codes per byte, low nibble first (the same bits as ExLlamaV3's little-endian packing, a uint8 tensor rather than their uint32 words). Their dequantizer folds another `1/sqrt(32)` into the scale and applies the unnormalized butterfly on the way out; this cache applies the normalized H32 to the query and to the merged output instead, and leaves the stored codes rotated. Scales match their quantizer bit for bit. Reconstructed values agree within fp16/bf16 rounding (under 0.01 on random groups), not bit for bit. The quantizer and the attention dequant are written for TensorFold and checked against an independent reference of that arithmetic.
+Flash Next's optional int8 and int4 KV caches (`families/qwen4_exp/cuda/kvcache.py`) follow the cache quantization scheme of [ExLlamaV3](https://github.com/turboderp-org/exllamav3) `-cq 8` and `-cq 4` (MIT License, Copyright (c) 2025 Turboderp, text below): groups of 32, one fp16 absmax scale per group, the group rotated by a 32-point Hadamard, midpoint-grid codes, `compand_a == 0`. 8-bit stores each code as a signed int8 (`q - 128`). 4-bit stores two unsigned codes per byte, low nibble first (the same bits as ExLlamaV3's little-endian packing, a uint8 tensor rather than their uint32 words). Their dequantizer folds another `1/sqrt(32)` into the scale and applies the unnormalized butterfly on the way out; this cache applies the normalized H32 to the query and to the merged output instead, and leaves the stored codes rotated. Scales match their quantizer bit for bit. Reconstructed values agree within fp16/bf16 rounding (under 0.01 on random groups), not bit for bit. The quantizer and the attention dequant are written for ProviderOne and checked against an independent reference of that arithmetic.
 
 Flash Next's original FP32-metadata RotorQuant-family formats, including the
 Signed128 and Signed64 variants, were informed by a source review of
 [scrya-com/rotorquant](https://github.com/scrya-com/rotorquant/tree/fcd76768650659cad2f40a45a330612a7af8f928)
-at revision `fcd76768650659cad2f40a45a330612a7af8f928`. TensorFold implements its own orthogonal block rotations,
+at revision `fcd76768650659cad2f40a45a330612a7af8f928`. ProviderOne implements its own orthogonal block rotations,
 Gaussian Lloyd-Max codebooks, packed cache format and attention kernels. No
 RotorQuant source is copied, bundled or imported, and its cache format is not
-an interoperability contract for those original TensorFold formats.
+an interoperability contract for those original ProviderOne formats.
 
 The distinct `rotorquant-iso4-sm70-v1` and `rotorquant-planar4-sm70-v1` formats in
-`src/tensorfold/cuda/sm70/rotorquant_compact.py` pin the CUDA ISO4/Planar4 codebook,
+`src/providerone/cuda/sm70/rotorquant_compact.py` pin the CUDA ISO4/Planar4 codebook,
 quaternion/planar rotation tables, corrected L2 norm, FP16 metadata and packed-nibble convention
 from [llama-cpp-turboquant](https://github.com/johndpope/llama-cpp-turboquant/tree/08e025c06ab521e4fa9e5c08b80af57614543e53)
 revision `08e025c06ab521e4fa9e5c08b80af57614543e53`, specifically
 `ggml/src/ggml-cuda/planar-iso-constants.cuh`, `set-rows-planar-iso.cuh`,
 `cpy-planar-iso.cu`, `fattn-common.cuh`, and the block
 schema in `ggml/src/ggml-common.h`. The exact table bits are included in the
-Python authority and generated native header; TensorFold adapts the packing,
+Python authority and generated native header; ProviderOne adapts the packing,
 decoding and attention code for its own GPU storage. That repository uses the
 MIT License, Copyright (c) 2023-2026 The ggml authors; the full notice is retained
 in [LICENSES/GGML-MIT.txt](LICENSES/GGML-MIT.txt). The maintained wire fixtures
@@ -183,21 +183,21 @@ the original FP32-metadata formats above.
 
 ## Vendored code and weights
 
-The former Apple Silicon runtime bundled `src/tensorfold/drafters/vendor/z_lab_dflash/model_mlx.py`,
+The former Apple Silicon runtime bundled `src/providerone/drafters/vendor/z_lab_dflash/model_mlx.py`,
 the unmodified `dflash/model_mlx.py` from [z-lab/dflash](https://github.com/z-lab/dflash), MIT License,
 Copyright © 2026 Z Lab.
 
-`src/tensorfold/families/deepseek_v4/vendor/encoding_dsv4.py` is the unmodified `encoding/encoding_dsv4.py` of
+`src/providerone/families/deepseek_v4/vendor/encoding_dsv4.py` is the unmodified `encoding/encoding_dsv4.py` of
 [deepseek-ai/DeepSeek-V4-Flash](https://huggingface.co/deepseek-ai/DeepSeek-V4-Flash) (revision 60d8d70), and
 `tests/fixtures/deepseek_v4/` holds two of its test cases, MIT License, Copyright (c) 2023 DeepSeek.
-`src/tensorfold/families/deepseek_v4/rendering.py` is a maintained adaptation of that encoder's
+`src/providerone/families/deepseek_v4/rendering.py` is a maintained adaptation of that encoder's
 `render_message` and `encode_messages`. It resolves the last-user index once for long, inert assistant/reminder
 suffixes; other helpers/templates and the original fallback remain unchanged. Its MIT license and DeepSeek's
 copyright notice are retained in `LICENSES/DeepSeek-MIT.txt`.
 The former MLX engine drafted with the MTP layer from that checkpoint's last shard (MIT), converted by
 `families/deepseek_v4/convert.py`.
 
-`src/tensorfold/families/deepseek_v4/vendor/encoding_dsv41.py` is the unmodified `encoding/encoding.py` of
+`src/providerone/families/deepseek_v4/vendor/encoding_dsv41.py` is the unmodified `encoding/encoding.py` of
 [deepseek-ai/DeepSeek-V4.1-Flash-1214](https://huggingface.co/deepseek-ai/DeepSeek-V4.1-Flash-1214) (revision 1589eba,
 SHA-256 `bd194ea0bb5f65f0ceb16d9c7264edcc78e7abfee39b3722d943813626c5487f`), MIT License, Copyright (c) 2023 DeepSeek. `families/deepseek_v4/literal_prompts_v41.py`
 is a maintained adaptation of its `encode_messages` and `render_message` that routes string construction through
@@ -211,7 +211,7 @@ under the Apache License 2.0. See [the license text](LICENSES/Apache-2.0.txt).
 `deploy/gb10/gemma4-chat-template-harness-20261119.jinja`, `-20261119-t4.jinja`, `-20261208.jinja` and
 `-20261208-t4.jinja` are modified copies of that template (Apache-2.0); their headers state the changes.
 
-TensorFold ships no model weights. The `z-lab/Qwen3.8-27B-DFlash2` model card states Apache-2.0.
+ProviderOne ships no model weights. The `z-lab/Qwen3.8-27B-DFlash2` model card states Apache-2.0.
 The optional `incoai/GLM-5.3-Flash-DFlash2` model card states CC BY-NC-ND 4.0, for non-commercial use
 without derivatives. Each checkpoint keeps its own license.
 
@@ -237,11 +237,11 @@ SOFTWARE.
 
 ## SM70 QSA selection
 
-`src/tensorfold/cuda/sm70/qsa_select512.cuh` adapts the general 1024-thread
+`src/providerone/cuda/sm70/qsa_select512.cuh` adapts the general 1024-thread
 lexicographic selection kernel from
 [1CatAI/1Cat-vLLM](https://github.com/1CatAI/1Cat-vLLM/blob/1b57260a834d40faa32bfc6ac18f050414a8f042/csrc/qsa_lexicographic_topk.cuh),
 revision `1b57260a834d40faa32bfc6ac18f050414a8f042`, Apache License 2.0,
-Copyright contributors to the vLLM project. TensorFold fixes the selection size
+Copyright contributors to the vLLM project. ProviderOne fixes the selection size
 at 512, supports padded output rows, validates causal lengths, and reports
 invalid lengths or nonfinite valid-prefix scores through a device status.
 The header records the modifications; the license is in
@@ -256,10 +256,10 @@ The port preserves the v0.5 CUDA execution APIs and adds an offline EXL3 vision 
 
 ## FlashQLA SM70 chunk64 numerical-trial component
 
-`src/tensorfold/cuda/sm70/gdn_chunk64_kernels.py` contains the three SM70
+`src/providerone/cuda/sm70/gdn_chunk64_kernels.py` contains the three SM70
 TileLang generators selected from 1Cat-vLLM v1.5.2, wheel build
 `9f970d62885d4d73698d9e7a9859632a65704985`, originally FlashQLA,
 Copyright (c) 2026 The Qwen team, Alibaba Group, under the MIT License.
-The full license is `src/tensorfold/cuda/sm70/gdn_chunk64_LICENSE.txt`;
+The full license is `src/providerone/cuda/sm70/gdn_chunk64_LICENSE.txt`;
 `gdn_chunk64_provenance.json` records exact source and extraction identities.
 The owned adapter does not import vLLM or adopt its compiler override.
