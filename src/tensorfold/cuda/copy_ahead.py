@@ -6,21 +6,15 @@ from __future__ import annotations
 import numpy as np
 
 _BASE, _MASK = 0x9E3779B97F4A7C15, (1 << 64) - 1
-PLACES = 16         # the latest places of a run that are compared; of these the one with the longest match is copied
-LONGEST = 512       # tokens a match is followed back for
 
 
 class CopySource:
-    """One stream's tokens, prompt then reply, and where each run of ``match`` of them ended before.
-
-    The text most likely goes on as it did where the most tokens before it were the same: of the last ``PLACES`` places
-    of the newest run, that one is copied (the latest of equal ones). Against the latest place, simulated rounds of
-    public agent sessions take 5.7% less time (runs of 8), and 6.4% with runs of 5 (2026-12-31).
+    """One stream's tokens, prompt then reply, and where each run of ``match`` of them last ended.
 
     ``index`` hashes and sorts the prompt's runs once (numpy, outside the GIL: another thread may do it while the
     prompt fills); until it returned, ``drafts`` finds nothing. ``extend`` follows the reply a token at a time. Hashes
-    only locate candidates: the tokens themselves are compared. Memory: 4 bytes per possible token, and 16 per
-    prompt token plus two dictionary entries per reply token.
+    only locate candidates: ``drafts`` compares the tokens themselves. Memory: 4 bytes per possible token, and 16 per
+    prompt token plus a dictionary entry per reply token.
 
     Built for long prompts (one CPU core, 2026-12-21): ``drafts`` takes 2-6 us from 8K to 1M tokens. A scan of the whole
     context (``gemma4.sm70.lookup.CopyLookup``) takes 0.05-0.23 ms a round at 200K tokens and 0.3-1.6 ms at 1M; an index
@@ -35,8 +29,6 @@ class CopySource:
         self._prompt = self.n
         self._sorted = None                     # (hashes ascending, the run end of each; equal hashes by end)
         self._ends: dict[int, int] = {}         # hash -> the latest run end in the reply, the newest run excluded
-        self._before: dict[int, int] = {}       # run end in the reply -> the one before it with the same hash
-        self._found = -1, None, 0               # (tokens it was looked up at, place, matched tokens): ``_place``
         self._drop = pow(_BASE, match, 1 << 64)
         self._hash = 0
         for token in self.ids[max(0, self.n - match):self.n].tolist():
@@ -59,9 +51,6 @@ class CopySource:
     def extend(self, tokens) -> None:
         for token in tokens:
             if self.n >= self.match:
-                earlier = self._ends.get(self._hash)
-                if earlier is not None:
-                    self._before[self.n] = earlier
                 self._ends[self._hash] = self.n
             self._hash = (self._hash * _BASE + token + 1) & _MASK
             if self.n >= self.match:
@@ -69,49 +58,33 @@ class CopySource:
             self.ids[self.n] = token
             self.n += 1
 
-    def _candidates(self):
-        """Where runs with the newest one's hash ended, the latest first, at most ``PLACES``."""
-        left, end = PLACES, self._ends.get(self._hash)
-        while end is not None and left:
-            yield end
-            left, end = left - 1, self._before.get(end)
-        hashes, ends = self._sorted
-        at = int(np.searchsorted(hashes, np.uint64(self._hash), side="right"))
-        for place in range(at - 1, max(at - left, 0) - 1, -1):
-            if int(hashes[place]) != self._hash:
-                return
-            yield int(ends[place])
+    def _end(self) -> int | None:
+        """Where the last ``match`` tokens ended before most recently (None: nowhere)."""
+        m, n = self.match, self.n
+        if n <= m or self._sorted is None:
+            return None
+        end = self._ends.get(self._hash)
+        if end is None:
+            hashes, ends = self._sorted
+            at = int(np.searchsorted(hashes, np.uint64(self._hash), side="right")) - 1
+            if at < 0 or int(hashes[at]) != self._hash:
+                return None
+            end = int(ends[at])
+        return end if np.array_equal(self.ids[end - m:end], self.ids[n - m:n]) else None
 
-    def _place(self) -> tuple[int | None, int]:
-        """(where the last tokens ended before, how many that place shares with them, at most ``LONGEST``), or (None, 0)
-        without a run of ``match``."""
-        ids, n = self.ids, self.n
-        if self._found[0] == n:
-            return self._found[1:]
-        if n <= self.match or self._sorted is None:
-            return None, 0
-        best, length = None, self.match - 1
-        for end in self._candidates():
-            if end <= length or ids[end - 1 - length] != ids[n - 1 - length]:
-                continue                        # not longer than the best
-            most = min(LONGEST, end)
-            differ = np.flatnonzero(ids[end - most:end] != ids[n - most:n])
-            same = most - 1 - int(differ[-1]) if len(differ) else most
-            if same > length:
-                best, length = end, same
-                if same == LONGEST:
-                    break
-        self._found = n, best, length if best is not None else 0
-        return self._found[1:]
-
-    def matched(self) -> int:
-        """How many of the last tokens, at most ``LONGEST``, the place that ``drafts`` continues has too (0: no place)."""
-        return self._place()[1]
+    def matched(self, most: int) -> int:
+        """How many of the last tokens, at most ``most``, the place that ``drafts`` continues has too (0: no place)."""
+        end, n = self._end(), self.n
+        if end is None:
+            return 0
+        most = min(most, end)
+        differ = np.flatnonzero(self.ids[end - most:end] != self.ids[n - most:n])
+        return most - 1 - int(differ[-1]) if len(differ) else most
 
     def drafts(self, count: int) -> list[int] | None:
-        """The ``count`` tokens that followed the newest tokens at the place that shares the most of them, or None where
-        fewer than ``match`` are shared. A copy that reaches the present repeats its period."""
-        end, n = self._place()[0], self.n
+        """The ``count`` tokens that followed the last ``match`` tokens where they ended before most recently, or None
+        if they never did. A copy that reaches the present repeats its period."""
+        end, n = self._end(), self.n
         if end is None:
             return None
         found = self.ids[end:min(end + count, n)].tolist()

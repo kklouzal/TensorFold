@@ -167,10 +167,11 @@ DRAFT_FILL_BYPASS_WIDTH = 6
 # --dspark-fixed-depth calibration verifies one depth in vectors of up to five streams and 12 rows, without a bypass
 # width; the adopted values above were not measured there.
 FIXED_WIDTH, FIXED_ROWS = 5, 12
-# Copy-ahead (``copy_ahead.CopySource``): where a stream's last tokens, COPY_MATCH at least, occurred before in its prompt or
+# Copy-ahead (``copy_ahead.CopySource``): where a stream's last COPY_MATCH tokens occurred before in its prompt or
 # reply, what followed them there may follow again. In vectors of at most COPY_WIDTH streams, a stream whose five
 # drafts agree with that text has up to COPY_DEPTH drafts, the rest from it (0: off; at most COPY_DEPTH_MAX).
 COPY_MATCH, COPY_WIDTH, COPY_DEPTH, COPY_DEPTH_MAX = 8, 4, 31, 31
+COPY_LONGEST = 512      # tokens a copy is followed back for, to judge how far it goes on (``dspark_graph.COPY_BREAK``)
 # The most rows of a menu's counts: its forwards run in conditional graph nodes, which refuse the event waits of NCCL's
 # collectives, and up to 32 rows every exchange of a verify forward goes through the NVLink mailboxes instead
 # (``kernels.index_shard.select_rank_local``; ``collectives.HIER_MAX``).
@@ -3020,7 +3021,7 @@ class FixedDraftDecoder(Decoder):
                     s.copied = source.n, ()
                     continue
                 found = ()
-            s.copied, s.copy_matched = (source.n, found), source.matched() if found else 0
+            s.copied, s.copy_matched = (source.n, found), source.matched(COPY_LONGEST) if found else 0
             self.e.announce(OP_DRAFT_COPY, s.slot, source.n, s.copy_matched, ids=found)       # updates ``copied_slots``
 
     def _fixed_round(self, live, entries, end=None):
