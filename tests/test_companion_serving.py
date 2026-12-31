@@ -184,6 +184,19 @@ def test_a_requests_inputs_go_longest_first_and_a_pass_takes_each_that_still_fit
     assert [row[0] for row in mixed.results] == [3, 12, 9, 4, 6] and [row[0] for row in other.results] == [7, 40]
 
 
+def test_a_search_behind_a_list_of_documents_is_in_the_next_pass():
+    own = companions()
+    recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
+    work = Work(own)
+    documents = work.submit(EMBED, [text(*[1] * 7) for _ in range(6)])
+    listed, search, longer = (work.submit(EMBED, inputs) for inputs in ([text(1), text(2)], [text(9)], [text(*[1] * 8)]))
+    work._next()
+    assert [item.request for item in work.batch] == [documents, search, documents, listed]     # 7 + 1 + 7 rows, and 1 that is left
+    finish(work)
+    assert [row[0] for row in documents.results] == [7] * 6 and [row[0] for row in listed.results] == [1, 2]
+    assert search.results[0][0] == 9 and longer.results[0][0] == 8
+
+
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
     own = companions()
     recorded(own, RERANK, {16: (64, 1, 1, 3.0)})

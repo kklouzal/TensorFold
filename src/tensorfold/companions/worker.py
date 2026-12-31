@@ -408,7 +408,8 @@ class Work:
     def _next(self) -> None:
         """The next batch: the kinds take turns, requests of a kind in order of arrival. The first one's inputs, which are answered
         together, go longest first: that leaves the fewest rows free. Beside them run others that are not much longer than its first,
-        so that none waits for far longer work than its own, and what fits into a recorded pass's free rows."""
+        so that none waits for far longer work than its own, and what fits into a recorded pass's free rows. A lone input no longer than
+        any of the first request's, a search behind a list of documents, has a place in the next pass."""
         with self.lock:
             parts = [part for part in self.queues if self.queues[part]]
             if not parts:
@@ -431,7 +432,11 @@ class Work:
             else:
                 texts = [item for item in seen if not item.sequence.media]
                 near = sorted((item for item in texts if item.request is first.request), key=lambda item: -len(item.sequence))
-                near += [item for item in texts if item.request is not first.request and len(item.sequence) <= size + max(16, size // 4)]
+                least, searches, others = len(near[-1].sequence), [], []
+                for item in texts:
+                    if item.request is not first.request and len(item.sequence) <= size + max(16, size // 4):
+                        (searches if len(item.request.sequences) == 1 and len(item.sequence) <= least else others).append(item)
+                near[1:] = searches + near[1:] + others
                 kind, packing, places = self.companions.pack(part, [item.sequence for item in near], [item.request for item in near])
                 batch = [near[place] for place in places]
                 if kind != part:
