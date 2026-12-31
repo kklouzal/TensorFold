@@ -102,28 +102,45 @@ class Companions:
             self.recorded_bytes = before - free()
 
     def pack(self, part: int, sequences, owners) -> tuple[int, Packing]:
-        """(the kind that does most of the waiting work per millisecond, its batch: the first of ``sequences`` and those after
-        it that fit). A recorded pass's parts cannot be cut and so must fit a slice; the other kind is ``part`` itself."""
-        def filled(length, bins, most):
+        """(the kind of the next pass, its batch: the first of ``sequences`` and those after it that fit). It is the pass that does
+        most of the waiting work per millisecond; what that leaves takes passes of its own, so one recorded pass that holds
+        everything runs instead where it takes no longer than all of those. A recorded pass's parts cannot be cut and so must fit a
+        slice; the other kind is ``part`` itself."""
+        def filled(first, length, bins, most):
             packing = Packing(length, bins)
-            for sequence, owner in zip(sequences[:most], owners):
+            for sequence, owner in zip(sequences[first:first + most], owners[first:first + most]):
                 if not packing.add(sequence.ids, sequence.shared, owner):
                     break
             return packing
 
-        longest = max(BIN_TOKENS, max(map(len, sequences)))
-        best, batch = part, filled(longest, max(1, BATCH_TOKENS // longest), len(sequences))
-        most = batch.asked / (self.costs[part].layer(batch.rows) * self.parts[part].layers)
-        for kind in self.recorded.get(part, ()):
-            recorded, cost = self.parts[kind], self.costs[kind]
-            if len(sequences[0]) > recorded.length:
-                continue
-            packing, each = filled(recorded.length, recorded.bins, recorded.inputs), cost.layer(recorded.rows)
-            rate = packing.asked / (each * recorded.layers)
-            if rate > most and each <= SLICE_MS:
-                best, batch, most = kind, packing, rate
-            else:                   # only a pass that runs is measured again: a slow moment must not rule it out for good
-                cost.factor += (1.0 - cost.factor) / 16
+        def offers(first):
+            """Every pass that could run ``sequences`` from ``first`` on: (kind, batch, ms)."""
+            longest = max(BIN_TOKENS, max(len(sequence) for sequence in sequences[first:]))
+            batch = filled(first, longest, max(1, BATCH_TOKENS // longest), len(sequences))
+            found = [(part, batch, self.costs[part].layer(batch.rows) * self.parts[part].layers)]
+            for kind in self.recorded.get(part, ()):
+                recorded, each = self.parts[kind], self.costs[kind].layer(self.parts[kind].rows)
+                if len(sequences[first]) <= recorded.length and each <= SLICE_MS:
+                    found.append((kind, filled(first, recorded.length, recorded.bins, recorded.inputs), each * recorded.layers))
+            return found
+
+        def densest(found):
+            return max(found, key=lambda offer: offer[1].asked / offer[2])
+
+        found = offers(0)
+        best, batch, ms = densest(found)
+        whole = min((offer for offer in found if offer[0] != part and offer[1].inputs == len(sequences)),
+                    key=lambda offer: offer[2], default=None)
+        if whole is not None:
+            done = batch.inputs
+            while done < len(sequences) and ms < whole[2]:
+                _, after, more = densest(offers(done))
+                done, ms = done + after.inputs, ms + more
+            if ms >= whole[2]:
+                best, batch, _ = whole
+        for kind in self.recorded.get(part, ()):        # only a pass that runs is measured again: a slow moment must not rule it out for good
+            if kind != best and len(sequences[0]) <= self.parts[kind].length:
+                self.costs[kind].factor += (1.0 - self.costs[kind].factor) / 16
         return best, batch
 
     def run(self, op: int, part: int, handle: int, x: int = 0, ids=(), data=None):

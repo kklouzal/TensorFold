@@ -154,6 +154,23 @@ def test_waiting_inputs_take_the_pass_that_answers_most_a_millisecond():
     assert "passes recorded in 3 MiB (8 embedding tokens 3.0 ms, 32 embedding tokens 10.0 ms, 40 embedding" in own.summary(0)
 
 
+def test_one_pass_takes_everything_where_it_ends_before_several_would():
+    def passes(costs, *sizes):
+        own = companions()
+        recorded(own, EMBED, {16: (8, 1, 1, 3.0), 17: (8, 2, 1, costs), 18: (32, 1, 1, 9.0)})
+        announce, log = logged(own)
+        request = (work := Work(own, announce)).submit(EMBED, [text(*[1] * n) for n in sizes])
+        finish(work)
+        assert [row[0] for row in request.results] == list(sizes)
+        return [part for op, part, *_ in log if op == BEGIN]
+
+    assert passes(5.0, 8, 2) == [17]                    # 8 of 3 ms do more a millisecond, but the 2 left would take 3 ms more
+    assert passes(5.9, 8, 8) == [17] and passes(6.5, 8, 8) == [16, 16]
+    assert passes(6.5, 8, 8, 7) == [18]                 # three of 3 ms take as long as one of 9
+    assert passes(6.5, 8, 8, 8, 8) == [18]
+    assert passes(20.0, *[8] * 5) == [18, 16]           # more than any recorded pass holds: the most a millisecond first
+
+
 def test_free_rows_of_a_recorded_pass_take_inputs_that_wait_behind():
     own = companions()
     recorded(own, RERANK, {16: (64, 1, 1, 3.0)})
