@@ -443,6 +443,9 @@ class Target:
         # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
+        # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
+        turned = (fused_rotor and not step.window_from
+                  and tokens <= (SPLIT_MAX_COMPRESSED if ly.ratio else SPLIT_MAX_WINDOW))
         rope_cs = None
         if fused is not None:
             # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
@@ -452,15 +455,16 @@ class Target:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
         elif fused_rotor:
-            # Prompt rows: the chains and the split attention of every layer with this table take one rope_cs (positions
-            # are fixed for the forward), kept in ``shared`` with the table it was computed from, like the
-            # compressed-live rows.
+            # Prompt rows: the split attention and the native chains of every layer with this table take one rope_cs
+            # (positions are fixed for the forward), kept in ``shared`` with the table it was computed from, like the
+            # compressed-live rows. The Triton chains evaluate it in place.
             from .kernels import rotor_rope
 
-            entry = shared.get(("rope_cs", id(table)))
-            if entry is None or entry[0] is not table:
-                entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
-            rope_cs = entry[1]
+            if turned or tokens >= rotor_rope.PROMPT_ROWS:
+                entry = shared.get(("rope_cs", id(table)))
+                if entry is None or entry[0] is not table:
+                    entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
+                rope_cs = entry[1]
         if not fused_rotor:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
@@ -520,9 +524,6 @@ class Target:
             if "places" not in shared:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
-        # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
-        turned = (fused_rotor and not step.window_from
-                  and tokens <= (SPLIT_MAX_COMPRESSED if ly.ratio else SPLIT_MAX_WINDOW))
         if cold is None:
             if turned:
                 extra["turn"] = rope_cs, rotor.status, ly.index

@@ -192,7 +192,7 @@ def _rotate_rope_qdq(x, positions, table, valid, out, status, LENGTH, LAYER, X_R
     tl.store(out + (token * HEADS + head) * 512 + group * 128 + col, result)
 
 
-@jit
+@jit(do_not_specialize=["ROWS"])        # one kernel for every row count, loaded at startup
 def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
     """``_rope_pairs``'s cosines and sines of each row's 32 RoPE pairs, the same expressions element for element:
     cs[r, 0:32] = c, cs[r, 32:64] = s (before the inverse's negation) for BLOCK rows per program."""
@@ -213,7 +213,7 @@ def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
 def rope_cs(positions, table):
     """The RoPE operand of the native prompt chains and of the split attention's ``turn`` for these rows: FP32 [T, 64]
     cosines and sines of ``_rope_pairs`` (``_rope_cs``). One result serves every chain of the same positions and table (a
-    forward's layers of one table); the Triton kernels below PROMPT_ROWS evaluate them in place."""
+    forward's layers of one table)."""
     rows = positions.shape[0]
     cs = torch.empty((rows, 64), dtype=torch.float32, device=positions.device)
     _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
