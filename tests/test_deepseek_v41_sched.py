@@ -523,7 +523,7 @@ def _drafting_decoder(monkeypatch, unit_ms, verify_ms=30.0, **options):
 
     def launch(live, entries=None):
         d.e.device.append("batch")
-        unread.append(SimpleNamespace(live=live, end=clock.run(verify_ms)))
+        unread.append(SimpleNamespace(live=live, depth=5, end=clock.run(verify_ms)))       # the drafter's own drafts alone
         return unread[-1]
 
     def collect(vector):
