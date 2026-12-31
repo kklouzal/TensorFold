@@ -211,12 +211,10 @@ def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
 
 
 def rope_cs(positions, table):
-    """The native prompt chains' RoPE operand for these rows: FP32 [T, 64] cosines and sines of ``_rope_pairs``
-    (``_rope_cs``), or None below PROMPT_ROWS (the Triton kernels evaluate them in place). One result serves every
-    chain of the same positions and table (a forward's layers of one table)."""
+    """The RoPE operand of the native prompt chains and of the split attention's ``turn`` for these rows: FP32 [T, 64]
+    cosines and sines of ``_rope_pairs`` (``_rope_cs``). One result serves every chain of the same positions and table (a
+    forward's layers of one table); the Triton kernels below PROMPT_ROWS evaluate them in place."""
     rows = positions.shape[0]
-    if rows < PROMPT_ROWS:
-        return None
     cs = torch.empty((rows, 64), dtype=torch.float32, device=positions.device)
     _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
                                             num_warps=4, enable_fp_fusion=False)

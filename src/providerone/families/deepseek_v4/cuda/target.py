@@ -45,6 +45,15 @@ KV_FORMAT = 2
 # 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
+# RotorQuant rings: most step tokens whose attention spreads each token over several blocks and turns the output back
+# in the same launch (``ds41_sparse_attention.attend``'s ``split`` and ``turn``), decode rows included; with more, one
+# block a token and then a launch that turns the output back. The split form turns FP32 sums, not their FP16 rounding,
+# so some FP8 values of the output differ by a step. One V100, 200 W, 2026-12-31, us a layer, one block / split:
+# compressed layers (ratio 1) 65 rows 215 / 170, 80 219 / 196, 96 289 / 231, 127 363 / 288, 160 367 / 358, 200
+# 458 / 435, 256 588 / 542; window-only layers 65 rows 48 / 37, 80 51 / 42, 96 55 / 46, 127 65 / 59, 160 71 / 70,
+# 200 79 / 82, 256 66 / 106.
+SPLIT_MAX_COMPRESSED = 127
+SPLIT_MAX_WINDOW = 127
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
 # FP32_GRID_ROWS, ds41_gate's projection up to FP32_TREE_ROWS, ds41_gate.rows up to its ROWS_MAX, cuBLAS above.
 # One V100, 185 W, CUDA graphs of the three layers' calls, median us per layer call (both projections), 4 mirrored
@@ -443,8 +452,9 @@ class Target:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
         elif fused_rotor:
-            # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
-            # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
+            # Prompt rows: the chains and the split attention of every layer with this table take one rope_cs (positions
+            # are fixed for the forward), kept in ``shared`` with the table it was computed from, like the
+            # compressed-live rows.
             from .kernels import rotor_rope
 
             entry = shared.get(("rope_cs", id(table)))
@@ -510,8 +520,11 @@ class Target:
             if "places" not in shared:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
+        # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
+        turned = (fused_rotor and not step.window_from
+                  and tokens <= (SPLIT_MAX_COMPRESSED if ly.ratio else SPLIT_MAX_WINDOW))
         if cold is None:
-            if fused is not None:
+            if turned:
                 extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
@@ -526,8 +539,8 @@ class Target:
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused is not None:
-            pass                        # turned in the attention's launch
+        if turned:
+            pass                        # in the attention's launch
         elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:

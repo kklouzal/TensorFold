@@ -228,6 +228,40 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         assert torch.equal(out, shard.take(want_out).float()), f"{kind} rank {rank}: output rows differ"
 
 
+@pytest.mark.parametrize("kind,limit", (("window", "SPLIT_MAX_WINDOW"), ("compressed", "SPLIT_MAX_COMPRESSED")))
+def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind, limit):
+    """H64 prompt rows up to the layer kind's limit: the split attention turns the output, by the operand that turned the
+    query. More rows, window rows left out before them, and a cold prompt's operands: no split, the output turns after."""
+    from dataclasses import replace
+
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+
+    limit = getattr(target, limit)
+    assert 64 < limit < target.SP_MIN                       # the split form never meets one rank's part of the rows
+    ly = _layer(kind, torch.Generator().manual_seed(5))
+    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
+    for tokens, first, cold, split in ((65, 0, False, True), (limit, 0, False, True), (limit + 1, 0, False, False),
+                                       (65, 9, False, False), (65, 0, True, False)):
+        seen, calls = SimpleNamespace(), []
+        record = _patch_kernels(monkeypatch, seen)
+        seen.local.log = {}
+        owner = _owner(ly, 0, record, SimpleNamespace(sum=lambda partial, dtype=None: partial))
+        shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
+        if cold:
+            shared = _cold(owner, ly, tokens, record)
+        owner.rotor_cache = SimpleNamespace(
+            status="status", pack_window=lambda x, *_, **__: x,
+            rope_rotate=lambda query, *more: calls.append(("query", more[-1])) or query,
+            unrotate_rope_qdq=lambda output, *more: calls.append(("output", more[-1])) or output)
+        owner._attend = lambda query, *_, turn=None, **__: calls.append(("attention", turn)) or query / 512
+        step = replace(_step(tokens), window_from=first)
+        assert target.Target.attention(owner, ly, torch.ones(tokens, HIDDEN).half(), step, "table", shared) is not None
+        cs = "table", tokens
+        assert calls == ([("attention", None)] if cold else [("query", cs), ("attention", (cs, "status", ly.index))]
+                         if split else [("query", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
+
+
 @pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
                                           (8192, 0), (700, 509), (576, 509), (1152, 576), (577, 300)))
 def test_a_chunk_goes_on_with_its_last_rows(tokens, left):

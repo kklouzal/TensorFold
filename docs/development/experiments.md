@@ -564,6 +564,18 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
+* **The decode rows' attention for 65 to 127 prompt rows** (`SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in `target.py`). **Open**
+  (2026-12-31): in the code, not measured in a server yet. One V100 at 200 W, us a layer, one block a token and a launch that turns the
+  output / several blocks a token and the turn in the same launch:
+
+  | rows | 65 | 80 | 96 | 127 | 160 | 200 | 256 |
+  |---|---|---|---|---|---|---|---|
+  | layers 20 to 39 | 215 / 170 | 219 / 196 | 289 / 231 | 363 / 288 | 367 / 358 | 458 / 435 | 588 / 542 |
+  | layers 0 and 1 | 48 / 37 | 51 / 42 | 55 / 46 | 65 / 59 | 71 / 70 | 79 / 82 | 66 / 106 |
+
+  That predicts 1 to 3 ms less for the first token of a short message behind a chat. Last bits change, so it stays only if the loss of
+  short texts behind other text rises by less than 0.002 nats a token (upper end of the 95% interval). The layers with ratio 2 and more
+  than 127 rows are open too.
 * **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
   Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
