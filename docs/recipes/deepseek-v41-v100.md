@@ -677,9 +677,10 @@ GPUs.
 
 ### Prompts
 
-- **Sums over the GPUs.** From 81 rows on NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to 575 rows on every
-  GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven additions rounds
-  again, so a sum is about 2.4 times less exact than an FP32 sum rounded once. A part or a sum beyond FP16's 65,504 would overflow.
+- **Sums over the GPUs.** From 81 rows on (65 at ETP2 and ETP1) NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to
+  575 rows on every GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven
+  additions rounds again, so a sum is about 2.4 times less exact than an FP32 sum rounded once. A part or a sum beyond FP16's 65,504
+  would overflow.
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
 - **The last 20 layers** run only the rows that a later forward reads

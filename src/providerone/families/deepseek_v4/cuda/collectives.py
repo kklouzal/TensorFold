@@ -34,12 +34,12 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   2026-12-05); at ETP2 11 rows made C12 1.4-1.7% slower;
 - larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
 
-Prompt rows beyond the mailboxes send FP16 partials instead, half the bytes: ``sum_parts`` and ``sum_parts_pair`` (NCCL
-all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum`` (its reduce-scatter) from there on. Each rank rounds its
-partial once, and NCCL adds two FP16 values and rounds at each of the seven hops (``__hadd2`` on a V100): 15 roundings
-instead of one, about 2.4 times the rounding error for partials of equal size. Adding the FP16 parts in FP32 would give
-1.4 times, but each rank would need all eight parts of its rows, and three of its peers have no NVLink to it. Partials
-and running sums, in any order, must lie in FP16's range (65,504).
+More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond the mailboxes send FP16 partials, half the bytes:
+``sum_parts`` and ``sum_parts_pair`` (NCCL all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum`` (its
+reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16 values and rounds at each of
+the seven hops (``__hadd2`` on a V100): 15 roundings instead of one, about 2.4 times the rounding error for partials of
+equal size. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need all eight parts of its rows,
+and three of its peers have no NVLink to it. Partials and running sums, in any order, must lie in FP16's range (65,504).
 
 Unrounded FP32 sums (``Collectives.sum`` with dtype FP32: the DSpark head's MoE outputs) take the hierarchical path
 (over 128-byte lines from ``HIER128_F32_MIN``), else the LL path, with FP32 output when the mailbox admits that shape
