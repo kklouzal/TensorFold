@@ -292,7 +292,7 @@ plain and tool requests. Request values, launch flags and checkpoint defaults
 take precedence for each field.
 
 The omitted reply limit uses the launch `--max-tokens`, then checkpoint
-`max_new_tokens`, then 4096. Reply EOS defaults also include the tokenizer's
+`max_new_tokens`, then 4096 (DeepSeek-V4.1: 262144). Reply EOS defaults also include the tokenizer's
 declared EOS; repeatable launch `--eos-token-id` replaces that set before engine
 initialization. Template source/name launch overrides apply to rendering, strict
 format checks and counting together. See [model metadata](model-metadata.md).

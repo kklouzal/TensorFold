@@ -1,25 +1,26 @@
-"""DeepSeek-V4.1 prefill experts straight from the GGUF fields (ds41_lattice/gguf_rows.cuh) against the transcoded
-oracle.
+"""The grouped GEMMs of DeepSeek-V4.1's prompt experts (ds41_lattice_moe) on synthetic rows of the real formats, IQ2_XXS /
+IQ2_XS / IQ1_M: random indices, signs and sub-scales with bounded FP16 block scales, so every code of a grid can occur.
 
-The oracle is the per-tile transcode into the canonical lattice bank plus the canonical grouped GEMMs
-(``experts(..., transcoded=True)``, the path these GEMMs replace up to ``DIRECT_ROUTES``). Per output the K
-order is the same for every tiling, so the routed-expert outputs and the FP32 SP combine must be bitwise equal, below
-and above the policy's route limits. The banks are synthetic
-rows of the real formats (IQ2_XXS / IQ2_XS / IQ1_M gate|up rows and ETP4 down fragments in the planes' order of
-ds41_expert_planes, and whole-block down rows: random indices, signs and sub-scales, bounded FP16 block scales), so the test
-needs no checkpoint. test_sm70_ds41_lattice_moe holds the transcode of planes to that of the GGUF rows. Also: every
-ETP4 / ETP2 / ETP1 input cut, dropped (probability 0) routes stay inert, outputs are deterministic, and
-``check_banks`` flags an FP16 overflow inside the cut as the transcode does.
+The oracle is test_sm70_onecat_ds41.reference (NumPy in ggml-quants.c order, with the grids of ggml-common.h), rounded to
+FP16. One-hot activations read back every weight a GEMM decodes, exactly. With random activations every tile height gives the
+same bits, within the rounding bound of an FP32 accumulation from the product in FP64. Also: ETP4, ETP2 and ETP1 input cuts,
+experts without routes, dropped (probability 0) routes, determinism, the FP32 send rows, and what ``check_banks`` and
+``Tables`` refuse.
 """
 
+import numpy as np
 import pytest
 import torch
 
-pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
-                                reason="SM70")
+from test_sm70_ds41_decode_moe import ordered
+from test_sm70_onecat_ds41 import GGML_COMMON, reference
+
+pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
+                                or not GGML_COMMON.is_file(),
+                                reason="needs an SM70 GPU and TF_GGML_COMMON_H (llama.cpp's ggml/src/ggml-common.h)")
 
 BLOCK = {16: 66, 17: 74, 29: 56}
-COMPACT = {16: 150, 17: 168, 29: 132}
+CUTS = [(576, 0), (576, 64), (576, 128), (576, 192), (1152, 0), (1152, 128), (2304, 0)]    # (input columns, left)
 
 
 def scale_bits(shape, generator, low=-12, high=-8):
@@ -35,12 +36,6 @@ def set_iq1_scale(scales, bits):
         scales[..., 2 * i + 1] = (scales[..., 2 * i + 1].int() & 0x0F | ((bits >> (4 * i)) & 15) << 4).to(torch.uint8)
 
 
-def planes(bank, kind, down=False):
-    from tensorfold.cuda.sm70.ds41_expert_planes import planes
-
-    return planes(bank.cuda(), kind, down)
-
-
 def gguf_rows(kind, shape, generator):
     """Random uint8 rows [..., blocks * block bytes] of ``kind`` with bounded block scales."""
     *lead, blocks = shape
@@ -53,18 +48,16 @@ def gguf_rows(kind, shape, generator):
     return raw.flatten(-2)
 
 
-def compact_down(kind, experts, generator):
-    """Random compact ETP4 down fragments [E, 5120, compact bytes] with bounded block scales."""
-    raw = torch.randint(256, (experts, 5120, COMPACT[kind]), generator=generator, dtype=torch.uint8)
-    bits = scale_bits((experts, 5120, 3), generator)
-    if kind == 29:
-        for b in range(3):
-            set_iq1_scale(raw[..., 8 * b:8 * b + 8], bits[..., b])
-    else:
-        for b in range(3):
-            raw[..., 144 + 2 * b], raw[..., 145 + 2 * b] = ((bits[..., b] & 255).to(torch.uint8),
-                                                            (bits[..., b] >> 8).to(torch.uint8))
-    return raw
+def banks_of(kind, experts, inter, left, generator):
+    """GGUF gate, up and down rows of a rank with ``inter`` input columns from ``left`` on."""
+    blocks = -(-(left + inter) // 256)
+    return [gguf_rows(kind, shape, generator) for shape in ((experts, inter, 20), (experts, inter, 20), (experts, 5120, blocks))]
+
+
+def weights_of(rows, kind, left=0, columns=5120):
+    """FP16 weights [E, rows, columns] of GGUF rows, by the oracle."""
+    values = reference(rows.numpy().reshape(-1, rows.shape[-1]), kind)[:, left:left + columns]
+    return torch.from_numpy(values.astype(np.float16)).view(rows.shape[0], rows.shape[1], columns).cuda()
 
 
 def routes(m, experts, generator, local_share=0.5):
@@ -86,128 +79,152 @@ def bits(t):
     return t.view(torch.int16) if t.dtype == torch.float16 else t.view(torch.int32)
 
 
-@pytest.mark.parametrize("gate_kind,down_kind,left", [(16, 29, 0), (17, 16, 64), (29, 17, 128), (16, 16, 192),
-                                                      (29, 29, 64), (17, 17, 192)])
-def test_gguf_byte_experts_match_transcoded_oracle(lat, gate_kind, down_kind, left):
-    generator = torch.Generator().manual_seed(7100 + 10 * gate_kind + down_kind + left)
-    experts = 40   # partial canonical tiles and the GGUF-byte GEMMs over every expert at once
-    gate = planes(gguf_rows(gate_kind, (experts, 576, 20), generator), gate_kind)
-    up = planes(gguf_rows(gate_kind, (experts, 576, 20), generator), gate_kind)
-    down = planes(compact_down(down_kind, experts, generator), down_kind, down=True)
-    workspace = lat.Workspace(torch.device("cuda"), tile=32)
-    lat.check_banks(gate_up=[(gate, up, gate_kind)], fragments=[(down, down_kind, left)])
-    # Both gate|up tilings, all three down tilings (<= 3456, <= 6528 and more routes) and the policy's transcode side
-    # of both projections.
-    assert 3200 * 6 <= lat.DIRECT_ROUTES[("dn", down_kind)] < 3700 * 6
-    for m in (128, 300, 1024, 1200, 2048, 2200, 3200, 3700):
-        x = torch.randn(m, 5120, generator=generator).half().cuda()
-        ids, p = routes(m, experts, generator)
-        ids[0, 0], p[0, 0] = experts - 1, 0.5
-        expected = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace, transcoded=True)
-        got = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace)
-        assert torch.isfinite(got).all()
-        assert torch.equal(bits(got), bits(expected)), (gate_kind, m)
-        again = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace)
-        assert torch.equal(bits(got), bits(again))
-        moved = torch.where(p == 0, (ids + 5) % experts, ids).to(torch.int32)
-        assert torch.equal(bits(got), bits(lat.experts(x, moved, p, gate, up, down, gate_kind, down_kind, left,
-                                                       workspace)))
-        if m >= 300:                         # below ``target.SP_MIN`` too
-            sp = (m + 7) // 8 * 8
-            expected = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace,
-                                   transcoded=True, fp32_sp_rows=sp)
-            got = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace, fp32_sp_rows=sp)
-            assert torch.equal(bits(got), bits(expected)), (gate_kind, m, "sp")
-    workspace.check()
+def gemms(lat, banks, kind, left):
+    """(gate|up, down): functions of (x, offsets, tile) over ``banks``, GGUF rows."""
+    inter = banks[0].shape[1]
+    gate, up, down = ordered([bank.cuda() for bank in banks], kind, kind, left)
+    tables, ext = lat.Tables(), lat.extension()       # the tables, held by the functions below, keep the banks alive
+
+    def gate_up(x, offsets, rows, tile):
+        out = torch.full((rows.numel(), 2 * inter), float("nan"), device="cuda")
+        ext.gemm_gate_up(out, x, offsets, *tables.gate_up(gate, up, kind), rows, kind, tile)
+        return out
+
+    def down_of(x, offsets, tile):
+        out = torch.full((x.shape[0], 5120), float("nan"), dtype=torch.float16, device="cuda")
+        ext.gemm_down(out, x, offsets, tables.down(down, kind, left, inter), kind, tile)
+        return out
+    return gate_up, down_of
 
 
-@pytest.mark.parametrize("gate_kind,down_kind,inter,left", [
-    (16, 29, 1152, 0), (17, 16, 1152, 128), (29, 17, 1152, 128), (29, 29, 2304, 0), (16, 17, 2304, 0)])
-def test_whole_block_down_matches_transcoded_oracle(lat, monkeypatch, gate_kind, down_kind, inter, left):
-    """ETP2 (both 1152-column cuts) and ETP1: gate|up rows and the whole GGUF down blocks
-    covering [left, left + inter), forced direct and as the policy sets them, bitwise equal to the transcoded oracle
-    (one canonical tile of every local expert, as the engine sizes it below ETP4)."""
-    assert lat.DIRECT_ROUTES[("dr", down_kind)] < 4700 * 6 and lat.DIRECT_ROUTES[("gu", 17)] < 5200 * 6
-    generator = torch.Generator().manual_seed(7200 + 10 * gate_kind + down_kind + left + inter)
-    experts = 12
-    blocks = -(-(left + inter) // 256)
-    gate = planes(gguf_rows(gate_kind, (experts, inter, 20), generator), gate_kind)
-    up = planes(gguf_rows(gate_kind, (experts, inter, 20), generator), gate_kind)
-    down = gguf_rows(down_kind, (experts, 5120, blocks), generator).cuda()
-    workspace = lat.Workspace(torch.device("cuda"), tile=experts, intermediate=inter)
-    lat.check_banks(gate_up=[(gate, up, gate_kind)], down_rows=[(down, down_kind, left, inter)])
-    for m in (128, 700, 2200, 3200, 4200, 4700, 5200):   # both sides of every gate|up and down-row limit
-        x = torch.randn(m, 5120, generator=generator).half().cuda()
-        ids, p = routes(m, experts, generator)
-        ids[0, 0], p[0, 0] = experts - 1, 0.5
-        expected = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace, transcoded=True)
-        got = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace)
-        assert torch.equal(bits(got), bits(expected)), (m, "policy")
-        with monkeypatch.context() as forced:
-            for key in lat.DIRECT_ROUTES:
-                forced.setitem(lat.DIRECT_ROUTES, key, None)
-            got = lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left, workspace)
-            assert torch.isfinite(got).all()
-            assert torch.equal(bits(got), bits(expected)), (m, "direct")
-            assert torch.equal(bits(got), bits(lat.experts(x, ids, p, gate, up, down, gate_kind, down_kind, left,
-                                                           workspace)))
-            moved = torch.where(p == 0, (ids + 5) % experts, ids).to(torch.int32)
-            assert torch.equal(bits(got), bits(lat.experts(x, moved, p, gate, up, down, gate_kind, down_kind, left,
-                                                           workspace)))
-    workspace.check()
+def heights(lat):
+    return [height for _, height in lat.TILES]
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])
-def test_check_banks_flags_fp16_overflow(lat, kind):
+@pytest.mark.parametrize("inter,left", CUTS)
+def test_one_hot_rows_read_back_every_weight(lat, kind, inter, left):
+    experts = 2
+    generator = torch.Generator().manual_seed(7100 + kind + inter + left)
+    banks = banks_of(kind, experts, inter, left, generator)
+    gate_up, down = gemms(lat, banks, kind, left)
+    gate, up, under = (weights_of(banks[0], kind), weights_of(banks[1], kind), weights_of(banks[2], kind, left, inter))
+    each = torch.arange(experts + 1, dtype=torch.int32, device="cuda")       # times the rows of an expert: one a column
+    one = torch.eye(5120, dtype=torch.float16, device="cuda")
+    rows = torch.arange(5120, dtype=torch.int32, device="cuda").repeat(experts)
+    hidden = torch.eye(inter, dtype=torch.float16, device="cuda").repeat(experts, 1)
+    for tile in heights(lat):
+        out = gate_up(one, each * 5120, rows, tile).view(experts, 5120, inter, 2)
+        assert torch.equal(out[..., 0], gate.mT.float()) and torch.equal(out[..., 1], up.mT.float()), tile
+        assert torch.equal(down(hidden, each * inter, tile).view(experts, inter, 5120), under.mT), tile
+
+
+def close(out, x, weights):
+    """Whether FP32 ``out`` is ``x @ weights^T`` within an FP32 accumulation of its products four at a time."""
+    x, weights = x.double(), weights.double()
+    bound = (x.shape[1] // 4 + 4) * 2.0**-23 * (x.abs() @ weights.abs().mT)
+    return bool(((out.double() - x @ weights.mT).abs() <= bound).all())
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+@pytest.mark.parametrize("inter,left", [(576, 192), (1152, 128), (2304, 0)])
+def test_every_tile_height_gives_the_same_sums(lat, kind, inter, left):
+    counts = (1, 7, 0, 48, 50, 0, 131, 24)       # rows of each expert: empty ones, whole and partly filled tiles
+    generator = torch.Generator().manual_seed(7150 + kind + inter)
+    banks = banks_of(kind, len(counts), inter, left, generator)
+    gate_up, down = gemms(lat, banks, kind, left)
+    offsets = torch.tensor((0, *np.cumsum(counts)), dtype=torch.int32, device="cuda")
+    routes_n = sum(counts)
+    x = torch.randn(97, 5120, generator=generator).half().cuda()
+    rows = torch.randint(97, (routes_n,), generator=generator, dtype=torch.int32).cuda()
+    hidden = torch.randn(routes_n, inter, generator=generator).half().cuda()
+    first, *rest = heights(lat)
+    projected, out = gate_up(x, offsets, rows, first), down(hidden, offsets, first)
+    for tile in rest:
+        assert torch.equal(bits(projected), bits(gate_up(x, offsets, rows, tile))), tile
+        assert torch.equal(bits(out), bits(down(hidden, offsets, tile))), tile
+    gate, up, under = (weights_of(banks[0], kind), weights_of(banks[1], kind), weights_of(banks[2], kind, left, inter))
+    for e, count in enumerate(counts):
+        if not count:
+            continue
+        mine = slice(int(offsets[e]), int(offsets[e]) + count)
+        activations = x[rows[mine].long()]
+        assert close(projected[mine, 0::2], activations, gate[e]) and close(projected[mine, 1::2], activations, up[e]), e
+        exact = hidden[mine].double() @ under[e].double().mT
+        most = (inter // 4 + 4) * 2.0**-23 * (hidden[mine].double().abs() @ under[e].double().abs().mT)
+        ulp = torch.exp2(torch.floor(torch.log2(exact.abs().clamp(min=2.0**-14))) - 10)      # and one rounding to FP16
+        assert bool(((out[mine].double() - exact).abs() <= most + ulp).all()), e
+
+
+@pytest.mark.parametrize("gate_kind,down_kind,inter,left", [(16, 29, 576, 0), (17, 16, 576, 64), (29, 17, 576, 128), (16, 17, 1152, 128),
+                                                            (29, 29, 2304, 0)])
+def test_experts_are_deterministic_and_ignore_dropped_routes(lat, gate_kind, down_kind, inter, left):
+    experts = 40 if inter == 576 else 12
+    generator = torch.Generator().manual_seed(7200 + 10 * gate_kind + down_kind + left + inter)
+    gate, up, _ = banks_of(gate_kind, experts, inter, left, generator)
+    down = banks_of(down_kind, experts, inter, left, generator)[2]
+    banks = ordered([bank.cuda() for bank in (gate, up, down)], gate_kind, down_kind, left)
+    lat.check_banks(gate_up=[(*banks[:2], gate_kind)], down=[(banks[2], down_kind, left, inter)])
+    tables = lat.Tables()
+    for m in (128, 700, 1200, 2200, 4700):       # one chunk per tile height
+        x = torch.randn(m, 5120, generator=generator).half().cuda()
+        ids, p = routes(m, experts, generator)
+        ids[0, 0], p[0, 0] = experts - 1, 0.5
+
+        def run(ids=ids, **options):
+            return lat.experts(x, ids, p, *banks, gate_kind, down_kind, left, tables, **options)
+        got = run()
+        assert torch.isfinite(got).all() and got.any()
+        assert torch.equal(bits(got), bits(run()))
+        assert torch.equal(bits(got), bits(run(torch.where(p == 0, (ids + 5) % experts, ids).to(torch.int32))))
+        if inter == 576:
+            send = run(fp32_sp_rows=(m + 7) // 8 * 8)
+            assert torch.equal(send[:m].half(), got) and not send[m:].any()
+
+
+@pytest.mark.parametrize("kind", [16, 17, 29])
+@pytest.mark.parametrize("inter,left", [(576, 64), (1152, 128)])
+def test_check_banks_flags_fp16_overflow(lat, kind, inter, left):
     generator = torch.Generator().manual_seed(7300 + kind)
-    gate = gguf_rows(kind, (2, 32, 20), generator).cuda()
-    up = gguf_rows(kind, (2, 32, 20), generator).cuda()
-    down = compact_down(kind, 2, generator).cuda()
-    lat.check_banks(gate_up=[(planes(gate, kind), planes(up, kind), kind)], fragments=[(planes(down, kind, True), kind, 64)])
-    block = up.view(2, 32, 20, BLOCK[kind])
-    if kind == 29:
-        set_iq1_scale(block[1, 7, 3, 48:56], torch.tensor(0x7BFF, device="cuda"))
-    else:
-        block[1, 7, 3, 0], block[1, 7, 3, 1] = 0xFF, 0x7B
-    with pytest.raises(RuntimeError, match="overflowed"):
-        lat.check_banks(gate_up=[(planes(gate, kind), planes(up, kind), kind)])
-    # The cut's last block (64 + 576 > 512): row 9 of expert 1.
-    if kind == 29:
-        set_iq1_scale(down[1, 9, 16:24], torch.tensor(0x7BFF, device="cuda"))
-    else:
-        down[1, 9, 148], down[1, 9, 149] = 0xFF, 0x7B
-    with pytest.raises(RuntimeError, match="overflowed"):
-        lat.check_banks(fragments=[(planes(down, kind, True), kind, 64)])
-    # Whole-block down rows: only the groups of the input cut [128, 1280) count (as the transcode decodes them).
-    rows = gguf_rows(kind, (2, 5120, 5), generator).cuda()
-    lat.check_banks(down_rows=[(rows, kind, 128, 1152)])
-    block = rows.view(2, 5120, 5, BLOCK[kind])
-    if kind == 29:
-        set_iq1_scale(block[0, 11, 0, 48:56], torch.tensor(0x7BFF, device="cuda"))
-    else:
-        block[0, 11, 0, 0], block[0, 11, 0, 1] = 0xFF, 0x7B
-    with pytest.raises(RuntimeError, match="overflowed"):
-        lat.check_banks(down_rows=[(rows, kind, 128, 1152)])
+    banks = banks_of(kind, 2, inter, left, generator)
+
+    def check(part=None, at=None, value=0x7BFF):
+        rows = [bank.clone() for bank in banks]
+        if part is not None:
+            expert, row, block = at
+            here = rows[part].view(2, rows[part].shape[1], -1, BLOCK[kind])[expert, row, block]
+            if kind == 29:
+                set_iq1_scale(here[48:56], torch.tensor(value))
+            else:
+                here[0], here[1] = value & 255, value >> 8
+        gate, up, down = ordered([bank.cuda() for bank in rows], kind, kind, left)
+        lat.check_banks(gate_up=[(gate, up, kind)], down=[(down, kind, left, inter)])
+    check()
+    last = (left + inter - 1) // 256
+    for part, at in ((0, (0, 0, 0)), (0, (1, 7, 19)), (1, (1, inter - 1, 3)), (2, (1, 9, last)), (2, (0, 5119, 0))):
+        for value in (0x7BFF, 0x7C00, 0x7E00):       # the largest FP16, inf, NaN
+            with pytest.raises(RuntimeError, match="overflowed"):
+                check(part, at, value)
 
 
-def test_direct_tables_reject_unaligned_banks(lat):
-    generator = torch.Generator().manual_seed(7400)
-    storage = gguf_rows(16, (2, 576, 20), generator).cuda()
-    workspace = lat.Workspace(torch.device("cuda"), tile=2)
-    shifted = torch.empty(storage.numel() + 2, dtype=torch.uint8, device="cuda")[2:].view(2, 576, 1320)
-    with pytest.raises(ValueError, match="aligned"):
-        workspace.rows(shifted, storage, 16)
-    down = torch.empty(2 * 5120 * 150 + 2, dtype=torch.uint8, device="cuda")[2:].view(2, 5120, 150)
-    with pytest.raises(ValueError, match="aligned"):
-        workspace.fragments(down, 16, 0)
-    for banks in (dict(gate_up=[(shifted, shifted, 16)]), dict(fragments=[(down, 16, 0)])):
-        with pytest.raises(RuntimeError, match="aligned"):
-            lat.check_banks(**banks)
-    with pytest.raises(ValueError, match="cut"):
-        workspace.fragments(compact_down(16, 2, generator).cuda(), 16, 32)
-    etp2 = lat.Workspace(torch.device("cuda"), tile=2, intermediate=1152)
-    rows = gguf_rows(16, (2, 5120, 5), generator).cuda()
-    etp2.down_rows(rows, 16, 128)
-    for bad in (rows[:, :, :4 * 66].contiguous(), rows):
+def test_tables_and_check_refuse_banks_the_kernels_cannot_read(lat):
+    tables = lat.Tables()
+    shifted = torch.empty(2 * 576 * 1320 + 2, dtype=torch.uint8, device="cuda")[2:].view(2, 576, 1320)
+    gate = torch.zeros((2, 576, 1320), dtype=torch.uint8, device="cuda")
+    for pair in ((shifted, gate), (gate, shifted), (gate, gate[:1]), (gate[:, :512].contiguous(),) * 2):
+        with pytest.raises(ValueError, match="aligned"):
+            tables.gate_up(*pair, 16)
+    fragments = torch.zeros((2, 5120, 150), dtype=torch.uint8, device="cuda")
+    tables.down(fragments, 16, 192, 576)
+    whole = torch.zeros((2, 5120, 5 * 66), dtype=torch.uint8, device="cuda")
+    tables.down(whole, 16, 128, 1152)
+    unaligned = torch.empty(2 * 5120 * 150 + 2, dtype=torch.uint8, device="cuda")[2:].view(2, 5120, 150)
+    for bank, left, inter in ((unaligned, 0, 576), (fragments, 32, 576), (fragments, 256, 576), (fragments, 0, 1152),
+                              (whole[:, :, :4 * 66].contiguous(), 128, 1152), (whole, 160, 1152), (whole, 192, 1152)):
         with pytest.raises(ValueError, match="cut"):
-            etp2.down_rows(bad, 16, 160 if bad is rows else 128)
+            tables.down(bank, 16, left, inter)
+    with pytest.raises(RuntimeError, match="aligned"):
+        lat.check_banks(gate_up=[(shifted, shifted, 16)])
+    for bank, left, inter in ((fragments, 32, 576), (fragments, 0, 544), (whole, 192, 1152)):
+        with pytest.raises(RuntimeError, match="do not hold"):
+            lat.check_banks(down=[(bank, 16, left, inter)])

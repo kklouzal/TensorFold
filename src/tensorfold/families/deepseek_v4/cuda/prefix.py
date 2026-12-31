@@ -236,22 +236,32 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
     raise ValueError(f"DeepSeek-V4.1 SM70 cannot fund one lane with its guaranteed {context}-token window")
 
 
+def default_host_bytes(engram_bytes: int) -> int:
+    """The host tier across the ranks when --prefix-host-bytes is unset: ``HOST_BYTES``, at most three fifths of the memory that
+    the Engram table leaves (MemAvailable still counts the table: page cache, though pinned). The host in daily use has 128 of
+    about 230 GiB in the tier. 0 (no tier) when /proc/meminfo is unreadable."""
+    from tensorfold.cuda.capacity import _meminfo
+
+    from .. import HOST_BYTES
+
+    memory = _meminfo()
+    return 0 if memory is None else max(0, min(HOST_BYTES, (memory["MemAvailable"] - engram_bytes) * 3 // 5))
+
+
 class HostSlab:
-    """The host tier's per-rank capacity: ``requested`` bytes across the ranks (unset: Flash Next's
-    ``default_bytes``), each rank's share rounded down to whole 2 MiB blocks and agreed as the smallest rank's by one
+    """The host tier's per-rank capacity: ``requested`` bytes across the ranks, each rank's share rounded down to whole
+    2 MiB blocks and agreed as the smallest rank's by one
     collective (``requested_per_rank``: the share before rounding and agreement). Nothing is pinned here: ``finish``
     -> (capacity, ``HostArena``), which startup pins whole (``SlotState.hpin``) in power-of-two chunks, so the
     capacity itself need not be a power of two (Gemma 4 SM70 and Flash Next pin one fixed slab: they round down to
     one). ``shared`` = (rank, gather): the one-copy tier (``HostArena``), whose ONE copy every rank maps, so the
     requested bytes are that copy's size (``per_rank`` and ``requested_per_rank`` then name it), not eight shares."""
 
-    def __init__(self, comm, tp: int, requested: int | None, *, required_per_rank=None, shared=None) -> None:
-        from tensorfold.families.qwen4_exp.cuda.prefix_host import default_bytes
-        if requested is not None and (type(requested) is not int or requested < 0):
+    def __init__(self, comm, tp: int, requested: int, *, required_per_rank=None, shared=None) -> None:
+        if type(requested) is not int or requested < 0:
             raise ValueError("prefix_host_bytes must be a nonnegative byte count")
-        total = requested if requested is not None else default_bytes()
         self.shared = shared
-        self.requested_per_rank = total if shared is not None else total // tp
+        self.requested_per_rank = requested if shared is not None else requested // tp
         mine = torch.tensor([self.requested_per_rank // BLOCK_BYTES * BLOCK_BYTES], dtype=torch.int64, device="cuda")
         agreed = torch.empty(tp, dtype=torch.int64, device="cuda")
         comm.all_gather(mine, agreed)

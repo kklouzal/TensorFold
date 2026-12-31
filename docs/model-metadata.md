@@ -16,7 +16,7 @@ Which settings the server takes from a checkpoint, and which flag replaces each.
 | Chat formatting | Checkpoint Jinja or tokenizer-config template, including named `default`/`tool_use` templates | `--chat-template FILE` or `--chat-template-name NAME` |
 | CUDA text tokenization | Checkpoint `tokenizer.json` | `--tokenizer FILE` with the same vocabulary model and added tokens; only text handling (normalizer, pre-tokenizer, post-processor, decoder) may differ. Not with `--vision` or several ranks |
 | Sampling | `generation_config.json`: `do_sample`, `temperature`, `top_k`, `top_p`, `min_p`, `repetition_penalty` | Corresponding launch flags (and `--presence-penalty`, `--frequency-penalty`), then request fields |
-| Reply limit | `generation_config.json` `max_new_tokens`, otherwise 4096 | `--max-tokens`, then the request's reply limit |
+| Reply limit | `generation_config.json` `max_new_tokens`, otherwise 4096 (DeepSeek-V4.1: 262144) | `--max-tokens`, then the request's reply limit |
 | Context/RoPE | Model's supported native window and RoPE metadata, fitted to available memory | `--context` and supported family-specific RoPE flags |
 
 ## Tokenizer and context

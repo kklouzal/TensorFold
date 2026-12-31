@@ -83,40 +83,35 @@ SCORE_ROWS = 2048          # rows per scored chunk (private teacher-forced score
 MAX_TOKENS = 8192          # tokens per forward (the friend's --max-num-batched-tokens); also the prompt chunk
 MAX_STREAMS = 32
 # bytes left free per rank for prompt transients after the KV pool, per ETP degree (measured worst cases below)
-RESERVE = {4: 1824 << 20, 2: 1984 << 20, 1: 2208 << 20}
+RESERVE = {4: 1856 << 20, 2: 1984 << 20, 1: 2208 << 20}
 H64_TEXT_RESERVE = 5 << 29
-GRAPH_EACH_BYTES = 16 << 20 # decode graph memory per captured key (sizing bound) ...
-GRAPH_BYTES = 128 << 20     # + the graphs' shared torch pool. Measured 2026-11-29 on 8x V100, 16 lanes: 42 keys took
-                            # 490 MiB of device memory in all (kv.memory.graph_measured_bytes), so 800 MiB holds ~60%.
+# Decode graph memory per captured key (sizing bound, per expert tensor parallel size), and the graphs' shared torch pool:
+# 548 MiB at ETP4 for the 42 keys of 16 lanes. Measured there on 8x V100 (kv.memory.graph_measured_bytes): 490 MiB
+# 2026-11-29, 50 to 245 since 2026-12-08. ETP2 and ETP1 keep the older bounds: their worst case has not run since.
+GRAPH_EACH_BYTES = {4: 10 << 20, 2: 16 << 20, 1: 16 << 20}
+GRAPH_BYTES = 128 << 20
 # DSpark verify captures (sizing bound): every captured forward (one row count of a width at one index class) keeps its
 # own static inputs, output buffers and graph nodes, and all share one capture pool, whose size the widest frame at the
-# widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at the 32K and 1M
-# classes (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
-# 838-868; 2026-12-24, 42 forwards to 40 rows 334, and 456 with 18 more at ``graphs.VERIFY_LONG_CLASSES``. DRAFT_GRAPH_BYTES
-# holds the pool, a margin first sized for a 680K-token cold prefill, and the first DRAFT_LONG_FORWARDS at those classes (the
-# built-in table's), so they left its KV pool as it was and gave no table a larger one. The prompt reserve's worst case
-# (RESERVE below) covers the smaller margin.
+# widest class sets (captured first; the others' temporaries reuse it). Measured 2026-12-22 on 8x V100 at classes of 32K and 1M
+# positions (kv.memory.draft_graph_measured_bytes): 24 forwards to 48 rows 422 MiB, 32 to 64 rows 664, 46-48 to 64 rows
+# 838-868; 2026-12-24, 42 forwards to 40 rows (the built-in table's) 334. DRAFT_GRAPH_BYTES holds the pool and a margin first
+# sized for a 680K-token cold prefill. 2026-12-30, ETP4 only: 176 MiB instead of 632, above every measurement here (46-48
+# forwards to 64 rows are sized at least 912 MiB and take 868).
 DRAFT_GRAPH_FORWARD_BYTES = 16 << 20
-DRAFT_GRAPH_BYTES = 632 << 20
-DRAFT_LONG_FORWARDS = 18
+DRAFT_GRAPH_BYTES = {4: 176 << 20, 2: 632 << 20, 1: 632 << 20}
 
 
-def draft_graph_bytes(shapes, context):
+def draft_graph_bytes(shapes, context, etp):
     """The verify-capture allowance for ``shapes`` ((width, depth, rows, row menu or None), ...), each captured at every
-    index class of its width (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
+    index class of a vector (``graphs.verify_classes``) with a forward per row count; a width with counts only copied drafts
     can fill is captured without them too (``dspark_serving.own_rows``)."""
     from .dspark_serving import own_rows
-    from .graphs import VERIFY_LONG_CLASSES, verify_classes
+    from .graphs import verify_classes
 
     counts = lambda menu: 1 + len(menu[0] if menu else ())
-    forwards = long = 0
-    for width, depth, rows, menu in shapes:
-        each = counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
-        classes = verify_classes(width, context)
-        at_long = sum(c in VERIFY_LONG_CLASSES for c in classes[:-1])      # the last is the context
-        forwards += each * (len(classes) - at_long)
-        long += each * at_long
-    return DRAFT_GRAPH_BYTES + DRAFT_GRAPH_FORWARD_BYTES * (forwards + max(0, long - DRAFT_LONG_FORWARDS))
+    forwards = sum(counts(menu) + (counts(own[1]) if (own := own_rows(width, depth, rows, menu)) else 0)
+                   for width, depth, rows, menu in shapes)
+    return DRAFT_GRAPH_BYTES[etp] + DRAFT_GRAPH_FORWARD_BYTES * forwards * len(verify_classes(context))
 
 
 def prompt_room_bytes() -> int:
@@ -139,13 +134,14 @@ def prompt_room_bytes() -> int:
 # runtime empty_cache): transients 1.44-1.98 GiB at ETP4 over six runs, 1.86-1.90 GiB at ETP2, 1.74-1.80 GiB at
 # ETP1. With this reserve the lowest free memory on any GPU was 833 / 1,263 MiB (ETP4, one run with a live expert
 # placement), 931 MiB (ETP2) and 973 MiB (ETP1), above the 512 MiB floor. Those runs still allocated the Target's
-# 96 MiB Engram rows buffer after sizing; prompt rows now borrow the lattice bank (sized before the pool) and the
+# 96 MiB Engram rows buffer after sizing; prompt rows now lie in the prompt scratch (sized before the pool) and the
 # remaining buffer is 1.5 MiB, so the reserve dropped by 96 MiB (2026-12-08). The same worst case at 2,208 MiB left
 # at least 953 (ETP4), 1,013 (ETP2) and 1,077 MiB (ETP1) free on every GPU. The worst case's largest transient was
 # then the private teacher-forced score's full-size log-sum-exp / top-k temporaries; scored 2,048 rows at a time
 # (2026-12-08) the same worst case at 2,208 MiB left 1,408-1,428 (ETP4), 1,272 (ETP2) and 1,016 MiB (ETP1): the
 # reserve drops by the smaller gain against every earlier run, rounded down to 32 MiB (ETP4 -384, ETP2 -224 MiB;
-# ETP1, bound elsewhere, unchanged).
+# ETP1, bound elsewhere, unchanged). 2026-12-30: 1,838 MiB at ETP4 with both embedding and rerank models beside a like worst case
+# (680 MiB of a GPU stayed free, 1,736 MiB before their packed batches): 1,824 -> 1,856.
 # DSpark drafting (--mtp-drafts 5 or omitted): the verify rows of a vector of 1, 2, ... streams in ``verify_shapes``'
 # notation (more ready streams than widths decode ordinarily in the same turn), and the admitted width from which rounds
 # run ordinarily (``LoadAdaptiveDraftDecoder``). Every stream drafts five tokens, and the drafts the checkpoint's
@@ -485,7 +481,7 @@ class DS41Engine:
                                  "ETP degree, expert placement and experimental math")
             del local, agreed
         # Prompt-prefix reuse (prefix.py): ``keep_slots`` more slots keep idle conversations' chains.
-        from .prefix import HostSlab, default_keep_slots
+        from .prefix import HostSlab, default_host_bytes, default_keep_slots
         keep_slots = default_keep_slots(slots)
         self.keep_slots = keep_slots
         # Development smoke runs load only the first N decoder layers.
@@ -692,35 +688,30 @@ class DS41Engine:
 
             with clock.phase("companions"):
                 self.companions = Companions(companions, rank=rank, world=tp, device=device,
-                                             reduce=lambda partial: self.coll.sum(partial, torch.float32),
+                                             reduce=self.coll.sum_parts,
                                              broadcast=lambda tensor: self.comm.broadcast(tensor, 0))
         with clock.phase("barrier"):
             self._barrier()
         if self.companions is not None:         # after the barrier: a sum's kernels would spin until the last rank has loaded
             with clock.phase("companion-graphs"):
                 self.companions.record()
-        # The host tier's capacity (Gemma 4 SM70 sizing, on by default); a serving engine pins all of it at startup,
+        # The host tier's capacity (on by default: ``default_host_bytes``); a serving engine pins all of it at startup,
         # after the KV pool and any persisted image's restore (the host-pin phase below). --prefix-host-shared: one
         # copy of the tier every rank maps (host_arena.HostArena(shared=...)); the requested bytes are that copy's.
+        if prefix_host_bytes is None:
+            prefix_host_bytes = default_host_bytes(0 if self.engram is None else self.engram.size)
         slab = HostSlab(self.comm, tp, prefix_host_bytes,
                         required_per_rank=2 << 30 if experiment else None,
                         shared=(rank, self._gather_ints) if prefix_host_shared else None)
-        # The lattice prefill experts' persistent canonical-bank workspace exists before the KV pool is
-        # sized, so it does not come out of RESERVE.
         from tensorfold.cuda.sm70 import ds41_lattice_moe
-        with clock.phase("lattice-ws"):
-            if etp == W.ETP:
-                lattice = ds41_lattice_moe.Workspace(device)
-            else:
-                lattice = ds41_lattice_moe.Workspace(device, tile=len(self.w.local_experts),
-                                                      intermediate=g.moe_inter // etp)
-            # The prefill GEMMs decode the loaded GGUF fields directly; validate them once.
-            down = [(ly.exp_down, ly.down_type, ly.down_left) for ly in self.w.layers]
+        from .target import scratch_bytes
+        with clock.phase("expert-check"):
+            # The prompt's scratch exists before the KV pool is sized, so it does not come out of RESERVE.
+            scratch = torch.empty(scratch_bytes(MAX_TOKENS), dtype=torch.uint8, device=device)
+            # The prompt's expert GEMMs decode the loaded GGUF fields; validate them once.
             ds41_lattice_moe.check_banks(
                 gate_up=[(ly.exp_gate, ly.exp_up, ly.gate_up_type) for ly in self.w.layers],
-                fragments=down if self.w.compact_expert_down else (),
-                down_rows=() if self.w.compact_expert_down else [(*d, lattice.intermediate) for d in down])
-            torch.cuda.synchronize()
+                down=[(ly.exp_down, ly.down_type, ly.down_left, g.moe_inter // etp) for ly in self.w.layers])
         draft_weights = None
         if draft_root is not None:
             from .dspark_fused import Weights as PackedDraft
@@ -748,9 +739,9 @@ class DS41Engine:
         page_bytes = layout.page_bytes
         ring_bytes_per_slot = g.layers * window_ring_bytes(rotorquant)
         # The decode graphs are captured after the KV pool exists, so their memory comes out of the free memory too
-        # (GRAPH_BYTES + GRAPH_EACH_BYTES per captured key; see their measurements).
+        # (GRAPH_BYTES + GRAPH_EACH_BYTES[etp] per captured key; see their measurements).
         compact_128k = compact_profile and slab.per_rank == 2 << 30
-        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES * len(graph_keys) if capture else 0
+        graph_bytes = GRAPH_BYTES + GRAPH_EACH_BYTES[etp] * len(graph_keys) if capture else 0
         prompt_reserve = RESERVE[etp]
         funding = None
         draft_budget = {}
@@ -766,7 +757,7 @@ class DS41Engine:
                                                       max(MAX_ROWS, *(depth + 1 for _, depth, *_ in draft_shapes)))
 
             draft_budget = dict(draft_state_bytes=draft_state,      # no vector is wider than the funded lanes
-                                draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context))
+                                draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context, etp))
         if full_windows_auto:
             from .prefix import full_window_plan
 
@@ -775,7 +766,7 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on full-window sizing inputs")
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, None,
                                        layout, ring_bytes_per_slot, c2_sources,
-                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES,
+                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES[etp],
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
@@ -790,7 +781,7 @@ class DS41Engine:
         self.slots = slots + keep_slots + 1          # streams, kept chains, the scratch slot
         target_started = time.perf_counter()
         self.target = Target(self.w, self.coll, slots=self.slots, pages=pages, max_tokens=MAX_TOKENS,
-                             context=self.context, engram=self.engram, device=device, lattice=lattice,
+                             context=self.context, engram=self.engram, device=device, scratch=scratch,
                              bias_vl=self.bias_vl, rope=rope, layout=layout, fp32_sp=sp_fp32)
         if self.expert_observer is not None:
             self.target.expert_usage = self.expert_observer.usage
@@ -919,6 +910,8 @@ class DS41Engine:
             # After the last startup capture: the room every rank leaves prompt transients, at its smallest (one
             # collective; the capture decision is the same on every rank).
             self.startup_spare_bytes = min(row[0] for row in self._gather_ints([prompt_room_bytes()]))
+        with clock.phase("full-chunks"):
+            self._warm_full_chunks()
         if expert_balance_live:
             from .expert_live import LiveExpertPlacement
 
@@ -946,7 +939,7 @@ class DS41Engine:
                       f"{self.engram.size / 2**30:.1f} GiB in {self.engram.seconds:.0f} s, host RAM only: VRAM residency "
                       f"{self.engram.device_bytes} B")
             print(f"[tensorfold] DeepSeek-V4.1 SM70: loaded in {self.load_seconds:.0f} s (Engram table {engram} + per-step working buffer "
-                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the lattice bank); "
+                  f"{self.target.engram_rows.numel() * 2 / 2**20:.1f} MiB; prompt rows in the prompt scratch); "
                   f"KV pool {pages} pages of "
                   f"{page_bytes} B ({pages * 64} tokens), {slots} streams", flush=True)
         if rank == 0 and serve:
@@ -1057,6 +1050,20 @@ class DS41Engine:
                     raise RuntimeError("the embedding and rerank models' working memory exceeds the prompt reserve")
         torch.cuda.synchronize()
         clock.add("warm-forward", warm_started, time.perf_counter() - warm_started)
+
+    def _warm_full_chunks(self):
+        """Every rank, at startup: the largest prompt chunk, at a prompt's start and behind another one. The first ones load
+        kernels and map up to 1.5 GiB of working memory, which stopped the replies beside the first long prompt for 0.4 to
+        0.7 s. After the last capture, which gives unused memory back to the device; from here on it stays mapped."""
+        import torch
+
+        rows = min(self.prompt_rows, self.context // 2)
+        with torch.inference_mode():
+            self._attach(0, 2 * rows)
+            for first in (0, rows):
+                self._step([(0, first, rows)], [self.geometry.bos] * rows, [rows - 1])
+            self._detach(0)
+        torch.cuda.synchronize()
 
     def _warm_tower(self):
         """Every rank warms the tower at the supported patch-count bound through the full serving path.

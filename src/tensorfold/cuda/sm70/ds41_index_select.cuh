@@ -130,11 +130,14 @@ struct Shared {
   uint64_t* word;
 };
 
-// Takes the k largest of a row's first n scores (n > k), which its `parts` CTAs hold in ascending order. A thread has chunks
+// Takes the k largest of a row's first n scores (n >= k), which its `parts` CTAs hold in ascending order. A thread has chunks
 // first .. stop - 1 of kEach scores: load(chunk) gives them ordered(), take(slot, chunk, i, score) gets each taken one and its
-// place among all.
+// place among all. Returns the places that this CTA fills, the same in every thread: the first and how many.
+struct Taken {
+  int first, count;
+};
 template <int Threads, int kEach, class Load, class Take>
-__device__ __forceinline__ void select(Space<Threads>& s, Copies& copies, const Shared& row, int k, int n, int part, int parts,
+__device__ __forceinline__ Taken select(Space<Threads>& s, Copies& copies, const Shared& row, int k, int n, int part, int parts,
                                        int first, int stop, Load load, Take take) {
   const int t = threadIdx.x;
   // The k-th largest score, 8 bits at a time.
@@ -189,7 +192,9 @@ __device__ __forceinline__ void select(Space<Threads>& s, Copies& copies, const 
     __syncthreads();
     greater += s.before[0], equal += s.before[1];
   }
-  if (!some) return;
+  const int ahead = parts > 1 ? s.before[0] : 0, ties = parts > 1 ? s.before[1] : 0;
+  const Taken taken = {ahead + min(ties, want), above + min(ties + s.at, want) - min(ties, want)};
+  if (!some) return taken;
 #pragma unroll 1
   for (int c = first; c < stop; ++c) {
     const auto v = load(c);
@@ -202,6 +207,7 @@ __device__ __forceinline__ void select(Space<Threads>& s, Copies& copies, const 
       greater += more, equal += !more;
     }
   }
+  return taken;
 }
 
 }  // namespace ds41_index_select

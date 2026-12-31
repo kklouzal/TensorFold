@@ -165,6 +165,32 @@ SM70_OPTIONS = {"context_explicit", "parallel", "draft_rows", "drafter_bits", "e
                 "queue_timeout_s", "kv_persist_dir", "kv_persist_max_bytes", "companions"}
 
 
+def cuda_serve_defaults(args, model_dir) -> dict[str, Any]:
+    """The options that this launch left out, where the measured value depends on the launch (docs/recipes/gemma-4.md)."""
+    if getattr(args, "tp", 1) == 8:         # one request decodes as fast as with 1, and eight whole contexts fit
+        return {"parallel": "8"} if str(args.parallel).strip().lower() == "auto" else {}
+    from tensorfold import hub
+    from tensorfold.families import quant_method, read_config
+
+    from .cuda.e2b_metadata import is_dense_gemma
+    raw = read_config(model_dir)
+    if (is_dense_gemma(raw) or quant_method(raw) != "compressed-tensors" or args.no_drafts or args.draft_method == "none"
+            or args.drafter in ("", "none")):
+        return {}
+    if args.drafter == "auto":
+        found = hub.cached(CUDA_DRAFTER)
+        dflash = found is not None and hub._cached_weights_complete(found)
+    elif args.drafter == CUDA_DRAFTER:
+        dflash = True
+    else:
+        from .cuda.capacity import companion_kind
+        path = Path(args.drafter).expanduser()
+        dflash = path.is_dir() and companion_kind(path) == "dflash"
+    # Measured on a GB10 with the 26B's DFlash drafter; the engine's own values are 16 and 16.
+    measured = {"drafter_bits": 8, "draft_rows": 5} if dflash else {}
+    return {name: value for name, value in measured.items() if getattr(args, name, None) is None}
+
+
 def _sm70_engine(model_dir, *, drafter, rank, master, master_port, no_drafts, context, **options):
     """Eight-V100 TP8/ETP4 provider for the AEON CT NVFP4 26B-A4B checkpoint (families/gemma4/sm70)."""
     unsupported = sorted(set(options) - SM70_OPTIONS)

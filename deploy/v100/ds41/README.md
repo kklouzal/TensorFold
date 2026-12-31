@@ -85,11 +85,14 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 
 ## The settings, and when to change them
 
+`serve.sh` names every setting. A launch without them gets the same speed settings by itself
+([flags](../../../docs/recipes/deepseek-v41-v100.md#flags)); the folders, `--vision` and saved chats are its own.
+
 | Setting | Value | Change it when |
 | --- | --- | --- |
 | `--parallel` | 16 | rarely. It limits the requests that run at once; more of them wait in line. Drafting works up to 12 streams |
 | `--context` | 1048576 | never for speed: short chats do not pay for a large context |
-| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context. DSpark refuses to start without the option |
+| `--kv-full-windows` | 1 | never here: the pool is shared, and this only guarantees that one chat can use the full context. Drafting needs the shared pool |
 | `--kv-dtype` | `rotorquant-iso64-norm4-h64` | never: 4-bit pages and 8-bit window rows hold several times more than the native format at the measured quality |
 | `--expert-tensor-parallel-size` | 4 | only for more KV memory at lower decode speed (2 or 1; not tuned further) |
 | `--expert-balance-state` | a file in the state folder | keep it. The server learns which experts are busy and moves them at most once an hour; the file keeps that over restarts |
@@ -97,6 +100,7 @@ Stop it with `docker stop -t 305 ds41`. The server then saves its chats; a short
 | `--prefix-host-bytes` | 137438953472 (128 GiB) | your host memory is smaller. For all eight ranks together |
 | `--prefix-pin-ttl`, `--prefix-pin-slots` | 300 s, 16 | your clients pause longer between turns of one chat and send a session id |
 | `--kv-persist-dir` | a folder on a fast disk | leave out to start empty each time. Holds users' chats: protect it |
+| `--embedding-model`, `--rerank-model` | off | you want `/v1/embeddings` or `/v1/rerank` too: set `DS41_EMBEDDING_MODEL=default`, `DS41_RERANK_MODEL=default` in `ds41.env`. The first start downloads the two models (2.7 GB) into the state folder; if `release.sh` makes that start, nobody is served meanwhile. They take about 6% of the chat memory ([recipe](../../../docs/recipes/embedding-and-reranking.md)) |
 | `--vision` | on | leave out to save about 118 MiB a GPU |
 | `--temperature`, `--top-p`, `--max-tokens` | 1.0, 1.0, 262144 | defaults for requests that do not send them |
 | `--host` | 127.0.0.1 | 0.0.0.0 only on a trusted network: the server has no TLS. Set `TENSORFOLD_API_KEY` in `ds41.env` to ask for a key ([API](../../../docs/api.md)); `release.sh` keeps it, but not options that you add to `serve.sh` by hand |

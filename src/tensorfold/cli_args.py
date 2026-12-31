@@ -7,9 +7,10 @@ from collections.abc import Callable
 from pathlib import Path
 
 from tensorfold import __version__
-from tensorfold.companions import SHARE
+from tensorfold.companions import MODELS, SHARE
 from tensorfold.cuda.prompt_precision import FP8_BY_DEFAULT
 from tensorfold.families.deepseek_v4 import NATIVE_KV_DTYPE as DEEPSEEK_NATIVE_KV_DTYPE
+from tensorfold.families.deepseek_v4 import ROTOR_KV_DTYPE as DEEPSEEK_KV_DTYPE
 from tensorfold.families.qwen4_exp.kv_formats import DTYPES as FLASH_NEXT_KV_DTYPES
 
 
@@ -175,14 +176,16 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                "at most 65536). DeepSeek-V4.1 CUDA uses the context window")
 
     beside = serve.add_argument_group("embedding and rerank models beside the main model (CUDA)")
-    beside.add_argument("--embedding-model", type=Path, default=None, metavar="DIR",
-                        help="also serve this EmbeddingGemma 2 checkpoint at /v1/embeddings (text, images, sounds, videos)")
-    beside.add_argument("--embedding-name", default="", help="its model id (default: the directory's name)")
+    beside.add_argument("--embedding-model", type=Path, nargs="?", const=Path(MODELS["embedding"][0]), default=None, metavar="DIR",
+                        help="also serve EmbeddingGemma 2 at /v1/embeddings (text, images, sounds, videos) from this directory; "
+                             "without one, download it from Hugging Face once (1.5 GB). Name the main model before this option")
+    beside.add_argument("--embedding-name", default="", help="its model id (default: the directory's name, or embeddinggemma-2)")
     beside.add_argument("--embedding-image-tokens", type=int, default=1120, choices=(70, 140, 280, 560, 1120),
                         help="tokens an embedded image may take: more see finer detail (default: 1120)")
-    beside.add_argument("--rerank-model", type=Path, default=None, metavar="DIR",
-                        help="also serve this Qwen3-Reranker checkpoint at /v1/rerank")
-    beside.add_argument("--rerank-name", default="", help="its model id (default: the directory's name)")
+    beside.add_argument("--rerank-model", type=Path, nargs="?", const=Path(MODELS["rerank"][0]), default=None, metavar="DIR",
+                        help="also serve a Qwen3-Reranker at /v1/rerank from this directory; without one, download "
+                             "Qwen3-Reranker-0.6B from Hugging Face once (1.2 GB)")
+    beside.add_argument("--rerank-name", default="", help="its model id (default: the directory's name, or qwen3-reranker-0.6b)")
     beside.add_argument("--companion-share", type=float, default=SHARE,
                         help="part of the GPUs' time these models may take while the main model is replying; with no reply "
                              "running they use all of it (default: 0.33)")
@@ -200,7 +203,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                                  "independent device/model qualification")
     generation.add_argument("--max-tokens", type=int, default=None,
                             help="reply tokens when a request does not say (default: generation_config.json "
-                                 "max_new_tokens, else 4096)")
+                                 "max_new_tokens, else 4096; DeepSeek-V4.1 262144)")
     generation.add_argument("--eos-token-id", dest="eos_token_ids", type=int, action="append", default=None,
                             help="replace metadata EOS IDs (repeat for multiple IDs); defaults reconcile model, "
                                  "generation and tokenizer EOS declarations")
@@ -253,7 +256,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "greedy replies match")
     speed.add_argument("--drafter", default="auto",
                        help="a draft model (repo id, directory or .gguf file); auto: the family's draft model "
-                            "when it has been pulled; none: no draft model")
+                            "when it has been pulled, DeepSeek-V4.1's DSpark GGUF beside the model's; none: no draft model")
     speed.add_argument("--draft-method", choices=("auto", "none", "mtp", "dspark", "dflash2"), default="auto",
                        help="proposal method; none selects serial execution without loading a draft model; "
                             "auto detects the drafter architecture. Flash Next CUDA supports MTP, DSpark and "
@@ -267,13 +270,13 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="draft precision, proposals only (0: bf16). "
                             "CUDA Qwen MoE DFlash: 0 or 16 (default), 8 (FP8), 4 (NVFP4); requantized drafts "
                             "copy a floating target head or borrow a stored quantized head. CUDA Gemma4 DFlash: "
-                            "16 (default), or experimental 8 (FP8) with an original BF16 or lossless Sym8/Delta4 tied head; "
+                            "16, or 8 (FP8; default for the 26B NVFP4) with an original BF16 or lossless Sym8/Delta4 tied head; "
                             "FP8 adds a private proposal-head copy; on eight V100s (--tp 8) 8 (private per-row INT8 "
                             "W8A16 copies, default) or 16 (BF16). "
                             "Gemma E4B native assistant/EAGLE3 require BF16 (16). The target verifies every draft")
     speed.add_argument("--draft-rows", type=int, default=None,
                        help="maximum target tokens verified per draft block. CUDA Gemma4 MoE DFlash: 2-128 "
-                            "(default 16; eight V100s with --tp 8: 2-16, default 6: 1-2 streams choose 3 to 6 per round, 3-6 streams 3, 7+ streams (bucket 8 and up) 2), restricted to 2-16 with --lossless-head; Gemma4 E2B DFlash2: 2-8 (default 8); "
+                            "(default 16, 5 for the 26B NVFP4; eight V100s with --tp 8: 2-16, default 6: 1-2 streams choose 3 to 6 per round, 3-6 streams 3, 7+ streams (bucket 8 and up) 2), restricted to 2-16 with --lossless-head; Gemma4 E2B DFlash2: 2-8 (default 8); "
                             "E4B native assistant: 2-8 (default 7), EAGLE3: 2-4 (default 4); "
                             "CUDA Qwen MoE NVFP4: default is the draft model's block size")
     speed.add_argument("--mtp-drafts", type=int, default=None,
@@ -290,8 +293,8 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
     speed.add_argument("--parallel", default="auto",
                        help="requests decoded together, their windows sharing each round's forward: a number, or "
                             "auto (Flash Next GGUF GPU histories: computed equal full-context capacity; a number is its "
-                            "session ceiling. Other CUDA auto: one at a time; explicit shared rounds depend "
-                            "on the family; Gemma 4 --tp 8: 1-32)")
+                            "session ceiling. DeepSeek-V4.1: 16; Gemma 4 --tp 8: 8, at most 32. Other CUDA auto: one at a "
+                            "time; explicit shared rounds depend on the family)")
     speed.add_argument("--decode-share", type=float, default=None, help="Flash Next with --parallel: "
                        "replies decode inside each prompt pass; a share sizes the passes so a round's decoding takes "
                        "it (default 0: whole passes; tensor-parallel GGUF-expert targets without DFlash, DSpark, a RAM "
@@ -320,7 +323,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "DeepSeek-V4.1 TP8 RotorQuant Q4 at native context: auto selects only full-window lanes "
                             "up to --parallel (default ceiling 32), after loading any enabled vision tower; N keeps "
                             "--parallel lanes and guarantees N concurrent full windows, the rest sharing the KV pool "
-                            "(each request reserves prompt + max_tokens when admitted)")
+                            "(each request reserves prompt + max_tokens when admitted; default for DeepSeek-V4.1: 1)")
     speed.add_argument("--kv-short-window", type=_short_window, default=None, metavar="TOKENS|auto",
                        help="Flash Next GGUF GPU histories with --parallel P above --kv-full-windows N: the "
                             "prompt-plus-reply window of the other P-N resident slots (auto: the largest that fits); "
@@ -333,10 +336,10 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): seconds a finished request's kept "
                             "prefix chain is evicted last (refreshed by each turn of the same session: the OpenAI "
                             "user field or X-Session-Id header, else the same chain); pins only reorder eviction and "
-                            "never refuse room (default 30; 0 disables)")
+                            "never refuse room (default 30, DeepSeek-V4.1 300; 0 disables)")
     speed.add_argument("--prefix-pin-slots", type=int, default=None, metavar="N",
                        help="Gemma 4 or DeepSeek-V4.1 --tp 8: most kept slots pinned at once, the least valuable pin "
-                            "(chain tokens x reuse/recency weight) dropped past it (default: half the keep slots)")
+                            "(chain tokens x reuse/recency weight) dropped past it (default: half the keep slots, DeepSeek-V4.1 16)")
     speed.add_argument("--prefix-pin-fraction", type=float, default=None, metavar="F",
                        help="Gemma 4 or DeepSeek-V4.1 --tp 8: pinned chains' KV pages and snapshots stay within this "
                             "share of the KV budget, and host-only pins' host-tier bytes within this share of the "
@@ -355,7 +358,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "pinned host RAM (all ranks together) "
                             "that keeps prompt points the GPU prefix cache evicts, restored on a hit instead of "
                             "prefilled again; written to disk only with --kv-persist-dir (--tp 8); DeepSeek-V4.1 "
-                            "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
+                            "pins it whole at startup in 256 MiB+ power-of-two chunks (a refused pin lowers the size to what is pinned), each rank's share rounded down to whole 2 MiB blocks (startup warns when the agreed size falls short of the share); Gemma 4 and Flash Next round each rank's share down to a power of two (the pinned allocator's granularity: one fixed slab). DeepSeek-V4.1: on by default (128 GiB, at most three fifths of what the Engram table leaves; 0 disables). Gemma 4 --tp 8: on by default (64 GiB, at most a quarter of MemAvailable; 0 disables). Flash Next (MTP drafting, no retention policy, no vision): on by default where supported (64 GiB, at most a quarter of MemAvailable; 0 disables; under unique-prompt load its spills cost about 1-2%% of throughput)")
     speed.add_argument("--prefix-host-shared", action="store_true",
                        help="DeepSeek-V4.1 --tp 8 serving with the host prefix tier: keep ONE copy of the tier that "
                             "all eight ranks map (a shared memory object rank 0 creates) instead of one identical "
@@ -435,7 +438,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                       help="rank 0 rendezvous port (1 to 65535, the same on every tensor/expert rank)")
     cuda.add_argument("--kv-dtype", choices=(*FLASH_NEXT_KV_DTYPES, DEEPSEEK_NATIVE_KV_DTYPE),
                       default="bf16", action=_KVFormat,
-                      help="KV cache: bf16 (default; fp16 for Flash Next GGUF/SM70), fp16, int8, int4, or a RotorQuant format. "
+                      help="KV cache: bf16 (default; fp16 for Flash Next GGUF/SM70, " + DEEPSEEK_KV_DTYPE + " for DeepSeek-V4.1), fp16, int8, int4, or a RotorQuant format. "
                            "INT8/INT4 use one fp16 scale per 32 values. RotorQuant uses packed Lloyd-Max codes and "
                            "fp32 scale per 128 values (all quantized formats change output; Flash Next CUDA). "
                            "Gemma 4 on eight V100s (--tp 8): bf16 (FP16 caches), rotorquant8-norm or "

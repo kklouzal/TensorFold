@@ -220,7 +220,7 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         if (getattr(args, "tp", 1) != 8 or getattr(args, "kv_dtype", None) != ROTOR_KV_DTYPE
                 or getattr(args, "kv_full_windows", None) is None or getattr(args, "no_graphs", False)
                 or getattr(args, "yarn_factor", None) is not None):
-            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, "
+            raise ValueError("DeepSeek-V4.1 CUDA DSpark requires TP8 RotorQuant Q4, the model's whole context, "
                              "native YaRN, CUDA graphs and --kv-full-windows (auto or N)")
     draft_rows = getattr(args, "draft_rows", None)
     if draft_rows is not None:
@@ -648,6 +648,22 @@ def vision_options(args: argparse.Namespace) -> dict[str, Any]:
             "vision_offload": bool(getattr(args, "vision_offload", False))}
 
 
+def _companion_model(kind: str, root: Path | None, name: str) -> tuple[Path | None, str]:
+    """The directory and model id of --embedding-model or --rerank-model. Without a directory: ``companions.MODELS``' model,
+    from the Hugging Face cache or downloaded into it (every rank asks; the cache's locks let one of them download)."""
+    from tensorfold import hub
+    from tensorfold.companions import MODELS
+
+    repo, revision, default_name, files = MODELS[kind]
+    if root is None or str(root) != repo or root.is_dir():
+        return root, name
+    try:
+        return hub.resolve(repo, revision=revision, required_files=files), name or default_name
+    except Exception as error:     # the Hub library's have no common class: a proxy's refusal is no OSError, nor is a full disk
+        raise ValueError(f"--{kind}-model names no directory, and {repo} could not be downloaded from Hugging Face. Allow the "
+                         f"download (network, HF_HUB_OFFLINE not set, space in HF_HOME) or name a directory. {error}") from error
+
+
 def companion_config(args, family):
     """--embedding-model and --rerank-model as a checked ``CompanionConfig``; None without either."""
     embedding, rerank = getattr(args, "embedding_model", None), getattr(args, "rerank_model", None)
@@ -658,7 +674,9 @@ def companion_config(args, family):
                          f"{getattr(args, 'tp', 1)} yet: DeepSeek-V4.1 and Gemma 4 on eight GPUs (--tp 8) serve them")
     from tensorfold.companions import CompanionConfig
 
-    config = CompanionConfig(embedding, rerank, args.embedding_name.strip(), args.rerank_name.strip(), args.companion_share,
+    embedding, embedding_name = _companion_model("embedding", embedding, args.embedding_name.strip())
+    rerank, rerank_name = _companion_model("rerank", rerank, args.rerank_name.strip())
+    config = CompanionConfig(embedding, rerank, embedding_name, rerank_name, args.companion_share,
                              args.embedding_image_tokens, bool(getattr(args, "vision_urls", False)))
     taken = {served_name(args), *(alias.strip() for alias in args.alias)}
     for name in (config.embedding_name, config.rerank_name):

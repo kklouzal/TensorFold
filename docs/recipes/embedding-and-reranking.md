@@ -15,18 +15,26 @@ refuses the flags.
 
 ## Launch
 
-Download the official checkpoints (BF16 safetensors) and add the flags to the main model's command:
+Add the flags to the main model's command, after the main model:
 
 ```bash
-tensorfold serve MAIN_MODEL ... --tp 8 \
-  --embedding-model /models/embeddinggemma-2 --rerank-model /models/qwen3-reranker-0.6b
+tensorfold serve MAIN_MODEL ... --tp 8 --embedding-model --rerank-model
 ```
+
+A flag without a directory serves the model of the table above. The first start downloads it from Hugging Face (1.5 GB and 1.2 GB, no
+account needed) into the Hugging Face cache, in exactly the version that was measured here; later starts use that copy and no network.
+With a directory, `--embedding-model /models/embeddinggemma-2`, the server uses that checkpoint and downloads nothing.
+
+**In a container** the cache must outlive it, and `HF_HUB_OFFLINE=1` forbids the download. For DeepSeek-V4.1,
+[`serve.sh`](../../deploy/v100/ds41/README.md) takes care of both: set `DS41_EMBEDDING_MODEL=default` and `DS41_RERANK_MODEL=default` in
+`ds41.env`. For Gemma 4 see the comment in [`compose.gemma4.yaml`](../../deploy/v100/compose.gemma4.yaml). Elsewhere mount a folder and
+point `HF_HOME` at it.
 
 | Flag | Meaning |
 | --- | --- |
-| `--embedding-model DIR` | serve this EmbeddingGemma 2 checkpoint |
-| `--rerank-model DIR` | serve this Qwen3-Reranker checkpoint |
-| `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name. `/v1/models` lists them |
+| `--embedding-model [DIR]` | serve EmbeddingGemma 2, from this directory or downloaded |
+| `--rerank-model [DIR]` | serve a Qwen3-Reranker, from this directory; without one the 0.6B, downloaded |
+| `--embedding-name`, `--rerank-name` | their model ids; default: the directory's name, `embeddinggemma-2` and `qwen3-reranker-0.6b` for downloaded ones. `/v1/models` lists them |
 | `--embedding-image-tokens` | tokens an image may take: 70, 140, 280, 560 or 1120 (default: 1120, the finest detail). `detail: "low"` in a request asks for at most 280 |
 | `--companion-share` | the part of the GPUs' time both models together may take while the main model replies (default: 0.33) |
 
@@ -45,49 +53,52 @@ replies: [API reference](../api.md#embeddings-and-reranking).
 - **Nobody replying:** slices follow each other at once, never more than about 60 ms ahead, so a new prompt waits for little.
 - **One process, one queue.** A second server on the same GPUs would need its own CUDA context, its own cross-GPU
   connections and its own reserve of memory, and nothing would order its work against the main model's rounds.
-- **Batches.** Inputs of about the same length run together, up to 8,192 tokens with padding. The two models take turns.
-- **Short texts are recorded.** Startup records the whole computation for a few small sizes as CUDA graphs: up to 1, 4 or 16 texts
-  of 32 tokens, 1 or 2 texts of 128, and one of 512. A batch that fits one is padded to its size and replayed, where that
-  is measured to take less time than launching the layers one operation at a time, and fits a slice.
+- **Batches.** Inputs of about the same length run together, end to end without padding, up to 8,192 tokens. The two models take
+  turns. The documents of a rerank request begin with the same tokens, the instruction and the query: a batch computes those once.
+- **Common sizes are recorded.** Startup records the whole computation as CUDA graphs for one row of 32 (embedding only), 64, 128,
+  256, 512, 1,024 and 2,048 tokens, four rows of 512 and two of 1,024. A row holds any inputs that fit. A recording is replayed where
+  that is measured to get more tokens done in a millisecond than launching the layers one operation at a time, and each of its one to
+  three parts fits a slice.
 - `/stats` counts requests, tokens, batches and GPU time of each under `companions`.
 
 ## Measured
 
-DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. The replies' speed beside
-reranking, documents and bulk, the gaps and the lowest free memory were measured one build earlier, whose only difference is two of
-the recorded sizes (4 texts of 128 tokens instead of 4 of 32 and 2 of 128).
+DeepSeek-V4.1 on eight V100s at 200 W, 2026-12-30 (UTC), both models loaded, `--companion-share 0.33`. The replies' speed beside searches at
+eight and sixteen replies and beside reranking, documents and bulk was measured before texts were packed end to end and the recorded sizes
+grew to 2,048 tokens. Since then a rerank request or a batch of texts takes less GPU time, so today they are probably smaller; not measured again.
 
-**Nothing else running** (median): a short text 6 ms, up to 128 tokens 7 ms, up to 512 tokens 12 ms, 1,024 tokens 39 ms, 8,192
-tokens 70 ms, an image at 1,120 tokens 250 ms, seven documents to rerank 37 ms. Sixteen clients with short texts: 541 requests a
-second. Sizes without a recording take at least 30 to 35 ms, nearly all of it launches: a text of 513 tokens 37 ms, 17 short texts at
-once 42 ms, 3 texts of 100 tokens 37 ms.
+**Nothing else running** (median): a short text 6 ms, 128 tokens 7 ms, 512 tokens 11 ms, 513 tokens 14 ms, an image at 1,120 tokens
+250 ms (one build earlier); 17 short texts at once 16 ms, 64 of them 39 ms; seven documents to rerank 11 ms, twenty 18 ms. Sixteen clients
+with short texts: 692 requests a second.
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 
 | Traffic | 4 replies | 8 replies | 16 replies | The traffic's own median |
 | --- | --- | --- | --- | --- |
-| 7 searches (one short text) a second | -4.1% | -4.2% | -2.8% | 33 to 51 ms |
+| 7 searches (one short text) a second | -2.9% | -4.2% | -2.8% | 33 to 51 ms |
 | 20 documents to rerank, three or four times a second | -19% | -11% | -15% | 0.16 to 0.21 s |
 | documents to embed, without a pause | -21% | -20% | -23% | 0.60 to 0.69 s for 16 |
 | short texts to embed, without a pause | -23% | -20% | -20% | 0.52 to 0.56 s for 256 |
 
-The searches beside four replies are the mean of 60 turns (standard error 0.5%), beside eight and sixteen of four turns, the others of
-two. A search takes 4 ms of the replies' time, its own GPU time. Few replies' speed changes by 5 to 10% with their text from one turn to
+The searches beside four replies are the mean of 30 turns (the time of a round, standard error 0.1%), beside eight and sixteen of four turns,
+the others of two. A search takes 4 ms of the replies' time, its own GPU time. Few replies' speed changes by 5 to 10% with their text from one turn to
 the next, so the other figures at four and eight replies are rough. Loaded but without traffic, an earlier build cost 0.5% at one reply
 and 1.1% at eight (greedy, one run each), which is within the runs' differences.
 
-**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 169
-and 164 ms (170 ms without them), and the prompt took 14.6 to 15.0 s instead of 12.1.
+**Beside a new prompt of about 100,000 tokens and four replies**, documents to embed without a pause: 99% of the replies' gaps stayed under 164
+and 172 ms (162 and 171 ms without them), and the prompt took 12.8 to 13.3 s instead of 10.6 to 10.9.
 
-**Chat memory:** 4.7% fewer pages (156,795 instead of 164,467), one point of it for the recorded passes.
+**Chat memory:** the weights (319 MiB a GPU) and the recorded passes (234 MiB) are not there for chats: together about 6% of the pages.
 
 ## Format
 
 The weights are used in FP16. The conversion from the published BF16 loses nothing but parts of values below
-0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every product adds up in FP32, and everything between the
-products (residuals, norms, positions, softmax, the sums across GPUs) stays FP32. EmbeddingGemma 2's card warns against FP16
-activations, which could overflow: here only the operands of a product are FP16, and the largest seen in tests on a CPU
-was 4,154, where FP16 holds up to 65,504.
+0.00006, by at most 0.00000003; the loader checks every matrix for that. The V100's tensor cores multiply FP16 only; every
+product adds up in FP32, and everything between the products (residuals, norms, positions, softmax) stays FP32. EmbeddingGemma 2's
+card warns against FP16 activations, which could overflow: here only the operands of a product are FP16, and the largest seen in
+tests on a CPU was 4,154, where FP16 holds up to 65,504. Beside DeepSeek-V4.1 the parts of a text layer's output that the GPUs add up
+are FP16 too, where the sum goes through NCCL. Over 123 texts and passages no part or sum exceeded 50 (embedding) and 8,102
+(reranker), and the order of 24 ranked lists and 24 searches stayed the same. The image and sound encoders add up in FP32.
 
 What other formats would have cost, measured on a CPU against the official FP32 model:
 
@@ -106,20 +117,20 @@ no faster arithmetic on a V100.
 
 About 318 MiB on each of eight GPUs: 213 MiB for the embedding model with its image and sound encoders, 105 MiB for the
 reranker. The word tables stay in host RAM. The memory for chats shrinks by that much, and by what the recorded passes of short
-texts keep: 78 MiB on each GPU. Startup prints both.
+texts keep: 234 MiB on each GPU. Startup prints both.
 
 Working memory is shared with the main model's prompts, because the two never compute at the same moment. Startup runs every part
 at its longest input and prints the peak. The largest is a 40,960-token rerank pair's, 471 MiB. DeepSeek-V4.1 stops if the peak exceeds its prompt reserve; Gemma 4 leaves that much more room free.
 Between two slices, a running input keeps up to about 200 MiB beside whatever the main model computes. Two new
-1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 1,272 MiB free
-on every GPU.
+1,040,000-token prompts, two running replies, four images and rerank pairs of 38,000 tokens at once left at least 680 MiB free
+on every GPU, with a pool larger by 617 pages (32 MiB) than today's.
 
 In host RAM, the decoded images, sounds and videos of all embedding requests in progress take at most about 4 GiB: 140 images at
 1120 tokens, or 550 at 280. A request beyond that gets HTTP 503.
 
 ## How a model is split
 
-Every GPU holds an equal part of each matrix and computes with it; two FP32 sums a layer join the parts (five in the
+Every GPU holds an equal part of each matrix and computes with it; two sums a layer join the parts (five in the
 sound encoder). EmbeddingGemma 2 has 4 attention heads for text and 12 for images, which do not divide by eight. Where GPUs have
 to share a head, each holds its weights and computes other rows of it.
 

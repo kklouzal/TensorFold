@@ -279,7 +279,7 @@ def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
 
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():
-    """The engine's Scratch borrows its restore chunk (Target: the lattice bank's head): same outputs as an own one."""
+    """The engine's Scratch borrows its restore chunk (Target: its scratch's head): same outputs as an own one."""
     from tensorfold.cuda.sm70 import ds41_dense as dense
     group, _, _ = _group([(13, 3200, 6144)], 13)
     bank = torch.empty(dense.RESTORE_BYTES + 4096, dtype=torch.uint8, device="cuda")

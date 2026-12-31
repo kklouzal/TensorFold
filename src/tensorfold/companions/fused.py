@@ -66,7 +66,7 @@ if jit is not None:
             partner = tl.load(source + other, live, 0.0).to(tl.float32) * factor
             if WEIGHT:
                 partner = partner * tl.load(weight + other, live, 0.0)
-            angle = row * (D // 2) + (at // (2 * SPAN)) * SPAN + at % SPAN
+            angle = line.to(tl.int64) * (D // 2) + (at // (2 * SPAN)) * SPAN + at % SPAN
             turn = partner * tl.load(sin + angle, live, 0.0)
             value = value * tl.load(cos + angle, live, 0.0) + tl.where(low, -turn, turn)
         target = ((sequence * HEADS + head).to(tl.int64) * ROWS + row) * D
@@ -82,19 +82,21 @@ if jit is not None:
         value = g / (1.0 + tldevice.exp(-slope)) * tl.load(up + at, live, 0.0).to(tl.float32)
         tl.store(out + at, value.to(out.dtype.element_ty), live)
 
-    @jit(do_not_specialize=["ROWS", "KEYS", "FIRST", "LOW", "WINDOW", "SHARED"])
-    def _weights(scores, lengths, out, scale, ROWS, KEYS, FIRST, LOW, WINDOW, SHARED, CAUSAL: tl.constexpr, LENGTHS: tl.constexpr,
+    @jit(do_not_specialize=["ROWS", "KEYS", "FIRST", "LOW", "WINDOW", "SHARED", "ALL", "COUNT"])
+    def _weights(scores, table, out, scale, ROWS, KEYS, FIRST, LOW, WINDOW, SHARED, ALL, COUNT, LISTED: tl.constexpr,
                  BLOCK: tl.constexpr):
-        # Softmax of one row of scores in three passes over it. A row without a key (padding) becomes zeros.
+        # Softmax of one row of scores in three passes over it. A row without a key becomes zeros.
         program = tl.program_id(0)
         row = FIRST + program % ROWS
         base = program.to(tl.int64) * KEYS
-        end = KEYS + LOW
-        if LENGTHS:
-            end = tl.minimum(end, tl.load(lengths + program // ROWS // SHARED).to(tl.int32))
-        if CAUSAL:
-            end = tl.minimum(end, row + 1)
-        start = LOW
+        start, end = LOW, KEYS + LOW
+        head, stop = LOW, LOW                       # the shared keys, in front of the row's own
+        if LISTED:
+            entry = table + (program // ROWS // SHARED) * ALL + row
+            start = tl.maximum(start, tl.load(entry + COUNT))
+            end = tl.minimum(end, tl.load(entry + 2 * COUNT))
+            head = tl.maximum(head, tl.load(entry + 3 * COUNT))
+            stop = tl.minimum(KEYS + LOW, tl.load(entry + 4 * COUNT))
         if WINDOW >= 0:
             start = tl.maximum(start, row - WINDOW)
             end = tl.minimum(end, row + WINDOW + 1)
@@ -102,20 +104,20 @@ if jit is not None:
         largest = tl.full((BLOCK,), -3.4028234663852886e38, tl.float32)
         for step in range(0, KEYS, BLOCK):
             key = LOW + step + at
-            live = (key >= start) & (key < end)
+            live = ((key >= start) & (key < end)) | ((key >= head) & (key < stop))
             largest = tl.maximum(largest, tl.load(scores + base + step + at, live, -3.4028234663852886e38))
         top = tl.max(largest, 0)
         total = tl.full((BLOCK,), 0.0, tl.float32)
         for step in range(0, KEYS, BLOCK):
             key = LOW + step + at
-            live = (key >= start) & (key < end)
+            live = ((key >= start) & (key < end)) | ((key >= head) & (key < stop))
             value = tl.load(scores + base + step + at, live, 0.0)
             total += tl.where(live, tldevice.exp((value - top) * scale), 0.0)
         whole = tl.sum(total, 0)
         factor = tl.where(whole > 0.0, 4096.0 / tl.where(whole > 0.0, whole, 1.0), 0.0)
         for step in range(0, KEYS, BLOCK):
             key = LOW + step + at
-            live = (key >= start) & (key < end)
+            live = ((key >= start) & (key < end)) | ((key >= head) & (key < stop))
             value = tl.load(scores + base + step + at, live, 0.0)
             value = tl.where(live, tldevice.exp((value - top) * scale) * factor, 0.0)
             tl.store(out + base + step + at, value.to(out.dtype.element_ty), step + at < KEYS)
@@ -151,7 +153,7 @@ def norm(x, weight=None, *, eps, scale=1.0, add=None, after=1.0, dtype=torch.flo
 
 def heads(x, dim, dtype, *, eps=None, weight=None, turn=None, axes=1):
     """[B, n, H x dim] FP32 -> [B, H, n, dim]: RMS-normalized where ``eps`` is given, times ``weight``, turned by
-    ``turn`` = (cos, sin) [n, dim / 2], whose columns belong to ``axes`` equal parts of the head."""
+    ``turn`` = (cos, sin) [B, n, dim / 2], whose columns belong to ``axes`` equal parts of the head."""
     batch, rows = x.shape[:2]
     count = x.shape[2] // dim
     if not compiled(x):
@@ -160,7 +162,7 @@ def heads(x, dim, dtype, *, eps=None, weight=None, turn=None, axes=1):
             value = value * (value.square().mean(-1, keepdim=True) + eps).rsqrt()
         value = value if weight is None else value * weight
         if turn is not None:
-            cos, sin = (t[:, None].chunk(axes, -1) for t in turn)
+            cos, sin = (t[:, :, None].chunk(axes, -1) for t in turn)
             turned = []
             for piece, c, s in zip(value.chunk(axes, -1), cos, sin):
                 a, b = piece.chunk(2, -1)
@@ -187,28 +189,30 @@ def gated(gate, up, dtype, kind=GELU):
     return out
 
 
-def attention_weights(scores, dtype, *, scale=1.0, first=0, low=0, window=None, causal=False, lengths=None, shared=1):
+def attention_weights(scores, dtype, *, scale=1.0, first=0, low=0, window=None, table=None, shared=1):
     """Softmax of ``scale * scores`` [N, r, m], times ``WEIGHT_SCALE``. The rows are the sequence's rows from ``first``
-    on, the keys its rows from ``low`` on. Left out: keys more than ``window`` rows away, with ``causal`` those after the row, and
-    those at or past ``lengths`` (one for ``shared`` neighbours of N). A row with no key left becomes zeros."""
-    count, rows, keys = scores.shape
+    on, the keys its rows from ``low`` on. ``table``: a ``packed.Batch``'s, of all rows (one sequence for ``shared`` neighbours
+    of N): only the keys it gives a row count. Whole, though its first line is not read: Triton builds a kernel again for an address
+    that is no multiple of 16. Left out too: own keys more than ``window`` rows away. A row with no key left becomes zeros."""
+    count, rows, width = scores.shape
     if not compiled(scores):
         row = torch.arange(first, first + rows, device=scores.device)[:, None]
-        key = torch.arange(low, low + keys, device=scores.device)
-        keep = torch.ones((1, rows, keys), dtype=torch.bool, device=scores.device)
-        if causal:
-            keep = keep & (key <= row)
+        key = torch.arange(low, low + width, device=scores.device)
+        keep = torch.ones((1, rows, width), dtype=torch.bool, device=scores.device)
         if window is not None:
             keep = keep & ((key - row).abs() <= window)
-        if lengths is not None:
-            keep = keep & (key < lengths.repeat_interleave(shared)[:, None, None])
+        if table is not None:
+            start, end, head, stop = table[1:, :, first:first + rows].repeat_interleave(shared, 1)[..., None]
+            keep = (keep & (key >= start) & (key < end)) | ((key >= head) & (key < stop))
         weights = (scores.float() * scale).masked_fill(~keep, torch.finfo(torch.float32).min).softmax(-1)
         return (weights * keep * WEIGHT_SCALE).to(dtype)
     scores = scores.contiguous()
     out = torch.empty(scores.shape, dtype=dtype, device=scores.device)
-    _weights[(count * rows,)](scores, scores if lengths is None else lengths, out, float(scale), rows, keys, first, low,
-                              -1 if window is None else window, shared, CAUSAL=causal, LENGTHS=lengths is not None,
-                              BLOCK=next((width for width in WIDTHS if keys <= width), WIDTHS[-1]), num_warps=4)
+    every = 0 if table is None else table.shape[2]
+    _weights[(count * rows,)](scores, scores if table is None else table, out, float(scale), rows, width, first, low,
+                              -1 if window is None else window, shared, every, 0 if table is None else table.shape[1] * every,
+                              LISTED=table is not None, BLOCK=next((block for block in WIDTHS if width <= block), WIDTHS[-1]),
+                              num_warps=4)
     return out
 
 

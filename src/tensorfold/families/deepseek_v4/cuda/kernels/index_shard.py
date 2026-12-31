@@ -18,11 +18,12 @@ head dots than the padded head-sharded kernel. The rank's queries and head weigh
 (``query_buffer``) and the kernels read the gathered per-rank head groups through strides
 (``mu_reindex.query_heads``): no packing or reordering copies. From RANK_LOCAL_MIN positions per row (the long
 context classes) the shards are not gathered: each rank ranks its own shard and the ranks gather and merge only
-their candidates (``select_rank_local``), with the same selection. Rows that fit the launch below take that instead.
+their candidates (``select_rank_local``), with the same selection.
 
 Where the rows fit on the device together and their queries and scores in the gather's mailbox (on a V100 up to 64 rows of at
-most 16,384 keys or pool slots, 50 of 32,768, 27 of 65,536, 14 of 131,072, 7 of 262,144 and none of 524,288), one launch does
-all of this instead, with the same result (``ds41_indexer``).
+most 32,768 keys or pool slots, 40 of 65,536), one launch does all of this instead, with the same result (``ds41_indexer``).
+Longer rows take its wide form, in which the ranks exchange their own top k only (up to 40 rows of 524,288 keys, 20 of
+1,048,576, 16 of these that publish a pool); the steps above serve the rest.
 """
 
 import torch
@@ -32,9 +33,10 @@ from .triton_utils import jit, on_triton_device, tl, triton
 WORLD = 8
 BN = 64                 # compressed positions per key block (the shard unit)
 HEADS = 32
-# Bytes a rank gathers without NCCL: 64 rows of the 32K class's shards (8 KiB a row), or of the 1M class's candidates (8) and
-# pool blocks (4), in one gather up to 43 rows. In whole lines of 120 bytes: a row's shard takes 69 of them.
-GATHER_BYTES = 64 * 69 * 120
+# Bytes a rank gathers without NCCL, in whole lines of 120: 6,400 lines, which 40 rows of 65,536 keys take in the one launch
+# (``ds41_indexer``), and 16 with a pool at the 1M class. They hold 64 rows of the 32K class's shards (69 lines a row) or of
+# the 1M class's candidates and blocks.
+GATHER_BYTES = 6400 * 120
 
 
 HEAD_WEIGHT_ROWS = 64     # decode / verify frames up to 64 rows; larger frames and prompt chunks keep cuBLAS
@@ -116,13 +118,14 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 
     reads = hierarchy is not None and not hierarchy[2]      # a consumer layer of the pool: its rows are the pool's slots
     slots = hierarchy[0].shape[1] * hierarchy[1] if reads else width
-    if ds41_indexer.admitted(comm, tokens, slots):
+    wide = slots > WHOLE_MOST
+    if ds41_indexer.admitted(comm, tokens, slots, wide=wide, publishes=wide and hierarchy is not None):
         _ratio, _rows, _c, offset = layout.regions[source]
         pool = _pool(hierarchy, publish=not reads)
         result = out if out is not None else torch.empty(tokens, k, dtype=torch.int32, device=device)
         return ds41_indexer.select(packed, positions, valid, token_req, cache, block_table, result, comm=comm,
                                    scratch=selection.scratch, ratio=ratio, block_size=layout.block_size, offset=offset,
-                                   width=width, pool=pool if reads else None, blocks=None if reads else pool)
+                                   width=width, pool=pool if reads else None, blocks=None if reads else pool, wide=wide)
     # 1. queries and head weights of all 32 heads (global head 4 r + i), one FP16 gather, read in place
     gathered = torch.empty((WORLD,) + tuple(packed.shape), dtype=torch.float16, device=device)
     comm.all_gather(packed, gathered)
@@ -153,6 +156,8 @@ def select_decode(packed, positions, valid, token_req, cache, block_table, *, la
 # at the 1M class (524,288 / 1,048,576) the gather shrinks 21-64x and the round (kernels + estimated gathers) is
 # 0.1-3.6 ms faster at 1-32 rows, except 1 row at 30-40K positions (equal within 20 us).
 RANK_LOCAL_MIN = 1 << 16
+# The widest rows that the one launch takes in its whole form, by the measurements in ds41_indexer.py.
+WHOLE_MOST = 1 << 16
 
 
 def _pool(hierarchy, publish=True):

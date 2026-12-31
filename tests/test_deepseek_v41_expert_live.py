@@ -64,7 +64,7 @@ def test_prepare_refuses_a_rank_with_a_paused_prompt_forward(monkeypatch):
     monkeypatch.setattr(expert_live, "Receipt", lambda *args, **kwargs: args)
     monkeypatch.setattr(expert_live, "encode_receipt", lambda receipt: receipt)
     live.engine.comm = SimpleNamespace(device="cpu")
-    live.engine.w = live.engine.target = SimpleNamespace(lattice=None)
+    live.engine.w = live.engine.target = SimpleNamespace(scratch=None)
     ids = [expert for row in plan.proposed for expert in row]
     live.engine.parts = {3: object()}
     with pytest.raises(RuntimeError, match="active rank work"):
