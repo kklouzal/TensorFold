@@ -660,10 +660,9 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 
 | Lead | Expected | First step |
 |---|---|---|
-| drafter's second choices as a tree | 1 to 3% at 1 to 3 streams (estimate) | a visibility mask per row |
-| split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | about 0.8 ms a layer at 380 rows (estimate) | first tokens at 200 to 600 new tokens, and the loss |
+| split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | at most 0.45% of the GPUs' time in live traffic (2026-12-31), other output | first tokens at 200 to 600 new tokens, and the loss |
 | one more verify class at 131,072 positions for one stream | at most 0.3% from 65,536 to about 100,000 tokens | both classes in one server, by turns |
-| Engram rows read ahead on a second stream | at most 1.2% of a full chunk | both tables' eighths at the chunk's start |
+| Engram rows read ahead on a second stream | at most 1.2% of a full chunk, 0.3% of the GPUs' time | both tables' eighths at the chunk's start |
 | abort of the one-launch indexer on hardware | safety, not speed | a test that aborts a running launch |
 
 [r-hier]: ../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21

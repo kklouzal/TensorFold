@@ -163,7 +163,7 @@ class Companions:
         names = " and ".join(n for n in (self.config.embedding_name, self.config.rerank_name) if n)
         recorded = ", ".join(f"{self.parts[kind].rows} {NAMES[part]} tokens {self.costs[kind].layer(1) * self.parts[kind].layers:.1f} ms"
                              for part, kinds in self.recorded.items() for kind in kinds)
-        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of weights per GPU (FP16 products, FP32 sums), passes recorded in "
+        return (f"{names} beside it, {self.bytes / 2**20:.0f} MiB of FP16 weights per GPU, passes recorded in "
                 f"{self.recorded_bytes / 2**20:.0f} MiB ({recorded}), "
                 f"working memory up to {peak >> 20} MiB")
 
