@@ -674,12 +674,29 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   (59.3 against 60.5 ms and 128 against 134, within the runs' differences), and indexing beside searches was 1.1% slower.
 * **Ruled out: recordings of 384, 768 and 1,536 rows.** At most 17% of a pass for requests that land in those ranges, for about 60 MiB, 0.7% of the
   chats' pages; a search gains nothing.
+* **Adopted: a request's texts are tokenized in one call** (2026-12-31). One call a text took 41 ms for 100 texts of 250 tokens, before anything was queued,
+  with the GPUs idle; now 6. The vectors' text takes 1.6 ms a hundred instead of 4. 100 texts of 1,000 characters: 301 to 263 ms. Earlier tests had
+  sent token ids and so never showed it: measure with requests as clients send them. A first form tokenized everything before any length
+  check, and a query of a million characters with 100 documents took 2.3 GB; a call now gets about a million characters.
+* **Adopted: lanes of several widths for long batches** (2026-12-31). Lanes were 512 tokens wide or as wide as the longest input, so that texts of 280 tokens filled
+  54% of them, and every batch was priced like the slowest shape. 8,192 rows take 43, 45, 47, 50 and 54 ms in lanes of 512, 1,024, 2,048, 4,096 and 8,192
+  tokens (embedding), 62, 66, 73, 83 and 109 ms (rerank). Beside two and four replies a fixed job of 2,400 texts ends 25% sooner, the replies get 4.3%
+  more rounds in the same time, and 20 long documents to rerank during indexing take 605 instead of 910 ms. While the job runs a round is up to 3% longer.
+* **Rejected: embedding batches of 16,384 rows.** They take 12% less time than two of 8,192, and an indexing job ends 5 to 11% sooner. But what waits behind
+  one waits longer: long reranks 17 to 24%. Only while no rerank waits: a search during indexing with nobody replying still took 54 ms instead of 35,
+  seven documents to rerank 74 instead of 40.
+* **Ruled out: recordings of 8,192 rows** (46 to 48 ms against 43 to 47 launched layer by layer; rerank 67 to 73 against 62 to 73). Of 4,096 rows
+  the embedding model would gain 23% in that range for 40 to 90 MiB, the reranker nothing: not adopted.
+* **Ruled out by bounds, not built: cheaper sums over the GPUs.** They are 32% of a long embedding batch and 39% of a rerank batch. An own sum could save half of
+  that at best; two halves of a batch by turns are bound by the launches; two groups of four GPUs need the weights twice, 2.4% of the chats' pages.
 * **Fixed, not of these models:** the first long prompt after a start paused the replies beside it once, for 0.4 to 0.7 s, because the
   kernels of a full 8,192-row chunk were loaded then. Startup runs such chunks now; the worst gap of that first prompt is 168 ms.
 
-## Open leads, in one list
+## What is left, in one list
 
-| Lead | Expected | First step |
+None of these is worth building for speed today: the bounds come from measurements. They are here for another workload or other hardware.
+
+| Lead | Bound | First step |
 |---|---|---|
 | split a prompt chunk's rows over the GPUs from about 200 rows instead of 576 | at most 0.45% of the GPUs' time in live traffic (2026-12-31), other output | first tokens at 200 to 600 new tokens, and the loss |
 | one more verify class at 131,072 positions for one stream | at most 0.3% from 65,536 to about 100,000 tokens | both classes in one server, by turns |

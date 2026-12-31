@@ -57,6 +57,9 @@ replies: [API reference](../api.md#embeddings-and-reranking).
   longest first, which leaves the fewest rows free. Other callers' inputs join where they are not much longer, or fit what is left; a search
   behind a list of documents has a place in the next pass. The two models take turns. The documents of a rerank request begin with
   the same tokens, the instruction and the query: a batch computes those once.
+- **A long batch's rows are cut into lanes,** of 512 to 8,192 tokens. An input lies in one lane, so 512 hold one text of 280 tokens and 2,048 hold
+  seven; but attention looks at whole lanes and takes longer in wide ones. Startup measures every width, and a batch takes the one
+  that gets most tokens done in a millisecond.
 - **Small requests overtake long passes.** A list of documents can run as one pass of up to 8,192 rows, three slices long. A request of at
   most 512 tokens does not wait for its end: it runs at the start of the next slice, in every other slice at most, so that the long pass
   always goes on.
@@ -81,9 +84,12 @@ with short texts: 692 requests a second.
 
 | Replies beside it | Lists a second | A search, seven a second | Seven documents to rerank |
 | --- | --- | --- | --- |
-| none | 6.3 | 36 ms | 46 ms |
-| 2 | 2.0 | 59 ms | 59 ms |
-| 4 | 2.0 | 61 ms | 57 ms |
+| none | 6.7 | 34 ms | 40 ms |
+| 2 | 2.2 | 53 ms | 67 ms |
+| 4 | 2.2 | 61 ms | 62 ms |
+
+**Requests with text**, about 280 tokens a text of 1,000 characters (2026-12-31, medians, nobody replying and beside two replies): 32 texts 79 and 228 ms, 100 texts 207 and 632 ms;
+50 documents of 160 characters to rerank 47 and 124 ms, 20 of 1,600 characters 117 and 352 ms.
 
 **The main model's reply speed beside traffic**, against the seconds before and after it in the same replies:
 

@@ -560,8 +560,10 @@ Newest first within each part.
 - **Embedding and reranking finish sooner, most of all beside replies and while documents are indexed.** A request with several inputs takes fewer
   passes: 12% less GPU time over 39 request sizes, eight documents reranked beside two replies in 31 ms instead of 58. A
   search or a small rerank request overtakes a long list of documents: 59 ms instead of 97 for a search beside two replies and constant
-  indexing. Indexing itself no longer slows down until the next start after one slow moment: 20 to 30% more lists a second beside replies.
-  The replies' rounds beside all this take about 1% longer, less than the runs differ. [How it works](docs/recipes/embedding-and-reranking.md)
+  indexing. Indexing itself no longer slows down until the next start after one slow moment: 2.0 lists a second beside two replies instead of 1.6.
+  Lists of longer texts are tokenized in one go and run in better filled batches: 100 texts of 1,000 characters beside two replies take
+  0.6 s instead of 0.9, twenty long documents to rerank 0.35 s instead of 0.48. While indexing runs a reply's round is up to 3% longer,
+  but the same documents are done 25% sooner, and the replies get 4% more rounds in that time. [How it works](docs/recipes/embedding-and-reranking.md)
 - **Too long inputs of the embedding model and the reranker are refused like too long prompts.** The error of `/v1/embeddings` and
   `/v1/rerank` names the input and its number of tokens and has the code `context_length_exceeded`, so a client can split the text. The
   startup line about filled-in settings names only the ones it changed. [API](docs/api.md)
