@@ -763,15 +763,16 @@ def test_a_flag_without_a_directory_downloads_the_measured_model_once(tmp_path, 
         assert (config.embedding_name, config.rerank_name) == ("embeddinggemma-2", "qwen3-reranker-0.6b")
         assert config.embedding.name == MODELS["embedding"][1] and config.rerank.name == MODELS["rerank"][1]
     assert asked == [MODELS["embedding"][:2], MODELS["rerank"][:2]]
-    (tmp_path / "cache" / MODELS["rerank"][1] / "tokenizer.json").unlink()          # a download that was cut off is finished
-    assert options(tmp_path, "--rerank-model", "--rerank-name", "mine").rerank_name == "mine" and len(asked) == 3
-
-    def refuse(*_, **__):
-        raise FileNotFoundError("offline")
+    (tmp_path / "cache" / MODELS["embedding"][1] / "processor_config.json").unlink()  # a download that was cut off is finished
+    assert options(tmp_path, "--embedding-model", "--embedding-name", "mine").embedding_name == "mine" and len(asked) == 3
 
     monkeypatch.setattr(hub, "cached", lambda *_, **__: None)
-    monkeypatch.setattr(hub, "pull", refuse)
-    with pytest.raises(ValueError, match="--embedding-model names no directory.*HF_HUB_OFFLINE"):
-        options(tmp_path, "--embedding-model")
+    for failure in (FileNotFoundError("offline"), RuntimeError("No space left on device")):     # hf_xet raises the second
+        def refuse(*_, failure=failure, **__):
+            raise failure
+
+        monkeypatch.setattr(hub, "pull", refuse)
+        with pytest.raises(ValueError, match=f"--embedding-model names no directory.*HF_HUB_OFFLINE.*{failure}"):
+            options(tmp_path, "--embedding-model")
     with pytest.raises(ValueError, match="not served beside Some model at --tp 1"):  # refused before anything is downloaded
         options(tmp_path, "--embedding-model", tp="1")

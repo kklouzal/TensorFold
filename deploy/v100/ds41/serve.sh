@@ -17,15 +17,12 @@ revision=${DS41_REVISION:-$(docker image inspect --format '{{index .Config.Label
 
 # The embedding model and the reranker beside it (ds41.env.example). One that names no folder is downloaded from Hugging Face
 # once, into DS41_STATE/huggingface; only then may the server use the network for models.
-options=() offline=1 previous=
+options=() offline=1
 add() { [[ -z $2 ]] || { options+=("$1"); [[ $2 == default ]] || options+=("$2"); }; }
 add --embedding-model "${DS41_EMBEDDING_MODEL:-}"
 add --rerank-model "${DS41_RERANK_MODEL:-}"
 set -- "${options[@]}" "$@"
-for option in "$@" --; do
-  if [[ $previous == --embedding-model || $previous == --rerank-model ]] && [[ $option == --* ]]; then offline=0; fi
-  previous=$option
-done
+if [[ " $* --" == *" --"@(embedding|rerank)"-model --"* ]]; then offline=0; fi
 extra=()
 for pair in ${DS41_ENV:-}; do extra+=(-e "$pair"); done
 command=(docker run -d --name "$name" --restart no --gpus all --network host --ipc host --shm-size 1g

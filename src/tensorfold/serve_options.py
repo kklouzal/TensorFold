@@ -659,7 +659,7 @@ def _companion_model(kind: str, root: Path | None, name: str) -> tuple[Path | No
         return root, name
     try:
         return hub.resolve(repo, revision=revision, required_files=files), name or default_name
-    except OSError as error:
+    except Exception as error:     # the Hub library's have no common class: a proxy's refusal is no OSError, nor is a full disk
         raise ValueError(f"--{kind}-model names no directory, and {repo} could not be downloaded from Hugging Face. Allow the "
                          f"download (network, HF_HUB_OFFLINE not set, space in HF_HOME) or name a directory. {error}") from error
 
