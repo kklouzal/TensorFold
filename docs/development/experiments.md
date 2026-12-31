@@ -397,9 +397,6 @@ number of streams, and the streams share them by the drafter's confidence.
 * **Drafting at 13 to 16 streams.** **Not adopted.** In a steady test it gave +22 / +11% (greedy / sampled) at 14 streams and
   +18 / +12% at 16, but agent sessions, with prompts between the rounds, do not finish sooner. One server, drafting on and off
   by turns, three pairs a cell, sampled, eight GPUs at 200 W, 2026-12-29 (one standard error in brackets):
-  Again on 2026-12-31 with rounds of 24 or 32 rows (`24/32@.50`) instead of 48 to 52, 16 sessions in one server by turns: turns took
-  x0.969 (0.023) of the time at 8K and x0.991 (0.015) at 100K, replies were 8% faster on average and the slowest tenth x0.925 (0.031)
-  and x0.881 (0.049), which misses the limit set before (5%). The whole work ended no sooner. A choice between the average and the slowest.
 
   | sessions | whole test | first token | mean reply speed | slowest tenth of replies | longest gaps (p99) |
   |---|---|---|---|---|---|
@@ -409,6 +406,10 @@ number of streams, and the streams share them by the drafter's confidence.
 
   First tokens come sooner, the slowest replies get 14 to 17% slower, and the whole takes as long. So 13 and more streams run
   without drafts (`6666842e`).
+
+  Again on 2026-12-31 with rounds of 24 or 32 rows (`24/32@.50`) instead of 48 to 52, 16 sessions in one server by turns: turns took
+  x0.969 (0.023) of the time at 8K and x0.991 (0.015) at 100K, replies were 8% faster on average and the slowest tenth x0.925 (0.031)
+  and x0.881 (0.049), which misses the limit set before (5%). The whole work ended no sooner. A choice between the average and the slowest.
 * **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
   1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
   21.5% of the time. Try again only with a drafter trained for longer blocks.
