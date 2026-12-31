@@ -1115,10 +1115,13 @@ def test_run_ahead_replays_the_class_covering_a_committed_block_and_the_next():
 
 
 def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
-    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, draft_graph_bytes
+    from tensorfold.families.deepseek_v4.cuda.engine import DRAFT_GRAPH_BYTES, draft_graph_bytes
 
     table = tuple((width, 5, 4 * width, None) for width in range(1, 6))
-    forwards = lambda count, etp=4: DRAFT_GRAPH_BYTES[etp] + count * DRAFT_GRAPH_FORWARD_BYTES
+    def forwards(count, etp=4, widest=20):
+        fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
+        return fixed + widest * each_row + count * each_forward
+
     assert draft_graph_bytes(table, 8192, 4) == draft_graph_bytes(table, 65_536, 4) == forwards(5)     # one class: the context
     assert draft_graph_bytes(table, 65_537, 4) == draft_graph_bytes(table, 1 << 20, 4) == forwards(10)     # 64K and the context
     assert draft_graph_bytes(((1, 5, 6, ((3, 4), 0.2)), *table[1:]), 1 << 20, 4) == forwards(10 + 2 * 2)     # a menu's counts
@@ -1130,14 +1133,15 @@ def test_verify_capture_allowance_counts_every_forward_at_every_verify_class():
 
 def test_graph_allowances_hold_what_the_graphs_took_on_the_v100s():
     """Startup refuses to serve when they do not: the most measured at ETP4 for each kind of table, in MiB."""
-    from tensorfold.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_GRAPH_FORWARD_BYTES, DRAFT_ROWS,
-                                                               GRAPH_BYTES, GRAPH_EACH_BYTES, draft_graph_bytes, verify_shapes)
+    from tensorfold.families.deepseek_v4.cuda.engine import (COPY_DEPTH, DRAFT_GRAPH_BYTES, DRAFT_ROWS, GRAPH_BYTES,
+                                                               GRAPH_EACH_BYTES, draft_graph_bytes, verify_shapes)
     from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
 
     assert GRAPH_BYTES + GRAPH_EACH_BYTES[4] * len(shape_keys(16, 1 << 20)) >= 490 << 20
-    for forwards, took in ((24, 422), (32, 664), (46, 868), (42, 334)):
-        assert DRAFT_GRAPH_BYTES[4] + forwards * DRAFT_GRAPH_FORWARD_BYTES >= took << 20
-    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 334 << 20
+    fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[4]
+    for forwards, widest, took in ((24, 48, 422), (32, 64, 664), (46, 64, 868), (42, 40, 334), (62, 40, 473)):
+        assert fixed + widest * each_row + forwards * each_forward >= took << 20
+    assert draft_graph_bytes(verify_shapes(DRAFT_ROWS, COPY_DEPTH), 1 << 20, 4) >= 473 << 20
 
 
 def test_fixed_scheduler_cancels_a_lane_and_settles_the_vector_after_publishing_its_clean_status():
@@ -1612,8 +1616,8 @@ def test_the_built_in_draft_table_ends_below_the_bypass_width_and_copies_at_one_
     assert [depth for _, depth, *_ in shapes] == [31, 22, 13, 12] + [5] * 8
     assert [rows for _, _, rows, _ in shapes] == [32, 24, 16, 16, 24, 24, 32, 32, 32, 32, 32, 40]
     assert [shape[0] for shape in shapes if own_rows(*shape) is not None] == [1, 2]
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 1008 << 20
-    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1464 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 4) == 760 << 20
+    assert draft_variables.draft_graph_bytes(shapes, 1 << 20, 2) == 1592 << 20
 
 
 @pytest.mark.parametrize(("depth", "widths"), [(1, 5), (2, 4), (3, 3), (5, 2)])
