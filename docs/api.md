@@ -179,7 +179,7 @@ OpenAI's request and reply:
 
 The server adds the start and end tokens and nothing else: the task prefixes that EmbeddingGemma 2 was trained with (`task: ... |
 query: ...`, `title: ... | text: ...`) belong in the text. Control tokens written in a text stay text. An input of more than
-8,192 tokens is refused, not cut. `usage` counts the tokens that ran, those of images and sounds included.
+8,192 tokens is refused, not cut, with the code `context_length_exceeded` and the token count in the message. `usage` counts the tokens that ran, those of images and sounds included.
 
 An object holds one input made of several parts, in order, and gets one vector:
 

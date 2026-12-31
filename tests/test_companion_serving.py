@@ -20,7 +20,7 @@ from tensorfold.companions.packed import Batch, Packing
 from tensorfold.companions.prepare import Media, Sequence
 from tensorfold.companions.worker import AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
 from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.errors import CapacityError, ModelNotFound, RequestError
+from tensorfold.server.errors import CapacityError, ContextLengthError, ModelNotFound, RequestError, error_body
 
 WAIT = 10
 
@@ -502,10 +502,20 @@ def test_an_image_never_takes_more_than_the_servers_limit(root):
         assert inputs._processor.asked == [limit, low]
 
 
+def test_an_input_that_the_context_does_not_hold_is_refused_by_the_code_clients_split_on(root):
+    inputs = prepare.EmbeddingInputs(root)
+    inputs.context = 8
+    with pytest.raises(ContextLengthError) as refused:
+        inputs.many([[1], [1] * 9])
+    body = error_body(refused.value)
+    assert (body["code"], body["param"]) == ("context_length_exceeded", "input")
+    assert body["message"] == "This server's maximum context length is 8 tokens for this model; input[1] has 9"
+
+
 def test_media_are_decoded_only_where_there_is_room(root, monkeypatch):
     inputs = prepare.EmbeddingInputs(root)
     inputs.context = 8
-    with pytest.raises(RequestError, match="more than the embedding model's 8 tokens"):
+    with pytest.raises(ContextLengthError, match="maximum context length is 8 tokens for this model; input takes more"):
         inputs.many({"content": [picture()] * 100})
     assert len(inputs._processor.asked) == 2 and inputs.media_bytes == 0
     each = 9 * 4 * 4

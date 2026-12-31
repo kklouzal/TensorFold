@@ -12,7 +12,7 @@ from typing import Any
 
 import numpy as np
 
-from tensorfold.server.errors import CapacityError, RequestError
+from tensorfold.server.errors import CONTEXT_LIMIT, CapacityError, ContextLengthError, RequestError
 
 EMBEDDING_CONTEXT = 8192                # Google's limit for one input, media included
 SEGMENT_SAMPLES = 30 * 16_000           # the audio encoder hears at most 30 s at once
@@ -24,6 +24,13 @@ MEDIA_BYTES = 4 << 30                   # decoded images and sounds of all reque
 def refusal(message: str, field: str) -> RequestError:
     """A request's refusal that names the field it is about."""
     error = RequestError(message)
+    error.param = field.split("[")[0]
+    return error
+
+
+def too_long(context: int, problem: str, field: str) -> RequestError:
+    """The refusal of an input that a model's ``context`` does not hold, by the code clients split or cut on."""
+    error = ContextLengthError(f"{CONTEXT_LIMIT} {context} tokens for this model; {problem}")
     error.param = field.split("[")[0]
     return error
 
@@ -113,7 +120,7 @@ class EmbeddingInputs:
 
     def _fits(self, ids, media, field) -> Sequence:
         if len(ids) > self.context:
-            raise refusal(f"{field} has {len(ids)} tokens; the embedding model takes at most {self.context}", field)
+            raise too_long(self.context, f"{field} has {len(ids)}", field)
         return Sequence(np.asarray(ids, dtype=np.int32), tuple(media))
 
     def _parts(self, content: Any, field: str) -> Sequence:
@@ -134,7 +141,7 @@ class EmbeddingInputs:
             text = ""
             room = self.context - len(ids) - 1
             if room < 1:                                # before anything is decoded for it
-                raise refusal(f"{field} takes more than the embedding model's {self.context} tokens", field)
+                raise too_long(self.context, f"{field} takes more", field)
             for mark, items in self._media(kind, part, where, field, room):
                 first, token, last = self.marks[mark]
                 ids.append(first)
@@ -292,8 +299,7 @@ class RerankInputs:
                 raise refusal(f"documents[{i}] must be a string or an object with text", "documents")
             ids = [*self.before, *self.text(head + text), *self.after]
             if len(ids) > self.context:
-                raise refusal(f"documents[{i}] needs {len(ids)} tokens with its query; the reranker takes at most "
-                                   f"{self.context}", "documents")
+                raise too_long(self.context, f"documents[{i}] needs {len(ids)} with its query", "documents")
             out.append(np.asarray(ids, dtype=np.int32))
         shared = 0
         if len(out) > 1:
