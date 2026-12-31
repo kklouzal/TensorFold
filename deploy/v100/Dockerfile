@@ -43,10 +43,10 @@ COPY deploy/v100/requirements-source-runtime-offline-amd64.lock /locks/requireme
 ENV PATH="/opt/venv/bin:${PATH}" CC=gcc CXX=g++ \
     P1_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2 \
     P1_FOUNDATION_PROFILE=volta-sm70 \
-    TORCH_EXTENSIONS_DIR=/cache/volta-sm70-source-6044006d5e7d94bc83a1df00ed69946dfee5c03921d94514db0f9f159b786fb8 \
+    TORCH_EXTENSIONS_DIR=/cache/volta-sm70-source-15613f1fadf4f6db6f68fe4458d1f3044bfe194317d2241b66ca5b853c65eb7f \
     TRITON_PTXAS_PATH=/usr/local/cuda/bin/ptxas \
     TRITON_LIBDEVICE_PATH=/usr/local/cuda/nvvm/libdevice/libdevice.10.bc \
-    TRITON_CACHE_DIR=/cache/volta-sm70-source-6044006d5e7d94bc83a1df00ed69946dfee5c03921d94514db0f9f159b786fb8/8a762413fb67f293c248cdefe3c4be4aea96fef876573cde44a04bd82be4d654/triton
+    TRITON_CACHE_DIR=/cache/volta-sm70-source-15613f1fadf4f6db6f68fe4458d1f3044bfe194317d2241b66ca5b853c65eb7f/8a762413fb67f293c248cdefe3c4be4aea96fef876573cde44a04bd82be4d654/triton
 COPY --from=source_artifacts /native /opt/providerone-native
 COPY --from=source_artifacts /probes /opt/providerone-probes
 COPY --from=source_artifacts /build-inputs /opt/providerone-pins/build-inputs

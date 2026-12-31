@@ -21,7 +21,7 @@
     "pytorch": {
       "repository": "https://github.com/pytorch/pytorch.git",
       "commit": "09b29f3a97e07864066a2d574ffe03a852de9463",
-      "source_inventory_sha256": "b514eb8070374c2d9dc33e1f529500bf7a078b22bf6a94b199cdf3a89390bf2f",
+      "source_inventory_sha256": "11bdb237d1bb70abe66524fb34995ade1ee7ac0410f6c4bad9f5e43292f9b970",
       "effective_commit": "05adb434bd30d298eb408a72420b0496ee05f8e3",
       "fork_date": "1794382533 +0000",
       "fork_message": "Preserve relocatable ATen and correct c10d socket diagnostics\n\nRebase the owned ATen CMake relocation and socket diagnostic corrections onto\nthe source for the official 2026-11-11 PyTorch nightly. Keep the synchronous\nTCPStore backend and all upstream allocation and transport contracts intact.\nUse the actual socket address and host-order port for numeric diagnostics,\nand a relaxed atomic DNS policy flag with local successful lookup results.\n\nTest Plan:\n```bash\ngit apply --check /canonical/deploy/v100/framework-patches/0001-owned-aten-and-socket-corrections.patch\ngit diff --check\n```\n\nPrepared with an AI assistant. No upstream publication.\n",
@@ -39,19 +39,19 @@
       "repository": "https://github.com/NVIDIA/cccl.git",
       "tag": "v3.5.0",
       "commit": "28101b07413743e1dcca8ca8af1cfc63e8cff2d1",
-      "source_inventory_sha256": "6c0357cbd6246112ed95b1696338e72083f0b799ee1e66eea104ce9ceea74ecc"
+      "source_inventory_sha256": "25c9a8dcda542364044f520ca7866935e8230e16aed4f7bc3b41f7da3d0c11f0"
     },
     "nccl": {
       "repository": "https://github.com/NVIDIA/nccl.git",
       "tag": "v2.32.6-1",
       "commit": "ad2d192c1f279aefcaf340f67e07880b65a1116b",
-      "source_inventory_sha256": "3104159f4ead038c7217c37e5b581ef512af3503393a10adade3c113c435266c"
+      "source_inventory_sha256": "b6010bc1fa22bace2264444c7792ea86969ec8a2b907890a02bff3eae25142be"
     },
     "cutlass": {
       "repository": "https://github.com/NVIDIA/cutlass.git",
       "tag": "v4.8.1",
       "commit": "2c85f497547eb441f0fe80bfb0fb2e6f9add1719",
-      "source_inventory_sha256": "bb43b51db984b8ae296dd238262f78d7b58ae47f6c02a32cbd2d09eabdfc1071"
+      "source_inventory_sha256": "b59ae16aec2f96715b119b88a3eeac0912690af301b55a80739d40734ef26616"
     }
   },
   "native_packages": [
