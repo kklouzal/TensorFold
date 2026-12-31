@@ -263,7 +263,8 @@ def test_gemm_band_matches_restored_weights():
 @pytest.mark.parametrize("rows", (1, 80, 1024))
 def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
     """Group.gemm (prompt wo_b): cuBLAS's FP32 accumulator unrounded, per restore chunk (two here), within
-    gamma_k |x| |W| of the FP64 product and no farther from it than the FP16 band's outputs."""
+    gamma_k |x| |W| of the FP64 product and no farther from it than the FP16 band's outputs, which its FP16 outputs
+    equal."""
     group, _, weights = _group([(13, 3200, 6144)], 12)
     torch.manual_seed(rows)
     x = torch.randn(rows, 6144, dtype=torch.float16, device="cuda")
@@ -275,7 +276,10 @@ def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
     bound = k * 2.0 ** -24 / (1 - k * 2.0 ** -24) * (x.double().abs() @ w.abs().t())
     err = (out.double() - exact).abs()
     assert bool((err <= bound).all()), float((err - bound).max())
-    assert float(err.max()) <= float((group(x, max_rows=0)[0].double() - exact).abs().max())
+    band = group(x, max_rows=0)[0]
+    assert float(err.max()) <= float((band.double() - exact).abs().max())
+    half = torch.empty(rows, 3200, dtype=torch.float16, device="cuda")
+    assert group.gemm(x, [half])[0] is half and torch.equal(half, band)      # the band's own products
 
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():

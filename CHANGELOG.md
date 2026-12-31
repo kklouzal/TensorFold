@@ -18,6 +18,9 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: prompts of 81 rows and more send half as much between the GPUs.** The sums of a prompt chunk's layers now cross
+  the links in FP16; before, in FP32, rounded to FP16 at the end. The values of a prompt's rows change a little; decoding computes as before.
+  [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and

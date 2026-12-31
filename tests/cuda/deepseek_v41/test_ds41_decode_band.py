@@ -216,7 +216,11 @@ def test_expert_usage_snapshots_are_deltas_and_never_reset_the_counters():
 
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
+    a[0, :4] = torch.tensor([65504.0, 2.0**-24, -0.0, 1.0])
+    b[0, :4] = torch.tensor([65504.0, 2.0**-24, -0.0, 2.0**-11])          # overflow, subnormals, -0, a tie
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+    out = torch.empty_like(a)
+    assert band.add_halves(a, b, out=out) is out and torch.equal(bits(out), bits((a.float() + b.float()).half()))
 
 
 @pytest.mark.skipif(INTERPRET, reason="the contract is CUDA ATen's mean reduction")
@@ -285,8 +289,8 @@ def test_spec_valid_is_the_mask_expression():
 
 @pytest.mark.parametrize("tokens", (1025, 1031))
 def test_shard_padded_sum_is_padded_plus_shared(tokens):
-    """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
-    widened copy of the routed rows plus the shared rows, zero rows past the tokens included."""
+    """Shard.padded_sum (prompt SP experts: routed + shared rows, FP16 padded send) is bitwise the FP32 sum of the
+    routed and the shared rows, rounded once, zero rows past the tokens included."""
     from providerone.families.deepseek_v4.cuda.target import Shard
 
     shard = Shard.of(tokens, 3, 8)
@@ -299,4 +303,4 @@ def test_shard_padded_sum_is_padded_plus_shared(tokens):
     want = torch.zeros(8 * shard.size, 5120, dtype=torch.float32, device=DEVICE)
     want[:tokens] = routed.float()
     want[:tokens] += shared
-    assert torch.equal(bits(shard.padded_sum(routed, shared)), bits(want))
+    assert torch.equal(bits(shard.padded_sum(routed, shared)), bits(want.half()))

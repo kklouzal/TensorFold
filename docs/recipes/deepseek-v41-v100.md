@@ -670,12 +670,16 @@ GPUs.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
-  16 rows, 11 at ETP1 and inside verify frames, and NCCL the rest.
+  16 rows, 11 at ETP1 and inside verify frames, and NCCL the rest. These sums add FP32 values and round once; a prompt's larger sums
+  [do not](#prompts).
 - **Tokens** are chosen on the GPUs where the request allows it ([table](#where-tokens-are-drawn)), so the next round can start before
   the host has read the last one.
 
 ### Prompts
 
+- **Sums over the GPUs.** From 81 rows on NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to 575 rows on every
+  GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven additions rounds
+  again, so a sum is about 2.4 times less exact than an FP32 sum rounded once. A part or a sum beyond FP16's 65,504 would overflow.
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
 - **The last 20 layers** run only the rows that a later forward reads

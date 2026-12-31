@@ -95,12 +95,12 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
                 return received
 
             def scatter_sum(part, sh):
+                assert part.dtype == torch.float16 and part.shape == (8 * sh.size, width)
                 if retained:
                     (send,) = sends
-                    assert part is send
                     assert not torch.count_nonzero(part[tokens:])
                     wanted = expected_p.sum(-1, keepdim=True).expand(tokens, width)
-                    assert torch.equal(part[:tokens], wanted)
+                    assert torch.equal(send[:tokens], wanted) and torch.equal(part[:tokens], wanted.half())
                 else:
                     assert not sends
                 return sh.take(result[:, None]).expand(sh.rows, width)
@@ -130,7 +130,7 @@ def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank, to
 
 @pytest.mark.parametrize("tokens", (577, 1025))
 @pytest.mark.parametrize("moved", (False, True))
-def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypatch, moved, tokens):
+def test_retained_sp_adds_up_fp32_rows_only_for_moved_text_layers(monkeypatch, moved, tokens):
     _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved, tokens=tokens)
 
 
@@ -181,8 +181,8 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
 @pytest.mark.parametrize("rows", (1, 2, 3, 96, 127))
 def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream:
-    forked before the router, joined before the pair sum (sum_half_pair, here add_halves then the sum), which still
-    takes (routed, shared) in that order."""
+    forked before the router, joined before the pair sum (sum_half_pair, or sum_parts_pair for more rows than a decode
+    round has; here add_halves then the sum), which still takes (routed, shared) in that order."""
     from providerone.cuda.sm70 import onecat_ds41
     from providerone.families.deepseek_v4.cuda import target
     from providerone.families.deepseek_v4.cuda.kernels import band, mhc
@@ -224,8 +224,9 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)),
                             sh_down=None,
                             expert_groups_changed=False)
+    pair = "sum_half_pair" if rows <= 64 else "sum_parts_pair"
     owner = SimpleNamespace(c=SimpleNamespace(sums_terms=lambda *_: False,
-                                              sum_half_pair=lambda a, b: on("sum", band.add_halves(a, b).half())),
+                                              **{pair: lambda a, b: on("sum", band.add_halves(a, b).half())}),
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),

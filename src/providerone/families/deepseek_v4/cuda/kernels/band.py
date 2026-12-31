@@ -12,7 +12,8 @@ same bits: the probabilities are the same FP32 expression, the mapping is intege
 ``place_routes``: the same global -> local mapping for routes already chosen (sequence / vision routing).
 
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
-before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
+before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add. An FP16 output takes it
+rounded (prompt rows, whose partials cross the links in FP16).
 
 ``spec_valid``: a speculative step's live rows, ``valid & (0 <= req < num_reqs) & (0 <= req_slot[clamp(req)] <
 scratch)`` (graph padding may fill whole requests at the scratch slot): one launch for ten (clamp, index_select, four
@@ -165,19 +166,20 @@ def _add_halves(a, b, out, n, BLOCK: tl.constexpr):
     mask = at < n
     x = tl.load(a + at, mask, 0.0).to(tl.float32)
     y = tl.load(b + at, mask, 0.0).to(tl.float32)
-    tl.store(out + at, x + y, mask)
+    tl.store(out + at, (x + y).to(out.dtype.element_ty), mask)
 
 
 def add_halves(a, b, out=None):
-    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape (into ``out``, contiguous FP32 of that
-    shape, when given)."""
+    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape (into ``out``, contiguous FP32 or, rounded
+    to nearest even, FP16 of that shape, when given)."""
     if a.shape != b.shape or a.dtype != torch.float16 or b.dtype != torch.float16 or not (
             a.is_contiguous() and b.is_contiguous()):
         raise ValueError("add_halves requires two contiguous FP16 tensors of one shape")
     if out is None:
         out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
-    elif out.shape != a.shape or out.dtype != torch.float32 or not out.is_contiguous() or out.device != a.device:
-        raise ValueError("add_halves writes a contiguous FP32 tensor of the operands' shape")
+    elif (out.shape != a.shape or out.dtype not in (torch.float32, torch.float16) or not out.is_contiguous()
+          or out.device != a.device):
+        raise ValueError("add_halves writes a contiguous FP32 or FP16 tensor of the operands' shape")
     n = a.numel()
     _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
     return out
