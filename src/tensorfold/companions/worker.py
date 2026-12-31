@@ -6,7 +6,7 @@ CUDA context, and no order in which two sets of cross-GPU sums could wait for ea
 
 Time: while the main model decodes, companion work runs in slices of about ``SLICE_MS`` of GPU time, and after each the
 main model has the GPUs alone until the companions' share of the time is back at ``share``. With nothing else to do,
-slices follow each other, at most one ahead of the GPU, so that an arriving prompt waits for little."""
+slices follow each other, at most two ahead of the GPU, so that an arriving prompt waits for little."""
 
 from __future__ import annotations
 
@@ -382,8 +382,8 @@ class Work:
                 self.current, self.batch = None, []
             # From the slice's start, which the GPUs may still be working on; the launch counts where it takes longer.
             self.resume = began + max(self.spent / 1000, time.perf_counter() - began) / self.share
-            if not busy and len(self.timed) > 1:            # the slice before this one: the GPU is never without work, a prompt waits for one
-                self.timed[-2][3].synchronize()
+            if not busy and len(self.timed) > 2:
+                self.timed[-3][3].synchronize()
         elif not busy and self.landing:
             self.landing[0][0].synchronize()
             self._settle()
