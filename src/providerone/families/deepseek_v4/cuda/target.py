@@ -240,10 +240,19 @@ class Pool:
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
-# Fewest rows whose Engram lookups the ranks share (``HostEngram.lookup``), the fewest measured. us a table on 8x V100-SXM2 of
-# every rank reading all rows / its eighth with the exchange and the decode, 2026-12-30: in graphs 6 rows 34 / 26, 16 79 / 31,
-# 32 150 / 43, 64 291 / 65; eager 384 1,716 / 324, 2,048 8,662 / 1,261, 8,192 34,575 / 4,809.
+# Fewest rows whose Engram lookups the ranks share (``HostEngram.lookup``) where the forward waits for them, the fewest measured.
+# us a table on 8x V100-SXM2 of every rank reading all rows / its eighth with the exchange and the decode, 2026-12-30: in graphs
+# 6 rows 34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65; eager 384 1,716 / 324, 2,048 8,662 / 1,261, 8,192 34,575 / 4,809.
 ENGRAM_SHARE_MIN = 6
+# Where a captured decode or verify forward makes each Engram table's projected rows ahead of the layer that adds them
+# (``Target._engram_ahead``): (the layer beside whose attention shared_stream reads the table's rows, the layer beside whose
+# attention it projects them, the most rows it reads there). More rows the ranks share, on the forward's stream just before
+# the projection: an exchange stays on that stream. The side launches lie beside the scores, the values and the two output
+# projections, whose CTAs do not wait for each other (``ds41_meeting.cuh``: beside the other launches they could hold up a
+# whole meeting). us in captured verify rounds, 2026-12-30, at 3 / 6 / 12 / 16 rows: that window of layer 0 52 / 53 / 62 / 61,
+# of layer 8 55 / 58 / 70 / 79, of layer 9 45 / 47 / 62 / 68; reading all rows 22 / 28 / 58 / 75, a rank's eighth with the
+# exchange 31 / 37 / 39 from 6 rows on; the projection 29 / 31 / 39 / 43.
+ENGRAM_AHEAD = ((0, 0, 8), (8, 9, 16))
 
 
 def scratch_bytes(max_tokens: int) -> int:
@@ -318,10 +327,16 @@ class Target:
             from providerone.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
-        # The decode MoE's shared-expert branch (``moe``), and a verify frame's context rows beside the head
-        # (``dspark_graph.SpecShape._verify``), each joined before the next fork; created here, outside any graph capture.
+        # The decode MoE's shared-expert branch (``moe``), which also joins the Engram rows made beside an attention
+        # (``_engram_ahead``), and a verify frame's context rows beside the head (``dspark_graph.SpecShape._verify``), joined
+        # before the next frame's fork; created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         from providerone.cuda.sm70 import ds41_dense, ds41_lattice_moe
+        # Layer index -> its Engram projection for that stream, over the same weights but with a Scratch of its own: the
+        # attention beside it uses theirs.
+        side_scratch = ds41_dense.Scratch(device, 0)
+        self.engram_projections = {ly.index: ds41_dense.Group(ly.engram_wkv.members, side_scratch)
+                                   for ly in w.layers if ly.engram_wkv is not None}
         self.lattice = ds41_lattice_moe.Tables()      # of the prompt's routed experts (>= MIN_TOKENS rows)
         # ``scratch`` (``scratch_bytes``, the caller's: allocated before the KV pool is sized) holds nothing between uses, all
         # in the forward's stream order; expert movement borrows all of it while no forward runs. Its head is the dmv13 GEMM
@@ -504,6 +519,8 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
+        if "engram" in shared:
+            self._engram_ahead(ly.index, *shared["engram"])
         if fused is not None:
             # Where the rows' keys lie: the same in every layer until the next one selects.
             placed = "places" in shared and not ly.has_indexer
@@ -924,17 +941,44 @@ class Target:
         return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
 
     # ---- Engram
-    def engram_layer(self, ly, hidden, hashes, valid, shard=None):
+    def _engram_ahead(self, layer, hashes, parts):
+        """What ``ENGRAM_AHEAD`` places beside the attention of ``layer``, launched on shared_stream just before the
+        attention's scores; ``parts`` takes this rank's columns of a table's projected rows under the layer that adds them.
+
+        Ownership: ``hashes`` are the forward's until it ends. shared_stream writes and reads ``engram_rows`` in its own
+        order, table after table, and a shared lookup writes them before the fork of their projection. Each fork is joined by
+        the same layer's ``moe`` (``begin`` admits only forwards whose every ``moe`` forks), so the later layer may read its
+        part without a join of its own. The part's memory is shared_stream's, reused behind a fork after that layer."""
+        side, tokens = self.shared_stream, hashes.shape[0]
+        rows = self.engram_rows[:tokens]
+        for channel, (user, project) in enumerate(self.engram_projections.items()):
+            reads, projects, most = ENGRAM_AHEAD[channel]
+            alone = tokens <= most
+            if layer == projects and not alone:
+                self.engram.lookup(hashes, channel, rows, self.c.world)
+            if layer == projects or layer == reads and alone:
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    if layer == reads and alone:
+                        self.engram.lookup(hashes, channel, rows)
+                    if layer == projects:
+                        parts[user], = project(rows)
+
+    def engram_layer(self, ly, hidden, hashes, valid, shard=None, part=None):
+        """Add ``ly``'s Engram rows to ``hidden``. ``part``: this rank's columns of their projection, where an earlier layer
+        made them (``_engram_ahead``)."""
         from .kernels.engram import apply_engram_gate
-        tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
-        channel = self.g.engram_layers.index(ly.index)
-        buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
-        if tokens < ENGRAM_SHARE_MIN:
-            rows = self.engram.lookup(hashes, channel, buffer[:tokens])
-        else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
-            rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
-                                      None if buffer is self.engram_rows else self.scratch)
-        projected = self.c.gather(self._linear(rows, ly.engram_wkv))
+        if part is None:
+            tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
+            channel = self.g.engram_layers.index(ly.index)
+            buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
+            if tokens < ENGRAM_SHARE_MIN:
+                rows = self.engram.lookup(hashes, channel, buffer[:tokens])
+            else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
+                rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
+                                          None if buffer is self.engram_rows else self.scratch)
+            part = self._linear(rows, ly.engram_wkv)
+        projected = self.c.gather(part)
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
             projected, valid = shard.take(projected), shard.take(valid)
         return apply_engram_gate(hidden, projected, ly.engram_q, ly.engram_k, valid, inplace=True)
@@ -1004,6 +1048,13 @@ class Target:
             hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
             pre = (self.hc_pre0.repeat(hidden.shape[0], 1),)
         shared = {"topk": None}
+        from providerone.cuda.sm70.ds41_dense import ROWS_BAND
+
+        # ``_engram_ahead``: for the frames of the graphs (never a prompt's rows, whose forward may pause while another one
+        # writes ``engram_rows``) whose every ``moe`` forks and joins shared_stream.
+        if ((step.single_token_slots or spec is not None) and step.round_w576_routed is None
+                and SHARED_FORK_MIN <= tokens <= ROWS_BAND):
+            shared["engram"] = hashes, {}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
 
@@ -1075,7 +1126,8 @@ class Target:
                 hidden = pre = state = half = None
             elif not second:
                 if ly.engram_wkv is not None:
-                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
+                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard,
+                                               shared["engram"][1].pop(i) if "engram" in shared else None)
                     state = None
                 if state is None and native_hc:
                     inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],

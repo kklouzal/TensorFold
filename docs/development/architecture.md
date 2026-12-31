@@ -253,7 +253,9 @@ What a layer reads and writes:
 - **Position encoding.** Window rows use plain RoPE. Compressed rows use YaRN (`Geometry.rope_parameters`).
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
-expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit.
+expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
+decode rounds read and project the Engram rows ahead, on a second stream beside earlier layers' attention
+(`Target._engram_ahead`).
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -322,7 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `ENGRAM_AHEAD`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 

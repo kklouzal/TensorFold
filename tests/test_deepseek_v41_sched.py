@@ -179,7 +179,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     t.compressed_rope, t.window_rope, t.native_hc = "compressed", "window", False
     t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
-    t.engram_layer = lambda ly, hidden, hashes, valid, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
+    t.engram_layer = lambda ly, hidden, hashes, valid, shard, part: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
     return t, log
 
 
@@ -359,6 +359,147 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     assert seen["hidden"] == (shard.rows, 4, h)
     assert torch.equal(seen["projected"][:, 0], rows.half())
     assert torch.equal(seen["valid"], step.valid[rows])
+
+
+@pytest.mark.parametrize("rows", [3, 8, 9, 16, 17, 64])
+def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monkeypatch, rows):
+    """A whole forward's Engram work: every read of a buffer comes after its write by stream order, forks and joins; no
+    exchange leaves the forward's stream; the gates take the values of the path without shared_stream."""
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import engram as kengram
+
+    class Stream:           # ``seen``: the launches that are done before the stream's next one
+        def __init__(self):
+            self.seen = set()
+
+        def wait_stream(self, other):
+            self.seen |= other.seen
+
+    main, side = Stream(), Stream()
+    where, launches, written, gated = [main], [], {}, []
+
+    class On:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            where.append(self.stream)
+
+        def __exit__(self, *exc):
+            where.pop()
+
+    def launch(name, *reads, writes=None):
+        """One launch: it needs the last write of what it reads, and every earlier use of what it writes."""
+        stream = where[-1]
+        for tensor in reads:
+            assert written[tensor][0] in stream.seen, name
+        if writes is not None:
+            assert set(written.get(writes, ())) <= stream.seen, name
+            written[writes] = [len(launches)]
+        for tensor in reads:
+            written[tensor].append(len(launches))
+        stream.seen.add(len(launches))
+        launches.append((name, "side" if stream is side else "main"))
+
+    class Engram:
+        def lookup(self, hashes, channel, out, comm=None, raw=None):
+            launch(f"shared{channel}" if comm is not None else f"lookup{channel}", "hashes", writes="rows")
+            return out.copy_(hashes[:, channel, :1].to(out.dtype).expand_as(out))
+
+    def project(layer, out):
+        def run(x):
+            launch(f"project{layer}", "rows", writes=out)
+            return [x * layer]
+        return run
+
+    def gather(part):
+        launch("gather", part_name[0])
+        return part
+
+    def gate(hidden, projected, q, k, valid, inplace=False):
+        gated.append(projected.clone())
+        return hidden
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: where[-1])
+    monkeypatch.setattr(torch.cuda, "stream", On)
+    monkeypatch.setattr(kengram, "apply_engram_gate", gate)
+    t = object.__new__(T.Target)
+    t.g, t.engram, t.shared_stream = SimpleNamespace(engram_layers=(1, 14)), Engram(), side
+    t.c = SimpleNamespace(gather=gather, world=object())
+    t.engram_rows = torch.empty(127, 6, dtype=torch.float16)
+    t.engram_projections = {1: project(1, "part1"), 14: project(14, "part14")}
+    t._linear = lambda x, group: group(x)[0]
+    hashes, hidden = torch.arange(rows * 48).view(rows, 2, 24), torch.zeros(rows, 4, 4)
+
+    def forward(ahead):
+        parts = {}
+        launch("hash", writes="hashes")
+        for i in range(16):
+            if i in (1, 14):
+                part_name[:] = [f"part{i}"]
+                ly = SimpleNamespace(index=i, engram_wkv=t.engram_projections[i], engram_q=None, engram_k=None)
+                t.engram_layer(ly, hidden, hashes, None, None, parts.pop(i) if ahead else None)
+            if ahead:
+                t._engram_ahead(i, hashes, parts)
+            launch(f"attention{i}")
+            side.wait_stream(main)      # moe's fork and join
+            main.wait_stream(side)
+        assert not parts
+
+    part_name = []
+    forward(False)
+    want, launched = list(gated), [n for n, _ in launches]
+    assert all(where == "main" for _, where in launches)
+    gated.clear()
+    launches_before = len(launches)
+    forward(True)
+    assert len(want) == len(gated) == 2 and all(map(torch.equal, gated, want))
+    ran = launches[launches_before:]
+    assert all((where == "side") == name.startswith(("lookup", "project")) for name, where in ran)
+    order = [n for n, _ in ran]
+    beside = lambda name: next(n for n in order[order.index(name):] if n.startswith("attention"))
+    alone = [rows <= most for *_, most in T.ENGRAM_AHEAD]
+    for channel, (layer, (reads, projects, _)) in enumerate(zip((1, 14), T.ENGRAM_AHEAD, strict=True)):
+        assert reads <= projects < layer
+        assert beside(f"project{layer}") == f"attention{projects}"
+        assert beside(f"lookup{channel}" if alone[channel] else f"shared{channel}") == (
+            f"attention{reads if alone[channel] else projects}")
+    assert sorted(n.replace("shared", "lookup") for n in order) == sorted(n.replace("shared", "lookup") for n in launched)
+
+
+@pytest.mark.parametrize("tokens, frame, ahead", [
+    (2, "ordinary", False), (3, "ordinary", True), (64, "ordinary", True), (65, "ordinary", False),
+    (2, "verify", False), (3, "verify", True), (32, "verify", True), (16, "prompt", False), (16, "w576", False)])
+def test_engram_rows_are_ahead_only_in_the_graphs_frames_that_fork_every_moe(monkeypatch, tokens, frame, ahead):
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import band
+
+    monkeypatch.setattr(band, "spec_valid", lambda valid, *_: valid)
+    t = object.__new__(T.Target)
+    t.g, t.w, t.slots, t.device = SimpleNamespace(hidden=2, hc=4), SimpleNamespace(rank=0, layers=[None]), 5, "cpu"
+    t.native_hc, t.rotor_cache, t.engram_trace, t.hc_pre0 = False, None, None, torch.eye(1, 4)
+    hashes = object()
+
+    class Hashes:
+        def __call__(self, *_, **__):
+            return hashes
+
+        def commit_all(self, *_):
+            pass
+
+    t.hash_state = Hashes()
+    t.embed = lambda ids, transition: torch.zeros(len(ids), 2, dtype=torch.float16)
+    spec = SimpleNamespace(validate_step=lambda *_: None, snapshot_hash=lambda *_: None) if frame == "verify" else None
+    rows = torch.arange(tokens)
+    step = T.Step(ids=rows, positions=rows, valid=rows >= 0, token_req=rows.int(), qsl=rows.int(), qsl_cpu=[],
+                  num_reqs=tokens, req_slot=rows.int(), block_table=rows, decode_index=None, spec=spec,
+                  prefill=[(0, 0, tokens, tokens - 1)] if frame == "prompt" else [],
+                  single_token_slots=frame in ("ordinary", "w576"),
+                  round_w576_routed=torch.zeros(1) if frame == "w576" else None)
+    shared = t.begin(step)["shared"]
+    assert ("engram" in shared) == ahead
+    if ahead:
+        assert shared["engram"] == (hashes, {})
 
 
 # ----------------------------------------------------------------------------------------------- the round timeline
