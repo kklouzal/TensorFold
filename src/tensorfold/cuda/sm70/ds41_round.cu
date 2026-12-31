@@ -257,7 +257,7 @@ __global__ void commit_kernel(const Commit a) {
 __global__ void layout_kernel(const Layout a) {
   __shared__ int64_t draft[kThreads];                  // by thread: [lane * block + j]
   __shared__ float factor[kThreads], chance[kThreads], worth[kMaxSizes];
-  __shared__ int ahead[kThreads], differs[kThreads], rows[kThreads], start[kMaxLanes], chosen;
+  __shared__ int ahead[kThreads], differs[kThreads], rows[kMaxLanes], start[kMaxLanes], chosen;
   __shared__ float steady[kThreads], guess[kThreads], gain[kThreads];
   const int block = a.depth + 1, t = threadIdx.x, lane = t / block, j = t % block, base = lane * block;
   const bool mine = lane < a.lanes, there = mine && j < a.depth, own = j < a.own;
@@ -360,7 +360,7 @@ __global__ void layout_kernel(const Layout a) {
       at += rows[i];
     }
   __syncthreads();
-  if (!mine || j > a.depth) return;
+  if (!mine) return;
   const bool on = j < rows[lane];
   const int at = start[lane] + j;
   if (j == 0) {
