@@ -5,10 +5,11 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, families
+from tensorfold import cli, families, serve_options
 from tensorfold.families import deepseek_v4
 
 CONTEXT = 1 << 20
@@ -61,6 +62,10 @@ def test_what_the_pool_refuses_goes_without_pool_and_drafts_and_says_so(model, c
     assert not got.keys() & {"kv_full_windows", "parallel", "draft_method", "drafter"}
     assert "replies are slower" in capsys.readouterr().out
     assert "slower" not in (chosen(model, *flags, "--no-drafts"), capsys.readouterr().out)[1]
+    args = cli.build_parser().parse_args(["serve", str(model), "--tp", "8", *flags, "--drafter", str(model.parent / "shards/V4.1-DSpark.gguf")])
+    vars(args).update(deepseek_v4.cuda_serve_defaults(args, model))             # a drafter given by name is not dropped
+    with pytest.raises(ValueError, match="the model's whole context"):
+        serve_options.check(args, SimpleNamespace(model_type="deepseek_v41", package=deepseek_v4, title="x"), model)
 
 
 def test_a_drafter_linked_from_the_hugging_face_cache_keeps_its_name(model, tmp_path):

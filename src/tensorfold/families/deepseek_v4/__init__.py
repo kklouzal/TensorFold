@@ -118,7 +118,7 @@ def cuda_serve_defaults(args, model_dir: str | Path) -> dict[str, Any]:
     if (args.no_drafts or args.mtp_drafts == 0 or args.draft_method not in ("auto", "dspark")
             or args.drafter in ("", "none")):
         return chosen
-    if args.drafter != "auto":
+    if args.drafter != "auto":                # asked for by name: where it cannot draft, the options' check says why and refuses
         chosen["draft_method"] = "dspark"
     elif pool and (drafter := _drafter_beside(model_dir)) is not None:
         chosen.update(draft_method="dspark", drafter=str(drafter))
