@@ -2,9 +2,9 @@
 
 import pytest
 
-from tensorfold.cuda import build
-from tensorfold.cuda.sm70 import SM70Provider
-from tensorfold.cuda.sm70.provider import _native
+from providerone.cuda import build
+from providerone.cuda.sm70 import SM70Provider
+from providerone.cuda.sm70.provider import _native
 
 pytestmark = pytest.mark.torch
 

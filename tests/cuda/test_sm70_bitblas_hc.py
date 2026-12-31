@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.families.qwen4_exp.cuda import bitblas_hc as candidate
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import _dense_backend
+from providerone.cleanup import raise_failures
+from providerone.families.qwen4_exp.cuda import bitblas_hc as candidate
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
+from providerone.families.qwen4_exp.cuda.owner_preparation import _dense_backend
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability()!=(7,0),
                                 reason='actual SM70 HC reference component')
@@ -73,8 +73,8 @@ def _retire_graph(graph,owners,device,errors):
 
 @pytest.fixture(scope='module')
 def prepared():
-    path=os.environ.get('TENSORFOLD_BITBLAS_HC_MANIFEST')
-    sha=os.environ.get('TENSORFOLD_BITBLAS_HC_SHA256')
+    path=os.environ.get('PROVIDERONE_BITBLAS_HC_MANIFEST')
+    sha=os.environ.get('PROVIDERONE_BITBLAS_HC_SHA256')
     if not path or not sha:
         pytest.skip('explicit producer-bound HC manifest/SHA required; no implicit cache/generation')
     if torch.cuda.device_count()!=1:
@@ -159,14 +159,14 @@ def test_random_and_actual_hc_matrices_keep_row_law_and_live_graph(pattern, reco
     """Numerical differences are recorded, never accepted by a fitted tolerance."""
     import numpy as np
 
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
-    from tensorfold.gguf_file import GGUFCheckpoint
+    from providerone.families.qwen4_exp.gguf import decode_rows
+    from providerone.gguf_file import GGUFCheckpoint
 
-    path=os.environ.get('TENSORFOLD_BITBLAS_HC_MANIFEST')
-    sha=os.environ.get('TENSORFOLD_BITBLAS_HC_SHA256')
+    path=os.environ.get('PROVIDERONE_BITBLAS_HC_MANIFEST')
+    sha=os.environ.get('PROVIDERONE_BITBLAS_HC_SHA256')
     if not path or not sha:
         pytest.skip('explicit producer-bound HC manifest/SHA required')
-    gguf=os.environ.get('TENSORFOLD_BITBLAS_HC_GGUF')
+    gguf=os.environ.get('PROVIDERONE_BITBLAS_HC_GGUF')
     if pattern=='gguf' and not gguf:
         pytest.skip('explicit actual HC GGUF coefficients required for asset gate')
     device=torch.device('cuda',0)
@@ -294,8 +294,8 @@ def _provider_record(owner):
 
 @pytest.mark.parametrize('roles',[('decode',),('prefill',),('decode','prefill')])
 def test_current_factory_role_windows_mixer_and_provider_retirement(roles,record_property):
-    path=os.environ.get('TENSORFOLD_BITBLAS_HC_MANIFEST')
-    sha=os.environ.get('TENSORFOLD_BITBLAS_HC_SHA256')
+    path=os.environ.get('PROVIDERONE_BITBLAS_HC_MANIFEST')
+    sha=os.environ.get('PROVIDERONE_BITBLAS_HC_SHA256')
     if not path or not sha:
         pytest.skip('explicit producer-bound HC manifest/SHA required')
     device=torch.device('cuda',0)

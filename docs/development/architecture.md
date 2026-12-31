@@ -13,7 +13,7 @@ It describes the source, not measurements. Other pages cover the rest:
 - Contribution rules: [CONTRIBUTING.md](../../CONTRIBUTING.md)
 
 Names in `code font` are files, classes, functions or constants. Search for them with `grep`; this guide gives no line
-numbers because they go stale. Paths without a leading directory are below `src/tensorfold/`.
+numbers because they go stale. Paths without a leading directory are below `src/providerone/`.
 
 Contents:
 
@@ -28,7 +28,7 @@ Contents:
 
 ### Processes
 
-TensorFold serves one model from one endpoint. A model that is split over several GPUs runs one process per GPU.
+ProviderOne serves one model from one endpoint. A model that is split over several GPUs runs one process per GPU.
 Each process is a *rank*.
 
 ```text
@@ -122,7 +122,7 @@ DeepSeek lane uses the first one.
 
 | Path | Owns |
 | --- | --- |
-| `src/tensorfold/` | The Python package and all native kernel sources |
+| `src/providerone/` | The Python package and all native kernel sources |
 | `tests/` | CPU tests (top level), `tests/cuda/` GPU tests, `tests/control/`, `tests/native/`, `tests/fixtures/` |
 | `tools/` | Launcher, benchmarks, profilers, quality harness, one-off qualification scripts ([list](../../tools/README.md)) |
 | `deploy/` | Container builds and Compose files: `gb10/`, `discrete-gpu/`, `v100/`, with locked dependencies |
@@ -132,7 +132,7 @@ DeepSeek lane uses the first one.
 | `CHANGELOG.md`, `RUNBOOK.md` | Release notes and operator steps |
 | `NOTICE`, `THIRD_PARTY_NOTICES.md` | Origin and licence of adopted code |
 
-### `src/tensorfold/`
+### `src/providerone/`
 
 | Path | Owns |
 | --- | --- |
@@ -220,7 +220,7 @@ Most DeepSeek CPU tests start with `test_deepseek_v41_`, `test_ds41_` or `test_d
 ## 3. The DeepSeek-V4.1 lane on eight V100s
 
 Most current work happens here. The lane is one model on eight V100 GPUs with 32 GB each. All paths in this section are
-below `src/tensorfold/families/deepseek_v4/cuda/` unless they start with `cuda/` or `families/`.
+below `src/providerone/families/deepseek_v4/cuda/` unless they start with `cuda/` or `families/`.
 
 ### 3.1 The model as implemented
 
@@ -662,7 +662,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 ### 5.3 Change draft rows, menus or the bypass
 
 - **Files:** `engine.py`: `DRAFT_ROWS`, `DRAFT_BYPASS_WIDTH`, `DRAFT_FILL_BYPASS_WIDTH`, `COPY_DEPTH`. The variables
-  `TENSORFOLD_DS41_EXPERIMENT_*` change these values without a code change; try them first.
+  `PROVIDERONE_DS41_EXPERIMENT_*` change these values without a code change; try them first.
 - **Watch:** more captures need more graph memory (`draft_graph_bytes`) and leave fewer KV pages.
 - **Tests:** `test_ds41_verify_graph.py`, `test_ds41_d3_cli.py`, `test_copy_ahead.py`, `test_deepseek_v41_prefix.py`.
 - **Docs:** recipe, "Rows by confidence" and "Experimental DSpark at native context".

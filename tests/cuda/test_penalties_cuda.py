@@ -4,7 +4,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.engine.penalties import History, Penalties
+from providerone.engine.penalties import History, Penalties
 from tests.test_penalties import _reference_row
 
 if not torch.cuda.is_available():

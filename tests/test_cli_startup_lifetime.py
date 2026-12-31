@@ -12,8 +12,8 @@ from unittest.mock import patch
 
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine
 
-from tensorfold import cli
-from tensorfold.serve_options import check_numbers
+from providerone import cli
+from providerone.serve_options import check_numbers
 
 
 class OpaqueFailure(BaseException):
@@ -22,6 +22,18 @@ class OpaqueFailure(BaseException):
 
     def __repr__(self):
         raise AssertionError("foreign exception formatting invoked")
+
+
+class FormerSettings(unittest.TestCase):
+    def test_a_setting_under_the_former_name_stops_the_start(self):
+        ran, errors = [], io.StringIO()
+        with (patch.object(cli, "_private_owned_qualification", ran.append), patch("sys.stderr", errors),
+              patch.dict("os.environ", {"TENSORFOLD_API_KEY": "secret-value", "TENSORFOLD_CONTEXT": ""})):
+            self.assertEqual(cli.main(["serve", "TensorFold/none"]), 1)
+        self.assertEqual(ran, [])
+        self.assertIn("TENSORFOLD_API_KEY is PROVIDERONE_API_KEY", errors.getvalue())
+        self.assertNotIn("CONTEXT", errors.getvalue())           # an empty one sets nothing
+        self.assertNotIn("secret-value", errors.getvalue())
 
 
 class Ownership(unittest.TestCase):
@@ -92,7 +104,7 @@ class Ownership(unittest.TestCase):
 
     def test_cuda_app_failure_refusal_follow_and_success_all_close_engine(self):
         args = cli.build_parser().parse_args(["serve", "unused", "--no-drafts"])
-        server = ModuleType("tensorfold.cuda.server")
+        server = ModuleType("providerone.cuda.server")
         for phase in ("app", "serve", "follow", "refusal", "success"):
             order = []
             args.tp, args.rank, args.master = (2, 1, "owner") if phase == "follow" else (1, 0, "")

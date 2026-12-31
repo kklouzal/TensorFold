@@ -133,7 +133,7 @@ def save_failure_snapshot(directory, name, pair_identity, pair_label, case_ident
                         or copied.untyped_storage().nbytes() != expected_bytes):
                     raise ValueError("compact failure CPU copy has unexpected geometry/storage")
                 copies[key] = copied
-            payload = {"schema": "tensorfold-kv-pair-failure-v1", "pair_identity": pair_identity,
+            payload = {"schema": "providerone-kv-pair-failure-v1", "pair_identity": pair_identity,
                        "pair_label": pair_label, "label": name, "pytest_case_identity": case_identity,
                        "pytest_case_sha256": hashlib.sha256(case_identity.encode()).hexdigest(),
                        "logical_tensor_bytes": logical_bytes,

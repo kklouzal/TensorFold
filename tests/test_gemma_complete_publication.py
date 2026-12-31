@@ -173,8 +173,8 @@ def test_checkpoint_decline_cannot_take_complete_fastpath(monkeypatch):
 
 def test_tiny_funded_cache_does_not_make_long_publication_a_fatal_error(monkeypatch):
     from tests.test_gemma_cuda_engine import _native_metadata_cache
-    from tensorfold.engine.prefix_blocks import PrefixBlocks, retention_config_charge
-    from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+    from providerone.engine.prefix_blocks import PrefixBlocks, retention_config_charge
+    from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
     engine = _native_metadata_cache(monkeypatch)
     windows = dict(engine._prefix_archive.windows)
     engine._prefix_archive.close()

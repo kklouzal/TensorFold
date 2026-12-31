@@ -7,13 +7,13 @@ import torch
 from test_flashnext_sm70_family import _small_weights
 from test_sm70_gguf_prepared import dense_fixture
 from test_sm70_gguf_decode_rows import bank_fixture
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import padded_linears
-from tensorfold.families.qwen4_exp.cuda.decode import prefill
-from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, stage
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
-from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import padded_linears
+from providerone.families.qwen4_exp.cuda.decode import prefill
+from providerone.families.qwen4_exp.cuda.forward import commit, compute, stage
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
+from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 packed six lanes")
 

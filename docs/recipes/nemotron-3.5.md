@@ -6,8 +6,8 @@ The only format is MLX affine 4-bit in groups of 64; prompts use BF16, and `--pr
 ## Run
 
 ```bash
-tensorfold pull TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --name bench
+providerone pull TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit
+providerone serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --name bench
 ```
 
 The checkpoint includes `mtp-4bit.safetensors`; `pull` and `serve` check that it is available.
@@ -19,8 +19,8 @@ Use the [CUDA container setup](../../RUNBOOK.md#nvidia-gpus). For two GPUs, pull
 machines and start rank 1 first:
 
 ```bash
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
-tensorfold serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
+providerone serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --tp 2 --rank 1 --master 192.0.2.1
+providerone serve TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit --tp 2 --rank 0 --master 192.0.2.1 --name bench --host 0.0.0.0
 ```
 
 The default cap is three MTP drafts. Later drafts stop when their cumulative head confidence falls below
@@ -40,7 +40,7 @@ long requests. Proposal sampling uses the public draft list below.
 
 The shipped `draft_ids.txt` contains 32,768 sorted IDs. It can be rebuilt byte for byte from CPython
 3.14.5's standard-library Python files, excluding `site-packages`, plus tracked Python and Markdown
-files from TensorFold commit `cfea94372391f3761d42d0d8946462adf28a68b4`.
+files from ProviderOne commit `cfea94372391f3761d42d0d8946462adf28a68b4`.
 No PyPI package source or working-tree text is part of this corpus.
 
 Tokenizer JSON SHA-256:
@@ -55,7 +55,7 @@ Place the matching tokenizer at `tokenizer.json`. In an empty output directory w
 export the tracked corpus and copy a clean CPython 3.14.5 stdlib:
 
 ```bash
-git archive --format=tar --prefix=corpus/tensorfold/ cfea94372391f3761d42d0d8946462adf28a68b4 | tar -xf -
+git archive --format=tar --prefix=corpus/providerone/ cfea94372391f3761d42d0d8946462adf28a68b4 | tar -xf -
 python3.14 -B - <<'PYTHON'
 from pathlib import Path
 import shutil
@@ -72,7 +72,7 @@ for path in sorted(source.rglob("*.py")):
     dest.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(path, dest)
 PYTHON
-TOKENIZERS_PARALLELISM=false python3 -B corpus/tensorfold/tools/draft_vocab.py tokenizer.json draft_ids.txt --size 32768 --min-count 1 'corpus/cpython/**/*.py' 'corpus/tensorfold/**/*.py' 'corpus/tensorfold/**/*.md'
+TOKENIZERS_PARALLELISM=false python3 -B corpus/providerone/tools/draft_vocab.py tokenizer.json draft_ids.txt --size 32768 --min-count 1 'corpus/cpython/**/*.py' 'corpus/providerone/**/*.py' 'corpus/providerone/**/*.md'
 ```
 
 The verified stdlib came from Homebrew CPython 3.14.5. The selected corpus contains 1,849 stdlib Python
@@ -96,7 +96,7 @@ After a change, compare drafted with serial output and resumed with fresh output
 [sampling contracts](../components/cuda-nemotron-sampling.md).
 
 With the removed MLX backend, on a 64 GB M5 Pro with TensorFold 0.3.5.1 and `TensorFold/NVIDIA-Nemotron-3.5-Lightning-30B-A3B-MLX-4bit@8bbcb5b6`
-(#70; [setup](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
+(TensorFold's issue #70; [setup](../records/measurement-archive.md#a-64-gb-m5-pro-on-0351)), the fitted context was the full
 262,144 tokens and the lifetime peak footprint 42.21 GiB, reached during load and warm-up. A 261,780-token prompt
 prefilled in 311.5 s and resumed in 0.63 s with 261,774 tokens cached. Decode medians were 146.0, 123.3, 131.3 and
 135.3 tok/s with MTP (code sampled, chat sampled, code greedy, chat greedy) and 107.8, 109.0, 109.5 and 109.0 with

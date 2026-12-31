@@ -8,9 +8,9 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold import cli
-from tensorfold.serve_options import check as _check_serve_options
-from tensorfold.serve_options import name_priority
+from providerone import cli
+from providerone.serve_options import check as _check_serve_options
+from providerone.serve_options import name_priority
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
@@ -124,7 +124,7 @@ def test_serve_options_takes_the_served_name_of_a_relative_model_path(tmp_path, 
 
 
 def test_serve_hands_the_background_ids_to_the_cuda_app(tmp_path, monkeypatch, request):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     made = []
     family = SimpleNamespace(title="Test family", model_type="test",

@@ -32,10 +32,10 @@ def rendered(compose, tmp_path):
     empty_env = tmp_path / "empty.env"
     empty_env.write_text("")
     environment = {key: value for key, value in os.environ.items()
-                   if not key.startswith("TF_") and key != "TENSORFOLD_IMAGE"}
-    environment.update(TENSORFOLD_IMAGE="tensorfold-fork:local", TF_MODEL_DIR=str(tmp_path / "model cache"),
-                       TF_CACHE_DIR=str(tmp_path / "cache"), TF_TMP_DIR=str(tmp_path / "tmp"),
-                       TF_WORK_DIR=str(tmp_path / "work"))
+                   if not key.startswith("P1_") and key != "PROVIDERONE_IMAGE"}
+    environment.update(PROVIDERONE_IMAGE="providerone-fork:local", P1_MODEL_DIR=str(tmp_path / "model cache"),
+                       P1_CACHE_DIR=str(tmp_path / "cache"), P1_TMP_DIR=str(tmp_path / "tmp"),
+                       P1_WORK_DIR=str(tmp_path / "work"))
 
     def render(*overrides, variables=None, succeeds=True):
         command = [*compose, "--env-file", str(empty_env), "-f", str(DEPLOY / "compose.yaml")]
@@ -48,7 +48,7 @@ def rendered(compose, tmp_path):
             assert result.returncode != 0
             return result.stderr
         assert result.returncode == 0, result.stderr
-        return json.loads(result.stdout)["services"]["tensorfold"]
+        return json.loads(result.stdout)["services"]["providerone"]
 
     return render
 
@@ -66,14 +66,14 @@ def test_base_profile_preserves_all_gpu_exl3_defaults_and_no_extra_swap(rendered
 
 @pytest.mark.parametrize("policy", ["no", "on-failure:3"])
 def test_checkpoint_budget_and_docker_retry_policy_are_configurable(rendered, policy):
-    service = rendered(variables={"TF_RAM_BYTES": "96000000000", "TF_RESTART_POLICY": policy})
+    service = rendered(variables={"P1_RAM_BYTES": "96000000000", "P1_RESTART_POLICY": policy})
     assert service["mem_limit"] == service["memswap_limit"]
     assert int(service["mem_limit"]) == 96_000_000_000
     assert service["restart"] == policy
 
 
 def test_uuid_override_replaces_all_gpu_request(rendered):
-    service = rendered("compose.gpus.yaml", variables={"TF_GPU_UUID": UUID})
+    service = rendered("compose.gpus.yaml", variables={"P1_GPU_UUID": UUID})
     assert len(service["gpus"]) == 1
     assert service["gpus"][0]["driver"] == "nvidia"
     assert service["gpus"][0]["device_ids"] == [UUID]
@@ -82,14 +82,14 @@ def test_uuid_override_replaces_all_gpu_request(rendered):
 
 
 def test_cdi_override_removes_legacy_request_and_inherited_all_injection(rendered):
-    service = rendered("compose.cdi.yaml", variables={"TF_CDI_DEVICE": "nvidia.com/gpu=" + UUID})
+    service = rendered("compose.cdi.yaml", variables={"P1_CDI_DEVICE": "nvidia.com/gpu=" + UUID})
     assert not service.get("gpus")
     assert [device["source"] for device in service["devices"]] == ["nvidia.com/gpu=" + UUID]
     assert service["environment"]["NVIDIA_VISIBLE_DEVICES"] == "void"
 
 
-@pytest.mark.parametrize("filename,variable", [("compose.gpus.yaml", "TF_GPU_UUID"),
-                                               ("compose.cdi.yaml", "TF_CDI_DEVICE")])
+@pytest.mark.parametrize("filename,variable", [("compose.gpus.yaml", "P1_GPU_UUID"),
+                                               ("compose.cdi.yaml", "P1_CDI_DEVICE")])
 def test_explicit_device_override_requires_operator_selection(rendered, filename, variable):
     assert variable in rendered(filename, succeeds=False)
 
@@ -98,14 +98,14 @@ def test_explicit_device_override_requires_operator_selection(rendered, filename
 def test_explicit_multi_gpu_lists_replace_single_selection_without_duplicates(rendered, tmp_path, kind):
     override = tmp_path / "multiple.yaml"
     if kind == "gpus":
-        override.write_text("services:\n  tensorfold:\n    gpus: !override\n      - driver: nvidia\n"
+        override.write_text("services:\n  providerone:\n    gpus: !override\n      - driver: nvidia\n"
                             f"        device_ids: [{UUID}, {SECOND}]\n")
-        service = rendered("compose.gpus.yaml", override, variables={"TF_GPU_UUID": UUID})
+        service = rendered("compose.gpus.yaml", override, variables={"P1_GPU_UUID": UUID})
         assert len(service["gpus"]) == 1 and service["gpus"][0]["device_ids"] == [UUID, SECOND]
     else:
-        override.write_text("services:\n  tensorfold:\n    devices: !override\n"
+        override.write_text("services:\n  providerone:\n    devices: !override\n"
                             f"      - nvidia.com/gpu={UUID}\n      - nvidia.com/gpu={SECOND}\n")
-        service = rendered("compose.cdi.yaml", override, variables={"TF_CDI_DEVICE": "nvidia.com/gpu=" + UUID})
+        service = rendered("compose.cdi.yaml", override, variables={"P1_CDI_DEVICE": "nvidia.com/gpu=" + UUID})
         assert not service.get("gpus")
         assert [device["source"] for device in service["devices"]] == [
             "nvidia.com/gpu=" + UUID, "nvidia.com/gpu=" + SECOND]

@@ -45,14 +45,14 @@ def test_duplicate_cpu_gpu_annotation_names_keep_wall_time_and_round_domains_sep
 
 @pytest.fixture
 def boundary(monkeypatch, tmp_path):
-    import tensorfold
-    import tensorfold.engine
+    import providerone
+    import providerone.engine
 
-    cuda = ModuleType("tensorfold.cuda")
+    cuda = ModuleType("providerone.cuda")
     cuda.__path__ = []
     sampling, speculative, rejection = (ModuleType(name) for name in
-        ("tensorfold.cuda.sampling", "tensorfold.cuda.speculative", "tensorfold.engine.rejection"))
-    alias = ModuleType("tensorfold.trace_fixture_alias")
+        ("providerone.cuda.sampling", "providerone.cuda.speculative", "providerone.engine.rejection"))
+    alias = ModuleType("providerone.trace_fixture_alias")
     sampling.sample_rows = lambda *args, **kwargs: [1]
     sampling.effective_rows = lambda *args, **kwargs: ["p"]
     rejection.verify = lambda *args, **kwargs: ([], 1)
@@ -68,8 +68,8 @@ def boundary(monkeypatch, tmp_path):
     cuda.sampling, cuda.speculative = sampling, speculative
     for module in (cuda, sampling, speculative, rejection, alias):
         monkeypatch.setitem(sys.modules, module.__name__, module)
-    monkeypatch.setattr(tensorfold, "cuda", cuda, raising=False)
-    monkeypatch.setattr(tensorfold.engine, "rejection", rejection, raising=False)
+    monkeypatch.setattr(providerone, "cuda", cuda, raising=False)
+    monkeypatch.setattr(providerone.engine, "rejection", rejection, raising=False)
 
     events, phases = [], []
 

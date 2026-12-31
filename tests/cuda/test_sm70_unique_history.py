@@ -13,19 +13,19 @@ import torch
 
 
 def _worker(rank, port, format_name):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode, attention_layer
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers, _encode, attention_layer
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     torch.set_num_threads(1)
     torch.cuda.set_device(rank)
     owner, failed = NCCL(), False
     try:
-        owner.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="tf_unique_history_uid")
+        owner.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="p1_unique_history_uid")
         device = torch.device("cuda", rank)
         cfg = NS(hidden=512, streams=4, conv_kernel=4, conv_dim=1024, nk=2, nv=4, dk=128, dv=128,
                  kv_heads=1, head_dim=256, index_dim=128, index_ratio=4, ple_kernel=4, ngram_size=3,
@@ -115,22 +115,22 @@ def test_sm70_tp8_unique_histories(format_name):
 
 def _empty_prefix_worker(rank, port, format_name, start):
     """Fresh process and current frame fixture; never rewrites the legacy worker."""
-    from tensorfold.cleanup import raise_failures
-    from tensorfold.cuda.comm import NCCL, validate_store_origin
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda import history_owner as h
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cleanup import raise_failures
+    from providerone.cuda.comm import NCCL, validate_store_origin
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda import history_owner as h
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     from tests.test_flashnext_history_placement import _seed_zero_indexer_prefix
 
     torch.set_num_threads(1)
     torch.cuda.set_device(rank)
     comm, primary, errors = NCCL(), None, []
     try:
-        comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="tf_empty_prefix_uid", use_libuv=False)
+        comm.open(rank, 8, "127.0.0.1", port, timeout_s=90, key="p1_empty_prefix_uid", use_libuv=False)
         comm.verify_store_cohort()
         validate_store_origin(comm.store_origin, comm.store, rank, 8, verified=True)
         assert comm.store_origin.record() == {

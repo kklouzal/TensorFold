@@ -8,7 +8,7 @@ import struct
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.host_table import FP8Table, read_header
+from providerone.families.qwen4_exp.host_table import FP8Table, read_header
 
 
 def _shard(path, name: str, rows: np.ndarray) -> None:
@@ -47,7 +47,7 @@ def test_fp8_rows_are_bf16_of_e4m3_times_the_table_scale(tmp_path):
 def test_nvfp4_rows_are_bf16_of_code_times_scales_and_layouts_do_not_mix(tmp_path):
     import torch
 
-    from tensorfold.families.qwen4_exp.host_table import NVFP4Table, open_table
+    from providerone.families.qwen4_exp.host_table import NVFP4Table, open_table
 
     rng = np.random.default_rng(1)
     codes = rng.integers(0, 256, size=(9, 80), dtype=np.uint8)

@@ -4,10 +4,10 @@ import pytest
 import torch
 
 from test_qwen36_moe import _model, _serial
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen3_5_moe.cuda import multi
-from tensorfold.families.qwen3_5_moe.cuda import decode
+from providerone.cuda.streams import Stream
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen3_5_moe.cuda import multi
+from providerone.families.qwen3_5_moe.cuda import decode
 
 
 @pytest.mark.parametrize("sampling", [None, Sampling(23, 1.0, 20, 0.95)])
@@ -65,8 +65,8 @@ def test_cut_snapshot_is_a_fresh_prefix_without_an_extra_forward(monkeypatch, po
 @pytest.mark.parametrize("concurrent", [False, True])
 def test_three_resends_keep_fresh_state_after_each_decode(monkeypatch, sampling, concurrent):
     from prefix_checks import same_tokens
-    from tensorfold.cuda.streams import PrefixCache
-    from tensorfold.families.qwen3_5_moe.cuda.engine import Qwen36Engine
+    from providerone.cuda.streams import PrefixCache
+    from providerone.families.qwen3_5_moe.cuda.engine import Qwen36Engine
 
     w, head = _model()
     system = [1 + i % 63 for i in range(256)]
@@ -98,7 +98,7 @@ def test_three_resends_keep_fresh_state_after_each_decode(monkeypatch, sampling,
             assert cached == len(prompt) - 1
         if step == 4:
             assert cached == len(system)
-        from tensorfold.families.qwen3_5.cuda.decode import draft_decode, prefill as serial_prefill
+        from providerone.families.qwen3_5.cuda.decode import draft_decode, prefill as serial_prefill
 
         state, first = serial_prefill(w, tokens, sampling)
         fresh_tokens = draft_decode(w, state, tokens, first, 8, sampling, None,

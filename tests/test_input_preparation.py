@@ -6,7 +6,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.input_preparation import InputPreparationContext, install_input_preparation
+from providerone.families.qwen4_exp.cuda.input_preparation import InputPreparationContext, install_input_preparation
 
 
 class Store:
@@ -41,7 +41,7 @@ class Store:
 @pytest.mark.parametrize("mode", ["success", "pure_refusal", "copy_oom", "unretired_value", "invalid_window"])
 @pytest.mark.parametrize("serving", [False, True])
 def test_eight_rank_windows_finish_preparation_before_collectives_or_abort(monkeypatch, mode, serving):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     store, barrier = Store(), Barrier(8, timeout=5)
     contexts, owners, decoded, notifications, forward = [], [], [], [], []
@@ -65,7 +65,7 @@ def test_eight_rank_windows_finish_preparation_before_collectives_or_abort(monke
             decoded.append(decoder)
     cause = MemoryError("one-rank coordinate allocation") if mode == "copy_oom" else ValueError("one-rank input proof")
     if mode == "unretired_value":
-        cause._tensorfold_retained_owners = (object(),)
+        cause._providerone_retained_owners = (object(),)
     def worker(rank):
         context = contexts[rank]
         def operation():
@@ -74,7 +74,7 @@ def test_eight_rank_windows_finish_preparation_before_collectives_or_abort(monke
             barrier.wait()
             if mode == "invalid_window":
                 from test_compact_position_frames import prepared
-                from tensorfold.families.qwen4_exp.cuda.compact_indexer import stage_target_indexer_frame
+                from providerone.families.qwen4_exp.cuda.compact_indexer import stage_target_indexer_frame
 
                 buffers, _position, _states, windows, segments = prepared(profile_identity=context.identity)
                 buffers.input_preparation_context = context
@@ -125,7 +125,7 @@ def test_single_rank_nested_calls_share_one_context_without_a_listener():
 
 @pytest.mark.parametrize("mode", ["legacy", "matching", "mismatch", "missing"])
 def test_eight_rank_publication_contract_agreement_precedes_every_collective(monkeypatch, mode):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     store, contexts, notifications, collectives = Store(), [], [], []
     def notify():
@@ -162,7 +162,7 @@ def test_eight_rank_publication_contract_agreement_precedes_every_collective(mon
 
 @pytest.mark.parametrize("contract", [False, 0, "", "A" * 64, "b" * 63, object()])
 def test_invalid_publication_contract_is_refused_before_local_work(monkeypatch, contract):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     notifications = []
     monkeypatch.setattr(cohort, "notify_failure", lambda: notifications.append(True))
@@ -174,7 +174,7 @@ def test_invalid_publication_contract_is_refused_before_local_work(monkeypatch, 
 
 
 def test_nested_publication_contract_cannot_bypass_rank_agreement(monkeypatch):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     notifications = []
     monkeypatch.setattr(cohort, "notify_failure", lambda: notifications.append(True))
@@ -187,7 +187,7 @@ def test_nested_publication_contract_cannot_bypass_rank_agreement(monkeypatch):
 
 
 def test_prepared_rejection_preserves_primary_if_cohort_notification_fails():
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import reject_prepared
+    from providerone.families.qwen4_exp.cuda.input_preparation import reject_prepared
 
     primary, secondary = ValueError("invalid prepared input"), RuntimeError("notification failed")
 
@@ -201,7 +201,7 @@ def test_prepared_rejection_preserves_primary_if_cohort_notification_fails():
 
 
 def test_pure_outer_scope_cannot_hide_device_staging(monkeypatch):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     notified = []
     monkeypatch.setattr(cohort, "notify_failure", lambda: notified.append(True))
@@ -213,8 +213,8 @@ def test_pure_outer_scope_cannot_hide_device_staging(monkeypatch):
 
 
 def test_store_retirement_preserves_an_agreed_refusal_and_reports_its_failure(monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import input_preparation as module
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda import input_preparation as module
 
     context = InputPreparationContext(NS(positions=object(), comm=NS(world=2, rank=0, store=object()),
         meta={"rank": 0, "world": 2, "coordinate_profile_identity": "a" * 64}))

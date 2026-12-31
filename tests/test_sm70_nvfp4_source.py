@@ -9,12 +9,12 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda import precision
-from tensorfold.cuda.sm70.nvfp4_layout import (EXPERT_DEVICE, EXPERT_FIELDS, EXPERT_WORDS, LINEAR_REFERENCE,
+from providerone.cuda import precision
+from providerone.cuda.sm70.nvfp4_layout import (EXPERT_DEVICE, EXPERT_FIELDS, EXPERT_WORDS, LINEAR_REFERENCE,
                                              LINEAR_WMMA, expert_workspace_bytes, render_header)
-from tensorfold.families.qwen4_exp.cuda import sm70_nvfp4 as runtime
-from tensorfold.families.qwen4_exp.cuda.sm70_nvfp4_weights import byte_plan, load, model_plan, _validate_nvfp4
-from tensorfold.families.qwen4_exp.cuda.sm70_weight_manifest import prepare, load as load_manifest, required_source_files
+from providerone.families.qwen4_exp.cuda import sm70_nvfp4 as runtime
+from providerone.families.qwen4_exp.cuda.sm70_nvfp4_weights import byte_plan, load, model_plan, _validate_nvfp4
+from providerone.families.qwen4_exp.cuda.sm70_weight_manifest import prepare, load as load_manifest, required_source_files
 from sm70_nvfp4_fixture import write
 
 
@@ -28,7 +28,7 @@ def source(tmp_path_factory):
 
 
 def test_owned_generated_interface_is_fresh():
-    from tensorfold.cuda.sm70 import nvfp4_layout
+    from providerone.cuda.sm70 import nvfp4_layout
 
     assert nvfp4_layout.__file__
     assert __import__("pathlib").Path(nvfp4_layout.__file__).with_suffix(".cuh").read_text() == render_header()
@@ -81,7 +81,7 @@ def test_unknown_or_unverified_recipe_refuses_before_source_payload_hash(source,
     body[field] = value
     changed = tmp_path / "invalid.json"
     changed.write_text(json.dumps(body))
-    monkeypatch.setattr("tensorfold.families.qwen4_exp.cuda.sm70_weight_manifest._digest",
+    monkeypatch.setattr("providerone.families.qwen4_exp.cuda.sm70_weight_manifest._digest",
                         lambda *args: pytest.fail("invalid declaration hashed source payload"))
     with pytest.raises(ValueError):
         load_manifest(changed, directory)
@@ -290,7 +290,7 @@ def test_rank_retention_matches_independent_family_role_arithmetic(source, world
 
 
 def test_adopted_preparation_is_charged_once_while_future_plain_embedding_and_rope_scratch_remains(source):
-    from tensorfold.families.qwen4_exp.cuda.sm70_nvfp4_weights import capacity_options
+    from providerone.families.qwen4_exp.cuda.sm70_nvfp4_weights import capacity_options
 
     directory, manifest, _ = source
     prototype, planner = model_plan(directory, manifest, (7, 8))
@@ -304,8 +304,8 @@ def test_adopted_preparation_is_charged_once_while_future_plain_embedding_and_ro
 
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_partial_reader_failure_retires_acquired_io_or_marks_actual_owner_terminal(source, monkeypatch, cleanup_fails):
-    from tensorfold.families.qwen4_exp.cuda import sm70_nvfp4_weights as importer
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda import sm70_nvfp4_weights as importer
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
     directory, manifest, _ = source
     prepared = model_plan(directory, manifest, (7, 8))
@@ -325,13 +325,13 @@ def test_partial_reader_failure_retires_acquired_io_or_marks_actual_owner_termin
     assert retired == [True]
     assert _unretired(caught.value) is cleanup_fails
     if cleanup_fails:
-        assert primary.__dict__["_tensorfold_retained_owners"][0].io.close is close
+        assert primary.__dict__["_providerone_retained_owners"][0].io.close is close
     else:
         assert caught.value is primary
 
 
 def test_mtp_positions_require_explicit_matching_native_policy_without_implicit_extension(source, tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.sm70_nvfp4_weights import check_mtp_positions
+    from providerone.families.qwen4_exp.cuda.sm70_nvfp4_weights import check_mtp_positions
 
     directory, manifest, _ = source
     target, _ = model_plan(directory, manifest, (7, 8))

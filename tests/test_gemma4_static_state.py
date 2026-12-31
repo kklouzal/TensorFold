@@ -8,8 +8,8 @@ import pytest
 torch=pytest.importorskip("torch")
 pytest.importorskip("transformers")
 from transformers import DynamicCache,Gemma4TextConfig  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_target import E2BState,E2BTarget  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_full_cache import FullStaticCache  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_target import E2BState,E2BTarget  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_full_cache import FullStaticCache  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime admitted above
 
 
@@ -144,7 +144,7 @@ def test_static_crop_failure_poison_and_valid_snapshot_recovery(monkeypatch,assi
 
 
 def test_static_flag_scope_and_boolean_checked_before_gpu(tmp_path,monkeypatch):
-    from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
+    from providerone.families.gemma4.cuda.e2b_engine import E2BEngine
     (tmp_path/"config.json").write_text(json.dumps(e2b_config()))
     monkeypatch.setattr(torch.cuda,"set_device",lambda _:pytest.fail("unsupported static flag reached GPU"))
     with pytest.raises(ValueError,match="E4B"):
@@ -156,9 +156,9 @@ def test_static_flag_scope_and_boolean_checked_before_gpu(tmp_path,monkeypatch):
 
 
 def test_static_admission_uses_live_recording_and_compact_prefix_restore_owner_bounds(tmp_path,monkeypatch):
-    import tensorfold.cuda.capacity as capacity
-    from tensorfold.families.gemma4.cuda import e2b_engine
-    from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig
+    import providerone.cuda.capacity as capacity
+    from providerone.families.gemma4.cuda import e2b_engine
+    from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig
     from test_gemma4_e4b import e4b_config
     cfg=E2BConfig.from_dict(e4b_config())
     monkeypatch.setattr(capacity,"headers",lambda _: {"fake":{"shape":[1],"dtype":"BF16"}})
@@ -186,9 +186,9 @@ def test_static_admission_uses_live_recording_and_compact_prefix_restore_owner_b
 
 
 def test_static_engine_forwards_policy_and_declares_actual_native_capacity_slab(tmp_path,monkeypatch):
-    import tensorfold.cuda.chat_template as template
-    import tensorfold.token_metadata as tokens
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    import providerone.cuda.chat_template as template
+    import providerone.token_metadata as tokens
+    from providerone.families.gemma4.cuda import e2b_engine
     from test_gemma4_e4b import e4b_config
     (tmp_path/"config.json").write_text(json.dumps(e4b_config()))
     plan={"context_window":131072}

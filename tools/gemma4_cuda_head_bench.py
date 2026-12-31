@@ -114,7 +114,7 @@ def _capture(engine, prompt, tokens, sampling, *, stop_eos=True, terminal_on_fai
     """Clone eager/head and graph-returned head inputs only during warmup."""
     import torch
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     captured = {"target": None, "dflash": None}
     pending = None
@@ -206,7 +206,7 @@ def _bind_head(engine, head, *, preserve_exact_prefix=False):
     """Retire the sole old graph bank, then prepare/settle a bank bound to this head."""
     import torch
 
-    from tensorfold.families.gemma4.cuda.graphs import Graphs
+    from providerone.families.gemma4.cuda.graphs import Graphs
 
     if engine.graphs is None:
         raise RuntimeError("head comparison requires production CUDA graphs")
@@ -244,7 +244,7 @@ def _check_exact_pair(previous, replacement):
     resetting/capturing active State cannot mutate them. Ordinary generate then
     restores the very same snapshot, without a benchmark-only copy or re-prime.
     """
-    from tensorfold.families.gemma4.cuda.head import _RowsHead
+    from providerone.families.gemma4.cuda.head import _RowsHead
 
     if (type(previous) is not _RowsHead or type(replacement) is not _RowsHead
             or previous.reuse_rows not in (8, 16) or replacement.reuse_rows not in (8, 16)
@@ -282,8 +282,8 @@ def _pair_inputs(args):
 
 def _proposal_identity(engine):
     """Read-only identity of the private FP8 head, never a target-head borrower."""
-    from tensorfold.cuda.nvfp4.linear import Fp8Linear
-    from tensorfold.cuda.requant import Head
+    from providerone.cuda.nvfp4.linear import Fp8Linear
+    from providerone.cuda.requant import Head
 
     head = engine.head.project_logits
     if engine.head.bits != 8 or type(head) is not Head or type(head.linear) is not Fp8Linear:
@@ -492,17 +492,17 @@ def main(argv=None) -> int:
     import torch
     import triton
 
-    from tensorfold.cleanup import raise_failures, rollback
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-    from tensorfold.families.gemma4.cuda.head import prepare_head
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cleanup import raise_failures, rollback
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.families.gemma4.cuda.head import prepare_head
+    from providerone.token_metadata import load_tokenizer
 
     root = Path(__file__).resolve().parents[1]
-    source_names = ("tools/gemma4_cuda_head_bench.py", "src/tensorfold/families/gemma4/cuda/head.py",
-                    "src/tensorfold/families/gemma4/cuda/forward.py", "src/tensorfold/families/gemma4/cuda/engine.py",
-                    "src/tensorfold/families/gemma4/cuda/graphs.py", "src/tensorfold/families/gemma4/cuda/state.py",
-                    "src/tensorfold/families/qwen3_5/cuda/b16.py", "src/tensorfold/families/qwen3_5/cuda/b16.cu")
+    source_names = ("tools/gemma4_cuda_head_bench.py", "src/providerone/families/gemma4/cuda/head.py",
+                    "src/providerone/families/gemma4/cuda/forward.py", "src/providerone/families/gemma4/cuda/engine.py",
+                    "src/providerone/families/gemma4/cuda/graphs.py", "src/providerone/families/gemma4/cuda/state.py",
+                    "src/providerone/families/qwen3_5/cuda/b16.py", "src/providerone/families/qwen3_5/cuda/b16.cu")
     provenance = {"kind": "provenance", "artifact_id": args.artifact_id,
                   "model": str(args.model.resolve()), "drafter": str(args.drafter.resolve()),
                   "model_config_sha256": _sha(args.model / "config.json"),

@@ -3,7 +3,7 @@ concurrent decoder, also the last other message's start), spaced by MIN_GAP."""
 
 import pytest
 
-from tensorfold.cuda.markers import MIN_GAP, snapshot_points
+from providerone.cuda.markers import MIN_GAP, snapshot_points
 
 OPEN, ASSISTANT = 900, 901
 
@@ -79,9 +79,9 @@ TEMPLATE = """
 def test_a_template_that_drops_history_think_blocks_keeps_states_at_message_starts(tmp_path, kept: str):
     tokenizers = pytest.importorskip("tokenizers")
     pytest.importorskip("jinja2")
-    from tensorfold.cuda.markers import TemplateTokens, resume_points
-    from tensorfold.cuda.chat_template import ChatTemplate
-    from tensorfold.engine.prefill_plan import message_markers
+    from providerone.cuda.markers import TemplateTokens, resume_points
+    from providerone.cuda.chat_template import ChatTemplate
+    from providerone.engine.prefill_plan import message_markers
 
     chars = [chr(c) for c in range(32, 127)] + ["\n"]                    # a token per character
     tok = tokenizers.Tokenizer(tokenizers.models.WordLevel({c: i for i, c in enumerate(chars)}, unk_token=" "))

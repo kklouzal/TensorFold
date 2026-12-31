@@ -6,9 +6,9 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda import rank_protocol
-from tensorfold.families.qwen4_exp.cuda import tp_scheduler
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.cuda import rank_protocol
+from providerone.families.qwen4_exp.cuda import tp_scheduler
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
 
 class Store:

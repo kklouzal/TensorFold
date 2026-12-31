@@ -5,10 +5,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda import multi
-from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+from providerone.engine.rejection import ChainPacket, ProbabilityRow
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda import multi
+from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
 from test_flashnext_adaptive_controller import decoder_round  # noqa: F401 (pytest fixture)
 
@@ -65,7 +65,7 @@ def dflash_round(request, monkeypatch):
     monkeypatch.setattr(multi, "commit", commit)
     # This suite exercises the coordinator on CPU. Actual CUDA extraction has
     # its own provider tests; keep its shipping CUDA boundary intact.
-    monkeypatch.setattr("tensorfold.cuda.sampling.sample_rows",
+    monkeypatch.setattr("providerone.cuda.sampling.sample_rows",
                         lambda logits, positions, sampling: logits.argmax(-1).tolist())
     monkeypatch.setattr(multi, "launch_streams", lambda *args: pytest.fail("legacy sample matching launched"))
     decoder._draft_all = lambda *args, **kwargs: pytest.fail("a next-round DFlash chain was drawn")
@@ -143,7 +143,7 @@ def test_sampled_rejection_commits_only_anchor_and_publishes_target_residual(dfl
         stream.sampling = Sampling(1234, .7)
     # Independent p assigns zero mass to the proposed20, so first-candidate
     # rejection and the point-mass residual50 are certain for every RNG value.
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows",
+    monkeypatch.setattr("providerone.cuda.sampling.effective_rows",
                         lambda logits, sampling: [ProbabilityRow([50], [1.0]) for _ in logits])
     decoder.round()
     assert events[0][1] == [2, 2]

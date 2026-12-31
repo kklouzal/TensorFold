@@ -1,11 +1,11 @@
-"""Checkpoints TensorFold has no recipe for: detected from config.json alone, refused or noted with the way forward."""
+"""Checkpoints ProviderOne has no recipe for: detected from config.json alone, refused or noted with the way forward."""
 
 import json
 from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, families
+from providerone import cli, families
 
 MLX4 = {"model_type": "glm5_next", "quantization": {"group_size": 64, "bits": 4},
         "quantization_config": {"group_size": 64, "bits": 4}}
@@ -69,7 +69,7 @@ def test_a_family_can_read_every_exl3_codebook_and_width():
 
 
 def test_glm_reads_mias_exl3_checkpoint_as_an_experiment(tmp_path, capsys):
-    from tensorfold.families import glm5_next
+    from providerone.families import glm5_next
 
     (tmp_path / "config.json").write_text(json.dumps(EXL3))
     glm5_next.check(tmp_path)
@@ -93,14 +93,14 @@ def test_unknown_model_types_point_to_the_recipe_book(tmp_path):
 def test_flash_next_is_found_by_either_model_type_its_exports_carry(tmp_path, kind):
     config = {"model_type": kind, "text_config": {"model_type": kind + "_text"}}
     (tmp_path / "config.json").write_text(json.dumps(config))
-    assert families.detect(tmp_path).module == "tensorfold.families.qwen4_exp"
+    assert families.detect(tmp_path).module == "providerone.families.qwen4_exp"
 
 
 def test_serve_refuses_an_unreadable_checkpoint_before_downloading(tmp_path, capsys, monkeypatch):
     # a GPTQ Qwen3.8 dense checkpoint: no engine of that family reads it (NVFP4 ModelOpt ones it does, on CUDA)
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_5",
                                                       "quantization_config": {"quant_method": "gptq", "bits": 4}}))
-    monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("PROVIDERONE_NO_UPDATE_CHECK", "1")
     assert cli.main(["serve", str(tmp_path)]) == 1
     err = capsys.readouterr().err
     assert "gptq" in err and "recipe book" in err
@@ -119,10 +119,10 @@ def test_qwen_dense_reads_nvfp4_on_cuda():
 ])
 def test_serve_refuses_unsupported_cuda_formats_before_downloading(tmp_path, capsys, monkeypatch, config,
                                                                             named):
-    from tensorfold import hub
+    from providerone import hub
 
     (tmp_path / "config.json").write_text(json.dumps(config))
-    monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("PROVIDERONE_NO_UPDATE_CHECK", "1")
     monkeypatch.setattr(hub, "resolve", lambda *a, **kw: pytest.fail("downloaded before refusing"))
     assert cli.main(["serve", str(tmp_path)]) == 1
     assert named in capsys.readouterr().err
@@ -131,7 +131,7 @@ def test_serve_refuses_unsupported_cuda_formats_before_downloading(tmp_path, cap
 def test_untested_hugging_face_checkpoints_get_a_note(capsys):
     family = _family(DRAFTER="owner/drafter")
     cli._note_untested(family, "someone/other-conversion")
-    assert "not a checkpoint TensorFold is tested with" in capsys.readouterr().out
+    assert "not a checkpoint ProviderOne is tested with" in capsys.readouterr().out
     for model in ("owner/tested", "owner/drafter", "/local/folder"):
         cli._note_untested(family, model)
         assert capsys.readouterr().out == ""

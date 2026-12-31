@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.execution_observations import ExecutionObservations, indexer_counts
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.execution_observations import ExecutionObservations, indexer_counts
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 @pytest.mark.parametrize("ratio,budget", [(3, 8), (4, 8), (4, 11), (4, 2048), (7, 23)])
@@ -180,9 +180,9 @@ def test_cached_mtp_boundary_refresh_is_counted_at_its_pre_restore_position():
 def test_failed_admission_observation_retires_its_borrowed_state_and_preserves_failures(
         monkeypatch, failure_type, phase, cleanup_failed):
     pytest.importorskip("torch")
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import multi
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
 
     decoder = object.__new__(multi.MultiDecoder)
     decoder.controller = AdaptiveController(slots=1, row_budget=4, proposal_limit=3, prefill_tokens=2)

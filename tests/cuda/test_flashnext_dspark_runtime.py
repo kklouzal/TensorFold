@@ -5,15 +5,15 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.decode import Engine
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights
-from tensorfold.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State, KVNumericError
+from providerone.engine.exact_sampling import Sampling
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.decode import Engine
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_cuda import DSparkCUDA, DeviceWeights
+from providerone.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime
+from providerone.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
+from providerone.families.qwen4_exp.cuda.state import Buffers, State, KVNumericError
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native family composition")
 

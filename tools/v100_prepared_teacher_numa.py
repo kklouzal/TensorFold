@@ -18,18 +18,18 @@ else:
     import v100_onecat_combinations as base
 
 legacy = base.legacy
-SCHEMA = 'tensorfold.v100-prepared-expert-teacher-numa-operation-v2'
+SCHEMA = 'providerone.v100-prepared-expert-teacher-numa-operation-v2'
 MODE = 'owned-prepared-expert-teacher-numa-model-v2'
-HOST_RESULT_SCHEMA = 'tensorfold.owned-prepared-expert-teacher-numa-operation-result-v2'
-RESULT_SCHEMA = 'tensorfold.prepared-expert-teacher-numa-model-result-v2'
-CLIENT_SCHEMA = 'tensorfold.prepared-expert-teacher-numa-client-v2'
-CLIENT_REPORT_SCHEMA = 'tensorfold.prepared-expert-teacher-numa-client-report-v2'
+HOST_RESULT_SCHEMA = 'providerone.owned-prepared-expert-teacher-numa-operation-result-v2'
+RESULT_SCHEMA = 'providerone.prepared-expert-teacher-numa-model-result-v2'
+CLIENT_SCHEMA = 'providerone.prepared-expert-teacher-numa-client-v2'
+CLIENT_REPORT_SCHEMA = 'providerone.prepared-expert-teacher-numa-client-report-v2'
 SCOPE = base.SCOPE
-NUMA_SCHEMA = 'tensorfold.prepared-teacher-numa-input-v1'
+NUMA_SCHEMA = 'providerone.prepared-teacher-numa-input-v1'
 CAPTURE_ROLE = 'verification-cap40-v1'
-POLICY_PURPOSE = 'tensorfold-numa-verification-cap40-worker'
+POLICY_PURPOSE = 'providerone-numa-verification-cap40-worker'
 RECEIPT_DIR = '/evidence/numa'
-PLACEMENT_RELATIVE = 'src/tensorfold/cuda/rank_placement.py'
+PLACEMENT_RELATIVE = 'src/providerone/cuda/rank_placement.py'
 PLACEMENT_MEMBER = 'cuda/rank_placement.py'
 FILES = {'plan': ('numa-plan.json', 1 << 20),
          'baseline_seccomp': ('numa-baseline-seccomp.json', 2 << 20),
@@ -125,7 +125,7 @@ def _read(path, expected, maximum):
 def load_inputs(value, *, placement=None, generator=None):
     """Use the source-owned plan/policy validators; never execute input code."""
     if placement is None:
-        from tensorfold.cuda import rank_placement as placement
+        from providerone.cuda import rank_placement as placement
     if generator is None:
         if __package__:
             from . import generate_numa_seccomp as generator
@@ -173,7 +173,7 @@ def _ref(root, path, expected=None, *, maximum=1 << 20):
 
 def collect(operation, teacher_output, *, native_records=None):
     """Validate all actual placement stages before POST and again after close."""
-    from tensorfold.cuda import rank_placement as placement
+    from providerone.cuda import rank_placement as placement
     root = Path(teacher_output).parent
     inputs = {}
     copied = {**operation['numa']}
@@ -206,7 +206,7 @@ def collect(operation, teacher_output, *, native_records=None):
         pids.add(expected_pid)
         rows.append({'rank': rank, 'pid': expected_pid, 'stages': stages})
     require(len(pids) == 8, 'NUMA readiness requires eight distinct actual workers')
-    return {'schema': 'tensorfold.prepared-teacher-numa-readiness-v1', 'inputs': inputs, 'ranks': rows,
+    return {'schema': 'providerone.prepared-teacher-numa-readiness-v1', 'inputs': inputs, 'ranks': rows,
             'plan_sha256': operation['numa']['plan']['sha256'], 'placement_source': operation['numa']['placement_source']}
 
 
@@ -216,7 +216,7 @@ def evidence(operation, teacher_output, before, native_records):
     root = Path(teacher_output).parent
     ref, raw = _ref(root, Path(teacher_output)/'numa-readiness.json', maximum=8 << 20)
     require(base._quality()._owned_teacher_object(raw) == before, 'published before-generation NUMA gate changed')
-    result = {**after, 'schema': 'tensorfold.prepared-teacher-numa-evidence-v1', 'readiness': ref}
+    result = {**after, 'schema': 'providerone.prepared-teacher-numa-evidence-v1', 'readiness': ref}
     validate_evidence_refs(result)
     return result
 
@@ -299,7 +299,7 @@ def validate_host_operation(host, inner, *, numa_bundle=None):
     projected = {**inner, 'schema': base.SCHEMA, 'mode': base.MODE,
                  'operation': _operation_projection(inner['operation'])}
     base.validate_host_operation(host, projected)
-    require(host['environment'].get('TENSORFOLD_NUMA_RECEIPT_DIR') == RECEIPT_DIR
+    require(host['environment'].get('PROVIDERONE_NUMA_RECEIPT_DIR') == RECEIPT_DIR
             and host['environment'].get('NCCL_IGNORE_CPU_AFFINITY') == '0',
             'NUMA receipt/NCCL affinity environment must be fixed')
     source = inner['operation']['numa']['placement_source']
@@ -324,7 +324,7 @@ def validate_model_result(value):
 
 def validate_evidence_refs(value):
     require(type(value) is dict and set(value) == {'schema', 'inputs', 'readiness', 'ranks', 'plan_sha256', 'placement_source'}
-            and value['schema'] == 'tensorfold.prepared-teacher-numa-evidence-v1'
+            and value['schema'] == 'providerone.prepared-teacher-numa-evidence-v1'
             and type(value['inputs']) is dict and set(value['inputs']) == set(FILES)
             and type(value['ranks']) is list and len(value['ranks']) == 8
             and legacy.sha(value['plan_sha256']), 'closed actual NUMA evidence references required')

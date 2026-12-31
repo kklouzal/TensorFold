@@ -18,7 +18,7 @@ def response(cached=0):
     return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"},
                          "finish_reason": "length"}],
             "usage": {"prompt_tokens": 128, "completion_tokens": 512, "total_tokens": 640},
-            "tensorfold": {"token_ids": list(range(512)), "drafts": True, "cached": cached,
+            "providerone": {"token_ids": list(range(512)), "drafts": True, "cached": cached,
                            "decode_tps": 50., "decode_s": 10., "prefill_s": .5, "ttft_s": .6}}
 
 

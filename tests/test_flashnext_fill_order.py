@@ -8,7 +8,7 @@ pytestmark = pytest.mark.torch
 
 
 def _decoder(prompts):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     m = object.__new__(MultiDecoder)
     m.controller = None
@@ -31,7 +31,7 @@ def test_background_prompts_after_foreground_ones():
 
 
 def test_a_prompt_passed_over_fill_guard_passes_goes_first():
-    from tensorfold.families.qwen4_exp.cuda.multi import FILL_GUARD
+    from providerone.families.qwen4_exp.cuda.multi import FILL_GUARD
 
     m = _decoder([(120_000, False), (2_000, False)])
     short = m.filling[1]
@@ -99,7 +99,7 @@ def test_order_uses_remaining_rows_and_preserves_oldest_equal_prompt():
 
 def test_pieces_cut_at_message_boundaries_within_live_row_limits():
     """A pass holds a prompt's message starts as cuts (its kept states), up to CUTS a piece; a further one ends it."""
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import CUTS
+    from providerone.families.qwen4_exp.cuda.prompt_plan import CUTS
 
     m = _decoder([(9_000, False), (3_000, False)])
     m.prefill_rows, m.share, m.round_s, m.row_s = 4_096, 0.0, None, None
@@ -121,9 +121,9 @@ def test_pieces_cut_at_message_boundaries_within_live_row_limits():
 
 
 def test_scheduler_wires_the_foreground_check_before_starting(monkeypatch):
-    from tensorfold.cuda.scheduler import Scheduler
-    from tensorfold.cuda.streams import Stream
-    import tensorfold.cuda.scheduler as scheduler
+    from providerone.cuda.scheduler import Scheduler
+    from providerone.cuda.streams import Stream
+    import providerone.cuda.scheduler as scheduler
 
     m = SimpleNamespace(arrived=lambda: False)
     started = []

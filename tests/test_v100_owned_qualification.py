@@ -8,8 +8,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli
-from tensorfold.cuda.cohort import FAILURE_FD_ENV
+from providerone import cli
+from providerone.cuda.cohort import FAILURE_FD_ENV
 from tools import launch_cuda_tp as launcher
 from tools import v100_owned_qualification as owned
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
@@ -185,11 +185,11 @@ def test_worker_uses_shared_parser_and_typed_private_capability(channel, monkeyp
 
 @pytest.mark.parametrize("dense", [None, "reference", "native32"])
 def test_dense_worker_selects_before_constructor_and_records_every_rank(channel, monkeypatch, tmp_path, dense):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
     # An omitted selector preserves existing process behavior rather than silently resetting it.
     monkeypatch.setattr(GGUFDense, "implementation", "reference" if dense else "native32")
     monkeypatch.setattr(GGUFConcat, "implementation", "reference")
-    monkeypatch.delenv("TENSORFOLD_SM70_PROFILE", raising=False)
+    monkeypatch.delenv("PROVIDERONE_SM70_PROFILE", raising=False)
     expected = dense or "native32"
     monkeypatch.setattr(owned, "bound_receipt", lambda engine: {"rank": engine.rank})
     calls = []
@@ -212,7 +212,7 @@ def test_dense_worker_selects_before_constructor_and_records_every_rank(channel,
 
 @pytest.mark.parametrize("bad", ["dense", "concat", "profile"])
 def test_dense_trial_mismatch_refuses_receipt_and_ready(channel, monkeypatch, tmp_path, bad):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
     monkeypatch.setattr(GGUFDense, "implementation", "reference" if bad == "dense" else "native32")
     monkeypatch.setattr(GGUFConcat, "implementation", "native32" if bad == "concat" else "reference")
     engine = NS(rank=2, _abort_comm=False,
@@ -226,7 +226,7 @@ def test_dense_trial_mismatch_refuses_receipt_and_ready(channel, monkeypatch, tm
 
 
 def test_dense_trial_refuses_whole_optimized_profile_before_constructor(channel, monkeypatch, tmp_path):
-    monkeypatch.setenv("TENSORFOLD_SM70_PROFILE", "optimized")
+    monkeypatch.setenv("PROVIDERONE_SM70_PROFILE", "optimized")
     monkeypatch.setattr(cli, "cmd_serve", lambda _: pytest.fail("unqualified profile reached constructor"))
     with pytest.raises(ValueError, match="requires the reference SM70 profile"):
         owned.worker(["--dense-implementation", "native32", *worker_args(tmp_path)])
@@ -288,7 +288,7 @@ def test_public_parser_cannot_select_native_and_untyped_marker_fails_closed(tmp_
 @pytest.mark.parametrize("private,rows,reference,gate_up", [(False, None, False, None), (True, None, False, None),
     (True, 40, False, None), (True, None, True, None), (True, None, False, 2), (True, None, False, 4)])
 def test_shared_cuda_factory_gets_private_bool_only_with_capability(monkeypatch, tmp_path, request, private, rows, reference, gate_up):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
     (tmp_path / "config.json").write_text('{"max_position_embeddings":128}')
     calls, options = [], []
     engine = cuda_cli_engine(close=lambda: calls.append("engine-close"))
@@ -298,7 +298,7 @@ def test_shared_cuda_factory_gets_private_bool_only_with_capability(monkeypatch,
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--backend", "cuda", "--no-drafts"])
     selection = None
     if gate_up is not None:
-        from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
+        from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
         selection = _GroupedGateUp(gate_up)
     if private:
         args._owned_expert_qualification = cli._OwnedExpertQualification(
@@ -321,7 +321,7 @@ def test_shared_cuda_factory_gets_private_bool_only_with_capability(monkeypatch,
 
 
 def test_rejected_private_binding_never_builds_listener_and_retires_engine(monkeypatch, tmp_path):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
     (tmp_path / "config.json").write_text('{"max_position_embeddings":128}')
     calls = []
     primary = ValueError("receipt refused")
@@ -337,8 +337,8 @@ def test_rejected_private_binding_never_builds_listener_and_retires_engine(monke
 
 def test_family_wrapper_preserves_private_request_and_normal_default(monkeypatch, tmp_path):
     from gguf_fixture import tiny_model
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine as implementation
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine as implementation
     made = []
     monkeypatch.setattr(implementation, "FlashNextEngine", lambda *a, **k: made.append(k) or NS(**k))
     path = tiny_model(tmp_path / "target.gguf")
@@ -350,7 +350,7 @@ def test_family_wrapper_preserves_private_request_and_normal_default(monkeypatch
     assert made[-1]["_owned_expert_native"] is True and made[-1]["adaptive_sessions"] is True
     qwen4_exp.cuda_engine(path, **options, _owned_expert_native=True, _reference_owner_tiles=True)
     assert made[-1]["_reference_owner_tiles"] is True
-    from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
+    from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
     selection = _GroupedGateUp(2)
     qwen4_exp.cuda_engine(path, **options, _owned_expert_native=True, _owned_expert_gate_up=selection)
     assert made[-1]["_owned_expert_gate_up"] is selection
@@ -366,9 +366,9 @@ def test_family_wrapper_preserves_private_request_and_normal_default(monkeypatch
 def test_bound_projection_checks_actual_plan_policy_resource_and_numerical_owners(monkeypatch, bad):
     """Typed metadata/ownership boundary spies; mocked capability is NOT SM70 evidence."""
     import torch
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.owned_experts import Plan, POLICY
 
     partition = ExpertPartition(8, 0, 512, 640, 4)
     plan = Plan(partition, 2560, 11, 32, 256, False)
@@ -417,13 +417,13 @@ def test_normal_launcher_default_command_is_byte_equivalent(monkeypatch):
     seen = []
     monkeypatch.setattr(launcher, "supervise", lambda commands, envs, **kwargs: seen.extend(commands) or 0)
     assert launcher.main(["--gpus", "0,1", "--", "model", "--context", "8192"]) == 0
-    assert seen == [[*launcher.RANK_NUMA_EXEC, sys.executable, "-m", "tensorfold", "serve", "model", "--context", "8192",
+    assert seen == [[*launcher.RANK_NUMA_EXEC, sys.executable, "-m", "providerone", "serve", "model", "--context", "8192",
                      "--tp", "2", "--rank", str(rank), "--master", "127.0.0.1", "--master-port", "29551"]
                     for rank in (1, 0)]
 
 
 def test_private_capability_refuses_wrong_family_before_weight_resolution(monkeypatch, tmp_path):
-    from tensorfold import families, hub
+    from providerone import families, hub
     family = NS(package=NS(__name__="other.family", cuda_engine=lambda *_a, **_k: None),
                 title="fixture", model_type="fixture")
     monkeypatch.setattr(families, "detect", lambda _: family)
@@ -437,7 +437,7 @@ def test_private_capability_refuses_wrong_family_before_weight_resolution(monkey
 
 @pytest.mark.skipif(sys.platform != "linux", reason="same-host supervisor requires Linux session ownership")
 def test_private_prefix_uses_real_supervisor_failure_and_process_retirement(monkeypatch):
-    import tensorfold.cuda.expert_launch as sessions
+    import providerone.cuda.expert_launch as sessions
     children = []
     original = sessions.subprocess.Popen
     def spawn(*args, **kwargs):
@@ -663,12 +663,12 @@ def history_acceptance_packet(tmp_path, monkeypatch):
         owners = [{'wire': index, 'slot': index, 'slot_generation': 3,
                    'cached_length': 4032, 'prompt_tokens': 4032, 'prompt_token_ids_sha256': pair['prompt_token_ids_sha256']}
                   for index, pair in enumerate(result['cases'].values())]
-        receipt = {'schema': 'tensorfold.private-owned-history-v1', 'rank': rank, 'world': 8,
+        receipt = {'schema': 'providerone.private-owned-history-v1', 'rank': rank, 'world': 8,
                    'prefix_sequence': 19, 'input_sha256': 'b' * 64, 'C': 2, 'N': 4032, 'R': 64, 'L': 4096,
                    'coordinate_profile_identity': 'a' * 64, 'plan_identity': ['owned', 8, 4], 'owners': owners,
                    'run_identity': 'c' * 32, 'server_instance_id': client['initial_stats']['server']['instance_id']}
         startup = {key: copy.deepcopy(receipt[key]) for key in ('run_identity', 'server_instance_id', 'coordinate_profile_identity', 'plan_identity')}
-        startup.update(schema='tensorfold.private-owned-qualification-v1', rank=rank, world=8)
+        startup.update(schema='providerone.private-owned-qualification-v1', rank=rank, world=8)
         startup['history_host_obligation'] = {'input_sha256': 'b' * 64}
         (root / f'history-rank-{rank}.json').write_text(json.dumps(receipt))
         (root / f'rank-{rank}.json').write_text(json.dumps(startup))
@@ -723,17 +723,17 @@ def test_offline_acceptor_recomputes_actual_mode_work(history_acceptance_packet,
     result = report['supplied_long']
     if bad == 'no-work':
         for pair in result['cases'].values():
-            pair['mtp']['tensorfold']['drafted'] = 0
+            pair['mtp']['providerone']['drafted'] = 0
         for row in result['concurrent']['results']:
-            row['reply']['tensorfold']['drafted'] = 0
+            row['reply']['providerone']['drafted'] = 0
     elif bad == 'mtp-dispatch':
-        result['cases']['case-0']['mtp']['tensorfold']['drafts'] = False
+        result['cases']['case-0']['mtp']['providerone']['drafts'] = False
     elif bad == 'serial-dispatch':
-        result['cases']['case-0']['serial']['tensorfold']['drafts'] = True
+        result['cases']['case-0']['serial']['providerone']['drafts'] = True
     elif bad == 'serial-work':
-        result['cases']['case-0']['serial']['tensorfold']['drafted'] = 1
+        result['cases']['case-0']['serial']['providerone']['drafted'] = 1
     else:
-        result['cases']['case-0']['mtp']['tensorfold']['drafted'] = True
+        result['cases']['case-0']['mtp']['providerone']['drafted'] = True
     assert result['drafted_total'] > 0
     client.write_text(json.dumps(report))
     with pytest.raises(ValueError):
@@ -742,8 +742,8 @@ def test_offline_acceptor_recomputes_actual_mode_work(history_acceptance_packet,
 
 def test_family_forwards_only_nonempty_private_host_obligation(monkeypatch, tmp_path):
     from gguf_fixture import tiny_model
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine as implementation
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine as implementation
     made = []
     monkeypatch.setattr(implementation, 'FlashNextEngine', lambda *a, **k: made.append(k) or NS(**k))
     path = tiny_model(tmp_path / 'target.gguf')
@@ -759,7 +759,7 @@ def test_family_forwards_only_nonempty_private_host_obligation(monkeypatch, tmp_
 
 
 def test_private_observer_resource_plan_pays_all_ranks_and_future_work(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+    from providerone.families.qwen4_exp.cuda import retention_resources as resources
     monkeypatch.setattr(resources, '_json_payload_policy', lambda: NS(identity='selected-layout-boundary-spy', frame_work=4096))
     small = owned._history_resources(2, 1536)
     large = owned._history_resources(27, 1024 + 256 * 27)
@@ -869,7 +869,7 @@ def test_private_benchmark_events_exact_cohort_identity_and_full_active_owner_pr
     assert snapshot['prompt_hashes'] == sorted(row['prompt_sha256'] for row in cohort['requests'])
     assert snapshot['prefill_ms'] > 0 and snapshot['decode_ms'] > 0
     assert [event.records for event in events] == [1, 1, 1, 1]
-    from tensorfold.server.stats import INSTANCE_ID
+    from providerone.server.stats import INSTANCE_ID
     assert observer.published['server_instance_id'] == INSTANCE_ID
     published = observer.published
     credited = []
@@ -891,7 +891,7 @@ def test_benchmark_plan_does_not_add_public_cli_flag():
 
 def test_router_input_is_bounded_strict_and_distinct(tmp_path):
     path = tmp_path / 'input.json'
-    data = {'schema': 'tensorfold.router-row-input-v1', 'run_identity': 'a' * 32,
+    data = {'schema': 'providerone.router-row-input-v1', 'run_identity': 'a' * 32,
             'prompt_token_ids_sha256': ['b' * 64, 'c' * 64]}
     path.write_text(json.dumps(data))
     assert owned._router_input(path)[0] == data
@@ -954,7 +954,7 @@ def test_router_resources_fund_host_payload_without_device_allocation(tmp_path):
 @pytest.mark.parametrize('fault', [None, 'bank', 'segments', 'marker'])
 def test_router_capture_selects_c8_and_alone_once_preserving_original_calls_and_states(tmp_path, monkeypatch, fault):
     import hashlib
-    data = {'schema': 'tensorfold.router-row-input-v1', 'run_identity': 'a' * 32,
+    data = {'schema': 'providerone.router-row-input-v1', 'run_identity': 'a' * 32,
             'prompt_token_ids_sha256': [owned._prompt_digest([2] * 64), owned._prompt_digest([7] * 64)]}
     events, files, marker = [], [], tmp_path / 'router-row-stage.json'
     placement = NS(indexer_owner=lambda slot, layer: (slot + layer) % 8,
@@ -1007,7 +1007,7 @@ def test_router_capture_selects_c8_and_alone_once_preserving_original_calls_and_
     observer = owned._RouterRows(engine, data, 'd' * 64, {'receipt_bytes_limit': 200000}, tmp_path)
     observer.install()
     def phase(stage):
-        marker.write_text(json.dumps({'schema': 'tensorfold.router-row-stage-v1',
+        marker.write_text(json.dumps({'schema': 'providerone.router-row-stage-v1',
                                      'run_identity': 'wrong' if fault == 'marker' else 'a' * 32, 'stage': stage}))
         return decoder.round()
     if fault:
@@ -1191,8 +1191,8 @@ def test_parent_forwards_reference_tile_preparation_to_all_workers(monkeypatch, 
 
 
 def test_reference_receipt_requires_all_actual_journalled_roles_and_fresh_source(monkeypatch):
-    from tensorfold.cuda.sm70 import reference_owner_tiles as module
-    from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles
+    from providerone.cuda.sm70 import reference_owner_tiles as module
+    from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles
     identity = {"policy": "reference-owner-tile128-preparation-v1", "source_sha256": "b" * 64}
     monkeypatch.setattr(module, "preparation_identity", lambda: identity)
     owners = {}
@@ -1286,8 +1286,8 @@ def test_scheduler_trace_wrap_preserves_arguments_return_and_authentic_error(mon
 
 def test_scheduler_trace_labels_actual_attention_work_and_dynamic_half_glue_bindings(monkeypatch, tmp_path):
     import torch
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import history_owner, glue
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import history_owner, glue
     before_cuda = torch.cuda.is_initialized()
     names = [(history_owner, name) for name in ('partial_statistics', 'merge_statistics', 'normalized_partial')]
     names += [(family_ops, name) for name in ('hc_writeback', 'hc_normed', 'hc_act', 'hc_mix')]
@@ -1409,7 +1409,7 @@ def _one_teacher_client(tmp_path, monkeypatch, mutate=None):
     reply = {'choices': [{'index': 0, 'text': 'plain completion', 'finish_reason': 'length'}],
              'usage': {'prompt_tokens': 2, 'completion_tokens': 2, 'total_tokens': 4,
                        'prompt_tokens_details': {'cached_tokens': 0}},
-             'tensorfold': {'token_ids': [3, 4], 'token_sha': hashlib.sha256(b'3,4').hexdigest()[:12],
+             'providerone': {'token_ids': [3, 4], 'token_sha': hashlib.sha256(b'3,4').hexdigest()[:12],
                             'drafts': False, 'drafted': 0, 'accepted': 0, 'cached': 0}}
     for rank in range(8):
         (tmp_path / f'rank-{rank}.json').write_text(json.dumps({
@@ -1450,13 +1450,13 @@ def test_teacher_client_rejects_protocol_or_actual_profile_without_retry(tmp_pat
     def mutate(label, value):
         if label == 'teacher-completion':
             if fault == 'hash':
-                value['tensorfold']['token_sha'] = '0' * 12
+                value['providerone']['token_sha'] = '0' * 12
             if fault == 'cached':
-                value['tensorfold']['cached'] = 1
+                value['providerone']['cached'] = 1
             if fault == 'cached-bool':
                 value['usage']['prompt_tokens_details']['cached_tokens'] = False
             if fault == 'drafts':
-                value['tensorfold']['drafts'] = True
+                value['providerone']['drafts'] = True
             if fault == 'finish':
                 value['choices'][0]['finish_reason'] = None
             if fault == 'text':
@@ -1537,7 +1537,7 @@ def test_teacher_native_observation_is_after_resource_fence_and_no_retry(monkeyp
                 _close_resources=lambda: events.append('positive-resource-fence') or 'unchanged')
     def record(required, **kwargs):
         events.append('observation')
-        assert required == ['tf_gguf_'] and kwargs['rank'] == 3
+        assert required == ['p1_gguf_'] and kwargs['rank'] == 3
         assert kwargs['limits'] == owned._model_contract().MODEL_OBSERVER_LIMITS
     selected = {'module': NS(record_native_elfs=record), 'directory': tmp_path}
     owned._attach_teacher_native_observer(engine, selected)
@@ -1554,7 +1554,7 @@ def test_attention_sdk_observation_keeps_existing_fence_and_limits(tmp_path):
     engine = NS(rank=1, _owned_teacher_frames=NS(finished=True,failed=None),
         _teacher_attention_provider_paths=paths, _close_resources=lambda:events.append('fence'))
     def record(required, **kwargs):
-        assert events == ['fence'] and required == ['tf_gguf_']
+        assert events == ['fence'] and required == ['p1_gguf_']
         assert kwargs['provider_paths'] == paths and kwargs['limits'] == owned._model_contract().MODEL_OBSERVER_LIMITS
         events.append('observed')
     owned._attach_teacher_native_observer(engine,{'module':NS(record_native_elfs=record),'directory':tmp_path})
@@ -1956,8 +1956,8 @@ def test_late_trace_cli_requires_both_owners_before_parent_output(tmp_path, tail
 @pytest.mark.parametrize('failure', [False, True])
 def test_late_trace_install_observes_the_actual_prepare_binding_without_gpu_readback(tmp_path, monkeypatch, failure):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import history_owner
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import history_owner
+    from providerone.cuda.sm70 import family_ops
     names = [(history_owner, name) for name in ('partial_statistics', 'merge_statistics', 'normalized_partial')]
     names += [(family_ops, name) for name in ('hc_writeback', 'hc_normed', 'hc_act', 'hc_mix')]
     for owner, name in names:
@@ -2111,8 +2111,8 @@ def test_late_trace_cancellation_metadata_failure_still_retires_profiler(tmp_pat
 
 def test_initial_trace_selection_write_failure_survives_failed_setup_notification(channel, tmp_path, monkeypatch):
     from tools import bench_concurrent
-    from tensorfold.families.qwen4_exp.cuda import history_owner
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import history_owner
+    from providerone.cuda.sm70 import family_ops
     names = [(history_owner, name) for name in ('partial_statistics', 'merge_statistics', 'normalized_partial')]
     names += [(family_ops, name) for name in ('hc_writeback', 'hc_normed', 'hc_act', 'hc_mix')]
     for owner, name in names:
@@ -2281,7 +2281,7 @@ def test_common_native_observer_prepaid_once_and_teacher_key_contract_unchanged(
 
 
 def _closed_benchmark_engine(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     pair = get_pair('int8')
     coordinate, position = 'a' * 64, 'b' * 64
     identity = (pair.identity, 'working-policy', ('logical-context-v1', 262144),
@@ -2525,7 +2525,7 @@ def _benchmark_aggregate_fixture(tmp_path, *, semantic_rank=None, producer_rank=
             'grouped_gate_up': None, 'reference_tile_preparation': {'requested': False}}
         if rank == producer_rank:
             startup['grouped_gate_up'] = {'requested': 'grouped-v1'}
-        summary = {'schema': 'tensorfold.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
+        summary = {'schema': 'providerone.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
             'closed': True, 'finished': True, 'failed': False, 'benchmark_plan_sha256': 'c' * 64,
             'benchmark_client_sha256': 'd' * 64, 'run_identity': plan['run_identity'],
             'server_instance_id': f'worker-{rank}', 'actual_owned_profile': copy.deepcopy(profile),
@@ -2536,10 +2536,10 @@ def _benchmark_aggregate_fixture(tmp_path, *, semantic_rank=None, producer_rank=
         write(native / f'benchmark-closed-rank-{rank}-pid-{100+rank}.json', {
             'rank': rank, 'PID': 100 + rank, 'operation_limits': contract.MODEL_OBSERVER_LIMITS,
             'missing_required_prefixes': [], 'observer': {'sha256': 'f' * 64},
-            'mapped_elfs': [{'name': 'tf_gguf_fixture', 'sha256': 'a' * 64}]})
-    write(output / 'benchmark-client-report.json', {'schema': 'tensorfold.owned-benchmark-client-report-v1',
+            'mapped_elfs': [{'name': 'p1_gguf_fixture', 'sha256': 'a' * 64}]})
+    write(output / 'benchmark-client-report.json', {'schema': 'providerone.owned-benchmark-client-report-v1',
         'complete': True, 'matrix_passed': True, 'observed_trace': True, 'P3_valid': False})
-    write(output / 'matrix-results.json', {'schema': 'tensorfold.phase-matrix-result-v1', 'plan': plan,
+    write(output / 'matrix-results.json', {'schema': 'providerone.phase-matrix-result-v1', 'plan': plan,
         'passed': True, 'unrun_cohorts': []})
     selected = owned._trace_prefill_selection(plan, 1)
     selected.update(status='OBSERVED', boundary_start=1, actual_start=1, actual_count=1,
@@ -2560,7 +2560,7 @@ def test_benchmark_actual_aggregate_seals_all_eight_and_preserves_rank_local_obs
     output, prepared = _benchmark_aggregate_fixture(tmp_path)
     result = owned._benchmark_model_result(output, prepared)
     assert contract.validate_benchmark_model_result(result) is result
-    assert result['schema'] == 'tensorfold.owned-benchmark-model-result-v1' and result['P3_valid'] is False
+    assert result['schema'] == 'providerone.owned-benchmark-model-result-v1' and result['P3_valid'] is False
     assert [row['rank'] for row in result['rank_receipts']] == list(range(8))
     assert result['startup_receipts'][7]['file'] == 'benchmark/rank-7.json'
     assert result['rank_receipts'][7]['file'] == 'benchmark/benchmark-rank7/summary.json'
@@ -2584,7 +2584,7 @@ def test_benchmark_actual_aggregate_refuses_rebound_single_rank_semantic_or_sele
 
 @pytest.mark.parametrize('no_graphs', [True, False])
 def test_teacher_preflight_keeps_none_context_slots_and_explicit_graph_intent(monkeypatch, no_graphs):
-    from tensorfold.cuda.sm70.execution_policy import PROFILE_ENV
+    from providerone.cuda.sm70.execution_policy import PROFILE_ENV
     monkeypatch.delenv(PROFILE_ENV, raising=False)
     args = NS(draft_method='none', no_graphs=no_graphs, context=262144, parallel='24',
               indexer_history='gpu', vram_experts=None)
@@ -2804,13 +2804,13 @@ def test_c24_trace_actual_owner_refuses_before_tokenizer_or_observer(tmp_path, m
 
 
 def _cold_q8_receipt_fixture(family='sm70-paged-owner-rn-ex2-p2051-v1'):
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     owner = object.__new__(OwnerBuffers)
     owner._empty_resources()
     owner.rows, owner.prefill = 24, False
     owner.native_pair = get_pair('int8')
-    module = NS(__name__='tf_sm70_family_actual', __file__='/actual/cache/tf_sm70_family_actual.so',
+    module = NS(__name__='p1_sm70_family_actual', __file__='/actual/cache/p1_sm70_family_actual.so',
                 owned_q8_prepare=lambda *args: pytest.fail('cold receipt invoked native work'))
     owner.owned_q8_preparation = module
     owner.native_kernel_family = family
@@ -2819,11 +2819,11 @@ def _cold_q8_receipt_fixture(family='sm70-paged-owner-rn-ex2-p2051-v1'):
     record = {'prepared': True, 'bound_states': 24,
               'owned_q8_preparation': {'policy': 'owned-q8-decode-preparation-v1', 'module': module.__name__,
                                        'rows_per_call': 1, 'qualified': False}}
-    from tensorfold.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_execution import RN_KERNEL_FAMILY, ATEN_KERNEL_FAMILY
     if family == RN_KERNEL_FAMILY:
         record['kernel_family'] = family
     else:
-        from tensorfold.cuda.sm70.attention_backends import OwnerTiles, FlashOwnerTiles
+        from providerone.cuda.sm70.attention_backends import OwnerTiles, FlashOwnerTiles
         name, expected = ('aten_tiles', OwnerTiles) if family == ATEN_KERNEL_FAMILY else ('flash_tiles', FlashOwnerTiles)
         tiles = object.__new__(expected)
         tiles.closed = False
@@ -2841,7 +2841,7 @@ def _cold_q8_receipt_fixture(family='sm70-paged-owner-rn-ex2-p2051-v1'):
 @pytest.mark.parametrize('family', ['sm70-paged-owner-rn-ex2-p2051-v1',
     'aten-cutlass-q8-normalized-lse-owner-v1', 'flash-v100-q8-normalized-lse-owner-v1'])
 def test_cold_q8_receipt_reads_retained_owner_without_loading_or_invoking(monkeypatch, family):
-    from tensorfold.cuda.sm70 import family_native
+    from providerone.cuda.sm70 import family_native
     engine, owner, _ = _cold_q8_receipt_fixture(family)
     monkeypatch.setattr(family_native, 'extension', lambda: pytest.fail('forced native load'))
     receipt = owned._owned_q8_preparation_receipt(engine)
@@ -2903,7 +2903,7 @@ def test_window_q8_receipt_distinguishes_actual_role_and_cold_dispatch_contract(
                                   'state-count', 'family', 'owner-family', 'prepared-family', 'prepared-graph',
                                   'graph', 'unowned-pair', 'policy', 'module', 'path', 'callable'])
 def test_cold_q8_receipt_refuses_unbound_or_inconsistent_metadata(fault):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     engine, owner, record = _cold_q8_receipt_fixture()
     if fault == 'closed':
         owner.closed = True
@@ -2962,7 +2962,7 @@ def test_cold_q8_receipt_refuses_mismatched_normalized_attention_owner(family, f
 
 
 def test_allrank_existing_publication_carries_cold_Q8_evidence(channel, monkeypatch, tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
     monkeypatch.setattr(owned, 'bound_receipt', lambda engine: {'rank': engine.rank})
     monkeypatch.setattr(owned, '_grouped_gate_up_receipt', lambda *args: {})
     monkeypatch.setattr(owned, '_reference_tile_receipt', lambda *args: {})
@@ -3124,8 +3124,8 @@ def test_observer_failure_prints_bounded_primary_before_supervisor_notification(
         owned._observer_failure(engine, primary)
     assert engine._abort_comm is True and len(events) == 1
     line = events[0].strip()
-    assert line.startswith('[tensorfold] private observer failure ')
-    record = json.loads(line.removeprefix('[tensorfold] private observer failure '))
+    assert line.startswith('[providerone] private observer failure ')
+    record = json.loads(line.removeprefix('[providerone] private observer failure '))
     assert record['rank'] == 3 and record['type'] == 'ValueError' and len(record['message']) == 2048
     assert record['message'].startswith('ragged accounting requires exactly 36')
     assert record['where'].startswith('test_v100_owned_qualification.py:')

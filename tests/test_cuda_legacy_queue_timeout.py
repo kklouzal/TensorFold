@@ -7,10 +7,10 @@ import time
 
 import pytest
 
-from tensorfold.cleanup import finish
-from tensorfold.cuda import scheduler as scheduling
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.errors import CapacityError
+from providerone.cleanup import finish
+from providerone.cuda import scheduler as scheduling
+from providerone.cuda.scheduler import Scheduler
+from providerone.server.errors import CapacityError
 
 
 class Busy:
@@ -85,7 +85,7 @@ def test_legacy_admission_takes_a_queue_timeout_but_not_fifo_byte_limits():
 def test_gemma4_tp8_serve_options_take_only_the_queue_timeout():
     from types import SimpleNamespace as NS
 
-    from tensorfold.serve_options import _fifo_options
+    from providerone.serve_options import _fifo_options
 
     gemma = NS(model_type="gemma4")
 

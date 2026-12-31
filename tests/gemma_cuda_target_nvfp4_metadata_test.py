@@ -5,8 +5,8 @@ from copy import deepcopy
 import pytest
 
 from gemma_cuda_target_metadata_test import tiny_config
-from tensorfold.families.gemma4.cuda.nvfp4_weights import CT_PREFIX, ct_tensor_contract, validate_headers
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.nvfp4_weights import CT_PREFIX, ct_tensor_contract, validate_headers
+from providerone.families.gemma4.cuda.weights import Config
 
 
 def fixture(**text):

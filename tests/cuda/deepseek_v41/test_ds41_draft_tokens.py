@@ -85,11 +85,11 @@ def _gumbel(seed, position, ids):
 def worker(rank, world, port, replays, timings):
     import hashlib
 
-    from tensorfold.cuda import small_gather
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import ds41_draft_tokens as dt
-    from tensorfold.cuda.sm70.ds41_reject import DRAFT_SALT
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.cuda import small_gather
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import ds41_draft_tokens as dt
+    from providerone.cuda.sm70.ds41_reject import DRAFT_SALT
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
 
     os.environ.setdefault(small_gather.ENV, str(small_gather.MAX_CAPACITY))
     torch.cuda.set_device(0)

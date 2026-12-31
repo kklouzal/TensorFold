@@ -3,7 +3,7 @@
 Supply the original ggml-quants.c and ggml-common.h from the revision below.
 They are read-only reference inputs, never installed or edited. The small C shim
 only supplies the documented half conversion and exports the selected routines.
-No TensorFold decoder or codebook participates in the oracle.
+No ProviderOne decoder or codebook participates in the oracle.
 """
 
 import argparse
@@ -63,7 +63,7 @@ static float fp16_to_fp32(uint16_t bits) {
     if compiler is None:
         raise RuntimeError("a C compiler is required to regenerate the independent fixture")
     arrays = {}
-    with tempfile.TemporaryDirectory(prefix="tf-ggml-wire-") as folder:
+    with tempfile.TemporaryDirectory(prefix="p1-ggml-wire-") as folder:
         directory = Path(folder)
         shutil.copyfile(common, directory / "ggml-common.h")
         (directory / "oracle.c").write_text(shim)

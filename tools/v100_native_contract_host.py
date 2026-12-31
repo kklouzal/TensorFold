@@ -43,7 +43,7 @@ else:
     from openai_protocol import object_json
     from worker_lifetime import raise_failures
 
-SCHEMA = "tensorfold.native-contract-host-v1"
+SCHEMA = "providerone.native-contract-host-v1"
 SHA = re.compile(r"[0-9a-f]{64}\Z")
 UUID = re.compile(r"GPU-[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}\Z")
 LIMIT = 8 << 20
@@ -252,7 +252,7 @@ def validate_spec(raw):
         for key in contract.FILES:
             expected = raw['numa'][key]
             require(inputs.get(expected['path']) == expected, 'sealed NUMA payload lacks exact outer input authority')
-        require(env.get('TENSORFOLD_NUMA_RECEIPT_DIR') == contract.RECEIPT_DIR
+        require(env.get('PROVIDERONE_NUMA_RECEIPT_DIR') == contract.RECEIPT_DIR
                 and env.get('NCCL_IGNORE_CPU_AFFINITY') == '0', 'fixed NUMA receipt/NCCL environment required')
     require(str(operator / "v100_native_contract_driver.py") in inputs, "canonical driver input hash required")
     inner_identity = inputs.get(str(operator / Path(argv[3]).name))
@@ -307,7 +307,7 @@ def validate_spec(raw):
 
 def source_inventory(spec):
     raw = object_json(bound_file(spec["source"]["manifest"]))
-    require(raw.get("schema") == "tensorfold.reviewed-test-only-input-fixture-v1"
+    require(raw.get("schema") == "providerone.reviewed-test-only-input-fixture-v1"
             and raw.get("snapshot_clean_commit") is False and raw.get("base_app_image") == spec.get("verification_launcher", {}).get("base_image_id", spec["image_id"])
             and raw.get("source_host") == spec["source"]["root"]
             and type(raw.get("base_commit")) is str and re.fullmatch(r"[0-9a-f]{40}", raw["base_commit"])
@@ -385,7 +385,7 @@ def validate_data(spec):
         result = {key: inner[key] for key in ('mode', 'source_commit', 'image_id', 'operation')}
     else:
         mode = "cuda" if spec["uuids"] else "cpu"
-        require(inner.get("schema") == "tensorfold.v100-native-contract.v1" and inner.get("mode") == mode
+        require(inner.get("schema") == "providerone.v100-native-contract.v1" and inner.get("mode") == mode
                 and inner.get("UUIDs") == spec["uuids"] and inner.get("SM") == ([7, 0] if spec["uuids"] else [])
                 and inner.get("image_id") == spec["image_id"], "host/inner mode, devices or image differ")
         result = {key: inner[key] for key in ("mode", "source_commit", "image_id", "modules")}
@@ -426,7 +426,7 @@ def create_argv(spec, output):
     mounts = {m["target"]: m for m in spec["mounts"]}
     require(mounts["/evidence"]["source"] == str(output), "output/evidence mount differs")
     r = spec["resources"]
-    argv = ["docker", "create", "--name", spec["name"], "--label", "org.tensorfold.native-contract=" + ownership_label(spec),
+    argv = ["docker", "create", "--name", spec["name"], "--label", "org.providerone.native-contract=" + ownership_label(spec),
             "--runtime", "nvidia" if spec["uuids"] else "runc",
             *(["--gpus", '"device=' + ",".join(spec["uuids"]) + '"'] if spec["uuids"] else []),
             "--ipc", r["ipc"], "--network", "none", "--read-only", "--user", "1000:1000",
@@ -453,7 +453,7 @@ def create_argv(spec, output):
 
 def owns_container(document, spec, cid):
     return (document.get("Id") == cid and document.get("Name") == "/" + spec["name"]
-            and document.get("Config", {}).get("Labels", {}).get("org.tensorfold.native-contract") == ownership_label(spec))
+            and document.get("Config", {}).get("Labels", {}).get("org.providerone.native-contract") == ownership_label(spec))
 
 
 def admit(document, spec, cid):
@@ -561,7 +561,7 @@ def verification_receipt(raw, spec, expected):
     """Bind trusted inner PREQUAL evidence, never a substitute provider loader."""
     fields = {"schema", "mode", "image_id", "source_commit", "verification_launcher", "PID", "uids", "gids", "caps",
               "launcher", "python", "providers", "runtime", "loader_environment", "NoNewPrivs"}
-    require(type(raw) is dict and set(raw) == fields and raw["schema"] == "tensorfold.verification-launcher-preflight-v1"
+    require(type(raw) is dict and set(raw) == fields and raw["schema"] == "providerone.verification-launcher-preflight-v1"
             and raw["mode"] == VERIFICATION_MODE and raw["verification_launcher"] == spec["verification_launcher"]
             and raw["image_id"] == spec["image_id"] and raw["source_commit"] == expected["source_commit"],
             "verification prequalification receipt identity/schema differs")
@@ -589,7 +589,7 @@ def verification_receipt(raw, spec, expected):
             and type(launcher["source"].get("mode")) is int, "launcher source identity types differ")
     require(raw["runtime"] == expected["runtime"], "prequalification installed App/SDK/FD/Torch differs")
     providers = raw["providers"]
-    require(type(providers) is dict and providers.get("schema") == "tensorfold.native-elf-observation-v3"
+    require(type(providers) is dict and providers.get("schema") == "providerone.native-elf-observation-v3"
             and providers.get("identity_method") == "kernel-vma-backed-fd-v1" and type(providers.get("PID")) is int
             and providers["PID"] == 1 and providers.get("missing_required_provider_paths") == []
             and providers.get("required_providers") == contract["providers"], "provider FD proof summary differs")
@@ -629,7 +629,7 @@ def process_group_allowed(cgroups, owned):
 
 
 def suite_result(raw, mode):
-    require(type(raw) is dict and raw.get("schema") == "tensorfold.native-contract-result-v1" and raw.get("mode") == mode
+    require(type(raw) is dict and raw.get("schema") == "providerone.native-contract-result-v1" and raw.get("mode") == mode
             and {"pytest_exit", "JUnit", "post_errors", "primary_error", "diagnostic_errors", "context_fatal", "source_after_match", "first_failure_observed"} <= set(raw), "inner result schema differs")
     require(type(raw["post_errors"]) is list and type(raw["diagnostic_errors"]) is list, "inner error journals must be lists")
     require(type(raw.get("pytest_exit")) is int and raw["pytest_exit"] == 0 and not raw.get("post_errors")
@@ -896,10 +896,10 @@ def request_cancel(output, token):
     with _io().owned_descriptor(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW) as directory:
         require(os.fstat(directory).st_uid == os.getuid(), "control directory owner differs")
         identity = _read_at(directory, "controller-identity.json")
-        require(identity.get("schema") == "tensorfold.native-contract-control-v1"
+        require(identity.get("schema") == "providerone.native-contract-control-v1"
                 and identity.get("run_token") == token, "stale/reused operation identity")
         name = "cancel-" + token + ".json"
-        message = {"schema": "tensorfold.native-contract-cancel-v1", "run_token": token}
+        message = {"schema": "providerone.native-contract-cancel-v1", "run_token": token}
         try:
             existing = _read_at(directory, name)
         except FileNotFoundError:
@@ -942,7 +942,7 @@ def cancellation(directory, token):
         value = _read_at(directory, "cancel-" + token + ".json")
     except FileNotFoundError:
         return False
-    require(value == {"schema": "tensorfold.native-contract-cancel-v1", "run_token": token},
+    require(value == {"schema": "providerone.native-contract-cancel-v1", "run_token": token},
             "invalid operation-owned cancellation request")
     return True
 
@@ -973,14 +973,14 @@ def run(spec, output, system=None, *, spec_identity=None):
     primary, errors, cid, process, log, before, pre, final = None, [], None, None, None, None, None, None
     owned, cancelled, control_fd = False, [None], None
     previous = {}
-    outcome = {"schema": "tensorfold.native-contract-host-result-v1", "name": spec["name"], "samples": [], "source_match": False}
+    outcome = {"schema": "providerone.native-contract-host-result-v1", "name": spec["name"], "samples": [], "source_match": False}
 
     def stop(number, _frame):
         cancelled[0] = number
 
     try:
         control_fd = os.open(output, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
-        write_json(output / "controller-identity.json", {"schema": "tensorfold.native-contract-control-v1",
+        write_json(output / "controller-identity.json", {"schema": "providerone.native-contract-control-v1",
                    "run_token": run_token, "name": spec["name"], "host_spec_sha256": ownership_label(spec).split(":")[-1]})
         outcome["run_token"] = run_token
         before = system.snapshot(spec)
@@ -1086,7 +1086,7 @@ def run(spec, output, system=None, *, spec_identity=None):
             binding = object_json(bound_file({'path': str(output / binding_record['file']),
                                              **{key: binding_record[key] for key in ('bytes', 'sha256')}}))
             assets = expected_inner['operation']
-            require(binding.get('schema') == 'tensorfold.owned-model-content-binding-v1' and binding.get('completed') is True
+            require(binding.get('schema') == 'providerone.owned-model-content-binding-v1' and binding.get('completed') is True
                     and [row.get('identity') for row in binding.get('assets', [])] ==
                     (model_contract.benchmark_operation_assets if benchmark else contract.operation_assets)(assets),
                     'model content binding is incomplete or different from admitted assets')
@@ -1174,7 +1174,7 @@ def run(spec, output, system=None, *, spec_identity=None):
         # exhaustion. Keep original objects for neutral propagation; fallback
         # contains only bounded native type names and already-validated identity.
         try:
-            fallback = {"schema": "tensorfold.native-contract-host-incomplete-v1", "report_complete": False,
+            fallback = {"schema": "providerone.native-contract-host-incomplete-v1", "report_complete": False,
                         "cid": cid, "primary_type": None if primary is None else _exception_type(primary),
                         "cleanup_types": [_exception_type(value) for value in errors[:8]],
                         "cleanup_count": len(errors)}

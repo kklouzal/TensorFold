@@ -6,14 +6,14 @@ import signal
 import threading
 import unittest
 
-from tensorfold.cuda.engine_lifetime import EngineLifetime
+from providerone.cuda.engine_lifetime import EngineLifetime
 
 
 class EngineLifetimeTests(unittest.TestCase):
     def test_scheduler_engine_close_retains_failed_owner_and_clears_only_after_success(self):
         from types import SimpleNamespace
-        from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
-        from tensorfold.families.qwen3_5_moe.cuda.engine import Qwen36Engine
+        from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
+        from providerone.families.qwen3_5_moe.cuda.engine import Qwen36Engine
 
         for engine in (Qwen27Engine, Qwen36Engine):
             with self.subTest(engine=engine.__name__):

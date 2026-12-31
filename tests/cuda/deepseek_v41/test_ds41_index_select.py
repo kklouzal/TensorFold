@@ -20,7 +20,7 @@ WORLD, KEYS, BLOCK, POOL = 8, 64, 8, 2048
 
 @pytest.fixture(scope="module")
 def selection():
-    from tensorfold.cuda.sm70.ds41_index_select import Selection
+    from providerone.cuda.sm70.ds41_index_select import Selection
 
     made = Selection("cuda")
     yield made
@@ -107,8 +107,8 @@ def test_whole_rows_and_their_blocks(selection, width, kind, least):
 @pytest.mark.parametrize("kind", ["smooth", "ties", "zeros", "bits"])
 @pytest.mark.parametrize("width", [8192, 1 << 16, 129 * 512, 98304, 1 << 19, 1 << 20])
 def test_ranks_shares_and_their_merge(selection, width, kind, least):
-    from tensorfold.cuda.sm70.ds41_index_select import merge
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import candidate_columns, candidate_dtype
+    from providerone.cuda.sm70.ds41_index_select import merge
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import candidate_columns, candidate_dtype
 
     part = width // WORLD
     for rows, ratio in ((1, 1), (6, 2), (13, 1), (32, 2)):
@@ -163,7 +163,7 @@ def test_pool_slots(selection, kind, least):
 
 
 def test_graph_replays_follow_the_scores(selection):
-    from tensorfold.cuda.sm70.ds41_index_select import merge
+    from providerone.cuda.sm70.ds41_index_select import merge
 
     width, rows = 1 << 19, 6
     shards = shards_of(make(rows, width, "smooth", 1))
@@ -193,11 +193,11 @@ def test_graph_replays_follow_the_scores(selection):
 def main(output):
     from ds41_planes import planes
 
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70.ds41_index_select import Selection, merge
-    from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_topk
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import candidate_dtype
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70.ds41_index_select import Selection, merge
+    from providerone.families.deepseek_v4.cuda.kernels import index_topk as itk
+    from providerone.families.deepseek_v4.cuda.kernels import mu_topk
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import candidate_dtype
 
     select, found = Selection("cuda"), []
     reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], dense.Scratch("cuda", 0))

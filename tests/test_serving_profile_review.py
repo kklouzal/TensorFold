@@ -13,10 +13,10 @@ import weakref
 
 import pytest
 
-from tensorfold.cuda import profile_binding
-from tensorfold.cuda.profile_binding import ProfileGate, ProfileUnavailable
-from tensorfold.families.qwen4_exp.cuda import serving_profiles, serving_runtime
-from tensorfold.server import runtime
+from providerone.cuda import profile_binding
+from providerone.cuda.profile_binding import ProfileGate, ProfileUnavailable
+from providerone.families.qwen4_exp.cuda import serving_profiles, serving_runtime
+from providerone.server import runtime
 from test_serving_profile_manifest import profile_files
 from test_serving_profile_transitions import LoadDouble, pipeline, wait_until
 
@@ -201,7 +201,7 @@ def test_prepared_close_can_retry_before_native_release(tmp_path, monkeypatch):
     with pipeline(tmp_path, monkeypatch, world=1) as (engines, app):
         original = profile_binding._release_hold
         notices = []
-        monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+        monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
         prepared = app.prepare({"prompt": "w1"}, False)
 
         def fail(*args):
@@ -221,9 +221,9 @@ def test_poison_wrapper_allocation_cannot_leave_model_admission_open(tmp_path, m
     with pipeline(tmp_path, monkeypatch, world=1) as (engines, app):
         owner = engines[0].serving_profiles
         original, allocation = ValueError("unresolved ownership"), MemoryError("wrapper allocation")
-        original._tensorfold_retained_owners = [object()]
+        original._providerone_retained_owners = [object()]
         notices = []
-        monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+        monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
 
         def no_wrapper(*args):
             raise allocation

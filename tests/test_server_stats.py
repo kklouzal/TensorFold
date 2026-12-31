@@ -1,4 +1,4 @@
-"""GET /stats (schema v1), the /metrics families rendered from the same snapshot, the reply's ``tensorfold`` block v2
+"""GET /stats (schema v1), the /metrics families rendered from the same snapshot, the reply's ``providerone`` block v2
 and llama.cpp-shaped prefill progress: what Harness reads for load gating and per-call timings. CPU only."""
 
 from __future__ import annotations
@@ -15,14 +15,14 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import health
-from tensorfold.server import metrics, stats
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda import health
+from providerone.server import metrics, stats
+from providerone.server.cancellation import RequestCancelled
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
 from tests.test_openai_compliance import exchange, frames
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
-from tensorfold.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.prefix_pins import OFF as PINS_OFF
 
 SECTIONS = {"object", "schema_version", "time", "server", "model", "limits", "load", "kv", "prefix_cache", "totals", "capacity_plan",
             "prompt_reuse", "thinking_loop_guard"}
@@ -150,7 +150,7 @@ def test_cuda_stats_is_schema_v1_and_counts_what_health_and_metrics_count(tmp_pa
     with http_server(app) as port:
         status, _, idle = get_json(port, "/stats")
         assert status == 200 and set(idle) == SECTIONS and set(idle["load"]) == LOAD and set(idle["totals"]) == TOTALS
-        assert (idle["object"], idle["schema_version"]) == ("tensorfold.stats", 1)
+        assert (idle["object"], idle["schema_version"]) == ("providerone.stats", 1)
         assert idle["server"]["backend"] == "cuda" and idle["server"]["instance_id"] == stats.INSTANCE_ID
         assert idle["server"]["started_unix_s"] == round(stats.STARTED_UNIX_S, 3) and idle["time"]["uptime_s"] >= 0
         assert idle["model"]["id"] == "fake-cuda" and idle["model"]["aliases"] == ["alias"]
@@ -267,7 +267,7 @@ def test_stats_scalar_reading_waits_for_the_counter_commit():
 
 
 def test_stats_is_gated_like_metrics():
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
     from tests.test_api_keys_http import request, serving
 
     with serving(KeyStore(["fixture-key"])) as (_, port):
@@ -454,7 +454,7 @@ def test_the_reply_block_names_the_request_and_times_it_from_arrival(tmp_path, c
     with http_server(app) as port:
         status, headers, text = exchange(port, "POST", "/v1/chat/completions", {"messages": HI, "max_tokens": 8},
                                          {"X-Client-Request-Id": "harness-turn-7"})
-        block = json.loads(text)["tensorfold"]
+        block = json.loads(text)["providerone"]
         streamed = exchange(port, "POST", "/v1/chat/completions",
                             {"messages": HI, "max_tokens": 8, "stream": True,
                              "stream_options": {"include_usage": True}})[2]
@@ -467,7 +467,7 @@ def test_the_reply_block_names_the_request_and_times_it_from_arrival(tmp_path, c
     events = frames(streamed)
     finish, usage_frame = events[-2], events[-1]
     assert usage_frame["choices"] == [] and usage_frame["usage"] is not None
-    assert usage_frame["tensorfold"] == finish["tensorfold"] and finish["usage"] is None   # F3: on the usage frame
+    assert usage_frame["providerone"] == finish["providerone"] and finish["usage"] is None   # F3: on the usage frame
     snapshot = stats.snapshot(app)["totals"]
     assert snapshot["prefill_seconds"] == 0.02 and snapshot["decode_seconds"] == 1.0 and snapshot["rounds"] == 4
 
@@ -586,8 +586,8 @@ def test_an_engine_without_progress_sends_no_progress_frames(tmp_path):
 
 @pytest.mark.parametrize("slow", [False, True], ids=["normal-consumer", "stalled-consumer"])
 def test_the_scheduler_reports_admission_and_each_reported_pass(slow):
-    from tensorfold.cleanup import finish
-    from tensorfold.cuda.scheduler import Scheduler
+    from providerone.cleanup import finish
+    from providerone.cuda.scheduler import Scheduler
 
     class Passes:
         """Fills a prompt 3 rows a round, reporting each pass, then decodes one token."""
@@ -667,7 +667,7 @@ def test_the_scheduler_reports_admission_and_each_reported_pass(slow):
 
 
 def test_a_replayed_stream_sums_its_queue_time():
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
     first = Stream([1, 2], 4, None)
     first.queue_s = 0.5
@@ -678,8 +678,8 @@ def test_a_replayed_stream_sums_its_queue_time():
 
 def test_keeping_a_prefix_publishes_a_new_list():
     """A /stats scrape on another thread reads ``kept`` whole: a store publishes a new list, never mutates it."""
-    from tensorfold.families.qwen4_exp.cuda import prefixes
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+    from providerone.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
     slot_a, slot_b = object(), object()
     owner = SimpleNamespace(prefix_index=PrefixIndex(), keep=4, free=[], _busy=set,
@@ -713,7 +713,7 @@ def test_in_flight_counts_requests_waiting_for_a_one_at_a_time_turn(tmp_path):
 
 def test_serial_turn_wait_and_engine_queue_reach_the_same_reply_and_totals(tmp_path, monkeypatch):
     """Server-owned waits must be folded before Health ends the request, beside the engine's own queue time."""
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     app = app_for(tmp_path)
     body = {"messages": HI, "max_tokens": 8}
@@ -739,7 +739,7 @@ def test_serial_turn_wait_and_engine_queue_reach_the_same_reply_and_totals(tmp_p
 
 
 def test_admission_wait_is_queue_time_and_preparation_is_reported_separately(tmp_path, monkeypatch):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     app = app_for(tmp_path)
     clock = [100.0]
@@ -759,7 +759,7 @@ def test_admission_wait_is_queue_time_and_preparation_is_reported_separately(tmp
 
 
 def test_a_cancelled_serial_wait_is_counted_without_releasing_another_requests_turn(tmp_path, monkeypatch):
-    from tensorfold.cuda.turns import Turns
+    from providerone.cuda.turns import Turns
 
     app = app_for(tmp_path)
     turns = app.turns = Turns()
@@ -808,7 +808,7 @@ def test_a_cancelled_serial_wait_is_counted_without_releasing_another_requests_t
 
 def test_cancelling_a_yielded_background_request_keeps_the_foreground_turn(tmp_path, monkeypatch):
     """Once a background run gives its turn away, cancellation cannot release the foreground owner's turn."""
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     app = app_for(tmp_path)
     clock = [100.0]
@@ -850,8 +850,8 @@ def test_cancelling_a_yielded_background_request_keeps_the_foreground_turn(tmp_p
 
 
 def test_repeated_lane_yields_sum_decode_segments_and_preserve_prior_counters(monkeypatch):
-    from tensorfold.cuda import scheduler as scheduling
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda import scheduler as scheduling
+    from providerone.cuda.streams import Stream
 
     clock = [102.0]                          # decode segments run from each one's first token taken (first_taken)
     monkeypatch.setattr(scheduling.time, "perf_counter", lambda: clock[0])
@@ -941,14 +941,14 @@ def field_paths(value, prefix=""):
 def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, request):
     concurrent = concurrent_app(tmp_path)
     cuda = field_paths(stats.snapshot(concurrent))     # kv and prefix_cache filled (usage's keys)
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
 
     decoder = concurrent.engine.scheduler.decoder
     decoder.controller = AdaptiveController(slots=4, row_budget=16, proposal_limit=3, prefill_tokens=512)
     for stream in [*decoder.streams.values(), *decoder.filling]:
         stream.st = object()
     adaptive = field_paths(stats.snapshot(concurrent))
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
     native = Gemma4Engine.__new__(Gemma4Engine)
     from test_gemma_prefix_archive import archive
     _, native._prefix_archive = archive()  # real CPU archive schema, no model or CUDA
@@ -965,15 +965,15 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
     deepseek.engine.model_kv_dtype = "rotorquant-iso64-norm4-h64"
     deepseek.engine.yarn_factor = 2.0
     deepseek.engine.expert_tensor_parallel_size = 2
-    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from providerone.cuda.prompt_reuse import PromptReuse
     deepseek._prompt_reuse = PromptReuse()      # App.__init__ makes it (this fixture bypasses __init__)
-    from tensorfold.cuda.reply_audit import ReplyAudit
+    from providerone.cuda.reply_audit import ReplyAudit
     deepseek._reply_audit = ReplyAudit(None)
-    from tensorfold.vision.images import ImageCache
+    from providerone.vision.images import ImageCache
     deepseek.vision = SimpleNamespace(image_cache=ImageCache(1))      # --vision's frontend
-    from tensorfold.server.gc_pauses import GcPauses
+    from providerone.server.gc_pauses import GcPauses
     deepseek.gc_pauses = GcPauses()             # the CLI attaches it on the serving rank
-    from tensorfold.companions.worker import EMBED, RERANK, Work
+    from providerone.companions.worker import EMBED, RERANK, Work
     deepseek.companions = SimpleNamespace(work=Work(SimpleNamespace(parts=(EMBED, RERANK), run=None)))    # both models
     reading = Decoder().usage()                 # DeepSeek-V4.1's shared-pool token figures (``Decoder.usage``)
     reading["kv"].update(pool_tokens=100, reserved_tokens=40, context_tokens=30, prefix_cache_tokens=20,
@@ -997,7 +997,7 @@ def test_the_api_reference_documents_every_stats_field_and_no_other(tmp_path, re
 def test_gc_pauses_are_timed_by_generation_logged_when_slow_and_scraped(tmp_path):
     import gc
 
-    from tensorfold.server.gc_pauses import GcPauses
+    from providerone.server.gc_pauses import GcPauses
 
     now, logged = [0.0], []
     pauses = GcPauses(clock=lambda: now[0], log=logged.append)
@@ -1011,14 +1011,14 @@ def test_gc_pauses_are_timed_by_generation_logged_when_slow_and_scraped(tmp_path
     assert record["max_seconds"] == 0.25 and record["recent_p99_seconds"] == 0.25
     assert abs(record["seconds_total"] - 0.266) < 1e-9
     assert record["by_generation"]["0"] == {"collections": 2, "seconds_total": 0.006, "max_seconds": 0.004}
-    assert logged == ["[tensorfold] GC pause 0.250 s: generation 2, collected 70000, uncollectable 0"]
+    assert logged == ["[providerone] GC pause 0.250 s: generation 2, collected 70000, uncollectable 0"]
     app = app_for(tmp_path)
     app.gc_pauses = pauses
     assert stats.snapshot(app)["gc"] == stats.snapshot(app, scrape=True)["gc"] == record
     text = metrics.render(app)
-    assert 'tensorfold:gc_collections_total{generation="2"} 1' in text
-    assert 'tensorfold:gc_pause_max_seconds{generation="2"} 0.25' in text
-    assert "tensorfold:gc_pause_recent_p99_seconds 0.25" in text
+    assert 'providerone:gc_collections_total{generation="2"} 1' in text
+    assert 'providerone:gc_pause_max_seconds{generation="2"} 0.25' in text
+    assert "providerone:gc_pause_recent_p99_seconds 0.25" in text
     live = GcPauses(log=logged.append).install()
     try:
         gc.collect()
@@ -1030,7 +1030,7 @@ def test_gc_pauses_are_timed_by_generation_logged_when_slow_and_scraped(tmp_path
     follower._callback("start", {"generation": 1})
     now[0] += 0.5
     follower._callback("stop", {"generation": 1, "collected": 2, "uncollectable": 0})
-    assert logged[-1] == "[tensorfold] rank 3 GC pause 0.500 s: generation 1, collected 2, uncollectable 0"
+    assert logged[-1] == "[providerone] rank 3 GC pause 0.500 s: generation 1, collected 2, uncollectable 0"
 
 
 def test_startup_freeze_moves_the_startup_heap_out_of_later_collections():
@@ -1038,7 +1038,7 @@ def test_startup_freeze_moves_the_startup_heap_out_of_later_collections():
     (``/stats`` ``gc.frozen_objects``), so a later full collection no longer walks them."""
     import gc
 
-    from tensorfold.server.gc_pauses import GcPauses, freeze_startup
+    from providerone.server.gc_pauses import GcPauses, freeze_startup
 
     held = [[i] for i in range(50_000)]                      # startup state that lives until exit
     try:

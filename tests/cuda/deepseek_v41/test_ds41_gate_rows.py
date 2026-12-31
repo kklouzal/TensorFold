@@ -20,7 +20,7 @@ def _operands(rows, seed, n=(512, 512)):
 
 
 def test_rows_bound_and_row_count_independence():
-    from tensorfold.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import ds41_gate
     x, weights = _operands(70, 1, n=(512, 128))
     full = ds41_gate.rows(x, weights)
     for m in (1, 2, 7, 16, 17, 33, 64, 70):       # every row tile (16 / 32 / 64) and a second 64-row tile
@@ -36,7 +36,7 @@ def test_rows_bound_and_row_count_independence():
 
 
 def test_rows_graph_replay():
-    from tensorfold.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import ds41_gate
     x, weights = _operands(24, 2)
     expect = ds41_gate.rows(x, weights)
     stream = torch.cuda.Stream()
@@ -56,7 +56,7 @@ def test_rows_graph_replay():
 
 def test_rows_no_less_accurate_than_the_fp32_gemm():
     """vs the former path (FP32 coefficients, cuBLAS SGEMM): rel L2 to the FP64 product over decode row counts."""
-    from tensorfold.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import ds41_gate
     num = {"rows": 0.0, "sgemm": 0.0}
     den = 0.0
     for m in (1, 4, 8, 16, 32, 64):
@@ -72,9 +72,9 @@ def test_rows_no_less_accurate_than_the_fp32_gemm():
 
 
 def test_fp32_linear_dispatch():
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
-    from tensorfold.families.deepseek_v4.cuda.target import FP32_GRID_ROWS, FP32_TREE_ROWS, Target
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+    from providerone.families.deepseek_v4.cuda.target import FP32_GRID_ROWS, FP32_TREE_ROWS, Target
     x, weights = _operands(ds41_gate.ROWS_MAX + 16, 3)
     wide = [w.float() for w in weights]
     for m in sorted({1, FP32_GRID_ROWS, FP32_GRID_ROWS + 1, FP32_TREE_ROWS, FP32_TREE_ROWS + 1, ds41_gate.ROWS_MAX}):
@@ -104,7 +104,7 @@ def _wide_weights(seed, n=(384, 128)):
 
 
 def test_fp16_shift_is_exact_or_none():
-    from tensorfold.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import ds41_gate
     for w in _wide_weights(20):
         shift = ds41_gate.fp16_shift(w)
         assert shift is not None
@@ -118,7 +118,7 @@ def test_fp16_shift_is_exact_or_none():
 
 
 def test_tensor_rows_accuracy_row_independence_and_graph():
-    from tensorfold.cuda.sm70 import ds41_gate
+    from providerone.cuda.sm70 import ds41_gate
     x, _ = _operands(1100, 21)
     weights = _wide_weights(22)
     shifts = [ds41_gate.fp16_shift(w) for w in weights]
@@ -152,9 +152,9 @@ def test_tensor_rows_accuracy_row_independence_and_graph():
 
 
 def test_tensor_rows_dispatch():
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+    from providerone.families.deepseek_v4.cuda.target import Target
     x, _ = _operands(max(ds41_gate.ROWS_MAX + 40, ds41_gate.GATE_TENSOR_ROWS), 23)
     weights = _wide_weights(24, n=(512, 512))
     shifts = tuple(ds41_gate.fp16_shift(w) for w in weights)

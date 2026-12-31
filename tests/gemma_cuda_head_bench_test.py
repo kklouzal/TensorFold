@@ -76,7 +76,7 @@ def test_exact_pair_guard_rejects_other_authorities_and_wrapper_types(monkeypatc
         def __init__(self, incumbent, weight, reuse_rows):
             self.incumbent, self.weight, self.reuse_rows = incumbent, weight, reuse_rows
 
-    monkeypatch.setitem(sys.modules, "tensorfold.families.gemma4.cuda.head", SimpleNamespace(_RowsHead=Rows))
+    monkeypatch.setitem(sys.modules, "providerone.families.gemma4.cuda.head", SimpleNamespace(_RowsHead=Rows))
     incumbent, weight = object(), object()
     reference = Rows(incumbent, weight, 16)
     bench._check_exact_pair(reference, Rows(incumbent, weight, 8))
@@ -115,8 +115,8 @@ def test_exact_pair_rebind_preserves_detached_prefix_and_retires_old_graphs(monk
             assert taps == (False, True)
             return 10
 
-    monkeypatch.setitem(sys.modules, "tensorfold.families.gemma4.cuda.head", SimpleNamespace(_RowsHead=Rows))
-    monkeypatch.setitem(sys.modules, "tensorfold.families.gemma4.cuda.graphs", SimpleNamespace(Graphs=Graphs))
+    monkeypatch.setitem(sys.modules, "providerone.families.gemma4.cuda.head", SimpleNamespace(_RowsHead=Rows))
+    monkeypatch.setitem(sys.modules, "providerone.families.gemma4.cuda.graphs", SimpleNamespace(Graphs=Graphs))
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(inference_mode=nullcontext,
                         cuda=SimpleNamespace(stream=lambda _: nullcontext())))
     result = bench._bind_head(engine, candidate, preserve_exact_prefix=True)
@@ -252,7 +252,7 @@ def test_pair_capture_failure_restores_hooks_without_cuda_drain_retry(monkeypatc
 
 
 def test_pair_capture_transport_entry_failure_preserves_native_primary_and_owner(monkeypatch):
-    import tensorfold.cleanup as cleanup
+    import providerone.cleanup as cleanup
 
     primary, native, entry = RuntimeError("GPU failed"), OSError("native cause"), MemoryError("transport entry")
     primary.__cause__ = native
@@ -537,12 +537,12 @@ def _main_fixture(monkeypatch, tmp_path, *, corrupt=None):
                                                       stream=stream,
                                                       get_device_capability=lambda: (12, 1))),
         "triton": SimpleNamespace(__version__="test"),
-        "tensorfold.engine.exact_sampling": SimpleNamespace(Sampling=lambda *args, **kwargs: object()),
-        "tensorfold.families.gemma4.cuda.engine": SimpleNamespace(Gemma4Engine=Engine),
-        "tensorfold.families.gemma4.cuda.head": SimpleNamespace(
+        "providerone.engine.exact_sampling": SimpleNamespace(Sampling=lambda *args, **kwargs: object()),
+        "providerone.families.gemma4.cuda.engine": SimpleNamespace(Gemma4Engine=Engine),
+        "providerone.families.gemma4.cuda.head": SimpleNamespace(
             prepare_head=lambda incumbent, *, reuse_rows: f"reuse{reuse_rows}"),
-        "tensorfold.families.gemma4.cuda.graphs": SimpleNamespace(Graphs=Graphs),
-        "tensorfold.token_metadata": SimpleNamespace(load_tokenizer=lambda path: SimpleNamespace(
+        "providerone.families.gemma4.cuda.graphs": SimpleNamespace(Graphs=Graphs),
+        "providerone.token_metadata": SimpleNamespace(load_tokenizer=lambda path: SimpleNamespace(
             encode=lambda text, **kwargs: SimpleNamespace(ids=[len(text)]))),
     }
     for name, module in modules.items():

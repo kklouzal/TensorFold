@@ -1,13 +1,13 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/kernels/test_deepseek_v41_compression.py (blob 8e19d99a158c2a40ce8af8c34a7a23315950447f);
-# TensorFold changes: imports only.
+# ProviderOne changes: imports only.
 import copy
 
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.compression import V41C2State
+from providerone.families.deepseek_v4.cuda.kernels.compression import V41C2State
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

@@ -6,11 +6,11 @@ import threading
 
 import pytest
 
-from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server.authentication import KeyStore
-from tensorfold.server.http import Server
-from tensorfold.server.api_records import ApiRecordStore
-from tensorfold.server.errors import RequestError
+from providerone.cuda.http import make_handler as cuda_handler
+from providerone.server.authentication import KeyStore
+from providerone.server.http import Server
+from providerone.server.api_records import ApiRecordStore
+from providerone.server.errors import RequestError
 from tests.test_api_records import begin, limits
 from tests.test_cuda_tool_choice import Engine, app_for
 from tests.test_responses_api import stream_events
@@ -172,7 +172,7 @@ def test_failed_record_storage_exhaustion_reports_primary_and_retention_outcome(
 
 
 def test_observed_client_write_failure_retires_and_persists_cancelled_record(tmp_path, monkeypatch):
-    from tensorfold.server import responses
+    from providerone.server import responses
     original = responses._client_write
     failed = False
     class BrokenSink:

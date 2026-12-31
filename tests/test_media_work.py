@@ -15,12 +15,12 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from tensorfold.thread_work import ThreadWork
-from tensorfold.vision import media_worker
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.media_frontend import MediaExecutor, PixelUnitLease, PreparedReplayMedia
-from tensorfold.vision.media_work import MediaWork
-from tensorfold.vision.replay import MediaBusy, MediaCancelled, MediaProbe, ReplayStore
+from providerone.thread_work import ThreadWork
+from providerone.vision import media_worker
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.media_frontend import MediaExecutor, PixelUnitLease, PreparedReplayMedia
+from providerone.vision.media_work import MediaWork
+from providerone.vision.replay import MediaBusy, MediaCancelled, MediaProbe, ReplayStore
 from tests.test_media_replay import envelope, image_source
 
 
@@ -328,7 +328,7 @@ def test_check_ready_retires_failed_cpu_unit_before_gpu_admission_and_cancel_is_
         with pytest.raises(ImageInputError) as caught:
             work.check_ready(prepared, 0, **CONTEXT)
         assert caught.value is primary and not work._jobs and prepared.replay._borrows == 0
-        assert not vars(primary).get("_tensorfold_retained_owners")
+        assert not vars(primary).get("_providerone_retained_owners")
         assert work.cancel(prepared)  # Finish/cleanup cannot throw the already-consumed input error again.
         assert not work.check_ready(prepared, 0, **CONTEXT)
         work.check_health()
@@ -374,9 +374,9 @@ def test_check_ready_failed_retirement_preserves_primary_and_all_owners(prepared
     with pytest.raises(ImageInputError) as caught:
         work.check_ready(prepared, 0, **CONTEXT)
     assert caught.value is primary and primary.__cause__ is cleanup
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
 
-    assert vars(primary)["_tensorfold_retained_owners"][0] is job and _unretired(primary)
+    assert vars(primary)["_providerone_retained_owners"][0] is job and _unretired(primary)
     assert work._jobs[prepared] is job and job.encoded is not None and prepared.replay._borrows == 1
     with pytest.raises(RuntimeError, match="closed or poisoned"):
         work.check_health()
@@ -882,7 +882,7 @@ def test_completion_wake_outside_locks_and_repeated_logical_subrun_has_no_tombst
 
 
 def test_wake_failure_poison_is_reported_without_leaking_completed_unit(prepared, monkeypatch):
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     class WakeFailure(RuntimeError):
         def __bool__(self):

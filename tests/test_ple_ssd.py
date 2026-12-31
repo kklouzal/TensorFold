@@ -14,12 +14,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold import cli, families, hub
-from tensorfold.cuda.geometry import indexed_weights
-from tensorfold.families import qwen4_exp
-from tensorfold.families.qwen4_exp import host_table, ssd_table
-from tensorfold.families.qwen4_exp.host_table import HostTable
-from tensorfold.families.qwen4_exp.ssd_table import SSDTable
+from providerone import cli, families, hub
+from providerone.cuda.geometry import indexed_weights
+from providerone.families import qwen4_exp
+from providerone.families.qwen4_exp import host_table, ssd_table
+from providerone.families.qwen4_exp.host_table import HostTable
+from providerone.families.qwen4_exp.ssd_table import SSDTable
 
 PARTS = ("weight", "scales", "biases")
 COUNTS = (37, 5, 64, 19, 3, 41, 1, 33)
@@ -125,7 +125,7 @@ def test_a_prompt_chunks_gather_on_threads_gives_the_same_bytes(tmp_path, monkey
 
 def test_from_checkpoint_picks_the_reader_by_argument_not_environment(tmp_path, monkeypatch):
     _, table = _checkpoint(tmp_path)
-    monkeypatch.setenv("TF_NGRAM_HOST", "0")
+    monkeypatch.setenv("P1_NGRAM_HOST", "0")
     mapped = host_table.from_checkpoint(tmp_path, "emb", len(COUNTS))
     read = host_table.from_checkpoint(tmp_path, "emb", len(COUNTS), ssd=True)
     assert type(mapped) is HostTable and type(read) is SSDTable
@@ -367,7 +367,7 @@ def test_a_family_without_ple_tables_refuses_the_flag_before_any_download(tmp_pa
 
 
 def test_the_flag_reaches_the_cuda_engine_only_when_given(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import engine as fn_engine
+    from providerone.families.qwen4_exp.cuda import engine as fn_engine
 
     class Reached(Exception):
         pass

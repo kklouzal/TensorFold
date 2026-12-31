@@ -2,7 +2,7 @@
 import copy
 from types import SimpleNamespace as NS
 import pytest
-from tensorfold.families.qwen4_exp.cuda import service_memory as memory
+from providerone.families.qwen4_exp.cuda import service_memory as memory
 from tests.test_ram_graph_credit import decoder, future  # noqa: F401 - actual decoder fixture dependency
 
 GIB=1<<30
@@ -91,8 +91,8 @@ def test_gpu_history_does_not_make_partial_windows_full(decoder,monkeypatch):
 
 def test_prepared_live_excludes_opaque_driver_and_private_spare_once(monkeypatch):
     import torch
-    from tensorfold.cuda import capacity,kv_arena
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.cuda import capacity,kv_arena
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     owner=object.__new__(OwnerPreparation);owner.private_spare_bytes=10;owner.outside_active_bytes=20
     monkeypatch.setattr(torch.cuda,'memory_allocated',lambda:100)
     monkeypatch.setattr(torch.cuda,'memory_reserved',lambda:160)
@@ -107,10 +107,10 @@ def test_prepared_live_excludes_opaque_driver_and_private_spare_once(monkeypatch
 
 
 def test_scoped_cold_baseline_cannot_reject_required_capacity_for_unused_floor(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     runtime=NS(cuda=NS(mem_get_info=lambda:(30*GIB,32*GIB),memory_allocated=lambda:GIB,
         memory_reserved=lambda:2*GIB,get_device_properties=lambda device:NS(is_integrated=False)))
-    monkeypatch.setenv('TENSORFOLD_CUDA_MEMORY_RESERVE_GIB','4')
+    monkeypatch.setenv('PROVIDERONE_CUDA_MEMORY_RESERVE_GIB','4')
     monkeypatch.setenv(capacity.LIMIT_ENV,'29')
     original=capacity.device_allocation_baseline(runtime,preallocated_device_bytes=GIB)
     scoped=capacity.device_allocation_baseline(runtime,reserve=0,preallocated_device_bytes=GIB,
@@ -125,7 +125,7 @@ def test_scoped_cold_baseline_cannot_reject_required_capacity_for_unused_floor(m
 
 @pytest.mark.parametrize('enabled,capture,geometry',[(1,True,object()),(True,False,object()),(True,True,None)])
 def test_unbound_cold_floor_policy_refuses_before_header_or_device_access(enabled,capture,geometry):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     with pytest.raises(ValueError,match='measured resident-session'):
         capacity.admit('/absent',None,None,NS(),None,None,capture_device_baseline=capture,
             memory_reserve=0,full_window_headroom=enabled,session_geometry=geometry)

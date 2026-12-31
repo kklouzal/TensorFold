@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.memory_gate import NoRoom
-from tensorfold.families.gemma4.sm70 import ops
-from tensorfold.families.gemma4.sm70.prefix import PrefixOwner
+from providerone.cuda.memory_gate import NoRoom
+from providerone.families.gemma4.sm70 import ops
+from providerone.families.gemma4.sm70.prefix import PrefixOwner
 
 TOKEN = 10            # ledger bytes per full-cache row
 SNAP = 1000           # ledger bytes per snapshot
@@ -49,7 +49,7 @@ class Owner(PrefixOwner):
         self.e, self.streams, self.filling, self._broken = engine, {}, [], None
         self._init_prefix(engine, points)
         if host:
-            from tensorfold.families.gemma4.sm70.prefix_host import HostTier
+            from providerone.families.gemma4.sm70.prefix_host import HostTier
             self.host_tier = HostTier(self, host)
 
 
@@ -181,7 +181,7 @@ def test_live_streams_holding_memory_wait():
 
 
 def test_host_tier_spills_evicted_chain_and_restores_it(monkeypatch):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     stored = []
     monkeypatch.setattr(prefix_host, "_to_slab",                            # pinned copies need a GPU
                         lambda slab, offset, tensor: stored.append(offset) or tensor)
@@ -216,7 +216,7 @@ def test_host_tier_spills_evicted_chain_and_restores_it(monkeypatch):
 def test_an_extension_resumed_in_place_demotes_the_exact_end_it_rewrites(monkeypatch):
     # b extends a's exact end in place, rewriting its last row: the point keeps no end and is no longer exact, so it
     # is not spilled as an end-less exact point (whose lookup failed on the missing end).
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     e = FakeEngine(budget=2048 * TOKEN + 4 * SNAP)
     o = Owner(e, host=64 << 20)
@@ -255,8 +255,8 @@ def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_the_vram_bounda
     Gemma's tier makes no exact-end exception to MIN_GAIN (restoring the entry copies the conversation's rows, slower
     than recomputing them: ``HostTier.exact_repeat_below_min_gain``), so the repeat resumes at the VRAM boundary and
     recomputes its last 4 rows; Flash Next and DeepSeek V4.1 restore the end (their tests)."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.qwen4_exp.cuda import prefixes
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     e = FakeEngine(budget=10**9, keep_slots=3)
     o = Owner(e, host=64 << 20)
@@ -293,7 +293,7 @@ def test_an_exact_repeat_after_a_host_restored_next_turn_resumes_the_vram_bounda
 
 
 def test_host_record_feeds_the_metrics_families():
-    from tensorfold.server import metrics
+    from providerone.server import metrics
     o = Owner(FakeEngine(budget=10**9), host=64 << 20)
     record = o.prefix_usage()["host"]
     for key in ("capacity_bytes_per_rank", "used_bytes_per_rank", "entries", "spills", "restores", "evictions"):
@@ -305,7 +305,7 @@ def test_host_tier_keeps_one_copy_per_conversation(monkeypatch):
     # Two conversations alternate through one VRAM chain: each turn restores the other's host entry with its
     # shorter points (the system block stays resumable and is spilled again with the chain); the entry left behind
     # holds only an older request's exact end and is stale (evicted first).
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     e = FakeEngine(budget=6144 * TOKEN + 8 * SNAP)            # one conversation at a time in VRAM
     o = Owner(e, points=lambda ids: [1100], host=256 << 20)
@@ -333,7 +333,7 @@ def test_host_tier_keeps_one_copy_per_conversation(monkeypatch):
 
 
 def test_host_restore_cycles_keep_the_ledger(monkeypatch):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     e = FakeEngine(budget=2048 * TOKEN + 3 * SNAP)
     o = Owner(e, host=64 << 20)
@@ -359,7 +359,7 @@ class SlabEngine(FakeEngine):
     def __init__(self, budget, slots=4, capacity=4096, keep_slots=3):
         import torch
 
-        from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine
+        from providerone.families.gemma4.sm70.engine import Gemma4SM70Engine
         super().__init__(budget, keep_slots=keep_slots)
         self.token_bytes = 2 * 2 * 3 * 2              # 2 layers x k/v x width 3 x FP16
         g = torch.Generator().manual_seed(0)
@@ -388,10 +388,10 @@ class SlabEngine(FakeEngine):
 def test_gemma_conversation_turns_share_host_rows_and_restore_them_byte_exact(monkeypatch):
     import torch
 
-    from tensorfold.families.gemma4.sm70 import engine, prefix_host
+    from providerone.families.gemma4.sm70 import engine, prefix_host
     assert engine._to_slab is prefix_host._to_slab        # bound before the stub: the engine's slab copies stay real
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda import prefixes
     e = SlabEngine(budget=3 * 4096 * 12 + 16 * SNAP, keep_slots=1)
     e.head = None
     o = Owner(e, points=lambda ids: [1100], host=64 << 20)
@@ -478,7 +478,7 @@ def test_finish_releases_the_prompt_list_and_the_next_turns_resume_as_before():
     recent-prompt entry keeps the compact ids): the same resumes, and nothing in the index holds the list."""
     import gc
 
-    from tensorfold.families.gemma4.sm70.engine import Decoder
+    from providerone.families.gemma4.sm70.engine import Decoder
 
     runs = []
     for release in (False, True):
@@ -532,7 +532,7 @@ def test_prepared_prompt_keys_and_points_equal_the_admission_s_and_kept_ids_are_
 
     import numpy as np
 
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import key_of
+    from providerone.families.qwen4_exp.cuda.prefix_index import key_of
 
     def points(ids):
         return [int(p) for p in np.flatnonzero(np.asarray(ids, dtype=np.int64) == 5)]
@@ -568,7 +568,7 @@ def test_generate_validates_into_prompt_values_and_publishes_only_cached_prompts
     continuation of one request) submits ``publish=False``."""
     from array import array
 
-    from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine
+    from providerone.families.gemma4.sm70.engine import Gemma4SM70Engine
 
     calls = []
     engine = object.__new__(Gemma4SM70Engine)

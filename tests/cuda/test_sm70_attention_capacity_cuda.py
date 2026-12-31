@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_native as native, family_ops as ops
+from providerone.cuda.sm70 import attention_native as native, family_ops as ops
 
 FULL = 262144
 LIMIT = 768 << 20

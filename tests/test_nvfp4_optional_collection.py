@@ -42,7 +42,7 @@ def test_loading_controls_skip_without_triton_before_backend_import_or_cuda_init
         assert not initialized and not torch.cuda.is_initialized()
         assert "nvfp4_a4_inputs" not in sys.modules
         assert "test_nvfp4_a4_host_control" not in sys.modules
-        assert "tensorfold.cuda.nvfp4.host_experts" not in sys.modules
+        assert "providerone.cuda.nvfp4.host_experts" not in sys.modules
         print(json.dumps({"skipped_for": "triton", "cuda_initialized": False,
                           "backend_imported": False}))
     """)

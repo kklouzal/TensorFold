@@ -5,7 +5,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import prefill_dense as dense
+from providerone.cuda.sm70 import prefill_dense as dense
 
 
 class Native:
@@ -100,7 +100,7 @@ def test_configure_failure_and_cleanup_failure_preserve_original_chain_and_owner
     with pytest.raises(RuntimeError) as found:
         dense.prepare(torch.empty(256, dtype=torch.uint8))
     assert found.value is primary
-    assert getattr(primary, '_tensorfold_prefill_dense_owner')
+    assert getattr(primary, '_providerone_prefill_dense_owner')
     assert primary.__cause__ is not None
     assert origin in primary.__cause__.exceptions and cleanup in primary.__cause__.exceptions
 
@@ -182,7 +182,7 @@ def test_reporting_exhaustion_never_precedes_close_or_replaces_primary(factory, 
     assert found.value is primary and primary.__cause__ is exhausted
     assert calls == ['configure', 'close']
     if cleanup_fails:
-        owner = primary._tensorfold_prefill_dense_owner
+        owner = primary._providerone_prefill_dense_owner
         assert owner._cleanup_one[0] is cleanup
         assert owner._native_chain[0] is origin
         assert owner._workspace is not None

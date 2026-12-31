@@ -14,7 +14,7 @@ from tools import v100_rotorquant_live as live
 def response(tokens=3):
     return {"choices": [{"index": 0, "message": {"role": "assistant", "content": "answer"}, "finish_reason": "length"}],
             "usage": {"prompt_tokens": 31, "completion_tokens": tokens, "total_tokens": 31 + tokens},
-            "tensorfold": {"token_ids": list(range(tokens)), "cached": 30}}
+            "providerone": {"token_ids": list(range(tokens)), "cached": 30}}
 
 
 def stats(parallel=4):
@@ -24,7 +24,7 @@ def stats(parallel=4):
                   ranks=[dict(rank=rank, materialized=True, allocated_cache_bytes=2000,
                               torch_allocated_bytes=4000, torch_reserved_bytes=5000,
                               startup_capacities=[262148] * parallel) for rank in range(8)])
-    return dict(object="tensorfold.stats", model=dict(id="test", aliases=[], kv_dtype=live.Q4_FORMATS[1], context_length=262144),
+    return dict(object="providerone.stats", model=dict(id="test", aliases=[], kv_dtype=live.Q4_FORMATS[1], context_length=262144),
                 server=dict(instance_id="fixed-instance", source_revision="fixed-source"), limits=dict(lanes=parallel),
                 load=dict(requests_in_flight=0, requests_running=0, requests_waiting=0),
                 totals=dict(cancelled=0, failed=0), capacity_plan=dict(context_window=262144, kv_full_windows=window))
@@ -84,7 +84,7 @@ def test_complete_messages_and_ids_are_both_required():
     for field in ("ids", "message", "finish"):
         candidate = copy.deepcopy(reference)
         if field == "ids":
-            candidate["tensorfold"]["token_ids"][-1] = 17
+            candidate["providerone"]["token_ids"][-1] = 17
         elif field == "message":
             candidate["choices"][0]["message"]["content"] = "different"
         else:
@@ -96,11 +96,11 @@ def test_complete_messages_and_ids_are_both_required():
 def test_partial_or_malformed_replies_never_compare_equal(mutation):
     value = response()
     if mutation == "ids-missing":
-        value["tensorfold"].pop("token_ids")
+        value["providerone"].pop("token_ids")
     elif mutation == "ids-short":
-        value["tensorfold"]["token_ids"].pop()
+        value["providerone"]["token_ids"].pop()
     elif mutation == "ids-bool":
-        value["tensorfold"]["token_ids"][0] = False
+        value["providerone"]["token_ids"][0] = False
     elif mutation == "usage-bool":
         value["usage"]["completion_tokens"] = True
     elif mutation == "usage-total":
@@ -172,7 +172,7 @@ def stream_events():
     return [dict(choices=[dict(index=0, delta=dict(role="assistant"), finish_reason=None)]),
             dict(choices=[dict(index=0, delta=dict(content="answer"), finish_reason=None)]),
             dict(choices=[dict(index=0, delta={}, finish_reason="length")]),
-            dict(choices=[], usage=value["usage"], tensorfold=value["tensorfold"])]
+            dict(choices=[], usage=value["usage"], providerone=value["providerone"])]
 
 
 def test_canonical_sse_parser_requires_done_usage_and_exact_full_reply(monkeypatch, tmp_path):
@@ -191,7 +191,7 @@ def test_sse_errors_retain_raw_and_fail_instead_of_partial_success(monkeypatch, 
     if failure == "usage":
         events[-1].pop("usage")
     elif failure == "ids":
-        events[-1]["tensorfold"]["token_ids"] = []
+        events[-1]["providerone"]["token_ids"] = []
     raw = sse(*events, done=failure != "done")
     monkeypatch.setattr(live.urllib.request, "urlopen", lambda *a, **kw: Response(raw, "text/event-stream"))
     client = live.Client("http://unused", tmp_path, limits=live.protocol.Limits(response_bytes=32) if failure == "oversized" else None)
@@ -257,9 +257,9 @@ class MockClient:
             return dict(intentionally_incomplete=True)
         value = response(body["max_tokens"])
         if self.mutation == "cold":
-            value["tensorfold"]["cached"] = 0
+            value["providerone"]["cached"] = 0
         if self.mutation == "mismatch" and label == "profiles-code-s19-draft":
-            value["tensorfold"]["token_ids"][-1] = 999
+            value["providerone"]["token_ids"][-1] = 999
         return value
 
 
@@ -301,14 +301,14 @@ def test_existing_output_refused_before_any_network(monkeypatch, case_data, tmp_
 @pytest.mark.parametrize("cached", [None, False, -1, 1, 127])
 def test_explicit_cold_mode_rejects_cached_or_missing_complete_reply_metadata(cached):
     value = response()
-    value["tensorfold"]["cached"] = cached
+    value["providerone"]["cached"] = cached
     with pytest.raises(ValueError, match="cold prefix mode"):
         live.prefix_receipt(value, "cold")
 
 
 def test_qualified_recovery_still_refuses_cold_reply():
     value = response()
-    value["tensorfold"]["cached"] = 0
+    value["providerone"]["cached"] = 0
     with pytest.raises(ValueError, match="did not reuse"):
         live.prefix_receipt(value, "qualified", recovery=True)
 
@@ -332,7 +332,7 @@ def test_cold_mode_rejects_cached_reply_in_every_completed_drafted_phase(monkeyp
         def call(self, current, body=None, **kwargs):
             value = super().call(current, body, **kwargs)
             if current == label:
-                value["tensorfold"]["cached"] = 127
+                value["providerone"]["cached"] = 127
             return value
 
     monkeypatch.setattr(live, "Client", CachedLeak)

@@ -16,7 +16,7 @@ How to serve `dealignai/Qwen3.8-Flash-Next-ABLITERATED-NVFP4` (revision `be794b9
 | N-gram tables | read from SSD (`--ple-on-ssd`) |
 | Input | text, images, video |
 | CUDA graphs | sized automatically |
-| Host memory kept free | 8 GiB (`TENSORFOLD_MEMORY_RESERVE_GIB`) |
+| Host memory kept free | 8 GiB (`PROVIDERONE_MEMORY_RESERVE_GIB`) |
 | Model names | `Qwen3.8-Flash-Next`, alias `flash-next-gb10` |
 
 - The quantized KV cache changes output compared with BF16.
@@ -48,8 +48,8 @@ The default CPU set is `0-19`, all cores, as in the measurements. A host service
 Check the result after each start:
 
 ```bash
-TF_CONTAINER_ID=$(docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps -q tensorfold)
-docker inspect --format '{{.HostConfig.CpusetCpus}}' "$TF_CONTAINER_ID"
+P1_CONTAINER_ID=$(docker compose --env-file /path/to/nvfp4.env -f deploy/gb10/compose.nvfp4.yaml ps -q providerone)
+docker inspect --format '{{.HostConfig.CpusetCpus}}' "$P1_CONTAINER_ID"
 ```
 
 A run on the ten fast cores (`5-9,15-19`) was not measured with this profile.

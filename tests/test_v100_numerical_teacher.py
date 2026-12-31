@@ -99,9 +99,9 @@ def test_engine_requires_actual_retained_capabilities(monkeypatch):
 
 
 def test_retention_identity_refactor_preserves_original_fingerprint_input():
-    from tensorfold.cuda.markers import MIN_GAP
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import CUTS, POINTS
+    from providerone.cuda.markers import MIN_GAP
+    from providerone.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
+    from providerone.families.qwen4_exp.cuda.prompt_plan import CUTS, POINTS
     engine = SimpleNamespace(w=SimpleNamespace(meta={'history_layout': 'unique', 'attention_degree': 4}),
         indexer_history='gpu', multi=SimpleNamespace(full_windows=True, keep=24), points=None,
         capacity_plan={'execution_envelope': {'scope': 'fixture'}}, _owner_preparation=SimpleNamespace(identity=lambda: {'actual': 'fixture'}))
@@ -146,7 +146,7 @@ def test_full_vocabulary_metrics_pair_explicit_families_without_hiding_differenc
 
 
 def test_numerical_registration_uses_actual_owner_absence_not_empty_alias():
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     for flags in itertools.product((False, True), repeat=3):
         operation, *_ = inputs(flags)
         owner = object.__new__(OwnerPreparation)
@@ -166,8 +166,8 @@ def test_numerical_registration_uses_actual_owner_absence_not_empty_alias():
 
 
 def test_all_off_startup_accepts_actual_absent_numerical_field_and_retention_digest():
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation
     from tests.test_v100_prepared_teacher_comparison import plan as expert_plan
     operation, *_ = inputs()
     owner = object.__new__(OwnerPreparation)

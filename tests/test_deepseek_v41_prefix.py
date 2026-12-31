@@ -5,15 +5,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.gemma4.sm70.ops import OP_RESTORE
-from tensorfold.families.qwen4_exp.cuda import prefixes
+from providerone.families.gemma4.sm70.ops import OP_RESTORE
+from providerone.families.qwen4_exp.cuda import prefixes
 
 torch = pytest.importorskip("torch")
 
 
 def _target(slots=4, pages=64, layers=3, *, rotorquant=False):
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
-    from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Pool
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.target import BLOCK, Pool
     ratios = [0] * 21
     for layer in (2, 8, 14):
         ratios[layer] = 2
@@ -28,8 +28,8 @@ def _target(slots=4, pages=64, layers=3, *, rotorquant=False):
 
 
 def test_native_full_windows_use_real_snapshot_geometry_and_exact_graph_buckets():
-    from tensorfold.families.deepseek_v4.cuda.graphs import shape_keys
-    from tensorfold.families.deepseek_v4.cuda.prefix import SlotState, full_window_plan
+    from providerone.families.deepseek_v4.cuda.graphs import shape_keys
+    from providerone.families.deepseek_v4.cuda.prefix import SlotState, full_window_plan
 
     target = _target(slots=2, pages=1, layers=40, rotorquant=True)
     snapshots = SlotState(target)
@@ -123,8 +123,8 @@ def _same(a, b):
 
 @pytest.mark.parametrize("rotorquant,row_bytes,token_bytes", [(False, 1024, 890), (True, 528, 850)])
 def test_snapshot_pages_roundtrip_and_fork(rotorquant, row_bytes, token_bytes):
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.deepseek_v4.cuda.target import window_ring_bytes
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.deepseek_v4.cuda.target import window_ring_bytes
 
     t = _target(rotorquant=rotorquant)
     state = prefix.SlotState(t)
@@ -172,8 +172,8 @@ def _rows(t, slot, first, end):
 
 @pytest.mark.parametrize("rotorquant,token_bytes", [(False, 890), (True, 850)])
 def test_host_extents_exact_bytes_and_chain_restore(rotorquant, token_bytes):
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
     t = _target(pages=96, rotorquant=rotorquant)
     slab = torch.zeros(8 * BLOCK_BYTES, dtype=torch.uint8)
     state = prefix.SlotState(t, slab)
@@ -217,7 +217,7 @@ class _Engine:
         return -(-capacity // 64) * self.page_bytes
 
     def announce(self, op, a=0, b=0, c=0, d=0, ids=()):
-        from tensorfold.families.deepseek_v4.cuda import prefix
+        from providerone.families.deepseek_v4.cuda import prefix
         self.ops.append((op, a, b, c))
         self.ids = ids
         if op == prefix.OP_SNAP:
@@ -230,7 +230,7 @@ class _Engine:
 
 
 def _owner(rows=64):
-    from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner
+    from providerone.families.deepseek_v4.cuda.prefix import PrefixOwner
 
     class Owner(PrefixOwner):
         broken = None
@@ -262,7 +262,7 @@ def _serve(o, prompt, reuse=True, reply=None, fed=-1, publish=True):
     returns (cached tokens, request) with ``s.chunks`` the chunk starts it computed. ``reply``: the tokens it
     generated, its slot's state holding prompt + reply up to ``fed`` positions past the end (-1: the last reply
     token unfed) when it finishes (``keep_reply``, as ``Decoder.finish`` calls it)."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+    from providerone.families.deepseek_v4.cuda.prefix import chunk_end
     s = SimpleNamespace(prompt=list(prompt), count=4, draft=True)
     o.place(s, o._cap(len(prompt) + 4), reuse, publish=publish)
     cached = s.cached
@@ -328,7 +328,7 @@ def test_owner_no_reuse_keeps_nothing():
 
 @pytest.mark.parametrize("outcome", ("text-finished", "vision-finished", "vision-cancelled"))
 def test_decoder_finish_releases_uncached_slot(outcome):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder, DS41Engine, OP_ATTACH, OP_DETACH
+    from providerone.families.deepseek_v4.cuda.engine import Decoder, DS41Engine, OP_ATTACH, OP_DETACH
 
     engine = _Engine(pages=16)
     engine._draft_verify = None
@@ -391,7 +391,7 @@ def test_decoder_finish_releases_uncached_slot(outcome):
 
 
 def test_chunk_splits_rules():
-    from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
+    from providerone.families.deepseek_v4.cuda.prefix import chunk_end, chunk_splits
     assert chunk_splits([], 0, 100, 64) == [64]
     assert chunk_splits([], 0, 128, 64) == [64]                 # a split never ends the prompt
     assert chunk_splits([300, 400, 900], 0, 1000, 8192) == [300, 900]          # the first and the last point
@@ -508,7 +508,7 @@ def test_owner_gated_continuation_resumes_the_reply_and_keeps_nothing():
 
 
 def test_engine_continuation_drafts_and_resumes_without_publishing():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     engine = DS41Engine.__new__(DS41Engine)
     calls = []
@@ -521,7 +521,7 @@ def test_engine_continuation_drafts_and_resumes_without_publishing():
 
 
 def test_chunk_splits_rerendered_header():
-    from tensorfold.families.deepseek_v4.cuda.prefix import MIN_CHUNK, chunk_splits
+    from providerone.families.deepseek_v4.cuda.prefix import MIN_CHUNK, chunk_splits
     assert chunk_splits([], 0, 1000, 8192, 999) == [999]
     assert chunk_splits([300], 0, 1000, 8192, 999) == [300, 999]
     assert chunk_splits([300], 0, 300 + MIN_CHUNK, 8192, 299 + MIN_CHUNK) == [300]   # under MIN_CHUNK: no split
@@ -546,7 +546,7 @@ def test_owner_extension_of_an_exact_end_and_of_its_ids_less_one():
 
 def _host_owner(mib=64):
     """An owner with the DeepSeek host tier over a real page layout (slab copies are the ranks' work: stubbed)."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import HostArena, PrefixOwner
+    from providerone.families.deepseek_v4.cuda.prefix import HostArena, PrefixOwner
 
     class Owner(PrefixOwner):
         broken = None
@@ -568,7 +568,7 @@ def _age(o, seconds):
 
 
 def test_an_admission_records_its_host_entries_and_the_time_their_walks_took():
-    from tensorfold.cuda.memory_gate import NoRoom
+    from providerone.cuda.memory_gate import NoRoom
     o = _host_owner()
     _cached, s = _serve(o, [1] + _msg(1, 300) + [A, T])
     assert s.admission == {"image": False, "host_entries": 0, "host_scan_s": s.admission["host_scan_s"]}
@@ -590,7 +590,7 @@ def test_an_admission_records_its_host_entries_and_the_time_their_walks_took():
 def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
     """A conversation's chain is extended (in place), superseded by others until it spills to the host tier, then
     continued from host RAM on a boundary; exact points whose end a resume removed never stay kept or spill."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)   # the ranks' copies
     o = _host_owner()
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
@@ -621,7 +621,7 @@ def test_owner_extension_spill_restore_and_dead_exact_points(monkeypatch):
 
 def _honest(o):
     """No kept or spilled point claims a state other than its snapshot's (``prefix.at``)."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import state_at as at
+    from providerone.families.deepseek_v4.cuda.prefix import state_at as at
     for ids, _st, snap, _tail in o.kept:
         if snap.get("exact"):
             assert snap.get("prompt_end") is not None and at(snap) == len(ids) + 1
@@ -636,7 +636,7 @@ def test_owner_extension_demotion_spill_and_repeats(monkeypatch):
     """host_probe3's path on this lane: A keeps its exact end, B extends A in place (``prefixes`` demotes A's
     end: its state stays one row past the point), C diverges at A's last token (lands below; never resumed one
     row early), other prompts push the chains to the host tier, then B's repeat and extension restore from host."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _host_owner()
     a = [1] + _msg(1, 2099)
@@ -664,7 +664,7 @@ def test_owner_extension_demotion_spill_and_repeats(monkeypatch):
 def test_owner_fork_of_an_exact_end_copies_its_last_row():
     """A prompt continuing a kept end while that chain holds a longer point forks it: the fork copies the
     point's rows and the end's last one, and resumes the end's state."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import OP_COPY
+    from providerone.families.deepseek_v4.cuda.prefix import OP_COPY
     o = _owner(rows=8192)
     o.e.context = 1 << 16
     a = [1] + _msg(1, 699)
@@ -679,7 +679,7 @@ def test_owner_fork_of_an_exact_end_copies_its_last_row():
 def test_owner_keeps_points_at_messages_and_every_eighth_cap():
     """A 20K-token message splits its chunks at the 8192-row cap without keeping a point there; a longer one keeps the
     cap POINT_ROWS past the last point. A resume at any point computes exactly the chunks its cold prefill computes."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import POINT_ROWS
+    from providerone.families.deepseek_v4.cuda.prefix import POINT_ROWS
     o = _owner(rows=8192)
     o.e.context, o.e.budget, o.keep, o.points = 1 << 18, 10 ** 8, 64, _toy_points
     system = [1] + _msg(1, 300)
@@ -726,7 +726,7 @@ def test_owner_keeps_the_newest_turns_last_message_point():
 def test_host_point_beats_an_exact_end_its_prompt_cannot_continue(monkeypatch):
     """The host tier's MIN_GAIN compares against where a VRAM point resumes: an exact end whose next token the
     prompt does not continue reaches only the point below it, so a longer host point is restored."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _host_owner()
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [U] + _msg(3, 300) + [A, T]
@@ -747,7 +747,7 @@ def test_an_exact_repeat_whose_end_only_the_host_holds_restores_it_below_min_gai
     """Live L8/L17: a prompt's exact end in host RAM only (a restart, then its chain resumed in place below its end)
     and a VRAM point 22 tokens below it: the exact repeat restores the end from host RAM (no prompt row, the end's
     logits), though it saves less than MIN_GAIN (Gemma 4's tier does not: tests/test_gemma4_sm70_prefix.py)."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     o = _host_owner()
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [U] + _msg(3, 20) + [A, T]
@@ -764,7 +764,7 @@ def test_an_exact_repeat_whose_end_only_the_host_holds_restores_it_below_min_gai
 
 
 def test_decoder_usage_splits_reserved_cached_and_free_pool():
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
 
     page, per_token = 54_400, 850
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576, context_window=1_048_576,
@@ -795,7 +795,7 @@ def test_verify_captures_are_charged_against_their_allowance(monkeypatch):
     """The allowance check charges the verifier's buffers, captures and eager warm-up, less its funded state."""
     import torch
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     free = []
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
@@ -821,7 +821,7 @@ def test_verify_captures_are_charged_against_their_allowance(monkeypatch):
 def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     """Snapshots kept on a live stream's slot are not evictable (``prefixes.evict`` skips busy slots), so they are
     reserved, not prefix cache; an idle chain's snapshots stay cache."""
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
 
     page, per_token = 54_400, 850
     engine = SimpleNamespace(budget=100 * page, token_bytes=per_token, context=1_048_576, context_window=1_048_576,
@@ -843,7 +843,7 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
 
 
 def test_wanted_points_early_ladder_and_tail():
-    from tensorfold.families.deepseek_v4.cuda.prefix import (EARLY_POINTS, EARLY_ROWS, MIN_CHUNK, TAIL_POINTS,
+    from providerone.families.deepseek_v4.cuda.prefix import (EARLY_POINTS, EARLY_ROWS, MIN_CHUNK, TAIL_POINTS,
                                                              chunk_splits, wanted_points)
     points = list(range(300, 40000, 1000))                       # a message every 1000 tokens
     wanted = wanted_points(points, 50000)
@@ -889,8 +889,8 @@ def test_owner_forks_a_shared_preamble_into_the_slot_a_cold_placement_would_evic
     """Every slot keeps a chain and the preamble's chain is too long to resume in place: the new session's request
     spills and evicts the cheapest idle chain (what the cold path evicts) and forks the preamble into that slot; the
     victim's spill is announced before the copy that overwrites its rows, and the page ledger stays exact."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.gemma4.sm70.ops import OP_COPY, OP_HSPILL
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70.ops import OP_COPY, OP_HSPILL
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)   # the ranks' copies
     o = _host_owner()
     preamble = [1] + _msg(1, 300) + [U] + _msg(2, 1200)
@@ -918,7 +918,7 @@ def test_owner_forks_a_shared_preamble_into_the_slot_a_cold_placement_would_evic
 def test_owner_resumes_a_next_turn_at_the_previous_reply_end(fed):
     """A finished request keeps its reply end; a next turn that re-renders the reply's tokens resumes past them (the
     last reply token's state included when it was fed); one whose rendering differs falls back to the prompt end."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import state_at
+    from providerone.families.deepseek_v4.cuda.prefix import state_at
     o = _owner(rows=8192)
     o.e.context, o.e.budget, o.points = 1 << 16, 10 ** 8, _toy_points
     p1 = [1] + _msg(1, 300) + [U] + _msg(2, 300) + [A, T]
@@ -978,8 +978,8 @@ def test_generate_validates_and_hashes_compact_prompt_ids_as_the_list():
 
     import numpy as np
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.qwen4_exp.cuda.prefix_index import PromptHash
 
     seen = []
 
@@ -1017,7 +1017,7 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
     request's prompt list (its entry keeps the compact ids): the next turns resume exactly where they did."""
     import gc
 
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
 
     def turn(o, prompt, reply, release, kind):
         s = SimpleNamespace(prompt=kind(prompt), count=4, draft=True, vision=None, publish=True)
@@ -1052,7 +1052,7 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
 
 def _serve_placed(o, s):
     """``_serve``'s admission and chunks for a request ``prepare_prompt`` already hashed."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+    from providerone.families.deepseek_v4.cuda.prefix import chunk_end
     o.place(s, o._cap(len(s.prompt) + 4), True)
     cached = s.cached
     if s.head is None:

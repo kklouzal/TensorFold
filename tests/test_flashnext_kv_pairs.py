@@ -10,8 +10,8 @@ import itertools
 
 import pytest
 
-from tensorfold.families.qwen4_exp.kv_formats import FORMATS, KVPairFormat, get, get_pair
-from tensorfold.families.qwen4_exp.cuda.sm70_kv import FORMATS as SM70_FORMATS, ROTOR_POLICY, COMPACT_ISO4, OWNED_ONLY
+from providerone.families.qwen4_exp.kv_formats import FORMATS, KVPairFormat, get, get_pair
+from providerone.families.qwen4_exp.cuda.sm70_kv import FORMATS as SM70_FORMATS, ROTOR_POLICY, COMPACT_ISO4, OWNED_ONLY
 from tests.test_cuda_geometry import allocations  # noqa: F401
 from tests.test_cuda_growing_caches import weights
 
@@ -47,7 +47,7 @@ def context_tensors(state):
 
 
 def make_state(pair, capacity=37):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     model = weights()
     model.meta = {"world": 1}
@@ -100,7 +100,7 @@ def test_explicit_overrides_and_invalid_inputs_are_not_truthy_defaults():
 @pytest.mark.parametrize("pair", PAIRS, ids=pair_id)
 def test_real_cache_has_independent_payload_metadata_and_fresh_clone_resize(pair):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
 
     cache = KVCache(37, 2, 256, "cpu", pair=pair)
     assert cache.pair == pair and cache.key_format is pair.key and cache.value_format is pair.value
@@ -172,7 +172,7 @@ def test_real_state_bytes_dummy_once_identity_status_and_growth(allocations, pai
 @pytest.mark.parametrize("pair", COMPACT_PAIRS, ids=pair_id)
 def test_compact_sides_cannot_enter_modern_state_or_an_unsupported_sm70_pair(monkeypatch, pair):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     model = weights()
     model.meta = {"world": 1}
@@ -192,7 +192,7 @@ def test_compact_sides_cannot_enter_modern_state_or_an_unsupported_sm70_pair(mon
 @pytest.mark.torch
 def test_constructor_rejects_conflicting_pair_selectors_and_bad_counts_before_allocation(monkeypatch):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
 
     pair = get_pair("bf16", "int8", "int4")
     def unexpected(*args, **kwargs):

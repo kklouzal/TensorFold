@@ -4,8 +4,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.nvfp4_layout import EXPERT_DEVICE, LINEAR_REFERENCE, LINEAR_WMMA
-from tensorfold.families.qwen4_exp.cuda.sm70_nvfp4 import ExpertBank, FloatLinear, PackedLinear, Workspace
+from providerone.cuda.sm70.nvfp4_layout import EXPERT_DEVICE, LINEAR_REFERENCE, LINEAR_WMMA
+from providerone.families.qwen4_exp.cuda.sm70_nvfp4 import ExpertBank, FloatLinear, PackedLinear, Workspace
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="requires actual SM70 V100; compilation/CPU controls are separate")

@@ -63,7 +63,7 @@ def stub(tmp_path):
 
 
 def run(stub, script, *args, **env):
-    settings = {k: v for k, v in os.environ.items() if not k.startswith(("DS41_", "TENSORFOLD_"))}
+    settings = {k: v for k, v in os.environ.items() if not k.startswith(("DS41_", "PROVIDERONE_"))}
     settings |= {"PATH": f"{stub / 'bin'}:{os.environ['PATH']}", "STUB": str(stub), "REAL_PYTHON": sys.executable,
                  "DS41_MODELS": "/srv/models", "DS41_MODEL": "/srv/models/m", "DS41_DRAFTER": "/srv/models/d.gguf",
                  "DS41_STATE": str(stub / "state"), "DS41_KERNELS": str(stub / "kernels")} | env
@@ -108,13 +108,13 @@ def test_an_interrupted_stop_ends_before_the_old_server_starts_again(stub, signa
 
 
 def test_a_key_goes_to_the_new_server_without_showing_it(stub):
-    result = run(stub, "release.sh", "old", "new", "image", KEY="secret-1", TENSORFOLD_API_KEY="secret-1,secret-2")
+    result = run(stub, "release.sh", "old", "new", "image", KEY="secret-1", PROVIDERONE_API_KEY="secret-1,secret-2")
     assert result.returncode == 0, result.stderr
     log = (stub / "log").read_text()
-    assert " -e TENSORFOLD_API_KEY " in log and "secret" not in log
+    assert " -e PROVIDERONE_API_KEY " in log and "secret" not in log
 
 
-@pytest.mark.parametrize("env", [{}, {"TENSORFOLD_API_KEY": "another"}])
+@pytest.mark.parametrize("env", [{}, {"PROVIDERONE_API_KEY": "another"}])
 def test_a_key_that_the_new_server_would_not_ask_for_stops_the_release(stub, env):
     result = run(stub, "release.sh", "old", "new", "image", KEY="secret-1", **env)
     assert result.returncode == 2 and "API key" in result.stderr
@@ -141,7 +141,7 @@ def test_dry_run_prints_the_launch_and_starts_nothing(stub):
     assert result.returncode == 0, result.stderr
     words = result.stdout.splitlines()
     assert words[words.index("--stop-timeout") + 1] == "305"
-    assert "TENSORFOLD_SOURCE_REVISION=abc123" in words and "A=1" in words and "B=2" in words
+    assert "PROVIDERONE_SOURCE_REVISION=abc123" in words and "A=1" in words and "B=2" in words
     assert words[words.index("--host") + 1] == "127.0.0.1"
     assert words[-2:] == ["--parallel", "8"]            # a later option overrides production's
     assert states(stub) == {"old": "running"}

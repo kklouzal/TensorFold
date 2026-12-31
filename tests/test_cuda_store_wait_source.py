@@ -9,7 +9,7 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cuda.store_wait import timed_out
+from providerone.cuda.store_wait import timed_out
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -39,7 +39,7 @@ class Controls(unittest.TestCase):
         self.assertFalse(timed_out(Opaque("timeout"), ["t47/idle"], timeout))
 
     def test_actual_glm_bell_retry_then_consume_and_structural_primary(self):
-        tree = ast.parse((ROOT / "src/tensorfold/families/glm5_next/cuda/engine.py").read_bytes())
+        tree = ast.parse((ROOT / "src/providerone/families/glm5_next/cuda/engine.py").read_bytes())
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "GlmEngine")
         method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_await_bell")
         values = {}
@@ -53,10 +53,10 @@ class Controls(unittest.TestCase):
                     raise self.errors.pop(0)
             def delete_key(self, key):
                 self.deleted.append(key)
-        store = Store([DistStoreError("wait timeout after 3600000ms, keys: /tf_glm_request_1")])
+        store = Store([DistStoreError("wait timeout after 3600000ms, keys: /p1_glm_request_1")])
         owner = SimpleNamespace(_store=lambda: store)
         values["_await_bell"](owner)
-        self.assertEqual((store.calls, store.deleted, owner._bell), (2, ["tf_glm_request_1"], 1))
+        self.assertEqual((store.calls, store.deleted, owner._bell), (2, ["p1_glm_request_1"], 1))
         primary = DistStoreError("unexpected timeout response")
         store = Store([primary])
         with self.assertRaises(DistStoreError) as caught:

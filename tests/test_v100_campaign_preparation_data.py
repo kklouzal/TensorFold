@@ -90,8 +90,8 @@ def producer(tmp_path,monkeypatch,*,data=None,flags=None,wrong_hash=False,model_
     real; the unchanged final file-publication loop is outside this contract.
     """
     import torch
-    from tensorfold import hub
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
+    from providerone import hub
+    from providerone.families.qwen4_exp.cuda import execution_identity
     from tools import bench_concurrent
     assert not torch.cuda.is_initialized()
     item=tmp_path/'artifact';item.write_bytes(b'abc');calls=[]if model_calls is None else model_calls
@@ -126,7 +126,7 @@ def test_complete_vendor_data_uses_actual_runtime_normalization(tmp_path,monkeyp
         'dense_projections':{'backend':'cublaslt','geometry':'fixed-m32','roles':['prefill'],'panel_rows':32}}
     namespace,calls=producer(tmp_path,monkeypatch,data=json.dumps(selection).encode())
     assert calls==[('target',)]
-    assert namespace['manifest']=={'schema':'tensorfold.execution-profile-manifest','version':1,
+    assert namespace['manifest']=={'schema':'providerone.execution-profile-manifest','version':1,
         'artifacts':{'metadata/config.json':{'size':3,'sha256':'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad'}},
         'preparation':{**selection,'row_buckets':{}}}
     assert namespace['matrix']=={'profile':'q8','levels':[1,2,4,8,16,24]}

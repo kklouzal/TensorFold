@@ -151,10 +151,10 @@ def media_manifest(tmp_path, monkeypatch):
     artifact = tmp_path / "owned-media.so"
     artifact.write_bytes(b"actual installed media input")
     runtime = {"actual": "CPU processor and decoder identity"}
-    pins = {"schema": "tensorfold.v100-media-inputs", "version": 1}
+    pins = {"schema": "providerone.v100-media-inputs", "version": 1}
     monkeypatch.setattr(MEDIA, "runtime_inventory", lambda: runtime)
     monkeypatch.setattr(MEDIA, "installed_paths", lambda *args: {str(artifact)})
-    manifest = {"schema": "tensorfold.v100-media-install", "version": 1,
+    manifest = {"schema": "providerone.v100-media-install", "version": 1,
                 "pins_sha256": hashlib.sha256(MEDIA.canonical(pins)).hexdigest(),
                 "packages": ["av"], "runtime": runtime,
                 "artifacts": [{"path": str(artifact), **MEDIA.file_identity(artifact)}],
@@ -222,11 +222,11 @@ state = Path(arguments[arguments.index("--state") + 1])
 stage = arguments[arguments.index("--source-name") + 1]
 base = state / "receipts" / ("build-environment-" + stage)
 pending, target = base.with_suffix(".pending"), base.with_suffix(".json")
-fault = os.environ.get("TF_TEST_IO_FAILURE", "")
+fault = os.environ.get("P1_TEST_IO_FAILURE", "")
 fired = False
 
 def event(operation, path, **extra):
-    with builtins.open(os.environ["TF_TEST_IO_LOG"], "a") as sink:
+    with builtins.open(os.environ["P1_TEST_IO_LOG"], "a") as sink:
         sink.write(json.dumps({"operation": operation, "path": str(path), "phase": phase,
                                "time_ns": time.monotonic_ns(), **extra}) + "\n")
 
@@ -301,10 +301,10 @@ if name == "python" and args[0].endswith("media_foundation.py") and args[1] in (
     os.execv({sys.executable!r}, [{sys.executable!r}, str(Path(__file__).with_name("receipt_probe.py")), *args])
 if name == "python" and args[0] == "-":
     os.execv({sys.executable!r}, [{sys.executable!r}, *args])
-with open(os.environ["TF_TEST_LOG"], "a") as sink:
+with open(os.environ["P1_TEST_LOG"], "a") as sink:
     sink.write(json.dumps({{"tool": name, "args": args, "time_ns": time.monotonic_ns(), "dist_extra_config": os.environ.get("DIST_EXTRA_CONFIG"),
         "controls": {{key: os.environ.get(key) for key in ("MAX_JOBS", "CMAKE_BUILD_PARALLEL_LEVEL", "OMP_NUM_THREADS")}}}}) + "\\n")
-failure = os.environ.get("TF_TEST_FAILURE")
+failure = os.environ.get("P1_TEST_FAILURE")
 if failure == "config-after-wheel" and name == "python" and "wheel" in args:
     Path(os.environ["DIST_EXTRA_CONFIG"]).write_text("[build_ext]" + chr(10) + "parallel = 1" + chr(10))
 if failure == name or failure == "install" and "install" in args or failure == "wheel" and "wheel" in args:
@@ -312,7 +312,7 @@ if failure == name or failure == "install" and "install" in args or failure == "
 if name == "python" and args[0].endswith("source_foundation.py"):
     Path(args[args.index("--output") + 1]).write_text('{{"tool":"external-boundary-only"}}\\n')
 elif name == "python" and args[0].endswith("media_foundation.py") and args[1] == "record-source":
-    Path(args[args.index("--receipt") + 1]).write_text(json.dumps({{"source": os.environ["TF_TEST_STAGE"]}}) + "\\n")
+    Path(args[args.index("--receipt") + 1]).write_text(json.dumps({{"source": os.environ["P1_TEST_STAGE"]}}) + "\\n")
 '''
     for name in ("python", "make", "ninja", "meson"):
         path = tools / name
@@ -332,10 +332,10 @@ elif name == "python" and args[0].endswith("media_foundation.py") and args[1] ==
                 (source / license).write_text("license boundary fixture\n")
 
     def run(stage, jobs="24", failure="", io_failure=""):
-        environment = {**os.environ, "TF_MEDIA_STATE": str(state), "TF_MEDIA_PREFIX": str(state / "native"),
-                       "TF_PROJECT_ROOT": str(ROOT), "PATH": str(tools) + os.pathsep + os.environ.get("PATH", ""),
-                       "TF_TEST_LOG": str(log), "TF_TEST_STAGE": stage, "TF_TEST_FAILURE": failure,
-                       "TF_TEST_IO_LOG": str(tmp_path / "io.jsonl"), "TF_TEST_IO_FAILURE": io_failure,
+        environment = {**os.environ, "P1_MEDIA_STATE": str(state), "P1_MEDIA_PREFIX": str(state / "native"),
+                       "P1_PROJECT_ROOT": str(ROOT), "PATH": str(tools) + os.pathsep + os.environ.get("PATH", ""),
+                       "P1_TEST_LOG": str(log), "P1_TEST_STAGE": stage, "P1_TEST_FAILURE": failure,
+                       "P1_TEST_IO_LOG": str(tmp_path / "io.jsonl"), "P1_TEST_IO_FAILURE": io_failure,
                        "CMAKE_BUILD_PARALLEL_LEVEL": "99", "OMP_NUM_THREADS": "77"}
         if jobs is None:
             environment.pop("MAX_JOBS", None)
@@ -414,8 +414,8 @@ def test_media_jobs_reject_before_acquisition_or_state_creation(tmp_path, jobs):
     import os
 
     state, prefix = tmp_path / "absent-state", tmp_path / "absent-prefix"
-    environment = {**os.environ, "MAX_JOBS": jobs, "TF_MEDIA_STATE": str(state), "TF_MEDIA_PREFIX": str(prefix),
-                   "TF_PROJECT_ROOT": str(tmp_path / "missing-project")}
+    environment = {**os.environ, "MAX_JOBS": jobs, "P1_MEDIA_STATE": str(state), "P1_MEDIA_PREFIX": str(prefix),
+                   "P1_PROJECT_ROOT": str(tmp_path / "missing-project")}
     result = subprocess.run(["bash", str(ROOT / "deploy/v100/media_build.sh"), "torchvision"],
                             env=environment, capture_output=True, text=True)
     assert result.returncode == 2 and "MAX_JOBS must be 1..64" in result.stderr

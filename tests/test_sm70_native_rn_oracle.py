@@ -264,8 +264,8 @@ def test_authenticated_actual_compact_finish_matrix_and_both_128_blocks(codec):
     root = Path(__file__).resolve().parents[1]
     names = ["rotorquant_compact.py", "rotorquant_q4_tables.py",
              "rotorquant_q4_tables.cuh", "rotorquant_q4.cuh"]
-    snapshots = {"src/tensorfold/cuda/sm70/"+name:
-                 (root/"src/tensorfold/cuda/sm70"/name).read_bytes() for name in names}
+    snapshots = {"src/providerone/cuda/sm70/"+name:
+                 (root/"src/providerone/cuda/sm70"/name).read_bytes() for name in names}
     expected = {name: hashlib.sha256(payload).hexdigest() for name, payload in snapshots.items()}
     authority = compact_finish_authority(codec, snapshots, expected)
     rows = authority["coefficient_rows"]
@@ -286,7 +286,7 @@ def test_authenticated_actual_compact_finish_matrix_and_both_128_blocks(codec):
         bound = report["finished_half_values"][col]
         assert bound.lo <= expected_half <= bound.hi
     tampered = dict(snapshots)
-    header = "src/tensorfold/cuda/sm70/rotorquant_q4_tables.cuh"
+    header = "src/providerone/cuda/sm70/rotorquant_q4_tables.cuh"
     tampered[header] += b"// changed\n"
     with pytest.raises(ValueError, match="identity mismatch"):
         compact_finish_authority(codec, tampered, expected)

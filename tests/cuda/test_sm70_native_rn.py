@@ -9,7 +9,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import paged_attention as operator
+from providerone.cuda.sm70 import paged_attention as operator
 from test_sm70_paged_attention import shard, expected_value, statistics
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
@@ -187,25 +187,25 @@ ENCLOSURE_CASES = (
 # codec 0/9/10 RN phases keep this oracle's operations, rounding points, tables and MERGE_ORDER
 # peer order (b0ccfce8); paged_attention_device/host.cuh, split out of the pinned sources, joined.
 ENCLOSURE_SOURCES = {
-    'src/tensorfold/cuda/sm70/paged_attention.cu': '9d1c6726e749bd4138a7c18556d6031ab91f50d82af646c0364756ac1c09e73d',
-    'src/tensorfold/cuda/sm70/paged_attention_bindings.cpp': 'dc808dea71757bc0f807152b70665ef1bcb76fd1c2b9d1df709f06ce8ee79595',
-    'src/tensorfold/cuda/sm70/paged_attention.py': 'fe4114fd7c8649c6e26069825da0d821a3840bae8189afa96de86b8149af5a77',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_execution.py': '0b4cf58a8fdc1e3652768260378e91610f5b25a7a52fe55f813c6dc33b2c6537',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_preparation.py': 'b69c578f8e19a600798e15067143f5f3d06c98eda98be431c400eb0d0207bb4e',
-    'src/tensorfold/families/qwen4_exp/cuda/history_owner.py': '7167c08f5183b9aafeaa28b8310c77c8330f67cda211e654f1f8c5f0e96e6880',
-    'src/tensorfold/families/qwen4_exp/cuda/owner_graphs.py': 'f378f20b4feb64667057be90143473f4a718b88cf2271989cad373469037920f',
-    'src/tensorfold/families/qwen4_exp/cuda/adaptive_controller.py': 'e1b3124f5123d6e49ad8832d1fc6a1c2598c99cb1c8920747335b9a2f016d761',
-    'src/tensorfold/cuda/sm70/packed_kv_decode.cuh': '8e45cf793254f5865135ac048b0028cf4fab5849508b9be8ff89ad8bc50146a5',
-    'src/tensorfold/cuda/sm70/paged_attention_descriptor.cuh': 'a0d1a7ed3c33fe6d88b955e49211978f153baa2fcfba8021d97f9cdcbbd3f361',
-    'src/tensorfold/cuda/sm70/paged_attention_descriptor.py': '19f1d6a061a5bed3c5615fcd41fa1618cf9e38fbc5b8eb8f3225a7830b485896',
-    'src/tensorfold/cuda/sm70/paged_attention_device.cuh': '19190e0fb215e67c84506d0a912f5b9c38f063dd35d9f5308d6fcbfa20fe3171',
-    'src/tensorfold/cuda/sm70/paged_attention_host.cuh': 'ce0fa544f5e3608c3e9455a25a162e31420ab8d2d2e8f1da1c6d240304a47b7e',
-    'tests/sm70_native_rn_oracle.py': '19359be656a2e3d029c3613aab1a85046db7c5ab4617a7cd0396c87fca7e082e',
-    'tests/test_sm70_native_rn_oracle.py': '7a35612ff817f69b9e931465e4044d543bb98040e75723cafd369272357619e6',
-    'src/tensorfold/cuda/sm70/rotorquant_compact.py': '6757ebf92092f1f63b090a50a891e7299c643ce0baecb5046f932f0e0f0e5199',
-    'src/tensorfold/cuda/sm70/rotorquant_q4_tables.py': '383bbca965c3839aa5f7551bda5920655cbf1af4dfd4bfbef98c7a86fa7b7efa',
-    'src/tensorfold/cuda/sm70/rotorquant_q4_tables.cuh': '7072238ccaf8123d3e761f648219a8b9979cd4735e53a24e10d5d9581ee069f0',
-    'src/tensorfold/cuda/sm70/rotorquant_q4.cuh': '98cc93af88a25b0cdb5aafe89c95df53dddacc8daf9218aad74e911cab12aca8',
+    'src/providerone/cuda/sm70/paged_attention.cu': 'f71de1afc477c3d8f8af93cf8a6b3a68c1c57ac9dfc79b4de5cfc6b2bab09a62',
+    'src/providerone/cuda/sm70/paged_attention_bindings.cpp': '4c1cde7c725f345ddaec7ce967e69a23d560b269bb9eac4e2d130e52520bb36b',
+    'src/providerone/cuda/sm70/paged_attention.py': 'fe4114fd7c8649c6e26069825da0d821a3840bae8189afa96de86b8149af5a77',
+    'src/providerone/families/qwen4_exp/cuda/owner_execution.py': '18a893b9e421aa6bb26349fe502f5ee4bd03348a61691c82e9b5844d8068081f',
+    'src/providerone/families/qwen4_exp/cuda/owner_preparation.py': '98cb752e5eef18b6cb0eb35e57385a40e45e60dc90aecd967cfd3ff1d4403ca8',
+    'src/providerone/families/qwen4_exp/cuda/history_owner.py': 'fbcee96072df7a57612c89daa5bb4a32715ec9cf3c52549a9e649a45829bc129',
+    'src/providerone/families/qwen4_exp/cuda/owner_graphs.py': '4b96b58e19c4c4d0342d20077f073db1ecda8b9c8f824f481dd4a80a65806067',
+    'src/providerone/families/qwen4_exp/cuda/adaptive_controller.py': '99099bfef0aeeead61861a80eac345c8b85ffdcf8445d2a8afea44eb6255e3c8',
+    'src/providerone/cuda/sm70/packed_kv_decode.cuh': '38bf0a092f492128166cebdf0f09d3c7061fa0d411814efecb47719da29c9122',
+    'src/providerone/cuda/sm70/paged_attention_descriptor.cuh': '6b7755997de112a18d4c847bb8b13e569679fd0d280593392375a7747e1a6000',
+    'src/providerone/cuda/sm70/paged_attention_descriptor.py': 'aa91eed6601028caa3f654649b9ea26c2ae00bf8c9a2bc360b6f2104d0c4beca',
+    'src/providerone/cuda/sm70/paged_attention_device.cuh': '6567164f6beec2f4fc8f1788e63376168da665464bb1feda80763fd48d753b7c',
+    'src/providerone/cuda/sm70/paged_attention_host.cuh': 'a9528ef38e176f6342cb0830cc8952fe32ed09cf37f1dd4cc310f01a2a4e82bc',
+    'tests/sm70_native_rn_oracle.py': '8cd878137390e8eb769d73fb77a11130e550114fc50c94c3b74957088ef37a36',
+    'tests/test_sm70_native_rn_oracle.py': '7d97d20e61d250d3b7377e77ac11634e676d50553b0c9e37f37f8f877f198f73',
+    'src/providerone/cuda/sm70/rotorquant_compact.py': 'da1d3298f5599aadd5a4dc1b877343b5f9afc2b1d3ed5cf066fe5a8e3d2a0bc4',
+    'src/providerone/cuda/sm70/rotorquant_q4_tables.py': '383bbca965c3839aa5f7551bda5920655cbf1af4dfd4bfbef98c7a86fa7b7efa',
+    'src/providerone/cuda/sm70/rotorquant_q4_tables.cuh': '7072238ccaf8123d3e761f648219a8b9979cd4735e53a24e10d5d9581ee069f0',
+    'src/providerone/cuda/sm70/rotorquant_q4.cuh': '98cc93af88a25b0cdb5aafe89c95df53dddacc8daf9218aad74e911cab12aca8',
 }
 
 
@@ -227,7 +227,7 @@ def enclosure_authority():
             for header in re.findall(rb'^\s*#\s*include\s*"([^"]+)"', payload, re.MULTILINE):
                 included = posixpath.normpath(posixpath.join(posixpath.dirname(name), header.decode()))
                 assert included in ENCLOSURE_SOURCES, ('unpinned enclosure include', name, included)
-    constants = ast.parse(snapshots['src/tensorfold/cuda/sm70/rotorquant_compact.py'])
+    constants = ast.parse(snapshots['src/providerone/cuda/sm70/rotorquant_compact.py'])
     literal = next(ast.literal_eval(node.value) for node in constants.body if isinstance(node, ast.Assign)
                    and any(isinstance(target, ast.Name) and target.id == 'CENTROIDS' for target in node.targets))
     centroids = tuple(struct.unpack('<I', struct.pack('<f', value))[0] for value in literal)

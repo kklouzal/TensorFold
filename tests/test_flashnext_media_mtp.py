@@ -7,9 +7,9 @@ import pytest
 import torch
 import numpy as np
 
-from tensorfold.families.qwen4_exp.cuda import media_mtp
-from tensorfold.families.qwen4_exp.cuda.media_inputs import ReadyInputSpan
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
+from providerone.families.qwen4_exp.cuda import media_mtp
+from providerone.families.qwen4_exp.cuda.media_inputs import ReadyInputSpan
+from providerone.families.qwen4_exp.cuda.position_coordinates import issue_coordinates
 from test_qwen4_exp_position_coordinates import policy
 from test_flashnext_mtp_inputs import family as actual_mtp_family  # noqa: F401 (pytest fixture registration)
 
@@ -51,7 +51,7 @@ def bind_reference_inputs(weights, state, buffers=None):
     tiny legacy oracle tests the consumer and proof handoff without pretending
     its replicated cache is that supported serving configuration.
     """
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
 
     bind_positions(weights)
     state.coordinate_profile_identity = PROFILE
@@ -120,7 +120,7 @@ def test_media_capability_is_required_before_new_ownership_or_boundary_copies(en
 
 
 def test_standalone_state_defaults_to_no_prepared_media_capability(request):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("actual_mtp_family")
     st = State(weights, 32, 4, "fp16", limit=32)
@@ -130,7 +130,7 @@ def test_standalone_state_defaults_to_no_prepared_media_capability(request):
 
 
 def test_bound_state_requires_engine_binding_before_allocation(request, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("actual_mtp_family")
     bind_positions(weights)
@@ -279,8 +279,8 @@ def test_zero_cut_and_resolved_frontier_have_no_deferred_hc():
 
 
 def test_real_state_media_boundary_clone_restore_and_prewrite_identity_guard(request, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import forward, mtp
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda import forward, mtp
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     weights = request.getfixturevalue("actual_mtp_family")
     weights.meta["media_inputs_enabled"] = True
@@ -342,7 +342,7 @@ def test_ordinary_bound_text_restore_write_failure_poison_preserves_primary(requ
     The shared context is actual; this covers write-phase containment, not
     unique TP8 layout/model execution, which has separate target gates.
     """
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("actual_mtp_family")
     st = State(weights, 32, 4, "fp16", limit=32)
@@ -380,7 +380,7 @@ def test_ordinary_bound_text_restore_write_failure_poison_preserves_primary(requ
 
 
 def test_ordinary_bound_text_restore_prevalidation_refusal_keeps_owner_healthy(request, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("actual_mtp_family")
     st = State(weights, 32, 4, "fp16", limit=32)
@@ -397,7 +397,7 @@ def test_ordinary_bound_text_restore_prevalidation_refusal_keeps_owner_healthy(r
 
 
 def test_real_state_reset_retires_actual_span_and_clears_request_context(request):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     weights = request.getfixturevalue("actual_mtp_family")
     weights.meta["media_inputs_enabled"] = True
@@ -424,16 +424,16 @@ def test_actual_ready_span_deferred_visual_lookahead_and_final_text_anchor(reque
     coordinate staging is used; unique raw/pool ownership and SC117/V100 model
     execution remain separate qualification gates.
     """
-    from tensorfold.families.qwen4_exp.cuda import forward, mtp
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, absorb
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda import forward, mtp
+    from providerone.families.qwen4_exp.cuda.decode import Engine, absorb
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     weights = request.getfixturevalue("actual_mtp_family")
     weights.meta["media_inputs_enabled"] = True
     st, buf = State(weights, 32, 4, "fp16", limit=32), Buffers(weights, 4, 32, prefill=True)
     context = bind_reference_inputs(weights, st, buf)
     buf.staged = SimpleNamespace(synchronize=lambda: None, record=lambda: None)
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     buf.compact_indexer_stage = compact_indexer.Staging(4, 1, "cpu", mtp=True)
     buf.target_indexer_coordinate_storage = buf.compact_indexer_stage.coordinates
@@ -501,8 +501,8 @@ def test_actual_ready_span_deferred_visual_lookahead_and_final_text_anchor(reque
 
 def test_actual_mixed_plain_and_visual_input_frames_keep_each_generation_and_hidden_row(request, monkeypatch):
     """Actual frame/preparation adapter on the standalone CPU numerical oracle."""
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda import compact_indexer, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     weights = request.getfixturevalue("actual_mtp_family")
     weights.meta["media_inputs_enabled"] = True

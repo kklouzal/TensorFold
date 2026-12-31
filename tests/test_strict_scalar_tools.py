@@ -4,9 +4,9 @@ import json
 import pytest
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-from tensorfold.server import strict_scalar_tools as scalar
-from tensorfold.server import strict_tools as xml
-from tensorfold.server.errors import RequestError
+from providerone.server import strict_scalar_tools as scalar
+from providerone.server import strict_tools as xml
+from providerone.server.errors import RequestError
 from tests.test_strict_tools import QWEN_CALLS, MarkupTokenizer, ScriptEngine, _app, _body, _reply, conforms, tool
 from tests.test_strict_tools import grammars as grammars
 

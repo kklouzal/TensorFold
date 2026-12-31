@@ -1,12 +1,12 @@
 # Adding a CUDA family
 
-What to write, and what to prove, before TensorFold can serve a new model architecture on NVIDIA GPUs.
+What to write, and what to prove, before ProviderOne can serve a new model architecture on NVIDIA GPUs.
 
 New to the code? The [architecture guide](../development/architecture.md) shows how a request runs through the shared parts, and the
 [testing methodology](../testing-methodology.md) how a change is judged.
 
 A family serves CUDA when it exports `cuda_engine`. Keep implementation files under the family's `cuda/`
-package and import PyTorch inside backend code. `tensorfold models` and `tensorfold info` can then inspect
+package and import PyTorch inside backend code. `providerone models` and `providerone info` can then inspect
 family metadata without loading the inference runtime.
 
 ## Package and engine
@@ -23,7 +23,7 @@ def cuda_engine(model_dir, *, drafter="", tp=1, rank=0, master="", master_port=2
 ```
 
 Validate supported weights, context and rank settings before allocating model state.
-An optional `CUDA_APP` subclasses `tensorfold.cuda.server.App` for family-specific request handling.
+An optional `CUDA_APP` subclasses `providerone.cuda.server.App` for family-specific request handling.
 
 The engine exposes `eos`, `generate(prompt, max_tokens, sampling, on_tokens)` and, for a follower rank,
 `follow()`. `generate` receives token IDs and keyed sampling settings, reports newly committed tokens

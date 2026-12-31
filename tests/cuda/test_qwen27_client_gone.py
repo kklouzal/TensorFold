@@ -12,11 +12,11 @@ if not torch.cuda.is_available():
 
 from test_qwen27_multi import PROMPTS, SAMPLINGS, _Oracle, _model, _serial  # noqa: E402
 
-from tensorfold.cuda import server  # noqa: E402
-from tensorfold.cuda.scheduler import Scheduler  # noqa: E402
-from tensorfold.cuda.streams import PrefixCache  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine  # noqa: E402
-from tensorfold.server.cancellation import RequestCancelled  # noqa: E402
+from providerone.cuda import server  # noqa: E402
+from providerone.cuda.scheduler import Scheduler  # noqa: E402
+from providerone.cuda.streams import PrefixCache  # noqa: E402
+from providerone.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine  # noqa: E402
+from providerone.server.cancellation import RequestCancelled  # noqa: E402
 
 COUNT = 20
 

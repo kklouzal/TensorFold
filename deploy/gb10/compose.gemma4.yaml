@@ -1,10 +1,10 @@
-name: tensorfold-gb10-gemma4
+name: providerone-gb10-gemma4
 
 services:
-  tensorfold:
-    image: ${TENSORFOLD_IMAGE:?Set the immutable TensorFold runtime image}
+  providerone:
+    image: ${PROVIDERONE_IMAGE:?Set the immutable ProviderOne runtime image}
     container_name: gemma4-26b-tf
-    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/tensorfold_harness.py]
+    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/providerone_harness.py]
     command:
       - serve
       - /model
@@ -23,11 +23,11 @@ services:
       - --drafter-bits
       - '8'
       - --draft-rows
-      - ${TENSORFOLD_DRAFT_ROWS:-5}
+      - ${PROVIDERONE_DRAFT_ROWS:-5}
       - --parallel
       - '1'
       - --context
-      - ${TENSORFOLD_CONTEXT:-262144}
+      - ${PROVIDERONE_CONTEXT:-262144}
       - --kv-dtype
       - bf16
       - --vision
@@ -36,27 +36,27 @@ services:
       - '0'
     environment:
       HF_HUB_OFFLINE: '1'
-      TENSORFOLD_NO_UPDATE_CHECK: '1'
-      TENSORFOLD_MEMORY_RESERVE_GIB: ${TENSORFOLD_MEMORY_RESERVE_GIB:-16}
-      TENSORFOLD_CUDA_MEMORY_RESERVE_GIB: ${TENSORFOLD_CUDA_MEMORY_RESERVE_GIB:-0}
-      MAX_JOBS: ${TENSORFOLD_MAX_JOBS:-10}
-      OMP_NUM_THREADS: ${TENSORFOLD_OMP_NUM_THREADS:-10}
-      MKL_NUM_THREADS: ${TENSORFOLD_MKL_NUM_THREADS:-10}
+      PROVIDERONE_NO_UPDATE_CHECK: '1'
+      PROVIDERONE_MEMORY_RESERVE_GIB: ${PROVIDERONE_MEMORY_RESERVE_GIB:-16}
+      PROVIDERONE_CUDA_MEMORY_RESERVE_GIB: ${PROVIDERONE_CUDA_MEMORY_RESERVE_GIB:-0}
+      MAX_JOBS: ${PROVIDERONE_MAX_JOBS:-10}
+      OMP_NUM_THREADS: ${PROVIDERONE_OMP_NUM_THREADS:-10}
+      MKL_NUM_THREADS: ${PROVIDERONE_MKL_NUM_THREADS:-10}
     volumes:
       - type: bind
-        source: ${TENSORFOLD_MODEL_PATH:?Set the folder of the Gemma 4 26B-A4B NVFP4 checkpoint}
+        source: ${PROVIDERONE_MODEL_PATH:?Set the folder of the Gemma 4 26B-A4B NVFP4 checkpoint}
         target: /model
         read_only: true
       - type: bind
-        source: ${TENSORFOLD_DRAFTER_PATH:?Set the complete pinned BF16 DFlash directory}
+        source: ${PROVIDERONE_DRAFTER_PATH:?Set the complete pinned BF16 DFlash directory}
         target: /drafter
         read_only: true
       - type: bind
-        source: ${TENSORFOLD_CACHE:?Set the writable kernel cache directory}
+        source: ${PROVIDERONE_CACHE:?Set the writable kernel cache directory}
         target: /cache
     devices:
-      - nvidia.com/gpu=${TENSORFOLD_GPU_UUID:?Set the GB10 GPU UUID}
-    cpuset: ${TENSORFOLD_CPUSET:-5-9,15-19}
+      - nvidia.com/gpu=${PROVIDERONE_GPU_UUID:?Set the GB10 GPU UUID}
+    cpuset: ${PROVIDERONE_CPUSET:-5-9,15-19}
     network_mode: host
     ipc: host
     restart: unless-stopped

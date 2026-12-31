@@ -3,7 +3,7 @@
 **Research basis:** 2026-10-29.  
 **Governing baseline:** current ProviderOne V100 Adaptive Inference Design, including Section 1’s duplication policy and Section 20’s committed parallelism profiles; the research consolidation originally used revision 21.  
 **Adopted adaptivity scope:** 2026-11-04; source/architecture alignment 2026-11-05 UTC against only owned `python-0.6` at `c83187878423388715571d194536eba836a64804`, synchronized with the governing design.  
-**Integrated inputs:** TensorFold Strata/1Cat Comparison, revision 1; TensorFold External Research Candidates, revision 2.
+**Integrated inputs:** ProviderOne Strata/1Cat Comparison, revision 1; ProviderOne External Research Candidates, revision 2.
 
 This is the unified experimental and qualification backlog: **41 repository-audit families (A01–A41) and 24 external research IDs (E01–E24; E10 withdrawn)**. It brings their implementation details, measurements, failed controls, numerical/resource boundaries, source pins and references into one subsystem-oriented document. The existing IDs remain stable for implementation traceability.
 
@@ -15,7 +15,7 @@ All **Design Section** references below retain the section numbering used in rev
 
 ProviderOne is being detached from upstream TensorFold as an independent inference engine. The governing design permits direct replacement of inherited internals, prioritizes new SC117/V100 delivery and preserves selected existing model/device implementations throughout. Current owned GB10 deployment contracts are retained; missing model/format/Blackwell/Ada/Ampere pairings require their own qualification. These V100/SC117 candidates and receipts do not establish another family’s geometry, speculative pairing or hardware performance. Historical source/report names remain provenance.
 
-The [owned implementation snapshot](https://github.com/kklouzal/TensorFold/tree/c83187878423388715571d194536eba836a64804) supplies current source starting points, including capacity/history, prepared profiles, bounded serving, shared logical API storage and retained-state mechanisms. A/E IDs retain their original audit/research provenance: inspect the current owner and reuse completed matching work before reopening an experiment. Old source/test/image receipts do not qualify this HEAD or a new installed ProviderOne build. The governing design’s Sections 1–2 and 21 define shared preparation/serving/state/artifact contracts, native device specializations, direct package/CLI/updater and canonical-design handoff, same-host hashing with required per-node PP2 extension, distinct unified/discrete ledgers and affected-profile regression gates. No universal kernel/layout, additional runtime or global numerical-policy switch is implied.
+The [owned implementation snapshot](https://github.com/kklouzal/ProviderOne/tree/c83187878423388715571d194536eba836a64804) supplies current source starting points, including capacity/history, prepared profiles, bounded serving, shared logical API storage and retained-state mechanisms. A/E IDs retain their original audit/research provenance: inspect the current owner and reuse completed matching work before reopening an experiment. Old source/test/image receipts do not qualify this HEAD or a new installed ProviderOne build. The governing design’s Sections 1–2 and 21 define shared preparation/serving/state/artifact contracts, native device specializations, direct package/CLI/updater and canonical-design handoff, same-host hashing with required per-node PP2 extension, distinct unified/discrete ledgers and affected-profile regression gates. No universal kernel/layout, additional runtime or global numerical-policy switch is implied.
 
 “Existing owner,” “native path” and similar wording below identifies a current integration point, not a requirement to preserve inherited classes, PyTorch/Python/MLX, scheduling or cache structures. Implement the smallest directly owned solution that satisfies the governing behavior and measured resource/performance gates; replace current components and remove superseded code where appropriate. A common ProviderOne service may have concrete model/hardware-specialized execution paths without retaining parallel legacy runtimes. Small reproducible complete-serving gains remain worth evaluating; isolated gains and unbounded framework growth are not acceptance evidence.
 
@@ -1113,9 +1113,9 @@ Neither inspected project proves the full >250 C1 / >600 aggregate C24 decode co
 
 | Input or implementation | Inspected identity |
 |---|---|
-| TensorFold Strata/1Cat Comparison | Revision 1; 105,450 bytes; A01–A41 |
-| TensorFold External Research Candidates | Revision 2; 80,809 bytes; E01–E24 and S01–S46 |
-| Governing TensorFold design | Revision 21 |
+| ProviderOne Strata/1Cat Comparison | Revision 1; 105,450 bytes; A01–A41 |
+| ProviderOne External Research Candidates | Revision 2; 80,809 bytes; E01–E24 and S01–S46 |
+| Governing ProviderOne design | Revision 21 |
 | Strata-V100 main snapshot | 2c9b1dd7bda3102c4a8e65fbe56c45f5c6882926 |
 | 1Cat-vLLM main snapshot | 4d57473db67eb77a13018d179e4d95169e82044f |
 | Strata Inco implementation branch | baede60aa1d8ccf5a7b8ed83822da4f1229f92ef; unmerged PR #68 |

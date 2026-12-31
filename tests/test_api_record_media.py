@@ -8,14 +8,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server.api_records import ApiRecordStore, RecordCapacity, RecordNotFound
-from tensorfold.server.api_record_media import video_capable
-from tensorfold.server.errors import RequestError
-from tensorfold.server.responses_translate import messages, translate
-from tensorfold.vision.images import ImageLimits, split_images
-from tensorfold.vision.media_frontend import MediaExecutor
-from tensorfold.vision.replay import ReplayLease, ReplayStore
-from tensorfold.vision.videos import VideoSource
+from providerone.server.api_records import ApiRecordStore, RecordCapacity, RecordNotFound
+from providerone.server.api_record_media import video_capable
+from providerone.server.errors import RequestError
+from providerone.server.responses_translate import messages, translate
+from providerone.vision.images import ImageLimits, split_images
+from providerone.vision.media_frontend import MediaExecutor
+from providerone.vision.replay import ReplayLease, ReplayStore
+from providerone.vision.videos import VideoSource
 from tests.test_api_records import begin, limits, response, store as _store
 from tests.test_media_replay import envelope, video_source
 
@@ -39,7 +39,7 @@ def test_remote_capture_preserves_wire_and_rebuild_never_refetches_mutated_url(s
     def fetch(url, **limits):
         calls.append((url, limits))
         return raw, "image/png"
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", fetch)
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", fetch)
     original = remote(store)
     with begin(store, added=original) as operation:
         operation.capture_media(generic_app())
@@ -49,7 +49,7 @@ def test_remote_capture_preserves_wire_and_rebuild_never_refetches_mutated_url(s
         operation.commit(response("resp_one"))
     assert len(calls) == 1 and calls[0][1]["max_bytes"] <= 2048
     assert store.response_items("alice", "resp_one")["data"][0]["content"][1]["image_url"] == "https://example.com/image.png"
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", lambda *_a, **_kw: pytest.fail("old URL refetched"))
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", lambda *_a, **_kw: pytest.fail("old URL refetched"))
     with begin(store, "resp_branch", parent="resp_one") as operation:
         assert operation.execution_history[0]["content"][1]["image_url"] == encoded
         operation.commit(response("resp_branch"))
@@ -125,7 +125,7 @@ def test_inline_video_file_uses_identical_internal_video_source_and_declared_cap
 
 
 def test_mutation_capture_reserves_and_publishes_snapshot_independently_of_object_lifetime(store, monkeypatch):
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", lambda *_a, **_kw: (b"snapshot", "image/png"))
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", lambda *_a, **_kw: (b"snapshot", "image/png"))
     values = remote(store)
     with store.begin_mutation("alice", values, create=True) as operation:
         operation.capture_media(generic_app())
@@ -144,7 +144,7 @@ def test_accepted_added_reference_pins_snapshot_until_capture_and_final_owner_re
     def fetch(*args, **kwargs):
         calls.append(1)
         return (raw if len(calls) == 1 else b"changed URL"), "image/png"
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", fetch)
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", fetch)
     values = remote(store)
     with store.mutation("alice", values, create=True) as operation:
         operation.capture_media(generic_app())
@@ -166,7 +166,7 @@ def test_reference_resolution_and_lease_publication_exclude_last_dependency_dele
     def fetch(*args, **kwargs):
         calls.append(1)
         return (b"original" if len(calls) == 1 else b"changed"), "image/png"
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", fetch)
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", fetch)
     values = remote(store)
     with store.mutation("alice", values, create=True) as setup:
         setup.capture_media(generic_app())
@@ -224,7 +224,7 @@ def test_expiry_cannot_destroy_a_resolved_reference_before_claim_publication(tmp
     def fetch(*args, **kwargs):
         fetched.append(1)
         return (b"original immutable media" if len(fetched) == 1 else b"changed URL bytes"), "image/png"
-    monkeypatch.setattr("tensorfold.vision.images_http.fetch_image", fetch)
+    monkeypatch.setattr("providerone.vision.images_http.fetch_image", fetch)
     try:
         values = remote(source)
         with begin(source, "resp_original", added=values) as operation:
@@ -237,7 +237,7 @@ def test_expiry_cannot_destroy_a_resolved_reference_before_claim_publication(tmp
             nonlocal ticks
             ticks += 1
             return expires - .5 if ticks == 1 else expires + .5
-        monkeypatch.setattr("tensorfold.server.api_records.time.time", clock)
+        monkeypatch.setattr("providerone.server.api_records.time.time", clock)
         try:
             with source.response_operation("alice", "resp_new", previous_response_id=None, conversation_id=None,
                 added=[{"type": "item_reference", "id": values[0]["id"]}], stored=True) as operation:

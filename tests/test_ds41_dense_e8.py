@@ -2,7 +2,7 @@
 
 import torch
 
-from tensorfold.cuda.sm70.ds41_dense import E8, Planes, plane_bytes
+from providerone.cuda.sm70.ds41_dense import E8, Planes, plane_bytes
 
 LANE_ROW = [((lane >> 2) & 3) * 8 + (lane & 3) + (lane >> 4) * 4 for lane in range(32)]
 

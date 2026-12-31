@@ -8,8 +8,8 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.exl3 import format as fmt
-from tensorfold.cuda.exl3 import linear
+from providerone.cuda.exl3 import format as fmt
+from providerone.cuda.exl3 import linear
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)

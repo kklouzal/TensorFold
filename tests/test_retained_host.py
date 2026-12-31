@@ -12,15 +12,15 @@ import pytest
 torch = pytest.importorskip("torch")
 from tokenizers import Tokenizer, models
 
-from tensorfold.cuda.output_mailbox import OutputMailbox
-from tensorfold.cuda.reply_text import StopStrings, StreamDecoder
-from tensorfold.cuda.scheduler import DeliveryOwner
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.grammar import Constraint
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.request_limits import RequestLimit
-from tensorfold.families.qwen4_exp.cuda.retained_host import RetainedHost, RetentionIntent
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionMismatch
+from providerone.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.reply_text import StopStrings, StreamDecoder
+from providerone.cuda.scheduler import DeliveryOwner
+from providerone.cuda.streams import Stream
+from providerone.engine.grammar import Constraint
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.request_limits import RequestLimit
+from providerone.families.qwen4_exp.cuda.retained_host import RetainedHost, RetentionIntent
+from providerone.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionMismatch
 from test_retained_catalog import owner
 
 pytest_plugins = ("test_state_retention",)
@@ -145,7 +145,7 @@ def test_typed_retention_intent_roundtrip_has_only_copied_standard_ids():
 
 
 def test_actual_api_operation_context_is_copied_before_generation_without_live_db_owner(tmp_path):
-    from tensorfold.server.api_records import ApiRecordStore
+    from providerone.server.api_records import ApiRecordStore
     from test_api_records import begin, limits, response
 
     store = ApiRecordStore(tmp_path / "logical.sqlite", limits=limits())
@@ -178,7 +178,7 @@ def test_actual_api_operation_context_is_copied_before_generation_without_live_d
 
 
 def test_host_detaches_only_after_gpu_snapshot_owners_are_excluded_and_keeps_actual_cpu_copy_index(materialized):
-    from tensorfold.families.qwen3_5.cuda.decode import CopyIndex
+    from providerone.families.qwen3_5.cuda.decode import CopyIndex
 
     stream = Stream([3, 7, 11], 8, draft=False, st=materialized, cancel=threading.Event())
     stream.snap = {"opaque_gpu_snapshot": materialized.rec}
@@ -199,7 +199,7 @@ def test_host_detaches_only_after_gpu_snapshot_owners_are_excluded_and_keeps_act
 
 
 def test_completed_tp_capture_uses_worker_proof_not_concurrent_raw_disconnect(materialized):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation
 
     limit, box, raw = RequestLimit(1), OutputMailbox(8), threading.Event()
     frozen = FrozenCancellation(raw)

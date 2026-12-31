@@ -8,9 +8,9 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available():
     pytest.skip("CUDA required", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.cuda import device_sampling as ds
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
+from providerone.engine.exact_sampling import Sampling
+from providerone.cuda import device_sampling as ds
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
 
 
 class ThreadComm:
@@ -66,7 +66,7 @@ def device_tokens(logits, positions, samplings, world):
 
 
 def host_tokens(logits, positions, policy):
-    from tensorfold.cuda.sampling import nucleus_rows
+    from providerone.cuda.sampling import nucleus_rows
 
     return [nucleus_rows(logits[r:r + 1], [positions[r]], policy)[0] for r in range(logits.shape[0])]
 
@@ -133,7 +133,7 @@ def test_exact_need_limbs():
 
 
 def test_one_rank_full_rows_match_serial_draws_and_keep_row_errors():
-    from tensorfold.cuda.sampling import sample_rows
+    from providerone.cuda.sampling import sample_rows
 
     sampler = ds.DeviceSampler(None, rank=0, world=1, shard=129280, device="cuda")
     g = torch.Generator(device="cuda").manual_seed(8)
@@ -170,7 +170,7 @@ def test_draw_without_a_cut_equals_the_radix_select_draw():
 
 
 def test_lane_rows_are_the_lanes_verify_rows_positions_and_packet_maxima():
-    from tensorfold.cuda.device_sampling import lane_rows
+    from providerone.cuda.device_sampling import lane_rows
 
     g = torch.Generator(device="cuda").manual_seed(3)
     bucket, width, world = 4, 5, 8
@@ -193,9 +193,9 @@ def test_draft_rows_draw_each_cut_lane_at_its_positions(shared):
     min-p cut drew in the frame."""
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.cuda.tp_rows import compact_packet
+    from providerone.families.deepseek_v4.cuda.dspark_graph import VerifyOutput
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.cuda.tp_rows import compact_packet
 
     g = torch.Generator(device="cuda").manual_seed(13)
     bucket, width, vocab = 3, 4, 8 * 2020

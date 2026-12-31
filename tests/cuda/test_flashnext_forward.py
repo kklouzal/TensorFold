@@ -14,14 +14,14 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import qmm  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weights import (  # noqa: E402
+from providerone.cuda import experts as grouped  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weights import (  # noqa: E402
     AttnW, Config, GDNW, HC, LayerW, MoEW, MTPW, PLEW, Weights)
-from tensorfold.families.qwen4_exp.host_table import BF16Table, read_header  # noqa: E402
+from providerone.families.qwen4_exp.host_table import BF16Table, read_header  # noqa: E402
 
 DEV = "cuda"
 D, S, LOW, E, W, V = 1024, 4, 320, 64, 128, 4096
@@ -236,7 +236,7 @@ def test_server_engine_streams_serial_tokens(tmp_path):
     """engine.FlashNextEngine on one GPU: the streamed tokens are serial decoding's, and a client that stops
     early stops the decode."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     from test_flashnext_tp import _checkpoint
 
@@ -378,13 +378,13 @@ def test_a_point_kept_one_token_early_resumes_the_same_prompt_and_a_next_turn(tm
 
 @pytest.mark.parametrize("sampling", [None, Sampling(seed=21, top_k=20, top_p=0.95)])
 def test_the_family_hook_serves_the_recipe(tmp_path, sampling):
-    """``cuda_engine``, what ``tensorfold serve`` calls, builds the recipe (up to 4 drafts, the 30% stop,
+    """``cuda_engine``, what ``providerone serve`` calls, builds the recipe (up to 4 drafts, the 30% stop,
     the packaged draft vocabulary, and explicit 8,185-token context with 8,190 cache slots)
     and streams serial decoding's tokens; with drafts off
     it decodes one token a round and streams the same tokens."""
 
-    from tensorfold.families.qwen4_exp import cuda_engine
-    from tensorfold.families.qwen4_exp.cuda import CONFIDENCE, CONTEXT, DEPTH
+    from providerone.families.qwen4_exp import cuda_engine
+    from providerone.families.qwen4_exp.cuda import CONFIDENCE, CONTEXT, DEPTH
 
     from test_flashnext_tp import _checkpoint
 
@@ -414,7 +414,7 @@ def test_the_family_hook_serves_the_recipe(tmp_path, sampling):
 def test_prefix_reuse_and_the_serial_switch(tmp_path, sampling):
     """Extending or repeating a prompt resumes as a fresh prefill; ``draft=False`` decodes the same, kept states intact."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     from test_flashnext_tp import _checkpoint
 
@@ -464,7 +464,7 @@ def _prefill_state(e: Engine) -> dict:
 def test_prefill_head_on_the_final_chunk_keeps_every_bit(monkeypatch, sampling):
     """Past the sparse attention budget, any chunking with the head on the final chunk alone gives the one-chunk prefill's first token and whole state."""
 
-    from tensorfold.families.qwen4_exp.cuda import decode
+    from providerone.families.qwen4_exp.cuda import decode
 
     w = _model(7)
     g = torch.Generator().manual_seed(8)
@@ -519,7 +519,7 @@ def test_the_engine_decodes_past_end_tokens_with_ignore_eos(tmp_path, sampling, 
 
     import threading
 
-    from tensorfold.families.qwen4_exp import cuda_engine
+    from providerone.families.qwen4_exp import cuda_engine
 
     from test_flashnext_tp import _checkpoint
 

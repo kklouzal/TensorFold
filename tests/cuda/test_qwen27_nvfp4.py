@@ -3,7 +3,7 @@
 The synthetic part runs anywhere CUDA is: a one-layer model with NVFP4 MLP and head, FP8 GDN projections and bf16
 gates, as a ModelOpt export stores them (per-tensor FP8 at full precision; per-channel FP8 with per-token rows and
 NVFP4 under their static input scales, the AEON MIXED export's checkpoint math, on SM 12.x). The checkpoint part
-needs ``TENSORFOLD_QWEN27_NVFP4=<dir>`` and ``TENSORFOLD_QWEN27_DRAFTER=<DFlash2 dir>``; skipped otherwise.
+needs ``PROVIDERONE_QWEN27_NVFP4=<dir>`` and ``PROVIDERONE_QWEN27_DRAFTER=<DFlash2 dir>``; skipped otherwise.
 """
 
 from __future__ import annotations
@@ -18,14 +18,14 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
-from tensorfold.families.qwen3_5.cuda.dflash2 import _sub_parts
-from tensorfold.families.qwen3_5.cuda.forward import State, commit, tree_forward
-from tensorfold.families.qwen3_5.cuda.nvfp4_load import Plain8
-from tensorfold.families.qwen3_5.cuda.weights import GDN, Config, Layer, Plain, Weights
+from providerone.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
+from providerone.families.qwen3_5.cuda.dflash2 import _sub_parts
+from providerone.families.qwen3_5.cuda.forward import State, commit, tree_forward
+from providerone.families.qwen3_5.cuda.nvfp4_load import Plain8
+from providerone.families.qwen3_5.cuda.weights import GDN, Config, Layer, Plain, Weights
 
-MODEL = os.environ.get("TENSORFOLD_QWEN27_NVFP4", "")
-DRAFTER = os.environ.get("TENSORFOLD_QWEN27_DRAFTER", "")
+MODEL = os.environ.get("PROVIDERONE_QWEN27_NVFP4", "")
+DRAFTER = os.environ.get("PROVIDERONE_QWEN27_DRAFTER", "")
 
 
 def _fp4(n: int, k: int, gen: torch.Generator, act: float | None = None) -> Fp4Linear:
@@ -94,7 +94,7 @@ def test_window_rows_equal_serial_steps(kind):
 def test_prompts_ignore_chunking_and_resume_as_fresh(kind):
     """Prompt rows on NVFP4, FP8 and gate weights: the same state in any chunks, and resumed == fresh."""
 
-    from tensorfold.families.qwen3_5.cuda.prefill import prefill_state
+    from providerone.families.qwen3_5.cuda.prefill import prefill_state
 
     w = _model(kind)
     prompt = [3 + (7 * i) % 250 for i in range(67)]
@@ -130,7 +130,7 @@ def test_drafter_head_parts_are_the_head_columns():
 def test_gate_copy_tracks_the_bf16_product():
     """A bf16 gate's e4m3 prompt copy: within e4m3's rounding of the bf16 product on FP8 rows."""
 
-    from tensorfold.cuda.kernels.qmm import quantize_rows
+    from providerone.cuda.kernels.qmm import quantize_rows
 
     gen = torch.Generator().manual_seed(5)
     w = (torch.randn(48, 5120, generator=gen) * 0.02).to(torch.bfloat16).cuda()
@@ -147,9 +147,9 @@ def engine(request):
     """The real checkpoint in its own math, at full precision, and as SM 8.9-10.x GPUs choose, one engine at a time."""
 
     if not (MODEL and Path(MODEL).is_dir() and DRAFTER and Path(DRAFTER).is_dir()):
-        pytest.skip("needs TENSORFOLD_QWEN27_NVFP4 and TENSORFOLD_QWEN27_DRAFTER")
-    from tensorfold.cuda import precision
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        pytest.skip("needs PROVIDERONE_QWEN27_NVFP4 and PROVIDERONE_QWEN27_DRAFTER")
+    from providerone.cuda import precision
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     own = precision.own_math(torch.cuda.get_device_capability())
     if request.param == "checkpoint" and not own["nvfp4"]:
@@ -177,7 +177,7 @@ def test_checkpoint_drafted_equals_serial(engine, seed):
 
     from tokenizers import Tokenizer
 
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     from qwen_rejection_checks import checkpoint_controls
 
     tok = Tokenizer.from_file(str(Path(MODEL) / "tokenizer.json"))
@@ -193,7 +193,7 @@ def test_an_nvfp4_checkpoint_refuses_two_ranks_and_vision(tmp_path, monkeypatch)
 
     import json
 
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     monkeypatch.setattr("torch.distributed.init_process_group", lambda *a, **k: pytest.fail("the ranks started"))
 

@@ -20,7 +20,7 @@ ROWS = (1, 2, 5, 6, 8, 11, 16, 22, 40, 44, 64, 80)
 
 
 def run_ranks(*mode, world=8):
-    from tensorfold.cuda import small_gather
+    from providerone.cuda import small_gather
 
     with socket.socket() as probe:
         probe.bind(("127.0.0.1", 0))
@@ -77,7 +77,7 @@ def embeddings(c, rank, rows):
     import numpy as np
     from test_ds41_dense import _q5k_rows
 
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     table = torch.from_numpy(_q5k_rows(np.random.default_rng(rank), 50, 5120)).cuda()
     target = SimpleNamespace(c=c, g=SimpleNamespace(hidden=5120), native_hc=True,
@@ -87,7 +87,7 @@ def embeddings(c, rank, rows):
 
 
 def check(c, rank):
-    from tensorfold.cuda.sm70 import ds41_hc
+    from providerone.cuda.sm70 import ds41_hc
 
     same = lambda a, b: all(torch.equal(x.view(torch.uint8), y.view(torch.uint8)) for x, y in zip(a, b))
     gate, errors, cases = ds41_hc.gate("cuda"), [], 0
@@ -148,8 +148,8 @@ def bench(c, rank):
     reads between two boundaries, at least), less those reads alone; both orders, the lower median."""
     from ds41_planes import planes
 
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import ds41_hc
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_hc
 
     gate, scratch, found = ds41_hc.gate("cuda"), dense.Scratch("cuda", 0), []
     reader = dense.Group([planes(dense.Q8, n, 5120, n) for n in (1280, 512)], scratch)
@@ -196,8 +196,8 @@ def bench(c, rank):
 
 
 def rank_main(rank, world, port, mode):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.cuda.comm import NCCL
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
 
     comm = NCCL()
     comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120))

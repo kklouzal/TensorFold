@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server.errors import ModelNotFound, RequestError
-from tensorfold.server.http import requested_model
+from providerone.server.errors import ModelNotFound, RequestError
+from providerone.server.http import requested_model
 
 @pytest.mark.parametrize("asked, named", [("alias-a", "alias-a"), ("fake-27b", "fake-27b"), (None, "fake-27b")])
 def test_requested_model_names_the_asked_id_or_the_served_one_when_omitted(asked, named):

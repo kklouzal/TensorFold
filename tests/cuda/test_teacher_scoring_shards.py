@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda import teacher_scoring  # noqa: E402
+from providerone.families.qwen4_exp.cuda import teacher_scoring  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="teacher scoring reads CUDA head logits")
 

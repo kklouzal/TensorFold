@@ -1,7 +1,7 @@
 # Recipes: which model runs on which GPU
 
 One page per model family: which checkpoints load, how to start the server, which settings matter, and what was measured.
-`tensorfold models` prints the families of your installation, and `tensorfold info MODEL` says which family serves a checkpoint.
+`providerone models` prints the families of your installation, and `providerone info MODEL` says which family serves a checkpoint.
 
 ## Find your model
 
@@ -34,7 +34,7 @@ reranker](embedding-and-reranking.md).
 | V100 | 7.0 | only the rows that name eight V100s |
 
 Most lanes were measured on the GB10 and on Blackwell cards; each recipe says where. The NVFP4 math for older cards was never run on such a card.
-The limits come from `src/tensorfold/cuda/build.py` and `precision.py`.
+The limits come from `src/providerone/cuda/build.py` and `precision.py`.
 
 If the experts of a mixture-of-experts model do not fit your card, keep them in system RAM: [`--vram-experts`](ram-experts.md) works for
 Flash Next and for the NVFP4 checkpoint of Qwen3.6.
@@ -73,7 +73,7 @@ and top-p 0.95. It sends `ignore_eos: true`, so every reply has the full length.
 Keep with a result: checkpoint and tokenizer revisions, runtime versions, number of GPUs, launch command and output hashes. Record cold, resumed and
 post-restart requests separately. More: [benchmarking](../benchmarking.md), [testing methodology](../testing-methodology.md).
 
-Many tables in the recipes come from the original project's releases. They describe that code and that hardware, not this fork; each table says so
+Many tables in the recipes come from the original project's releases. They describe that code and that hardware, not ProviderOne; each table says so
 or gives its date.
 
 ## Kernel checks
@@ -87,4 +87,4 @@ or gives its date.
 ## Older recipes
 
 The recipes of the removed MLX backend, among them DeepSeek-V4-Flash and Ternary Bonsai 2, are in the
-[Git history](https://github.com/kklouzal/TensorFold/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes).
+[Git history](https://github.com/kklouzal/ProviderOne/tree/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes).

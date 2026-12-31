@@ -43,7 +43,7 @@ class _Bytes:
 
 def _fixture(monkeypatch, rank=0):
     import torch
-    from tensorfold.families.deepseek_v4.cuda import expert_rebalance_cuda as move
+    from providerone.families.deepseek_v4.cuda import expert_rebalance_cuda as move
 
     monkeypatch.setattr(move, "torch", SimpleNamespace(Tensor=_Bytes, uint8=_Bytes.dtype,
                                                      inference_mode=nullcontext))
@@ -63,7 +63,7 @@ def _fixture(monkeypatch, rank=0):
 
 
 def test_local_movement_keeps_storage_and_does_not_reapply(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
+    from providerone.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
     move, weights, scratch, comm = _fixture(monkeypatch)
     current = (tuple(range(8)),)
@@ -84,7 +84,7 @@ def test_local_movement_keeps_storage_and_does_not_reapply(monkeypatch):
 
 @pytest.mark.parametrize("lane", (0, 1))
 def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch, lane):
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
+    from providerone.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
     move, weights, scratch, comm = _fixture(monkeypatch, rank=lane)
     current = (tuple(range(8)),)
@@ -108,7 +108,7 @@ def test_remote_movement_pairs_identical_lanes_and_disjoint_receives(monkeypatch
 
 
 def test_preflight_rejects_stale_incoherent_and_borrowed_storage(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
+    from providerone.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
     move, weights, scratch, comm = _fixture(monkeypatch)
     current = (tuple(range(8)),)

@@ -5,8 +5,8 @@ vendored)."""
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_slots as m
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels import mu_slots as m
 
 
 def test_slot_table_lifecycle():

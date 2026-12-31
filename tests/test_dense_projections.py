@@ -6,8 +6,8 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import dense_projections as dense
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+from providerone.families.qwen4_exp.cuda import dense_projections as dense
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
 
 
 class Buffers(SimpleNamespace):
@@ -221,7 +221,7 @@ def test_failed_cold_adoption_not_published_or_retried_and_closes_journal(native
 
 
 def test_forward_and_hc_hooks_preserve_role_output_dtype_and_reference_exclusion(native, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import forward
 
     owner, weights, decoder = prepare(native)
     activation = []
@@ -286,7 +286,7 @@ def test_prefill_full_m32_source_borrows_sealed_plan_and_tail_still_stages(nativ
 def test_prefill_declines_actual_distinct_method_faces_but_unknown_faces_still_fail(native):
     owner, weights, decoder = _prefill_only(native, method=True)
     try:
-        from tensorfold.families.qwen4_exp.cuda import forward
+        from providerone.families.qwen4_exp.cuda import forward
         b, method = decoder.pbuf, weights.mtp
         calls = len(native[0])
         x, out = torch.ones(3, 8).half(), torch.empty(3, 8).half()
@@ -304,7 +304,7 @@ def test_prefill_declines_actual_distinct_method_faces_but_unknown_faces_still_f
 
 
 def test_actual_mtp_compute_absorption_uses_existing_provider_on_prefill_buffers(native, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import mtp
+    from providerone.families.qwen4_exp.cuda import mtp
     owner, weights, decoder = _prefill_only(native, method=True, method_hidden=32)
     b, m, n = decoder.pbuf, weights.mtp, 3
     weights.cfg = SimpleNamespace(hidden=32, streams=2, eps=1e-6)
@@ -332,8 +332,8 @@ def test_actual_mtp_compute_absorption_uses_existing_provider_on_prefill_buffers
 
 
 def test_composed_adoption_handoff_and_retirement_keep_all_buffer_roles_disjoint(native, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import owner_preparation as preparation
-    from tensorfold.cuda.sm70 import foundation_headers
+    from providerone.families.qwen4_exp.cuda import owner_preparation as preparation
+    from providerone.cuda.sm70 import foundation_headers
     from tests.test_owner_preparation_choices import composed_spec
     weights, decoder, text = fixtures()
     vendor = dense.Owner.prepare(dense.Selection('cublas','fixed-m32',('prefill',),32),
@@ -385,7 +385,7 @@ def test_prefill_misaligned_full_panel_retains_paid_input_staging(native):
 
 
 def test_prefill_concat_uses_existing_joined_face_without_copying_original_weight_bank(native):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFConcat
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFConcat
     weights, decoder, text = fixtures()
     matrix = GGUFConcat((GGUFDense(torch.ones(32,8).half()), GGUFDense(torch.full((32,8),2).half())))
     assert matrix.fused is not None

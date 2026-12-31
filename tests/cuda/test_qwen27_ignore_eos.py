@@ -9,13 +9,13 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.scheduler import Scheduler  # noqa: E402
-from tensorfold.cuda.streams import PrefixCache, Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import draft_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.forward import State  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.cuda.scheduler import Scheduler  # noqa: E402
+from providerone.cuda.streams import PrefixCache, Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import draft_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import State  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
 
 from qwen_tree_oracle import V, _Oracle  # noqa: E402
 SAMPLINGS = [None, Sampling(1234, 1.0, 20, 0.95)]
@@ -91,7 +91,7 @@ class _Truth:
         pass
 
     def propose_chain(self, pending, context_length, max_nodes, sampling, history=None):
-        from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+        from providerone.engine.rejection import ChainPacket, ProbabilityRow
 
         tokens = tuple(self.propose_tree(pending, context_length, max_nodes, sampling)[0][:self.depth])
         return ChainPacket(tokens, tuple(ProbabilityRow([t], [1.0]) for t in tokens), context_length)

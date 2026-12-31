@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda.dspark_proposal_graphs import (
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda.dspark_proposal_graphs import (
     ProposalWorkspace, bucketed_hidden, capture_fits, context_bucket, graph_host_bytes, masked_gqa, policy_eligible, proposal_body,
 )
 from test_dspark_cuda import absorb, bits, owner, provider
@@ -153,7 +153,7 @@ def test_corrupted_negative_topk_declines_and_host_forecast_covers_all_live_cont
 
 def test_runtime_optional_owner_is_unselected_by_default_and_retirement_is_explicit(tmp_path, monkeypatch):
     from test_dspark_runtime import setup as make_setup
-    from tensorfold.families.qwen4_exp.cuda import dspark_proposal_graphs as graph_module
+    from providerone.families.qwen4_exp.cuda import dspark_proposal_graphs as graph_module
     fixture = make_setup.__wrapped__(tmp_path, monkeypatch)
     _, _, runtime, _ = next(fixture)
     agreed = []
@@ -179,7 +179,7 @@ def test_runtime_optional_owner_is_unselected_by_default_and_retirement_is_expli
 
 
 def bare_graph_owner(p, st):
-    from tensorfold.families.qwen4_exp.cuda.dspark_proposal_graphs import DSparkProposalGraphs
+    from providerone.families.qwen4_exp.cuda.dspark_proposal_graphs import DSparkProposalGraphs
     graph = DSparkProposalGraphs.__new__(DSparkProposalGraphs)
     graph.provider, graph.block = p, 3
     graph.slots, graph.declined = {}, set()

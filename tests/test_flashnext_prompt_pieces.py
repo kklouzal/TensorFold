@@ -4,8 +4,8 @@ import copy
 
 import pytest
 
-from tensorfold.cuda.geometry import indexed_prompt_bytes
-from tensorfold.families.qwen4_exp.cuda.prompt_plan import choose, pass_limit
+from providerone.cuda.geometry import indexed_prompt_bytes
+from providerone.families.qwen4_exp.cuda.prompt_plan import choose, pass_limit
 from tests.test_cuda_capacity import small_config
 
 
@@ -89,7 +89,7 @@ def test_both_planner_paths_bound_live_pieces_and_restore_idle_width():
 
     pytest.importorskip("torch")
     pytest.importorskip("triton")
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     dec = object.__new__(MultiDecoder)
     dec.controller = None

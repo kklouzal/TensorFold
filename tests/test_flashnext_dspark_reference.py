@@ -7,8 +7,8 @@ import pytest
 import torch
 from test_flashnext_dspark_metadata import target, write_tiny
 
-from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import load_reference
+from providerone.families.qwen4_exp.cuda import dspark_reference as ref
+from providerone.families.qwen4_exp.cuda.dspark_weights import load_reference
 
 
 @pytest.fixture

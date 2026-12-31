@@ -14,11 +14,11 @@ from types import ModuleType, SimpleNamespace
 import pytest
 from test_nvfp4_loader_phase_control import fixture
 
-from tensorfold.cuda.nvfp4.format import LinearMetadata
+from providerone.cuda.nvfp4.format import LinearMetadata
 
 ROOT = Path(__file__).resolve().parents[1]
-DENSE = ROOT / "src/tensorfold/families/qwen3_5/cuda/nvfp4_load.py"
-SOURCE = ROOT / "src/tensorfold/families/qwen3_5_moe/cuda/nvfp4_load.py"
+DENSE = ROOT / "src/providerone/families/qwen3_5/cuda/nvfp4_load.py"
+SOURCE = ROOT / "src/providerone/families/qwen3_5_moe/cuda/nvfp4_load.py"
 
 
 def definitions(path, scope):
@@ -64,7 +64,7 @@ def test_callback_cpu_read_consumes_the_original_tensor_once_and_failure_closes(
     load, events, state, modules = fixture()
     load.__globals__["MLPContext"] = context_class()
     original = object()
-    reader_type = modules["tensorfold.families.qwen3_5.cuda.weights"]._Tensors
+    reader_type = modules["providerone.families.qwen3_5.cuda.weights"]._Tensors
 
     class Reader(reader_type):
         def __init__(self, *args, **kwargs):
@@ -72,7 +72,7 @@ def test_callback_cpu_read_consumes_the_original_tensor_once_and_failure_closes(
             self.where = {"expert.raw": None}
             self.files = SimpleNamespace(get=lambda name, device: events.append((name, device)) or original)
 
-    modules["tensorfold.families.qwen3_5.cuda.weights"]._Tensors = Reader
+    modules["providerone.families.qwen3_5.cuda.weights"]._Tensors = Reader
 
     def mlp(prefix, context, cfg):
         assert context.read("expert.raw", device="cpu") is original
@@ -219,13 +219,13 @@ def test_family_weight_dispatch_keeps_affine_and_nvfp4_factories_separate(quanti
     node = next(node for node in ast.parse(path.read_text()).body
                 if isinstance(node, ast.FunctionDef) and node.name == "load")
     calls = []
-    scope = {"__name__": __name__, "__package__": "tensorfold.families.qwen3_5_moe.cuda", "Path": Path,
+    scope = {"__name__": __name__, "__package__": "providerone.families.qwen3_5_moe.cuda", "Path": Path,
              "load_dense": lambda *args, **kwargs: calls.append(("affine", args, kwargs)) or "affine"}
     exec(compile(ast.Module(body=[node], type_ignores=[]), str(path), "exec",  # noqa: S102 -- Owned source AST only.
                  flags=__future__.annotations.compiler_flag), scope)
-    dense = ModuleType("tensorfold.families.qwen3_5.cuda.nvfp4_load")
+    dense = ModuleType("providerone.families.qwen3_5.cuda.nvfp4_load")
     dense.quantized = lambda path: quantized
-    native = ModuleType("tensorfold.families.qwen3_5_moe.cuda.nvfp4_load")
+    native = ModuleType("providerone.families.qwen3_5_moe.cuda.nvfp4_load")
     native.load_nvfp4 = lambda *args, **kwargs: calls.append(("nvfp4", args, kwargs)) or "nvfp4"
     monkeypatch.setitem(sys.modules, dense.__name__, dense)
     monkeypatch.setitem(sys.modules, native.__name__, native)
@@ -243,8 +243,8 @@ def test_family_weight_dispatch_keeps_affine_and_nvfp4_factories_separate(quanti
 @pytest.mark.parametrize("native", [False, True])
 @pytest.mark.parametrize("prefill", [False, True])
 def test_prepared_operator_preserves_slots_swiglu_and_decode_fp32(native, prefill, monkeypatch):
-    from tensorfold import cuda
-    from tensorfold.cuda import nvfp4
+    from providerone import cuda
+    from providerone.cuda import nvfp4
 
     events = []
 
@@ -274,7 +274,7 @@ def test_prepared_operator_preserves_slots_swiglu_and_decode_fp32(native, prefil
         events.append(("swiglu_bf16", gate.name, up.name))
         return Tensor("activation")
 
-    moe = ModuleType("tensorfold.cuda.moe")
+    moe = ModuleType("providerone.cuda.moe")
     moe.swiglu_bf16 = swiglu
     moe.router = lambda x, weights, out: events.append(("router", weights))
     moe.select_rows = lambda logits, buf, topk, count: events.append(("select", topk, count))
@@ -285,7 +285,7 @@ def test_prepared_operator_preserves_slots_swiglu_and_decode_fp32(native, prefil
         events.append(("native_down", mode, value.name, lin.name, out.dtype, f32))
         return out
 
-    checkpoint = ModuleType("tensorfold.cuda.nvfp4.checkpoint")
+    checkpoint = ModuleType("providerone.cuda.nvfp4.checkpoint")
     checkpoint.A4, checkpoint.matmul = 4, matmul
     monkeypatch.setitem(sys.modules, checkpoint.__name__, checkpoint)
     monkeypatch.setattr(nvfp4, "checkpoint", checkpoint, raising=False)

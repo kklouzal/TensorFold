@@ -11,7 +11,7 @@ from transformers.models.gemma4.modeling_gemma4 import (  # noqa: E402
     Gemma4VisionModel, Gemma4VisionPooler, Gemma4RMSNorm, apply_multidimensional_rope,
 )
 
-from tensorfold.families.gemma4.cuda.vision import (  # noqa: E402
+from providerone.families.gemma4.cuda.vision import (  # noqa: E402
     GemmaCudaVision, PreparedGemmaVision, _frame, _rope,
 )
 from test_gemma_cuda_vision_contracts import configuration, patches  # noqa: E402

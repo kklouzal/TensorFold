@@ -10,7 +10,7 @@ torch = pytest.importorskip("torch")
 
 from tests.test_cuda_geometry import allocations  # noqa: F401
 
-Q = "tensorfold.families.qwen3_5.cuda."
+Q = "providerone.families.qwen3_5.cuda."
 WINDOW = 32768
 END = WINDOW - 1                                     # the engine commits at most context_window - 1 rows
 _gen = torch.Generator().manual_seed(27)
@@ -36,7 +36,7 @@ def _host(monkeypatch, pattern=(True, False, True, False)):
     prefill = importlib.import_module(Q + "prefill")
     decode = importlib.import_module(Q + "decode")
     decode_tp = importlib.import_module(Q + "decode_tp")
-    kv_arena = importlib.import_module("tensorfold.cuda.kv_arena")
+    kv_arena = importlib.import_module("providerone.cuda.kv_arena")
     sizes, arenas = [], []
 
     def chunk(w, tokens, st, *, tp=False, capture_taps=False, last=True, cut=0, vision=None):  # the kernels need a GPU
@@ -71,7 +71,7 @@ def _intact(st, end):
 def _reserved(st):
     """The rows the state's caches reserve (each an arena it owns through its current view)."""
 
-    from tensorfold.cuda.kv_arena import owned
+    from providerone.cuda.kv_arena import owned
 
     return {owned(t, st.kv_owner).capacity for kv in st.kv if kv is not None for t in kv}
 
@@ -129,8 +129,8 @@ def test_a_reply_committed_to_the_window_end_stays_within_the_limit(allocations,
 
 
 def _engine(tp, rank):
-    from tensorfold.cuda.streams import PrefixCache
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+    from providerone.cuda.streams import PrefixCache
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     engine = object.__new__(Qwen27Engine)
     engine.tp, engine.rank, engine.max_rows, engine.allow_copy = tp, rank, 12, True

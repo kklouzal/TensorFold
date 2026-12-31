@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import test_host_table_lifetime_control as mapped
 
-SOURCE = mapped.ROOT / 'src/tensorfold/families/qwen4_exp/cuda/exl3_pack.py'
+SOURCE = mapped.ROOT / 'src/providerone/families/qwen4_exp/cuda/exl3_pack.py'
 LOADER = SOURCE.with_name('exl3.py')
 
 
@@ -56,8 +56,8 @@ def namespace():
                                '_retain_prefetch_lifetime', '_release_unpublished_file', '_retire_local_file',
                                '_release_prefetch_files', '_joined_copy', '_prefetch_file', '_prefetch',
                                '_random_access')
-    scope.update(__name__='tensorfold.families.qwen4_exp.cuda.exl3_pack_source',
-                 __package__='tensorfold.families.qwen4_exp.cuda',
+    scope.update(__name__='providerone.families.qwen4_exp.cuda.exl3_pack_source',
+                 __package__='providerone.families.qwen4_exp.cuda',
                  np=SimpleNamespace(ndarray=object, int16=2, uint8=1, int64=8, memmap=Mapping,
                                     array=lambda value, dtype: list(value)), torch=SimpleNamespace(float16='opaque-f16'))
     tree = ast.parse(SOURCE.read_text())
@@ -70,7 +70,7 @@ def namespace():
 class Ownership(unittest.TestCase):
     def namespace(self):
         scope = namespace()
-        host = ModuleType('tensorfold.families.qwen4_exp.host_table')
+        host = ModuleType('providerone.families.qwen4_exp.host_table')
         host.HostTable = scope['HostTable']
         providers = patch.dict(sys.modules, {host.__name__: host})
         providers.start()
@@ -202,14 +202,14 @@ class Ownership(unittest.TestCase):
     def test_public_loader_publishes_and_failed_loader_retires_actual_PLE_journal(self):
         tree = ast.parse(LOADER.read_text())
         load = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == 'load')
-        cleanup = mapped.stdlib_module('exl3_source_cleanup', 'src/tensorfold/cleanup.py')
-        cleanup_module = ModuleType('tensorfold.cleanup')
+        cleanup = mapped.stdlib_module('exl3_source_cleanup', 'src/providerone/cleanup.py')
+        cleanup_module = ModuleType('providerone.cleanup')
         cleanup_module.finish, cleanup_module.rollback = cleanup.finish, cleanup.rollback
         cleanup_module.raise_failures = cleanup.raise_failures
         cleanup_module.chain_state, cleanup_module.restore_chain = cleanup.chain_state, cleanup.restore_chain
-        with patch.dict(sys.modules, {'tensorfold.cleanup': cleanup_module}):
-            ple = mapped.stdlib_module('exl3_source_ple_owner', 'src/tensorfold/families/qwen4_exp/ple_lifetime.py')
-        weight_types = ModuleType('tensorfold.families.qwen4_exp.cuda.weight_types')
+        with patch.dict(sys.modules, {'providerone.cleanup': cleanup_module}):
+            ple = mapped.stdlib_module('exl3_source_ple_owner', 'src/providerone/families/qwen4_exp/ple_lifetime.py')
+        weight_types = ModuleType('providerone.families.qwen4_exp.cuda.weight_types')
         weight_types.Config = SimpleNamespace(read=lambda *a, **k: SimpleNamespace(vocab=32))
         weight_types.draft_token_ids = lambda *a: None
         owners, closed = [], []
@@ -219,12 +219,12 @@ class Ownership(unittest.TestCase):
             _ple_tables.acquire(SimpleNamespace(close=lambda: closed.append(True)))
             return SimpleNamespace(meta={})
 
-        scope = {'__name__': 'tensorfold.families.qwen4_exp.cuda.exl3_source',
-                 '__package__': 'tensorfold.families.qwen4_exp.cuda', 'PLETables': ple.PLETables, '_load': fake_load,
+        scope = {'__name__': 'providerone.families.qwen4_exp.cuda.exl3_source',
+                 '__package__': 'providerone.families.qwen4_exp.cuda', 'PLETables': ple.PLETables, '_load': fake_load,
                  'torch': SimpleNamespace(device=lambda _: SimpleNamespace(type='cpu'))}
         exec(compile(ast.Module(body=[load], type_ignores=[]), str(LOADER), 'exec',
                      flags=__import__('__future__').annotations.compiler_flag), scope)
-        modules = {'tensorfold.families.qwen4_exp.cuda.weight_types': weight_types, 'tensorfold.cleanup': cleanup_module}
+        modules = {'providerone.families.qwen4_exp.cuda.weight_types': weight_types, 'providerone.cleanup': cleanup_module}
         with patch.dict(sys.modules, modules):
             reads = []
             result = scope['load']('/opaque-model', device='cpu', table_reads=reads)
@@ -261,7 +261,7 @@ class Ownership(unittest.TestCase):
                 scope['load']('/opaque-model', device='cpu')
             self.assertIs(failure.exception, primary)
             self.assertFalse(owners[-1].closed)
-            retained = BaseException.__dict__['__dict__'].__get__(primary)['_tensorfold_retained_owners']
+            retained = BaseException.__dict__['__dict__'].__get__(primary)['_providerone_retained_owners']
             self.assertTrue(any(owner[0] is owners[-1] for owner in retained))
             self.assertIs(BaseException.__cause__.__get__(primary), cleanup_error)
 

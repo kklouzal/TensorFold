@@ -4,11 +4,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.bound_graphs import BoundStateGraphs
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.service_memory import release_uncaptured_graph_plan
-from tensorfold.cuda.sm70 import attention_qualification
+from providerone.families.qwen4_exp.cuda.bound_graphs import BoundStateGraphs
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.service_memory import release_uncaptured_graph_plan
+from providerone.cuda.sm70 import attention_qualification
 
 
 def planner():

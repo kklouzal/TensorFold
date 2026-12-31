@@ -5,8 +5,8 @@ import struct
 import pytest
 import torch
 
-from tensorfold.cuda.logprobs import capture
-from tensorfold.engine.probabilities import LabelProbabilities, Probabilities
+from providerone.cuda.logprobs import capture
+from providerone.engine.probabilities import LabelProbabilities, Probabilities
 
 
 def _dominant_normalizer(record, peak):
@@ -46,7 +46,7 @@ def test_label_rows_have_analytic_full_vocabulary_scores_and_preserve_bits(dtype
 
 @pytest.mark.parametrize("labels", [[-1], [4], [True], [0.5], ["1"], 1, [0, 3, -1]])
 def test_mutated_label_ids_reject_before_cuda_allocation_or_submission(monkeypatch, labels):
-    import tensorfold.cuda.logprobs as module
+    import providerone.cuda.logprobs as module
 
     logits = torch.zeros((1, 4), device="cuda")
     record = LabelProbabilities([0], 5)
@@ -71,7 +71,7 @@ def test_mutated_label_ids_reject_before_cuda_allocation_or_submission(monkeypat
 
 
 def test_label_indexing_snapshot_rejects_mutation_before_publication(monkeypatch):
-    import tensorfold.cuda.logprobs as module
+    import providerone.cuda.logprobs as module
 
     logits = torch.tensor([[0.0, -1024.0, -1024.0, -1024.0]], device="cuda")
     record = LabelProbabilities([0, 3, 0], 5)
@@ -99,7 +99,7 @@ def test_label_indexing_snapshot_rejects_mutation_before_publication(monkeypatch
 
 @pytest.mark.parametrize("mutate_callback", [False, True])
 def test_label_snapshot_spans_all_bounded_chunks(monkeypatch, mutate_callback):
-    import tensorfold.cuda.logprobs as module
+    import providerone.cuda.logprobs as module
 
     # The declared 128 MiB / 48-bytes-per-value sorting bound gives one row
     # per chunk here. This synthetic input needs no external model or budget.
@@ -137,7 +137,7 @@ def test_label_snapshot_spans_all_bounded_chunks(monkeypatch, mutate_callback):
 
 
 def test_concrete_private_label_callbacks_do_not_rescan_unchanged_metadata(monkeypatch):
-    import tensorfold.cuda.logprobs as module
+    import providerone.cuda.logprobs as module
 
     logits = torch.tensor([[0.0, -1024.0, -1024.0, -1024.0]], device="cuda")
     record = LabelProbabilities([0, 3, 0], 5)
@@ -221,8 +221,8 @@ def test_zero_alternatives_and_rows_outside_the_reply_limit():
 @pytest.mark.parametrize("sampled", [False, True])
 def test_flashnext_probabilities_match_drafted_and_serial_tokens(sampled):
     from test_flashnext_forward import _model
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
 
     weights = _model()
     prompt, count = [5, 17, 99, 250], 12
@@ -241,8 +241,8 @@ def test_flashnext_probabilities_match_drafted_and_serial_tokens(sampled):
 
 def test_packed_prompts_and_shared_rounds_match_solo_probabilities():
     from test_flashnext_forward import _model
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     weights = _model()
     prompts = [[5, 17, 99, 250], [13, 7, 11, 99, 20]]
@@ -265,8 +265,8 @@ def test_packed_prompts_and_shared_rounds_match_solo_probabilities():
 
 def test_resumed_target_probabilities_match_a_fresh_prompt():
     from test_flashnext_forward import _model
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill
 
     weights = _model()
     prompt = [(37 * i + 11) % 4096 for i in range(96)]

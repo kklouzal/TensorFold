@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import onecat_gpu_packing as gpu
-from tensorfold.cuda.sm70 import onecat_moe_packing as cpu
+from providerone.cuda.sm70 import onecat_gpu_packing as gpu
+from providerone.cuda.sm70 import onecat_moe_packing as cpu
 
 
 @pytest.mark.parametrize('kind', [18, 21, 22, 23])

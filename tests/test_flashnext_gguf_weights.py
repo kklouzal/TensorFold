@@ -7,8 +7,8 @@ import numpy as np
 import pytest
 
 from gguf_fixture import blocks, scalar_reference, tiny_model
-from tensorfold.gguf_file import PackedTensor, resolve_gguf
-from tensorfold.families.qwen4_exp.gguf import decode_rows, metadata_config
+from providerone.gguf_file import PackedTensor, resolve_gguf
+from providerone.families.qwen4_exp.gguf import decode_rows, metadata_config
 
 
 def _incumbent_dense_m32(linear, x, out):
@@ -36,7 +36,7 @@ def _aligned_cpu_dense(shape):
 def test_native32_fulltile_guard_dispatch_and_tail_use_frozen_oracle(rows, monkeypatch):
     """CPU spies validate dispatch only, NOT physical GPU numeric equivalence."""
     import torch
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
     x, out = _aligned_cpu_dense((rows, 64)), _aligned_cpu_dense((rows, 64))
     x.copy_(torch.arange(rows * 64).view(rows, 64).remainder(31).half() / 32)
     linear = GGUFDense(torch.eye(64, dtype=torch.float16))
@@ -61,7 +61,7 @@ def test_native32_fulltile_guard_dispatch_and_tail_use_frozen_oracle(rows, monke
                                   "input-output-overlap", "output-weight-overlap", "later-input-overlap"])
 def test_fulltile_guard_preserves_incumbent_for_unsupported_layouts(case, monkeypatch):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
     x, out = _aligned_cpu_dense((64, 64)), _aligned_cpu_dense((64, 64))
     linear = GGUFDense(torch.eye(64, dtype=torch.float16))
     linear.implementation = "reference" if case == "reference" else "native32"
@@ -111,7 +111,7 @@ def test_mixed_cpu_decoders_match_independent_scalar_oracle(kind, width):
 @pytest.mark.torch
 @pytest.mark.parametrize("rank", range(8))
 def test_tp8_plans_use_legal_block_views_and_replicated_kv(tmp_path, rank):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan, weight_byte_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan, weight_byte_plan
 
     path = tiny_model(tmp_path / "tiny.gguf")
     weights, plan = model_plan(path, (rank, 8))
@@ -148,9 +148,9 @@ def test_config_metadata_uses_reply_eos_separately_from_ple(tmp_path):
 def test_model_plan_reuses_inventory_without_changing_json_rope_eos_authority(tmp_path, monkeypatch, prepared, override):
     import json
     from dataclasses import replace
-    from tensorfold import gguf_file
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Config
+    from providerone import gguf_file
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.weight_types import Config
 
     source = tiny_model(tmp_path / "source.gguf")
     selected = source
@@ -185,8 +185,8 @@ def test_model_plan_reuses_inventory_without_changing_json_rope_eos_authority(tm
 
 
 def test_split_model_plan_reuses_metadata_inventory_and_preserves_selected_second_entry(tmp_path, monkeypatch):
-    from tensorfold import gguf_file
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone import gguf_file
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
     from gguf_fixture import write
 
     source = tiny_model(tmp_path / "source.gguf")
@@ -224,7 +224,7 @@ def row_runs_reference(indices):
                                      range(-3, 4), range(8, 1, -1), range(1, 9, 2),
                                      range(2**70, 2**70 + 3), [3, 1, 1, 2], [2, 3, 8, 9, 8]])
 def test_row_ranges_preserve_order_duplicates_and_non_unit_step_semantics(indices):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import _ranges
+    from providerone.families.qwen4_exp.cuda.gguf_weights import _ranges
 
     expected = row_runs_reference(indices)
     assert _ranges(indices) == expected
@@ -234,7 +234,7 @@ def test_row_ranges_preserve_order_duplicates_and_non_unit_step_semantics(indice
 
 @pytest.mark.parametrize("rows", [range(-1, 2), range(7, 9)])
 def test_compact_ranges_keep_the_existing_matrix_bounds(rows):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import Planner
+    from providerone.families.qwen4_exp.cuda.gguf_weights import Planner
 
     source = PackedTensor("w", (8, 64), 8, Path("unused"), 0, 8 * 68)
     for values in (rows, list(rows)):
@@ -251,7 +251,7 @@ def range_plan_checkpoint(tmp_path_factory):
 @pytest.mark.parametrize("etp", [2, 4, 8])
 @pytest.mark.parametrize("rank", range(8))
 def test_target_plan_descriptors_and_aliases_match_expanded_row_oracle(range_plan_checkpoint, monkeypatch, etp, rank):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights as weights
 
     actual, actual_plan = weights.model_plan(range_plan_checkpoint, (rank, 8), expert_tensor_parallel_size=etp)
     actual_bytes = weights.weight_byte_plan(range_plan_checkpoint, (rank, 8), expert_tensor_parallel_size=etp)
@@ -269,7 +269,7 @@ def test_target_plan_descriptors_and_aliases_match_expanded_row_oracle(range_pla
 
 @pytest.mark.parametrize("tp", [(0, 1), (0, 2), (1, 2), (0, 4), (3, 4)])
 def test_smaller_world_default_range_callers_match_integer_oracle(range_plan_checkpoint, monkeypatch, tp):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights as weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights as weights
 
     actual, plan = weights.model_plan(range_plan_checkpoint, tp)
     monkeypatch.setattr(weights, "_ranges", row_runs_reference)
@@ -280,7 +280,7 @@ def test_smaller_world_default_range_callers_match_integer_oracle(range_plan_che
 @pytest.mark.parametrize("malformed", ["config.json", "hf_quant_config.json"])
 def test_model_plan_never_masks_malformed_authoritative_json(tmp_path, malformed):
     import json
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
 
     source = tiny_model(tmp_path / "source.gguf")
     prepared = tmp_path / "prepared"
@@ -308,7 +308,7 @@ def test_ordinary_checkpoint_config_keeps_the_existing_metadata_size_bound(tmp_p
 
 @pytest.mark.torch
 def test_unsupported_parallelism_is_refused_before_allocation(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
 
     path = tiny_model(tmp_path / "tiny.gguf")
     with pytest.raises(ValueError, match="TP"):
@@ -318,7 +318,7 @@ def test_unsupported_parallelism_is_refused_before_allocation(tmp_path):
 @pytest.mark.torch
 @pytest.mark.parametrize("tables,expected_mib", [(0, 96), (1, 224), (2, 352)])
 def test_host_staging_includes_each_overlapping_ple_prefetch(monkeypatch, tables, expected_mib):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights
 
     prototype = SimpleNamespace(cfg=SimpleNamespace(streams=4, hidden=256, rotary_dim=64),
                                 head=SimpleNamespace(n=32), draft_head=None, draft_ids=None, draft_filter=None,
@@ -333,7 +333,7 @@ def test_host_staging_includes_each_overlapping_ple_prefetch(monkeypatch, tables
 
 @pytest.mark.torch
 def test_packed_expert_provider_requires_explicit_selection_and_keeps_large_prompt_fallback(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     bank = GGUFExperts(None, None, None, (), count=2, width=80, dims=256)
     monkeypatch.setattr(bank, "forward_reference", lambda *a: "reference")
@@ -359,7 +359,7 @@ def test_packed_expert_provider_requires_explicit_selection_and_keeps_large_prom
 def test_prompt_phase_keeps_one_reference_provider_for_short_cache_tails_and_large_chunks(
     monkeypatch, implementation, rows,
 ):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     bank = GGUFExperts(None, None, None, (), count=2, width=80, dims=256)
     bank.implementation = implementation
@@ -373,9 +373,9 @@ def test_prompt_phase_keeps_one_reference_provider_for_short_cache_tails_and_lar
 
 @pytest.mark.torch
 def test_packed_ple_uses_existing_read_ahead_and_close_ownership(tmp_path, monkeypatch):
-    pytest.importorskip("tensorfold._fd_owner", reason="needs the installed native FD owner")
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFPLETable
-    from tensorfold.families.qwen4_exp.read_ahead import ReadAhead
+    pytest.importorskip("providerone._fd_owner", reason="needs the installed native FD owner")
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFPLETable
+    from providerone.families.qwen4_exp.read_ahead import ReadAhead
 
     packed = blocks(20, 8, 32)
     path = tmp_path / "ple.bin"
@@ -397,9 +397,9 @@ def test_packed_ple_uses_existing_read_ahead_and_close_ownership(tmp_path, monke
 
 @pytest.mark.torch
 def test_packed_ple_refuses_rows_overflowing_fp16(tmp_path):
-    pytest.importorskip("tensorfold._fd_owner", reason="needs the installed native FD owner")
+    pytest.importorskip("providerone._fd_owner", reason="needs the installed native FD owner")
     import struct
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFPLETable
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFPLETable
 
     packed = blocks(20, 4, 64)
     packed[2, 18:20] = np.frombuffer(struct.pack("<e", 600.0), np.uint8)   # |600 * -127| > FP16 max
@@ -419,7 +419,7 @@ def test_packed_ple_refuses_rows_overflowing_fp16(tmp_path):
 @pytest.mark.torch
 def test_iq4nl_ple_embed_reference_matches_gguf_decode():
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
 
     rows, heads, dh = 3, 4, 64
     packed = blocks(20, rows * heads, dh, seed=5)

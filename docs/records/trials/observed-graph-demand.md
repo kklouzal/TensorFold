@@ -59,7 +59,7 @@ Use the existing supervised `tools/v100_owned_qualification.py` parent with
 The input is a closed object (maximum 4096 bytes):
 
 ```json
-{"schema":"tensorfold.native-ragged-replay-input-v2","key":[28,8],"layouts":[[5,5,5,5,5,1,1,1],[1,5,2,4,5,3,4,4]],"slots":10,"maximum_context_rows":10,"comparison":"bit-exact","mtp_single_row_groups":[3,5,6,7]}
+{"schema":"providerone.native-ragged-replay-input-v2","key":[28,8],"layouts":[[5,5,5,5,5,1,1,1],[1,5,2,4,5,3,4,4]],"slots":10,"maximum_context_rows":10,"comparison":"bit-exact","mtp_single_row_groups":[3,5,6,7]}
 ```
 
 This operation requires explicit TP8/ETP4, MTP depth4, 24 resident full
@@ -84,10 +84,10 @@ charges, changed commitments or an insufficient fresh floor fail before the
 listener. The Source30 result below includes actual all-eight-rank execution.
 
 `tools/v100_ragged_replay_gate.py` is the standalone host owner. Its closed
-`tensorfold.native-ragged-gate-operation-v2` DATA binds immutable source/image,
+`providerone.native-ragged-gate-operation-v2` DATA binds immutable source/image,
 actual installed-check file identities, read-only profile/oracle/demand assets,
 ordinary NUMA authority, host resources, GPU/link/Xid baseline and its separately
-frozen host-helper closure. A separate `tensorfold.native-ragged-gate-root-go-v1`
+frozen host-helper closure. A separate `providerone.native-ragged-gate-root-go-v1`
 record binds that operation digest, controller digest, image, source and current
 boot before container effects. Invoke only with reviewed final DATA:
 

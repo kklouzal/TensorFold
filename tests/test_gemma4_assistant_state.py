@@ -3,7 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.families.gemma4.cuda.assistant_state import AssistantHistory  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.assistant_state import AssistantHistory  # noqa: E402 - optional runtime admitted above
 
 
 def history():
@@ -129,7 +129,7 @@ def test_retained_512_inputs_match_public_native_assistant_padding_masks(prefix)
 
 def native_state():
     from transformers import Gemma4TextConfig
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BState
+    from providerone.families.gemma4.cuda.e2b_target import E2BState
     cfg = Gemma4TextConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=4,
                           num_attention_heads=8, num_key_value_heads=2, head_dim=4,
                           global_head_dim=4, num_kv_shared_layers=2, sliding_window=512,
@@ -181,7 +181,7 @@ def test_failed_assistant_commit_poison_and_snapshot_recovery(monkeypatch, failu
 
 
 def test_pending_snapshot_rejected_before_large_cache_copy_and_mode_restore_checked(monkeypatch):
-    from tensorfold.families.gemma4.cuda import e2b_target
+    from providerone.families.gemma4.cuda import e2b_target
     state = native_state()
     append_native(state, 3)
     with monkeypatch.context() as patch:
@@ -200,8 +200,8 @@ def test_pending_snapshot_rejected_before_large_cache_copy_and_mode_restore_chec
 @pytest.mark.parametrize("assistant", [False, True])
 def test_target_public_hf_forward_stages_native_final_hidden_and_donor_kv(assistant):
     from transformers import Gemma4ForCausalLM
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget
     state = native_state()
     native = Gemma4ForCausalLM(state.config).to(torch.bfloat16).eval()
     owner = object.__new__(E2BTarget)

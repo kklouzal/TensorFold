@@ -10,8 +10,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.server import stacks
+from providerone.cuda import server
+from providerone.server import stacks
 
 HEADER = "most recent call first"
 

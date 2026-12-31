@@ -7,7 +7,7 @@ from types import SimpleNamespace, ModuleType
 
 import pytest
 
-from tensorfold.cuda import geometry, capacity
+from providerone.cuda import geometry, capacity
 
 
 class Allocation:
@@ -70,7 +70,7 @@ def allocations(monkeypatch):
     try:
         yield recorded, fake
     finally:
-        prefix = "tensorfold.families."
+        prefix = "providerone.families."
         added = [(name, module) for name, module in list(sys.modules.items())
                  if name not in before and name.startswith(prefix) and ".cuda" in name]
         for name, module in sorted(added, key=lambda item: len(item[0]), reverse=True):
@@ -198,7 +198,7 @@ def test_static_round_table_bytes_are_the_tables_allocations(streams, each, mtp)
 
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda import attn_multi, gdn_multi
+    from providerone.families.qwen4_exp.cuda import attn_multi, gdn_multi
 
     layers = [SimpleNamespace(linear=kind == "linear_attention") for kind in MULTI_TEXT["layer_types"]]
     w = SimpleNamespace(device=torch.device("cpu"), layers=layers)
@@ -219,8 +219,8 @@ def test_static_round_table_bytes_are_the_tables_allocations(streams, each, mtp)
 def test_indexed_state_actual_kv_and_serial_twin_are_budgeted(monkeypatch, allocations, world, mtp, kv_dtype, bits,
                                                             prefill_rows):
     arrays, fake = allocations
-    mod = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    gdn = importlib.import_module("tensorfold.families.qwen4_exp.cuda.gdn")
+    mod = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    gdn = importlib.import_module("providerone.families.qwen4_exp.cuda.gdn")
     monkeypatch.setattr(mod, "torch", fake)
     monkeypatch.setattr(gdn, "torch", fake)
     monkeypatch.setattr(mod.kvcache, "torch", fake)
@@ -261,7 +261,7 @@ def test_qsa_select_scratch_is_the_planned_bytes(monkeypatch, allocations, capac
     """Flash Next's multi-CTA select scratch (histograms and placement counts) is ``qsa_select_bytes`` exactly."""
 
     _, fake = allocations
-    mod = importlib.import_module("tensorfold.families.qwen4_exp.cuda.attention")
+    mod = importlib.import_module("providerone.families.qwen4_exp.cuda.attention")
     monkeypatch.setattr(mod, "torch", fake)
     scratch = mod.AttnScratch(rows, 8, 64, capacity, "cpu")
     assert geometry.QSA_SELECT_ROWS == mod.MULTI_ROWS - 1
@@ -276,7 +276,7 @@ def test_centroid_tables_are_the_planned_bytes(monkeypatch, allocations):
     ``CENTROID_TABLE_BYTES`` and ``THRESHOLD_TABLE_BYTES``: their bytes in the caching allocator's 512-byte blocks."""
 
     _, fake = allocations
-    mod = importlib.import_module("tensorfold.families.qwen4_exp.cuda.attention")
+    mod = importlib.import_module("providerone.families.qwen4_exp.cuda.attention")
     monkeypatch.setattr(mod, "torch", fake)
     scratch = mod.AttnScratch(1, 8, 64, 4096, "cpu")
     assert scratch.centroids.shape == (64 + 256,) and scratch.centroids.dtype == fake.float32
@@ -316,9 +316,9 @@ def test_mla_latent_estimate_grows_by_the_cache_and_counts_one_prompt_chunk_scra
 @pytest.mark.parametrize("mtp", [False, True])
 def test_mla_actual_cache_and_replay_state_are_budgeted(monkeypatch, allocations, mtp):
     arrays, fake = allocations
-    mod = importlib.import_module("tensorfold.families.glm5_next.cuda.forward")
-    kda = importlib.import_module("tensorfold.families.glm5_next.cuda.kda")
-    cache = importlib.import_module("tensorfold.families.glm5_next.cuda.latent")
+    mod = importlib.import_module("providerone.families.glm5_next.cuda.forward")
+    kda = importlib.import_module("providerone.families.glm5_next.cuda.kda")
+    cache = importlib.import_module("providerone.families.glm5_next.cuda.latent")
     monkeypatch.setattr(mod, "torch", fake)
     monkeypatch.setattr(kda, "torch", fake)
     monkeypatch.setattr(cache, "torch", fake)
@@ -349,10 +349,10 @@ def test_mla_actual_cache_and_replay_state_are_budgeted(monkeypatch, allocations
 def test_mla_prompt_chunk_latent_partials_hold_one_row_block(monkeypatch, allocations):
     """A prompt chunk's dense partials and pool scores hold one row block each, as mla_geometry counts."""
     arrays, fake = allocations
-    mod = importlib.import_module("tensorfold.families.glm5_next.cuda.forward")
-    kda = importlib.import_module("tensorfold.families.glm5_next.cuda.kda")
-    cache = importlib.import_module("tensorfold.families.glm5_next.cuda.latent")
-    sparse = importlib.import_module("tensorfold.families.glm5_next.cuda.sparse")
+    mod = importlib.import_module("providerone.families.glm5_next.cuda.forward")
+    kda = importlib.import_module("providerone.families.glm5_next.cuda.kda")
+    cache = importlib.import_module("providerone.families.glm5_next.cuda.latent")
+    sparse = importlib.import_module("providerone.families.glm5_next.cuda.sparse")
     for m in (mod, kda, cache):
         monkeypatch.setattr(m, "torch", fake)
     cfg = SimpleNamespace(heads=64, lin_heads=8, conv=4, qk_dim=256, v_dim=256, index_dim=128, hidden=512, streams=4,
@@ -380,7 +380,7 @@ def test_mla_chunk_scratch_counts_one_block_of_pool_scores():
 
 
 def test_weight_partition_rounding_and_float_casts():
-    from tensorfold.families.glm5_next.cuda.split import rule
+    from providerone.families.glm5_next.cuda.split import rule
     transform = geometry.split_weights(rule)
     info = {"dtype": "U32", "shape": [192, 128], "split": False}
     assert transform("model.language_model.layers.0.mlp.experts.0.gate_proj.weight", info) == (128 * 128 * 4, 0)
@@ -407,11 +407,11 @@ def test_unified_available_memory_uses_reclaimable_host_pages(monkeypatch):
 def test_mla_exl3_scratch_and_buffers_are_budgeted(monkeypatch, allocations, mtp):
     """GLM-5.3-Flash EXL3 at one rank's shapes: the scratch and buffers allocated stay within mla_geometry."""
     arrays, fake = allocations
-    mod = importlib.import_module("tensorfold.families.glm5_next.cuda.forward")
+    mod = importlib.import_module("providerone.families.glm5_next.cuda.forward")
     names = ("kda", "latent", "exl3_mm")
-    mods = [mod] + [importlib.import_module(f"tensorfold.families.glm5_next.cuda.{n}") for n in names]
-    for m in mods + [importlib.import_module("tensorfold.cuda.experts"),
-                     importlib.import_module("tensorfold.cuda.exl3.experts")]:
+    mods = [mod] + [importlib.import_module(f"providerone.families.glm5_next.cuda.{n}") for n in names]
+    for m in mods + [importlib.import_module("providerone.cuda.experts"),
+                     importlib.import_module("providerone.cuda.exl3.experts")]:
         monkeypatch.setattr(m, "torch", fake)
     exl3_mm = mods[-1]
     text = {"hidden_size": 4096, "num_attention_heads": 64, "num_hidden_layers": 4,
@@ -449,7 +449,7 @@ def test_mla_exl3_scratch_and_buffers_are_budgeted(monkeypatch, allocations, mtp
 @pytest.mark.parametrize("mtp", [False, True])
 def test_flash_message_snapshot_budget_counts_actual_saved_tensors(world, mtp):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     text = {"hidden_size": 512, "num_attention_heads": 8, "num_key_value_heads": 2, "head_dim": 64,
             "layer_types": ["linear_attention", "full_attention"] * 2,

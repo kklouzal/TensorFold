@@ -75,7 +75,7 @@ their commit/byte identities. Add the plan to the existing private supervised
 launch, preserving the profile's ordinary model/context/method/cache arguments:
 
 ```bash
-python tools/v100_owned_qualification.py --gpus "$TF_RANK_GPUS" \
+python tools/v100_owned_qualification.py --gpus "$P1_RANK_GPUS" \
   --out /qualification-output/new-run --benchmark-plan matrix-plan-8k.json \
   -- "${serve_args[@]}" --expert-tensor-parallel-size 4
 ```
@@ -88,7 +88,7 @@ remain unchanged; only the selected private instance uses source-owned wrappers.
 
 For a controlled dense-operator comparison, the private launcher accepts
 `--dense-implementation reference` or `--dense-implementation native32` before
-the `--` serve-argument separator. Keep `TENSORFOLD_SM70_PROFILE=reference`.
+the `--` serve-argument separator. Keep `PROVIDERONE_SM70_PROFILE=reference`.
 Each worker selects Dense before model preparation and warmup; Concat remains
 reference. Every rank receipt records requested/actual Dense and Concat, and
 a mismatch prevents readiness. Omitting the option preserves prior selection.
@@ -129,11 +129,11 @@ proof. If overlap is not observed, keep the row unqualified and its raw data.
 These source candidates remain unselected. Use an immutable application image
 containing their exact bytes; flags cannot add missing code to an older image.
 Keep the profile's ordinary TP8/ETP4/PP1, full context, precision, MTP, caps and
-serve arguments unchanged. Preserve `TENSORFOLD_SM70_PROFILE=reference` for the
+serve arguments unchanged. Preserve `PROVIDERONE_SM70_PROFILE=reference` for the
 reference-tile trial.
 
 Inside the candidate container, set
-`TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` before starting the existing
+`PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1` before starting the existing
 private supervised launcher to request grouped expert down projection. Unset or
 `inherit` retains the incumbent. Separately, add `--reference-tiles` to
 `tools/v100_owned_qualification.py` **before** its existing `--` separator to
@@ -788,7 +788,7 @@ Four clean runs used A/B/B/A order on image `60dcb0e2` (committed `69c3ce2c`),
 with TP8/ETP4/PP1, ISO4, cap 32, context 262,144, MTP4, row budget 32 and prefill 256.
 Dense/Concat and owner attention retained their reference selections; Router
 remained `inherit`. A used inherited Half partials; B alone set
-`TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL=native-half-v1` (never adopted; removed 2026-11-20). All eight workers attested
+`PROVIDERONE_PRIVATE_SM70_MOE_PARTIAL=native-half-v1` (never adopted; removed 2026-11-20). All eight workers attested
 those selections. Original measured request bodies, 64 input/128 output tokens,
 one repetition per run and the untimed smoke/warmup procedures were unchanged.
 No build, profiler or other target job ran during timing.
@@ -830,7 +830,7 @@ python tools/bench_concurrent.py http://127.0.0.1:8000 SERVED_MODEL \
   --timeout 1800 --response-mib 16 --sse-line-kib 64
 ```
 
-DATA uses schema `tensorfold.raw-completion-repro-input-v1`, the recorded
+DATA uses schema `providerone.raw-completion-repro-input-v1`, the recorded
 `model_configuration` from `/stats.model`, and eight ordered `cases`. Each case
 contains `index`, the original `body`, its `body_sha256` (SHA256 of JSON encoded
 with sorted keys and separators `(',', ':')`), and the original normalized
@@ -868,7 +868,7 @@ request bodies and actual state mapping must resolve attribution.
 
 The supervised private qualification tool can install a default-off diagnostic
 with `--router-row-input capture.json`. This is separate from its history and
-benchmark modes. DATA schema `tensorfold.router-row-input-v1` contains a fresh
+benchmark modes. DATA schema `providerone.router-row-input-v1` contains a fresh
 32-character lowercase hexadecimal `run_identity` and two ordered
 `prompt_token_ids_sha256` strings for original requests 2 and 7. These hashes
 use compact JSON integer arrays, matching the private history helper.
@@ -922,7 +922,7 @@ The optional private `--teacher-client CLIENT.json` entry now drives that one
 request and requests normal leader-first shutdown only after validated client
 completion. Failure uses the existing rank supervisor; client work is cancelled
 and drained before authority publication. The shared closed
-`tensorfold.owned-teacher-client-v1` schema binds the plan SHA, literal loopback
+`providerone.owned-teacher-client-v1` schema binds the plan SHA, literal loopback
 base/model, actual expected service profile, readiness/whole/socket deadlines
 and response bound. This is not an arbitrary warmup or benchmark client.
 The initial client/host integration passed 358 x86 unit controls. Its first
@@ -938,14 +938,14 @@ retirement. The bounded completed controls below do not replace those gates
 for other workloads or profiles.
 
 ```bash
-python tools/v100_owned_qualification.py --gpus "$TF_RANK_GPUS" \
-  --out "$TF_TEACHER_FRESH_OUTPUT" --teacher-plan "$TF_TEACHER_PLAN" \
+python tools/v100_owned_qualification.py --gpus "$P1_RANK_GPUS" \
+  --out "$P1_TEACHER_FRESH_OUTPUT" --teacher-plan "$P1_TEACHER_PLAN" \
   -- "${serve_args[@]}"
 ```
 
 Bind `serve_args` to the actual immutable model, frontend, numerical profile,
 context, method and complete resource envelope before launch. The plan is the
-closed `tensorfold.owned-teacher-plan-v1` schema defined by
+closed `providerone.owned-teacher-plan-v1` schema defined by
 `owned_teacher_plan`: capture/replay mode, actual full vocabulary and context,
 frozen rendered input IDs, maximum frame count, declared case/run/model/frontend/
 profile identities, reference descriptor and explicit `read_timeout_s`. Derive
@@ -1025,9 +1025,9 @@ arguments; its output is a fresh identity **file** with an existing owned parent
 
 ```bash
 python -m tools.v100_quality_data --capture-identity \
-  --input-identity "$TF_QUALITY_BASE_IDENTITY" \
-  --input-identity-sha "$TF_QUALITY_BASE_IDENTITY_SHA" \
-  --frontend "$TF_MODEL_FRONTEND_DIR" --output "$TF_QUALITY_IDENTITY_FILE"
+  --input-identity "$P1_QUALITY_BASE_IDENTITY" \
+  --input-identity-sha "$P1_QUALITY_BASE_IDENTITY_SHA" \
+  --frontend "$P1_MODEL_FRONTEND_DIR" --output "$P1_QUALITY_IDENTITY_FILE"
 ```
 
 This preserves the pinned base target/MTP declarations as declared history; it
@@ -1039,14 +1039,14 @@ list is forced into the process. Publication refuses existing output and
 fsyncs the file and directory. Use the new identity only after its CLI exits
 successfully; a complete-looking file can survive a later failure.
 
-Bind `TF_INPUT_IDENTITY` and its SHA below to that new file. Normal mode keeps
+Bind `P1_INPUT_IDENTITY` and its SHA below to that new file. Normal mode keeps
 its existing six required arguments and writes a fresh corpus **directory**:
 
 ```bash
 python -m tools.v100_quality_data \
-  --corpus "$TF_C27_CORPUS" --short-contract "$TF_SHORT_CONTRACT" \
-  --input-identity "$TF_INPUT_IDENTITY" --input-identity-sha "$TF_INPUT_IDENTITY_SHA" \
-  --frontend "$TF_MODEL_FRONTEND_DIR" --output "$TF_QUALITY_FRESH_OUTPUT"
+  --corpus "$P1_C27_CORPUS" --short-contract "$P1_SHORT_CONTRACT" \
+  --input-identity "$P1_INPUT_IDENTITY" --input-identity-sha "$P1_INPUT_IDENTITY_SHA" \
+  --frontend "$P1_MODEL_FRONTEND_DIR" --output "$P1_QUALITY_FRESH_OUTPUT"
 ```
 
 Supply the immutable original corpus/short inputs and a distinct, matching
@@ -1074,7 +1074,7 @@ hold whose producer bytes are committed at `04bc3861`. The first captured the
 current frontend identity; after its positive CLI/observer/container retirement,
 an independent read-only copy and its actual hash bound the second generation
 process. The fixed audit delegate invokes only the canonical producer. It
-records actual NoTorch and installed TensorFold origin without importing or
+records actual NoTorch and installed ProviderOne origin without importing or
 replacing either module. Both processes exited successfully, with no OOM,
 Torch absent before/after, and the expected installed raw/resolved origin.
 
@@ -1082,7 +1082,7 @@ Current identity SHA256 is
 `95d713b14069390e2129ef871b7c3e0469f177d9237dcae0db723023cb861d9c`;
 current manifest SHA256 is
 `b94ff3c3c99188e77752daa2eb5c664c8d86c4b05ba199f5ef7f8a8109667b1d`.
-Its 38 TensorFold modules were actually loaded by normal frontend/publisher
+Its 38 ProviderOne modules were actually loaded by normal frontend/publisher
 initialization; no historical module list was forced. Both processes matched
 the native tokenizer, dependency/platform, source-closure and five-file frontend
 bindings. Target/MTP checkpoint fields remain declared-only base authority;
@@ -1321,7 +1321,7 @@ late-prefill diagnostic is released; no new GPU run follows from this selector.
 
 ### Closed benchmark-diagnostic operation
 
-The new `tensorfold.v100-owned-benchmark-operation-v1` schema with mode
+The new `providerone.v100-owned-benchmark-operation-v1` schema with mode
 `owned-benchmark-model-v1` uses the existing Host, canonical driver, owned
 qualifier and rank supervisor. Its fixed operation DATA binds the model and
 five prepared frontend assets, canonical matrix plan, client declaration and
@@ -1481,7 +1481,7 @@ Those host observations do not establish GPU execution/completion or a causal
 performance bottleneck.
 
 Closed `commit-trace-rank-N.json` files use schema
-`tensorfold.graph-attempt-diagnostic-v1`; the legacy commit diagnostic keeps its
+`providerone.graph-attempt-diagnostic-v1`; the legacy commit diagnostic keeps its
 original schema. Both raw bounded rows and their reconciled histogram are
 retained. Miss reasons distinguish uncaptured keys, device-greedy arguments,
 rotor and media exclusions; original model errors remain errors. Calls bypassing

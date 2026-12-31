@@ -34,7 +34,7 @@ def nemotron(tmp_path, monkeypatch, fake_runtime):  # noqa: F811
     calls, capacity = fake_runtime
     checkpoint(tmp_path, CONFIG, WEIGHTS)
     mtp_file(tmp_path)
-    prefix = "tensorfold.families.nemotron_h.cuda"
+    prefix = "providerone.families.nemotron_h.cuda"
 
     def load(*a, **kw):
         calls.append(kw)
@@ -44,14 +44,14 @@ def nemotron(tmp_path, monkeypatch, fake_runtime):  # noqa: F811
     monkeypatch.setitem(sys.modules, prefix + ".mtp", SimpleNamespace(MTPHead=None))
     monkeypatch.setitem(sys.modules, prefix + ".attention", SimpleNamespace(CHUNK=512))
     monkeypatch.setitem(sys.modules, prefix + ".weights", SimpleNamespace(load=load))
-    from tensorfold.families import nemotron_h
+    from providerone.families import nemotron_h
     return tmp_path, calls, capacity, nemotron_h
 
 
 @pytest.mark.torch
 @pytest.mark.parametrize("world", [1, 2])
 def test_nemotron_context_that_cannot_fit_is_refused_before_loading(monkeypatch, nemotron, world):
-    from tensorfold.cuda.geometry import hybrid_geometry
+    from providerone.cuda.geometry import hybrid_geometry
     path, calls, capacity, family = nemotron
     geometry = hybrid_geometry(CONFIG, world, 16, rows=16, chunk=512, drafts=True, draft=32768)
     monkeypatch.setattr(capacity, "available_bytes", lambda t: geometry.needed(12000) + 2**24)
@@ -59,7 +59,7 @@ def test_nemotron_context_that_cannot_fit_is_refused_before_loading(monkeypatch,
     with pytest.raises(ValueError, match="largest fitting"):
         family.cuda_engine(path, context=60000, context_explicit=True, **kw)
     assert not calls
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
     obj = NemotronEngine.__new__(NemotronEngine)
     with pytest.raises(Loaded):
         obj.__init__(path, context=16384, context_explicit=False, **kw)
@@ -71,8 +71,8 @@ def test_nemotron_context_that_cannot_fit_is_refused_before_loading(monkeypatch,
 @pytest.mark.torch
 def test_nemotron_default_window_is_the_family_default(nemotron):
     path, calls, _, family = nemotron
-    from tensorfold.families.nemotron_h.cuda import CONTEXT
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda import CONTEXT
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
     obj = NemotronEngine.__new__(NemotronEngine)
     with pytest.raises(Loaded):
         obj.__init__(path, context=CONTEXT, context_explicit=False)
@@ -126,19 +126,19 @@ def fake_torch(monkeypatch):
     try:
         yield recorded, fake
     finally:
-        for name in [n for n in sys.modules if n not in before and n.startswith("tensorfold.families.nemotron_h.cuda")]:
+        for name in [n for n in sys.modules if n not in before and n.startswith("providerone.families.nemotron_h.cuda")]:
             sys.modules.pop(name, None)
 
 
 @pytest.mark.torch
 def test_nemotron_geometry_bounds_the_engine_twin_head_and_snapshots(monkeypatch, fake_torch):
     recorded, fake = fake_torch
-    engine = importlib.import_module("tensorfold.families.nemotron_h.cuda.engine")
-    mtp = importlib.import_module("tensorfold.families.nemotron_h.cuda.mtp")
+    engine = importlib.import_module("providerone.families.nemotron_h.cuda.engine")
+    mtp = importlib.import_module("providerone.families.nemotron_h.cuda.mtp")
     for mod in (engine, mtp, engine.grouped, engine.S):
         monkeypatch.setattr(mod, "torch", fake)
-    from tensorfold.cuda.geometry import hybrid_geometry
-    from tensorfold.families.nemotron_h.cuda.weights import Config
+    from providerone.cuda.geometry import hybrid_geometry
+    from providerone.families.nemotron_h.cuda.weights import Config
     c = Config(hidden=512, vocab=1024, pattern="M*EM*E", heads=8, kv_heads=2, head_dim=64, m_heads=8,
                m_head_dim=64, m_groups=2, m_state=64, conv_kernel=4, experts=8, top_k=2, moe_width=128,
                shared_width=256, scaling=1.0, norm_topk=True, eps=1e-5)
@@ -161,7 +161,7 @@ def test_nemotron_geometry_bounds_the_engine_twin_head_and_snapshots(monkeypatch
 def test_long_window_budgets_serial_cache_and_snapshot_state(world: int, drafts: bool) -> None:
     """Bound persistent cache allocations, including the lazy serial engine."""
 
-    from tensorfold.cuda.geometry import hybrid_geometry
+    from providerone.cuda.geometry import hybrid_geometry
 
     text = CONFIG | {"vocab_size": 1024}
     length, rows = 262144, 16
@@ -183,7 +183,7 @@ def test_long_window_budgets_serial_cache_and_snapshot_state(world: int, drafts:
 
 
 def test_nemotron_weights_split_by_rank_and_keep_the_mtp_head_whole():
-    from tensorfold.cuda.geometry import hybrid_weights
+    from providerone.cuda.geometry import hybrid_weights
     one, two = hybrid_weights(1), hybrid_weights(2)
     fc1 = {"dtype": "U32", "shape": [8, 1856, 64]}
     assert two("backbone.layers.2.mixer.switch_mlp.fc1.weight", fc1)[0] == 8 * 960 * 64 * 4    # 15 of 29 tiles
@@ -196,12 +196,12 @@ def test_nemotron_weights_split_by_rank_and_keep_the_mtp_head_whole():
 @pytest.mark.torch
 @pytest.mark.parametrize("drafts", [0, 3])
 def test_an_unindexed_checkpoint_counts_the_mtp_file_once_and_only_when_drafting(nemotron, drafts):
-    from tensorfold.cuda import capacity
-    from tensorfold.cuda.geometry import hybrid_weights
+    from providerone.cuda import capacity
+    from providerone.cuda.geometry import hybrid_weights
     path, calls, _, _ = nemotron
     main = capacity.estimate_weights(path, hybrid_weights(1), files=[path / "model.safetensors"]).resident
     head = capacity.estimate_weights(path, hybrid_weights(1), files=[path / "mtp-4bit.safetensors"]).resident
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
     obj = NemotronEngine.__new__(NemotronEngine)
     with pytest.raises(Loaded):
         obj.__init__(path, drafts=drafts, context=4096, context_explicit=True)
@@ -212,7 +212,7 @@ def test_an_unindexed_checkpoint_counts_the_mtp_file_once_and_only_when_drafting
 @pytest.mark.parametrize("ids", [[1, 1, 2], [1, 2, 131072]])
 def test_draft_ids_must_be_distinct_tokens_of_the_vocabulary(nemotron, ids):
     path, calls, _, _ = nemotron
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
     with pytest.raises(ValueError, match="distinct token ids"):
         NemotronEngine(path, draft_ids=ids, context=4096, context_explicit=True)
     assert not calls
@@ -221,7 +221,7 @@ def test_draft_ids_must_be_distinct_tokens_of_the_vocabulary(nemotron, ids):
 @pytest.mark.torch
 def test_two_ranks_with_the_same_draft_ids_in_another_order_refuse_to_start(fake_runtime):  # noqa: F811
     import torch
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
     first = list(range(63)) + [1023] + list(range(63, 127))
     second = list(first)
     second[63], second[64] = second[64], second[63]           # same length and sum, another order
@@ -245,8 +245,8 @@ def test_two_ranks_with_the_same_draft_ids_in_another_order_refuse_to_start(fake
 @pytest.mark.torch
 def test_two_ranks_with_different_prompt_precision_refuse_to_start(fake_runtime):  # noqa: F811
     import torch
-    from tensorfold.cuda import prompt_precision
-    from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
+    from providerone.cuda import prompt_precision
+    from providerone.families.nemotron_h.cuda.app import NemotronEngine
 
     def settings(peer=None):
         sent = []

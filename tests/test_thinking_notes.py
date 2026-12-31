@@ -6,7 +6,7 @@ import json
 
 import pytest
 
-from tensorfold.server import thinking_notes
+from providerone.server import thinking_notes
 
 EOS = 3
 

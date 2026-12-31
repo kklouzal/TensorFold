@@ -3,7 +3,7 @@
 How the base image for eight V100s is built: CUDA 12.9, and PyTorch, NCCL and Triton compiled from sources for SM70 (the V100's
 architecture). Every V100 server of this project runs on an image made this way.
 
-**You rarely need this page.** To change TensorFold itself, put a new wheel on an existing image:
+**You rarely need this page.** To change ProviderOne itself, put a new wheel on an existing image:
 [application wheel updates](#whole-application-wheel-updates), or for DeepSeek [`ds41/build.sh`](ds41/README.md#start-it). Build the
 foundation only to change CUDA, PyTorch, NCCL, Triton or Python.
 
@@ -32,9 +32,9 @@ The target is Linux AMD64, Ubuntu 24.04 in the container, CPython 3.15.2 and V10
 | --- | --- | --- |
 | Base image | `nvcr.io/nvidia/cuda:12.9.2-devel-ubuntu24.04` | pinned by digest; brings nvcc 12.9.86, cuBLAS 12.9.2.10, Nsight Compute 2025.2.1.3 and Compute Sanitizer 12.9.79 |
 | PyTorch | 2.16.0.dev20261111, commit `09b29f3a`, with [one patch](framework-patches/0001-owned-aten-and-socket-corrections.patch) | the patch keeps the ATen CMake install relocatable and corrects the socket addresses in diagnostics |
-| NCCL | 2.32.6-1 | installed at `/opt/tensorfold-native`; the base image's 2.27.3 stays installed and unused |
+| NCCL | 2.32.6-1 | installed at `/opt/providerone-native`; the base image's 2.27.3 stays installed and unused |
 | CCCL (CUB, Thrust, libcu++) | 3.5.0 | replaces the toolkit's older headers |
-| CUTLASS | 4.8.1 | for TensorFold's own kernels; PyTorch uses its own 4.8.0 internally |
+| CUTLASS | 4.8.1 | for ProviderOne's own kernels; PyTorch uses its own 4.8.0 internally |
 | cuDNN | 9.10.2.21 | CUDA 12 package |
 | Triton | 3.2.0 with [one patch](framework-patches/triton-3.2.0/0001-python315-compatibility.patch) | still has the compiler path for Volta (MMAv1) |
 | CPython | 3.15.2, build 20261110 | standalone build, unchanged, at `/opt/python3.15` ([why 3.15](python315-runtime.md)) |
@@ -58,18 +58,18 @@ and the bundle (`release/`). The build itself runs offline. The scripts state no
 ```bash
 docker build --network=none \
   --build-context source_artifacts=/path/to/foundation-state/release \
-  -f deploy/v100/Dockerfile.source-builder -t tensorfold-v100:source-builder-cu1292 .
+  -f deploy/v100/Dockerfile.source-builder -t providerone-v100:source-builder-cu1292 .
 ```
 
 **3. Run the stages** in one container of that image, with the state at `/work` and the project at `/src`. Keep the container until the
-last stage: `/opt/tensorfold-native` and `/opt/python3.15` live in it.
+last stage: `/opt/providerone-native` and `/opt/python3.15` live in it.
 
 ```bash
-docker run -d --name tf-foundation-build --entrypoint sleep -e "MAX_JOBS=${MAX_JOBS:-4}" \
-  -v /path/to/foundation-state:/work -v "$PWD:/src:ro" tensorfold-v100:source-builder-cu1292 infinity
+docker run -d --name p1-foundation-build --entrypoint sleep -e "MAX_JOBS=${MAX_JOBS:-4}" \
+  -v /path/to/foundation-state:/work -v "$PWD:/src:ro" providerone-v100:source-builder-cu1292 infinity
 for stage in lint-prepare acquire-bootstrap prepare-bootstrap owned-wheels nccl-bootstrap \
     framework-bootstrap finalize framework probes export; do
-  docker exec tf-foundation-build bash /src/deploy/v100/source_build.sh "$stage" || break
+  docker exec p1-foundation-build bash /src/deploy/v100/source_build.sh "$stage" || break
 done
 ```
 
@@ -98,12 +98,12 @@ done
 ```bash
 docker build --network=none \
   --build-context source_artifacts=/path/to/foundation-state/release \
-  --target verification -f deploy/v100/Dockerfile -t tensorfold-v100:source-development .
-docker run --rm --network none tensorfold-v100:source-development \
-  /opt/tensorfold-pins/source_foundation.py audit
+  --target verification -f deploy/v100/Dockerfile -t providerone-v100:source-development .
+docker run --rm --network none providerone-v100:source-development \
+  /opt/providerone-pins/source_foundation.py audit
 ```
 
-This image has PyTorch and NCCL from sources, but the official Triton 3.9 wheel, and TensorFold from the current source. The
+This image has PyTorch and NCCL from sources, but the official Triton 3.9 wheel, and ProviderOne from the current source. The
 [image chain](#the-image-chain) makes a serving image from it.
 
 Keep the bundle. It holds exact copies of packages that may disappear from the archives.
@@ -131,7 +131,7 @@ the project read-only at `/src`, and a private folder that nobody else writes to
 python3 -I -B /src/deploy/v100/fetch_source_artifacts.py \
   --source-directory /src/deploy/v100 \
   --destination /work/release \
-  --max-total-bytes "${TF_SOURCE_INPUT_BYTE_CAP:?Set a positive logical input-byte cap}" \
+  --max-total-bytes "${P1_SOURCE_INPUT_BYTE_CAP:?Set a positive logical input-byte cap}" \
   --timeout-seconds 60 --total-seconds 7200 > /work/artifact-staging.json
 ```
 
@@ -170,7 +170,7 @@ explicitly. There is no fallback to a system Ninja.
 | 1 | `Dockerfile` | the foundation, with Triton 3.9 |
 | 2 | generated `Dockerfile.runtime-profile` | Triton 3.2.0, the profile `sm70-triton32-v1` |
 | 3 | [`Dockerfile.pillow`](Dockerfile.pillow) | Pillow, for images |
-| 4 | [`Dockerfile.application-wheel`](Dockerfile.application-wheel) | TensorFold; repeat only this for each code change |
+| 4 | [`Dockerfile.application-wheel`](Dockerfile.application-wheel) | ProviderOne; repeat only this for each code change |
 
 The [media layer](media-foundation.md) reads images and video, holds Pillow too and replaces step 3. The recorded media builds put it
 on the image of step 1.
@@ -185,25 +185,25 @@ python deploy/v100/source_foundation.py render-runtime-profile \
   --report /path/to/pip-report.json \
   --wheel /path/to/foundation-state/release/wheels/triton-3.2.0-cp315-cp315-linux_x86_64.whl \
   --directory /path/to/new/runtime-profile
-docker build --network=none --build-arg RUNTIME_BASE_IMAGE=tensorfold-v100:source-development \
+docker build --network=none --build-arg RUNTIME_BASE_IMAGE=providerone-v100:source-development \
   --build-context runtime_profile=/path/to/new/runtime-profile \
-  -f /path/to/new/runtime-profile/Dockerfile.runtime-profile -t tensorfold-v100:py315-triton32 .
+  -f /path/to/new/runtime-profile/Dockerfile.runtime-profile -t providerone-v100:py315-triton32 .
 ```
 
 The pip report must install exactly that local wheel and nothing else, on CPython 3.15.
 [source-runtime-triton32-input.json](source-runtime-triton32-input.json) names the wheel's size and SHA256; a wheel that you built
 again needs its own values there. The build ends with a full audit as user 1000, so every file must be readable for that user.
 
-Triton 3.2 does not know CUDA 12.9 and would refuse it. TensorFold selects PTX 8.3 for this profile, which it supports; the real CUDA
+Triton 3.2 does not know CUDA 12.9 and would refuse it. ProviderOne selects PTX 8.3 for this profile, which it supports; the real CUDA
 version stays visible in the audit.
 
 **Step 3:**
 
 ```bash
 docker build --network=none \
-  --build-arg SOURCE_IMAGE=tensorfold-v100:py315-triton32 \
+  --build-arg SOURCE_IMAGE=providerone-v100:py315-triton32 \
   --build-context pillow_wheels=/path/to/dir-with-pillow-13.0.0-cp315-wheel \
-  -f deploy/v100/Dockerfile.pillow -t tensorfold-v100:py315-pillow .
+  -f deploy/v100/Dockerfile.pillow -t providerone-v100:py315-pillow .
 ```
 
 It installs the `pillow==13.0.0` wheel that the [media lock](requirements-media-runtime-offline-amd64.lock) names, and checks JPEG,
@@ -211,23 +211,23 @@ zlib and WebP.
 
 ### Whole application wheel updates
 
-`Dockerfile.application-wheel` replaces TensorFold and nothing else. It needs one wheel with its `application-wheel.sha256`, and as
+`Dockerfile.application-wheel` replaces ProviderOne and nothing else. It needs one wheel with its `application-wheel.sha256`, and as
 build context the source that the wheel was built from.
 
 ```bash
 docker build --network=none \
-  --build-arg "APPLICATION_IMAGE=${TF_APPLICATION_IMAGE:?Set the image to update}" \
+  --build-arg "APPLICATION_IMAGE=${P1_APPLICATION_IMAGE:?Set the image to update}" \
   --build-context application_artifacts=/path/to/folder-with-the-wheel \
-  -f deploy/v100/Dockerfile.application-wheel -t tensorfold-v100:app .
+  -f deploy/v100/Dockerfile.application-wheel -t providerone-v100:app .
 ```
 
-Always set `APPLICATION_IMAGE`; the default in the file is an old image. The recipe checks the checksum and that the wheel's files
+Always set `APPLICATION_IMAGE`. The recipe checks the checksum and that the wheel's files
 equal the source, installs without dependencies or network, renews `/src` and `/verification`, and runs `pip check` and the audits.
 `ds41/build.sh` builds the wheel and calls this recipe.
 
 ## Portable build and host audit policy
 
-The image carries a manifest of its own software, `/opt/tensorfold-pins/v100-source-foundation.json`. Two commands compare the image
+The image carries a manifest of its own software, `/opt/providerone-pins/v100-source-foundation.json`. Two commands compare the image
 with it:
 
 | Command | Use |
@@ -235,7 +235,7 @@ with it:
 | `source_foundation.py audit` | in a fresh process, after an image build |
 | `source_foundation.py audit-process` | also lists the libraries that a running process has loaded |
 
-- **What it proves:** the files, the loaded libraries, PyTorch's build settings and the NCCL that TensorFold really uses are the
+- **What it proves:** the files, the loaded libraries, PyTorch's build settings and the NCCL that ProviderOne really uses are the
   recorded ones. The result says `software_integrity=passed`.
 - **What it does not prove:** `release_qualified` is always false. A correct image can still give wrong or slow answers; that needs a
   model run.
@@ -246,7 +246,7 @@ with it:
 - `revise-audit-policy` lets a later image carry a newer audit script. `Dockerfile.media` uses it; it keeps and checks the old script
   and manifest.
 
-`TF_NCCL_LIB=/opt/tensorfold-native/nccl-2.32.6/lib/libnccl.so.2` makes TensorFold use the NCCL built here. PyTorch's own library path
+`P1_NCCL_LIB=/opt/providerone-native/nccl-2.32.6/lib/libnccl.so.2` makes ProviderOne use the NCCL built here. PyTorch's own library path
 does not do that for it.
 
 Tools can report another version than their package: Nsight Compute 2025.2.1.3 calls itself 2025.2.1.0 (build 35987062), and Compute
@@ -254,15 +254,15 @@ Sanitizer 12.9.79 calls itself 2025.2.1.0 (build 35969825).
 
 ## Required primitive and library gates
 
-Three small programs in `/opt/tensorfold-probes` check the parts below PyTorch on a real V100:
+Three small programs in `/opt/providerone-probes` check the parts below PyTorch on a real V100:
 
 ```bash
-docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/tensorfold-probes/cccl-primitives \
-  tensorfold-v100:source-development --run 1048576
-docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/tensorfold-probes/libraries-probe \
-  tensorfold-v100:source-development --run
-docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/tensorfold-probes/reconvergence-6111901 \
-  tensorfold-v100:source-development --run
+docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/providerone-probes/cccl-primitives \
+  providerone-v100:source-development --run 1048576
+docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/providerone-probes/libraries-probe \
+  providerone-v100:source-development --run
+docker run --rm --network none --gpus '"device=0"' --entrypoint /opt/providerone-probes/reconvergence-6111901 \
+  providerone-v100:source-development --run
 ```
 
 | Probe | Checks, each against exact integers |
@@ -308,9 +308,9 @@ the rest, and `validate_spec` in each tool defines its JSON file.
 
 ```bash
 python tools/v100_native_contract_driver.py \
-  --spec "$TF_CONTRACT_SPEC" --spec-sha256 "$TF_CONTRACT_SPEC_SHA256" \
-  --spec-bytes "$TF_CONTRACT_SPEC_BYTES" --source "$TF_CONTRACT_SOURCE" \
-  --evidence "$TF_CONTRACT_EVIDENCE"
+  --spec "$P1_CONTRACT_SPEC" --spec-sha256 "$P1_CONTRACT_SPEC_SHA256" \
+  --spec-bytes "$P1_CONTRACT_SPEC_BYTES" --source "$P1_CONTRACT_SOURCE" \
+  --evidence "$P1_CONTRACT_EVIDENCE"
 ```
 
 ### Host controller and cancellation
@@ -320,18 +320,18 @@ Check first, then run, with a new evidence folder for each attempt:
 ```bash
 set -e
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE" --validate-only
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE" --validate-only
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE"
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE"
 ```
 
 To cancel, use the `run_token` from `controller-identity.json` of that run, never a process number:
 
 ```bash
 python -B -m tools.v100_native_contract_host \
-  --out "$TF_HOST_EVIDENCE" --cancel-token "$TF_RETAINED_RUN_TOKEN"
+  --out "$P1_HOST_EVIDENCE" --cancel-token "$P1_RETAINED_RUN_TOKEN"
 ```
 
 The request alone does not mean that the run has ended. `host-result.json` says how it ended and lists every error.
@@ -344,10 +344,10 @@ capabilities.
 
 ```bash
 docker build --pull=false --network=none \
-  --build-arg "QUALIFICATION_BASE_IMAGE=${TF_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
+  --build-arg "QUALIFICATION_BASE_IMAGE=${P1_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
   -f deploy/v100/Dockerfile.mapfile-capability \
-  --iidfile "${TF_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
-  -t "${TF_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
+  --iidfile "${P1_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
+  -t "${P1_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
 ```
 
 This adds a small launcher ([source](../../tools/native_mapfile_cap_launcher.c)) to an exact application image. The container drops all

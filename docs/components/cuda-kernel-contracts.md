@@ -5,7 +5,7 @@ new code. The general rules (row invariance, fixed sums, tests) are in the [CUDA
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/cuda/kernels/`, `src/tensorfold/cuda/experts*`, `route.cu`, `pdl.py`, and for V100 `src/tensorfold/cuda/sm70/` |
+| Code | `src/providerone/cuda/kernels/`, `src/providerone/cuda/experts*`, `route.cu`, `pdl.py`, and for V100 `src/providerone/cuda/sm70/` |
 | Used | always, by the families named in each section. The [V100 section](#sm70-fp16-execution-policy) describes the paused Flash Next lane, not DeepSeek-V4.1 |
 | A change must keep | the exact bits of every row, the order of sums, and the ownership of buffers |
 
@@ -258,7 +258,7 @@ between the pieces on that step's data: block selection, each stream's n-gram co
 A round replays one key's pieces in order and reads only static buffers afterwards, so no piece's pool memory is
 an output.
 
-A numeric `TENSORFOLD_MULTI_GRAPH_MIB` is an exact ceiling; unset/blank selects an allowance from
+A numeric `PROVIDERONE_MULTI_GRAPH_MIB` is an exact ceiling; unset/blank selects an allowance from
 remaining memory after eager warmup. Initial header admission chooses its context without graph memory; the
 resolved graph ceiling is bounded by that plan's remaining serving allowance and current live room after required
 service growth. Resident graphs protect one complete native/configured window, one layer's resize overlap, bounded
@@ -300,12 +300,12 @@ receipt. The journal is operation-owned/read-only; failed journal allocation poi
 drain/reset/accounting, unadmitted retained storage or failed publication poisons the decoder until retirement.
 The capture failure stays the raised error; failed cleanup/accounting is attached to it.
 
-`tensorfold.cuda.pdl.ON`, the launch policy every converted kernel's launch reads, is a process global with an
+`providerone.cuda.pdl.ON`, the launch policy every converted kernel's launch reads, is a process global with an
 explicit contract in `pdl.py`: only the concurrent decoder writes it (construction, each round and capture, each
 time its own policy), on the one thread launching the decode kernels and never while a launch is being built; every
 launch in the process follows its current value, which never changes results.
 
-Programmatic dependent launch (`tensorfold/cuda/pdl.py`, `kernels/pdl.cuh`): a kernel launched with the attribute
+Programmatic dependent launch (`providerone/cuda/pdl.py`, `kernels/pdl.cuh`): a kernel launched with the attribute
 may be scheduled while its predecessor finishes. Every such kernel calls `griddepcontrol.wait` as its first
 operation on every block and path, before any global access, then `griddepcontrol.launch_dependents`; only the
 lane matmul loads its immutable weights before the wait. A completed PDL kernel therefore implies its predecessors
@@ -464,7 +464,7 @@ The same family interfaces dispatch FP16 HC, PLE, routing, indexed causal
 attention and KV operations. Attention masks both scores and V operands so
 stale nonfinite rows outside the causal/QSA selection cannot contaminate a
 retained prefix. SM70 admits raw FP16, INT8 and the RotorQuant formats listed in
-`src/tensorfold/families/qwen4_exp/cuda/sm70_kv.py`. Some of them need the same format for keys and values. Modern BF16 providers reject raw FP16.
+`src/providerone/families/qwen4_exp/cuda/sm70_kv.py`. Some of them need the same format for keys and values. Modern BF16 providers reject raw FP16.
 Storage identity and execution policy participate in state reuse and rank
 agreement. Quantized formats change cache arithmetic and keep their distinct
 codebook, scale, basis and norm identities.
@@ -494,7 +494,7 @@ Prompt reuse depends on the format. FP16, INT8 and the symmetric formats of
 prompt. Other RotorQuant sides start cold: in a test with a real model, a reply
 that reused a prompt first differed from the cold reply at token 61, and the
 cause was not found. The rule is in
-`src/tensorfold/families/qwen4_exp/cuda/prefix_policy.py`; all ranks must agree on it.
+`src/providerone/families/qwen4_exp/cuda/prefix_policy.py`; all ranks must agree on it.
 
 Preparation/compilation happens before graph capture. Captured tensors retain
 their owners through every replay under the [stream rules](#streams-and-ownership). The

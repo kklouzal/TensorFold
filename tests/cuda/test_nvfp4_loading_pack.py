@@ -12,8 +12,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("GPU byte packing requires CUDA", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4 import experts as nvx
-from tensorfold.cuda.nvfp4.host_experts import load_nvfp4_host_experts
+from providerone.cuda.nvfp4 import experts as nvx
+from providerone.cuda.nvfp4.host_experts import load_nvfp4_host_experts
 
 PREFIX = "model.layers.0.mlp"
 

@@ -37,7 +37,7 @@ progress = sys.modules[bench.HotGate.__module__]
 
 
 def test_eviction_preparation_displaces_a_reused_prefix_under_actual_cache_policy(monkeypatch):
-    from tensorfold.cuda.streams import PrefixCache
+    from providerone.cuda.streams import PrefixCache
 
     original = [9000, 9001]
     cache = PrefixCache(4)
@@ -205,8 +205,8 @@ def fake_server(seen=None, ids=True, cache=True):
                      "accepted": n // 2, "token_sha": "abc", **({"token_ids": list(range(10, 10 + n))} if ids else {})}
             usage = {"prompt_tokens": len(prompt), "completion_tokens": n}
             self.wfile.write(b"data: " + json.dumps({"choices": [{"delta": {}, "finish_reason": "length"}],
-                                                     "tensorfold": stats}).encode() + b"\n\n")
-            self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage, "tensorfold": stats}).encode()
+                                                     "providerone": stats}).encode() + b"\n\n")
+            self.wfile.write(b"data: " + json.dumps({"choices": [], "usage": usage, "providerone": stats}).encode()
                              + b"\n\ndata: [DONE]\n\n")
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
@@ -929,7 +929,7 @@ def test_capture_records_forced_positions_and_refuses_uncovered_paths():
         capture(logits, [11, 12], None)
 
 
-def test_sampler_replaced_swaps_every_tensorfold_reference_and_restores_it(monkeypatch):
+def test_sampler_replaced_swaps_every_providerone_reference_and_restores_it(monkeypatch):
     import types
 
     def original(*args):
@@ -938,13 +938,13 @@ def test_sampler_replaced_swaps_every_tensorfold_reference_and_restores_it(monke
     def other(*args):
         return "other"
 
-    sampling = types.ModuleType("tensorfold.cuda.sampling")
+    sampling = types.ModuleType("providerone.cuda.sampling")
     sampling.sample_rows = original
-    cuda = types.ModuleType("tensorfold.cuda")
+    cuda = types.ModuleType("providerone.cuda")
     cuda.sampling = sampling
-    root = types.ModuleType("tensorfold")
+    root = types.ModuleType("providerone")
     root.cuda = cuda
-    user, unrelated, outside = (types.ModuleType(name) for name in ("tensorfold.engine", "tensorfold.x", "elsewhere"))
+    user, unrelated, outside = (types.ModuleType(name) for name in ("providerone.engine", "providerone.x", "elsewhere"))
     user.sample_rows, unrelated.sample_rows, outside.sample_rows = original, other, original
     for module in (root, cuda, sampling, user, unrelated, outside):
         monkeypatch.setitem(sys.modules, module.__name__, module)
@@ -1288,7 +1288,7 @@ def test_heartbeat_ignores_the_role_chunk_and_keepalives_and_counts_call_deltas(
               b": keepalive\n\n",
               b'data: {"choices": [{"delta": {"tool_calls": [{"index": 0, "function": {"name": "f"}}]}}]}\n\n',
               (b'data: {"choices": [{"delta": {}, "finish_reason": "tool_calls"}], "usage": {"prompt_tokens": 3, '
-               b'"completion_tokens": 2}, "tensorfold": {"token_ids": [5, 6]}}\n\ndata: [DONE]\n\n')]
+               b'"completion_tokens": 2}, "providerone": {"token_ids": [5, 6]}}\n\ndata: [DONE]\n\n')]
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):

@@ -29,10 +29,10 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests" / "cuda"))
 
 import torch
 
-from tensorfold.cuda import host_experts
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp import ram_experts
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.cuda import host_experts
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp import ram_experts
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 from test_flashnext_tp import _checkpoint
 
 
@@ -71,19 +71,19 @@ def main() -> int:
         parser.error("--repeats must be 3 to 100")
     if args.scratch_dir is not None and not args.scratch_dir.is_dir():
         parser.error("--scratch-dir must be an existing owned directory")
-    os.environ["TENSORFOLD_PREFILL_ROWS"] = "256"
+    os.environ["PROVIDERONE_PREFILL_ROWS"] = "256"
     options = dict(depth=2, max_len=128, context_explicit=True, prefetch=False, graphs=False,
                    yarn_factor=2, draft_vocab=None, confidence=0.0)
     prompt = [5, 17, 99, 250, 1023, 7, 64, 300]
     sampling = Sampling(seed=99, top_k=20, top_p=0.95)
     load_host, layout = host_experts.load_host_experts, ram_experts.layout
     source_root = Path(__file__).resolve().parents[1]
-    source_files = ("tools/bench_ram_expert_startup.py", "src/tensorfold/cuda/host_experts.py",
-                    "src/tensorfold/cuda/expert_cache.py", "src/tensorfold/cuda/capacity.py",
-                    "src/tensorfold/families/qwen4_exp/ram_experts.py",
-                    "src/tensorfold/families/qwen4_exp/cuda/engine.py",
-                    "src/tensorfold/families/qwen4_exp/cuda/reader.py",
-                    "src/tensorfold/families/qwen4_exp/cuda/weights.py", "tests/cuda/test_flashnext_tp.py")
+    source_files = ("tools/bench_ram_expert_startup.py", "src/providerone/cuda/host_experts.py",
+                    "src/providerone/cuda/expert_cache.py", "src/providerone/cuda/capacity.py",
+                    "src/providerone/families/qwen4_exp/ram_experts.py",
+                    "src/providerone/families/qwen4_exp/cuda/engine.py",
+                    "src/providerone/families/qwen4_exp/cuda/reader.py",
+                    "src/providerone/families/qwen4_exp/cuda/weights.py", "tests/cuda/test_flashnext_tp.py")
     output = {"torch": torch.__version__, "cuda": torch.version.cuda, "gpu": torch.cuda.get_device_name(),
               "source_sha256": {name: hashlib.sha256((source_root / name).read_bytes()).hexdigest()
                                 for name in source_files},
@@ -94,7 +94,7 @@ def main() -> int:
               "measurement": "completed real FlashNextEngine constructor + first completed drafted8-token reply",
               "limitations": "64-expert synthetic checkpoint, GB10; no full-model or discrete PCIe throughput claim",
               "order": [], "samples": {str(chunk): [] for chunk in (1, 2, 4)}}
-    with tempfile.TemporaryDirectory(prefix="tensorfold-ram-startup-", dir=args.scratch_dir) as temporary:
+    with tempfile.TemporaryDirectory(prefix="providerone-ram-startup-", dir=args.scratch_dir) as temporary:
         root = Path(temporary)
         _checkpoint(root)
         config_path = root / "config.json"

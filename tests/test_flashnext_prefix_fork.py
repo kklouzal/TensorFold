@@ -9,10 +9,10 @@ pytest.importorskip("triton")
 
 from tests.test_flashnext_prefix_copy import slot as state_slot
 
-from tensorfold.cuda.memory_gate import NoRoom
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.cuda.memory_gate import NoRoom
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 def slot():
@@ -134,7 +134,7 @@ def test_fork_failure_preserves_source_and_exclusive_spare_through_retirement(
 
 
 def test_a_partial_resize_failure_is_counted_before_the_spare_is_shrunk():
-    from tensorfold.cuda.memory_gate import MemoryGate
+    from providerone.cuda.memory_gate import MemoryGate
 
     dec, _, spare, prefix, _, _ = decoder()
     del dec._grow
@@ -207,7 +207,7 @@ def test_another_prompt_through_the_kept_point_resumes_the_point_not_the_end(tai
 
 @pytest.mark.parametrize("exact", [False, True])
 def test_prefill_begin_returns_an_exact_end_without_absorbing_its_tail(monkeypatch, exact):
-    from tensorfold.families.qwen4_exp.cuda import decode
+    from providerone.families.qwen4_exp.cuda import decode
 
     absorbed = []
     monkeypatch.setattr(decode, "mtp_forward", lambda *args, **kwargs: absorbed.append(args[3]))

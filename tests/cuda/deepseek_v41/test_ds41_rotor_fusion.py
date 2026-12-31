@@ -19,10 +19,10 @@ import sys
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
-from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
+from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, rope_table
+from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
 
 INTERPRET = os.environ.get("TRITON_INTERPRET", "0") == "1"
 GPU = not INTERPRET and torch.cuda.is_available() and torch.cuda.get_device_capability() == (7, 0)
@@ -34,7 +34,7 @@ STARTS = (0, 127, 16_380, 65_535, 999_000)
 
 # ------------------------------------------------------------------------------------------------ references
 def _basis(x, inverse):
-    """CPU restatement of tf_rq4::rotate_component<11> on FP32 [..., 128]."""
+    """CPU restatement of p1_rq4::rotate_component<11> on FP32 [..., 128]."""
     for low in ((16, 4, 1) if inverse else (1, 4, 16)):
         shape = x.shape
         a, b, c, d = x.reshape(*shape[:-1], 128 // (4 * low), 4, low).unbind(-2)
@@ -49,7 +49,7 @@ def _basis(x, inverse):
 def _rotate(x, valid, inverse, status=None, layer=0):
     """rotate_h64 (FP16 [T, H, 512] -> FP16)."""
     if GPU:
-        from tensorfold.cuda.sm70 import rotorquant_q4_native as native
+        from providerone.cuda.sm70 import rotorquant_q4_native as native
 
         status = torch.tensor([0, -2], dtype=torch.int32, device=DEVICE) if status is None else status
         return native.rotate_h64(x, valid, torch.empty(x.shape, dtype=x.dtype, device=x.device), status=status,
@@ -170,8 +170,8 @@ def _former_ring_backup(ring, backup, saved, positions, valid, token_req, qsl, r
 
 @pytest.mark.parametrize("words", (132, 256), ids=("h64", "fp16"))
 def test_backup_insert_rings_match_each_layers_backup_then_insert(words):
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.speculation import MAX_ROWS, _ring_backup_insert
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.speculation import MAX_ROWS, _ring_backup_insert
 
     slots, ring_rows, layers = 4, pk.RING, 3
     block = 1 << (words - 1).bit_length()
@@ -219,7 +219,7 @@ def test_backup_insert_rings_match_each_layers_backup_then_insert(words):
 # ------------------------------------------------------------------------------------------------ graph replay
 @pytest.mark.skipif(not GPU, reason="CUDA graphs")
 def test_fused_chains_replay_in_a_graph_with_new_rows_positions_and_slots():
-    from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
+    from providerone.families.deepseek_v4.cuda.rotor_cache import RotorCache
 
     rows, scratch = 8, 9
     generator = torch.Generator(device=DEVICE).manual_seed(77)
@@ -259,7 +259,7 @@ def test_fused_chains_replay_in_a_graph_with_new_rows_positions_and_slots():
 
 # ------------------------------------------------------------------------------------------------ errors
 def _fault(kind):
-    from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache
+    from providerone.families.deepseek_v4.cuda.rotor_cache import RotorCache
 
     owner = RotorCache("cuda")
     table = rope_table(16384, device="cuda")

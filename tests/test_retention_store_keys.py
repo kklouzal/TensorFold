@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda.store_fields import MAX_KEY_BYTES, validate_store_key
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import (
+from providerone.cuda.store_fields import MAX_KEY_BYTES, validate_store_key
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.retained_catalog import (
     LogicalReference, RetainedCatalog, RetentionCapacity, RetentionError,
 )
 from test_retained_catalog import captured, owner
@@ -61,7 +61,7 @@ def test_last_save_generation_is_usable_then_restore_refuses_without_reusing_it(
         assert transfer.generation == handle.transfer_generation == MAX_GENERATION
         request = catalog.borrow(handle, continuation="same-request")
         before = (handle.phase, handle.state, handle.manifest, handle.future_bytes, catalog._reserved)
-        import tensorfold.families.qwen4_exp.cuda.retained_catalog as source
+        import providerone.families.qwen4_exp.cuda.retained_catalog as source
         monkeypatch.setattr(source, "state_restore_plan", lambda *_a, **_k:
             pytest.fail("exhausted generation allocated a restore plan"))
         with pytest.raises(RetentionCapacity, match="transfer generation exhausted"):
@@ -120,7 +120,7 @@ def test_new_turn_fork_exhaustion_preserves_source_and_destination(materialized)
 
 
 def test_settlement_exhaustion_precedes_any_cohort_phase(monkeypatch):
-    import tensorfold.families.qwen4_exp.cuda.retained_catalog as source
+    import providerone.families.qwen4_exp.cuda.retained_catalog as source
     # Only the pre-publication decision is projected here. No fake collective
     # or GPU outcome is asserted; any attempted phase is an independent failure.
     probe = SimpleNamespace(world=8, _settlement_generation=MAX_GENERATION, check_health=lambda: None)

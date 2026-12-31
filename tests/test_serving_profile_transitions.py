@@ -19,18 +19,18 @@ import pytest
 import torch
 
 from cuda_http_fixtures import model_directory
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.cuda.profile_binding import ProfileGate, ProfileUnavailable
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.server import App
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.serving_profiles import ServingProfile
-from tensorfold.families.qwen4_exp.cuda.serving_runtime import ServingProfiles
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
-from tensorfold.server import runtime
-from tensorfold.server import responses
-from tensorfold.server.errors import CapacityError
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.cuda.profile_binding import ProfileGate, ProfileUnavailable
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.server import App
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.serving_profiles import ServingProfile
+from providerone.families.qwen4_exp.cuda.serving_runtime import ServingProfiles
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.server import runtime
+from providerone.server import responses
+from providerone.server.errors import CapacityError
 from test_cuda_admission import http_server
 from test_flashnext_tp_scheduler import Decoder
 from test_serving_profile_construction import Comm, Store
@@ -148,7 +148,7 @@ def pipeline(tmp_path, monkeypatch, world=8, pending=8, configure=None, profile_
                                   ({"served": "model-B"} if name == "B" else {}) if profile_api is None
                                   else profile_api.get(name, {})), ())
 
-    monkeypatch.setattr("tensorfold.families.qwen4_exp.cuda.serving_runtime.prepare", prepare)
+    monkeypatch.setattr("providerone.families.qwen4_exp.cuda.serving_runtime.prepare", prepare)
     errors = []
 
     def follow(engine):
@@ -231,7 +231,7 @@ def test_rank_load_refusal_releases_old_model_and_retry_stays_in_process(tmp_pat
         assert all(engine.multi is engine.w is None for engine in engines)
         assert all(engine.tp_decoder.decoder is None for engine in engines)
         assert runtime.snapshot(app)["capacity_plan"] is None
-        from tensorfold.cuda.http import make_handler
+        from providerone.cuda.http import make_handler
 
         assert make_handler(app).requires_finite_limits  # Unavailability cannot drop endpoint policy.
         assert all(engine._abort_comm is False for engine in engines)
@@ -260,7 +260,7 @@ def test_unused_prepared_binding_has_explicit_and_gc_retirement(tmp_path, monkey
 
 def test_peer_preflight_refusal_preserves_the_live_profile_and_all_borrowers(tmp_path, monkeypatch):
     with pipeline(tmp_path, monkeypatch) as (engines, app):
-        from tensorfold.families.qwen4_exp.cuda import serving_runtime
+        from providerone.families.qwen4_exp.cuda import serving_runtime
 
         original = serving_runtime.prepare
 
@@ -491,19 +491,19 @@ def test_http_model_metadata_and_tokenizer_are_leased_but_stored_json_is_indepen
 @pytest.mark.parametrize("error_type", [ValueError, MemoryError])
 def test_unretired_preparation_failure_is_retained_fatal_and_never_a_retryable_refusal(
         tmp_path, monkeypatch, error_type):
-    from tensorfold.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
+    from providerone.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
 
     with pipeline(tmp_path, monkeypatch, world=1) as (engines, app):
         notices = []
-        monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+        monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
         unsafe = error_type("prepared file owner failed retirement")
         retained = object()
-        unsafe._tensorfold_retained_owners = [retained]
+        unsafe._providerone_retained_owners = [retained]
 
         def fail(*args, **kwargs):
             raise unsafe
 
-        monkeypatch.setattr("tensorfold.families.qwen4_exp.cuda.serving_runtime.prepare", fail)
+        monkeypatch.setattr("providerone.families.qwen4_exp.cuda.serving_runtime.prepare", fail)
         with http_server(app) as port:
             connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
             try:
@@ -515,7 +515,7 @@ def test_unretired_preparation_failure_is_retained_fatal_and_never_a_retryable_r
             finally:
                 connection.close()
         owner = engines[0].serving_profiles
-        assert owner.failure.__cause__ is unsafe and unsafe._tensorfold_retained_owners == [retained]
+        assert owner.failure.__cause__ is unsafe and unsafe._providerone_retained_owners == [retained]
         assert owner.record()["stage"] == "fatal" and not owner.gate.accepting
         assert engines[0]._abort_comm and notices == ["fatal"]
         assert not engines[0].loads and not engines[0].retirements
@@ -525,7 +525,7 @@ def test_unretired_preparation_failure_is_retained_fatal_and_never_a_retryable_r
 
 @pytest.mark.parametrize("phase", ["prepared", "draining"])
 def test_unexpected_preflight_or_retirement_control_failure_closes_profile_admission(phase):
-    from tensorfold.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
+    from providerone.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
 
     class EngineOwner:
         pass

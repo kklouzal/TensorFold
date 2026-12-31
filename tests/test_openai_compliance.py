@@ -12,8 +12,8 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.server import stats
-from tensorfold.server.errors import RETRY_AFTER_S, CapacityError
+from providerone.server import stats
+from providerone.server.errors import RETRY_AFTER_S, CapacityError
 from tests.openai_spec import check, check_error, schemas
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for
@@ -282,8 +282,8 @@ def test_every_reply_carries_an_x_request_id(tmp_path):
 
 
 def test_cuda_input_tokens_counts_the_prompt_a_response_would_run_without_generating(tmp_path):
-    from tensorfold.server.responses import store_for
-    from tensorfold.server.responses_translate import translate
+    from providerone.server.responses import store_for
+    from providerone.server.responses_translate import translate
 
     app = app_for(tmp_path)
     body = {"model": "fake-cuda", "input": "Say hello.", "instructions": "Be brief.", "max_output_tokens": 4}
@@ -342,7 +342,7 @@ def test_input_tokens_answers_an_unexpected_failure(tmp_path):
 
 def test_a_messages_count_that_fails_unexpectedly_is_refused_in_anthropic_s_shape(tmp_path, monkeypatch):
     """Not a dropped connection: the Messages routes answer every failure to read a request as Anthropic's error."""
-    from tensorfold.server import anthropic
+    from providerone.server import anthropic
 
     def broken(app, chat):
         raise LookupError("the template looked up nothing")

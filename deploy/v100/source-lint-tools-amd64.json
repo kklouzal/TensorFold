@@ -109,6 +109,6 @@
     }
   },
   "resolver_report_sha256": "718e075a27f079c73a8a435d5f491019d031b79f044b7aaf5a9ad9af294b6dad",
-  "schema": "tensorfold.v100-source-lint-tools",
+  "schema": "providerone.v100-source-lint-tools",
   "version": 1
 }

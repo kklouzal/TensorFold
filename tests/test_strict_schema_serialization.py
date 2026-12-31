@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from tensorfold.server import strict_tools as st
-from tensorfold.server.errors import RequestError
+from providerone.server import strict_tools as st
+from providerone.server.errors import RequestError
 
 
 @pytest.mark.parametrize("value", [None, True, 1, 1.25, "", "é😀\n\t\x00\"\\", [], {},

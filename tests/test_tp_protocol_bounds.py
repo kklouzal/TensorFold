@@ -7,11 +7,11 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda import rank_protocol
-from tensorfold.cuda.store_fields import validate_store_key
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import tp_scheduler
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import MAX_PROTOCOL_SEQUENCE, TensorParallelDecoder
+from providerone.cuda import rank_protocol
+from providerone.cuda.store_fields import validate_store_key
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import tp_scheduler
+from providerone.families.qwen4_exp.cuda.tp_scheduler import MAX_PROTOCOL_SEQUENCE, TensorParallelDecoder
 from test_tp_ack_envelope import Store, actor
 
 
@@ -76,7 +76,7 @@ def test_each_protocol_key_is_byte_identical_and_shared_validation_runs_once(mon
         validate_store_key(key)
     monkeypatch.setattr(tp_scheduler, "validate_store_key", validate)
     value = TensorParallelDecoder.__new__(TensorParallelDecoder)
-    expected = f"tensorfold/flashnext/round/31/{part}/7"
+    expected = f"providerone/flashnext/round/31/{part}/7"
     assert getattr(value, method)(31, 7) == expected and calls == [expected]
     with pytest.raises(ValueError, match="key field"):
         getattr(value, method)("x" * 8192, 7)
@@ -89,7 +89,7 @@ def test_last_operation_id_is_max_minus_one_then_exhaustion_is_pre_control_publi
     value.sequence = MAX_PROTOCOL_SEQUENCE - 1
     assert value._invoke({"kind": "round"}) == "completed"
     assert value.sequence == MAX_PROTOCOL_SEQUENCE
-    assert store.sent[0][0] == f"tensorfold/flashnext/round/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1"
+    assert store.sent[0][0] == f"providerone/flashnext/round/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1"
     before = list(store.sent), list(store.deleted)
     value._controls = lambda *_a: pytest.fail("exhaustion mutated controller state")
     body = {"kind": "round"}
@@ -104,7 +104,7 @@ def test_last_stop_id_preserves_bytes_and_refuses_next_before_publication():
     value = actor(0, store, {})
     value.sequence = MAX_PROTOCOL_SEQUENCE - 1
     value.shutdown()
-    assert store.sent == [(f"tensorfold/flashnext/round/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1",
+    assert store.sent == [(f"providerone/flashnext/round/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1",
                            '{"kind": "stop", "abort": false}')]
     with pytest.raises(OverflowError, match="stop sequence exhausted"):
         value.shutdown()
@@ -138,7 +138,7 @@ def test_prefix_last_step_and_key_validation_precede_terminal_refusal(monkeypatc
         validate_store_key(key)
     monkeypatch.setattr(tp_scheduler, "validate_store_key", validate)
     assert value._prefix_decisions(decisions) == decisions
-    key = f"tensorfold/flashnext/prefix/3/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1"
+    key = f"providerone/flashnext/prefix/3/{MAX_PROTOCOL_SEQUENCE - 1}/rank/1"
     assert calls == [key] and value.prefix_sequence == MAX_PROTOCOL_SEQUENCE
     before = list(store.sent), list(store.deleted)
     with pytest.raises(OverflowError, match="prefix sequence exhausted"):
@@ -164,7 +164,7 @@ def wire_caller(monkeypatch, kind):
     value._pack = lambda stream: calls.append(("pack", stream)) or {"kept": True}
     value._invoke = lambda body, source=None: calls.append(("invoke", body, source))
     value._media_cpu = lambda operation: operation()
-    monkeypatch.setattr("tensorfold.families.qwen4_exp.cuda.prefix_policy.reuse_allowed", lambda *_a, **_k: False)
+    monkeypatch.setattr("providerone.families.qwen4_exp.cuda.prefix_policy.reuse_allowed", lambda *_a, **_k: False)
     monkeypatch.setattr(tp_scheduler.media_requests, "prepare", lambda stream, owner, wire, wake:
         calls.append(("media", stream, wire, wake)) or True)
     catalog = NS(set_wake=lambda wake: calls.append(("wake", wake)))

@@ -11,9 +11,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.cuda.kernels.affine import BITS, GROUPS, input_slice, packed_shape
+from providerone.cuda.kernels.affine import BITS, GROUPS, input_slice, packed_shape
 
-ROOT = Path(__file__).parents[1] / "src/tensorfold"
+ROOT = Path(__file__).parents[1] / "src/providerone"
 
 
 class Array(np.ndarray):
@@ -197,7 +197,7 @@ def test_loader_resolves_each_module_and_keeps_metadata_precision():
 
 
 def test_generic_memory_counts_eight_bit_words_without_four_bit_padding(tmp_path):
-    from tensorfold.families.qwen3_5.cuda.affine_memory import weight_transform
+    from providerone.families.qwen3_5.cuda.affine_memory import weight_transform
 
     config = {"quantization": {"bits": 8, "group_size": 32}}
     (tmp_path / "config.json").write_text(json.dumps(config))

@@ -7,13 +7,13 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gdn_chunk64 as core
-from tensorfold.cuda.sm70 import gdn_chunk64_half as half
-from tensorfold.cuda.sm70.family_ops import _reference
-from tensorfold.cuda.sm70.owned_family import PreparedFamily
-from tensorfold.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
-from tensorfold.families.qwen4_exp.cuda.forward import Cut
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.cuda.sm70 import gdn_chunk64 as core
+from providerone.cuda.sm70 import gdn_chunk64_half as half
+from providerone.cuda.sm70.family_ops import _reference
+from providerone.cuda.sm70.owned_family import PreparedFamily
+from providerone.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
+from providerone.families.qwen4_exp.cuda.forward import Cut
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_sm70_gdn_chunk64_half import operands
 from tools.v100_gdn_chunk64_trial import half_epilogue_reference, half_frontend_reference, reference
 

@@ -14,12 +14,12 @@ else:
 
 base, legacy = numa.base, numa.legacy
 require = legacy.require
-SCHEMA = 'tensorfold.v100-numerical-teacher-operation-v3'
+SCHEMA = 'providerone.v100-numerical-teacher-operation-v3'
 MODE = 'owned-numerical-teacher-model-v3'
-HOST_RESULT_SCHEMA = 'tensorfold.owned-numerical-teacher-operation-result-v3'
-RESULT_SCHEMA = 'tensorfold.numerical-teacher-model-result-v3'
-CLIENT_SCHEMA = 'tensorfold.numerical-teacher-client-v3'
-CLIENT_REPORT_SCHEMA = 'tensorfold.numerical-teacher-client-report-v3'
+HOST_RESULT_SCHEMA = 'providerone.owned-numerical-teacher-operation-result-v3'
+RESULT_SCHEMA = 'providerone.numerical-teacher-model-result-v3'
+CLIENT_SCHEMA = 'providerone.numerical-teacher-client-v3'
+CLIENT_REPORT_SCHEMA = 'providerone.numerical-teacher-client-report-v3'
 SCOPE, SERVICE = numa.SCOPE, numa.SERVICE
 FILES, RECEIPT_DIR, PLACEMENT_MEMBER = numa.FILES, numa.RECEIPT_DIR, numa.PLACEMENT_MEMBER
 REQUIRED_PREFIXES, MODEL_OBSERVER_LIMITS = numa.REQUIRED_PREFIXES, numa.MODEL_OBSERVER_LIMITS
@@ -175,10 +175,10 @@ def expected_numerics(trial, *, mtp=False):
     require(type(mtp) is bool, 'explicit numerical role selection required')
     result = {}
     if trial['native_family']:
-        from tensorfold.cuda.sm70.owned_family import numerical_identity
+        from providerone.cuda.sm70.owned_family import numerical_identity
         result['native_family'] = numerical_identity()
     if trial['prepared_linears']:
-        from tensorfold.families.qwen4_exp.cuda.padded_linears import owned_numerical_identity
+        from providerone.families.qwen4_exp.cuda.padded_linears import owned_numerical_identity
         result['prepared_linears'] = owned_numerical_identity()
     if trial['owned_q8_window_prepare']:
         result['owned_q8_window_preparation'] = {
@@ -252,7 +252,7 @@ def _manifest(side, control):
 
 
 def _normalized_retention(row, operation):
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     raw = row['teacher_profile'].get('numerical_trial_retention')
     registered = row['teacher_profile']['teacher_execution_registration']['binding']['identity']
     require(type(raw) is dict and registered['retention'] == digest(raw),
@@ -333,7 +333,7 @@ def compare(reference, candidate, *, control):
             startup, mapped = side['startups'][rank], side['native'][rank].values()
             if operation['numerical_trial']['native_family']:
                 module = startup['native_family']['actual'].get('module')
-                require(type(module) is str and module.startswith('tf_sm70_family_')
+                require(type(module) is str and module.startswith('p1_sm70_family_')
                         and any(Path(item['path']).name == module + '.so' for item in mapped),
                         'retained native family has no matching executable VMA provider')
             if operation['numerical_trial']['owned_q8_window_prepare']:
@@ -343,12 +343,12 @@ def compare(reference, candidate, *, control):
         old_native, new_native = left['native'][rank], right['native'][rank]
         require(all(name in new_native and new_native[name]['sha256'] == item['sha256'] for name, item in old_native.items()),
                 'numerical trial changed a baseline mapped native provider')
-        allowed = ('tf_sm70_family_', 'tf_onecat_gu_', 'tf_onecat_pack_', 'tf_onecat_down_')
+        allowed = ('p1_sm70_family_', 'p1_onecat_gu_', 'p1_onecat_pack_', 'p1_onecat_down_')
         require(all(name.startswith(allowed) for name in new_native.keys() - old_native.keys()),
                 'numerical trial introduced an unrelated native provider')
     rows, metrics = quality._candidate_teacher_metrics(left, right, control,
         execution_families=(old['prepared_execution'], new['prepared_execution']))
-    return {'schema': 'tensorfold.numerical-teacher-comparison-v3', 'complete': True,
+    return {'schema': 'providerone.numerical-teacher-comparison-v3', 'complete': True,
             'quality_acceptance': False, 'P3_valid': False, 'numerical_trial': new['numerical_trial'],
             'selector': new['selector'], 'reference': reference, 'candidate': candidate,
             'frames': rows, 'quality_metrics': metrics,

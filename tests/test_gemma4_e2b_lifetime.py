@@ -8,8 +8,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime admitted above
 
 
@@ -18,9 +18,9 @@ from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime
 @pytest.mark.parametrize("prompt_sdpa_gqa", [False, True])
 def test_late_cuda_stream_failure_closes_target_and_preserves_primary(monkeypatch, tmp_path, cleanup_fails,
                                                                     fuse_prompt_norms, prompt_sdpa_gqa):
-    import tensorfold.checkpoint_metadata as metadata
-    import tensorfold.cuda.chat_template as template
-    import tensorfold.token_metadata as tokens
+    import providerone.checkpoint_metadata as metadata
+    import providerone.cuda.chat_template as template
+    import providerone.token_metadata as tokens
     closed = []
     primary = RuntimeError("stream allocation failed")
     cleanup = RuntimeError("target retirement failed")
@@ -95,7 +95,7 @@ def test_packed_audio_lengths_bound_independent_clip_slices():
 
 
 def test_media_admission_charges_retained_and_scatter_peak(monkeypatch):
-    import tensorfold.cuda.capacity as capacity
+    import providerone.cuda.capacity as capacity
     target = object.__new__(E2BTarget)
     target.config = SimpleNamespace(hidden=16)
     target.raw_config = {
@@ -119,7 +119,7 @@ def test_canonical_prefill_chunks_preserve_every_turn_boundary():
 
 
 def test_prefix_rejects_old_final_partial_and_keeps_identical_turn_geometry():
-    from tensorfold.families.gemma4.cuda.e2b_engine import _Prefix
+    from providerone.families.gemma4.cuda.e2b_engine import _Prefix
     engine = object.__new__(e2b_engine.E2BEngine)
     engine._turn = 99
     engine._prefix_lock = threading.Lock()
@@ -212,8 +212,8 @@ def test_token_row_merge_exactly_matches_native_masked_scatter(padding):
 def test_target_late_hook_failure_retires_owned_model_and_restores_policy(monkeypatch, tmp_path, cleanup_fails,
                                                                         fuse_prompt_norms):
     import transformers
-    import tensorfold.checkpoint_metadata as metadata
-    from tensorfold.families.gemma4.cuda import e2b_attention, e2b_norm, e2b_policy, e2b_runtime
+    import providerone.checkpoint_metadata as metadata
+    from providerone.families.gemma4.cuda import e2b_attention, e2b_norm, e2b_policy, e2b_runtime
     primary = RuntimeError("late hook registration failed")
     cleanup = RuntimeError("policy restoration failed")
     removed, restored, models, installed = [], [], [], []
@@ -276,9 +276,9 @@ def test_target_late_hook_failure_retires_owned_model_and_restores_policy(monkey
 
 def test_target_bootstrap_guard_precedes_weights_and_policy(monkeypatch, tmp_path):
     import transformers
-    import tensorfold.checkpoint_metadata as metadata
-    from tensorfold.families.gemma4.cuda import e2b_policy
-    monkeypatch.delenv("TF_FOUNDATION_STATE", raising=False)
+    import providerone.checkpoint_metadata as metadata
+    from providerone.families.gemma4.cuda import e2b_policy
+    monkeypatch.delenv("P1_FOUNDATION_STATE", raising=False)
     monkeypatch.setattr(metadata, "read_config", lambda _: e2b_config())
     monkeypatch.setattr(e2b_policy, "E2BBlasPolicy", lambda *_: pytest.fail("policy acquired before guard"))
     monkeypatch.setattr(transformers.Gemma4ForConditionalGeneration, "from_pretrained",
@@ -290,8 +290,8 @@ def test_target_bootstrap_guard_precedes_weights_and_policy(monkeypatch, tmp_pat
 def test_target_uses_triton_distribution_git_pin_not_plain_module_version(monkeypatch, tmp_path):
     import importlib.metadata
     import triton
-    import tensorfold.checkpoint_metadata as metadata
-    from tensorfold.families.gemma4.cuda import e2b_runtime
+    import providerone.checkpoint_metadata as metadata
+    from providerone.families.gemma4.cuda import e2b_runtime
     observed = []
     stop = RuntimeError("guard reached before allocation")
     monkeypatch.setattr(metadata, "read_config", lambda _: e2b_config())

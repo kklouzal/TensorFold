@@ -1,11 +1,11 @@
-"""TF_GLM_MTP on CPU: when GLM's CUDA engine loads the MTP head, and that the startup estimate leaves it out."""
+"""P1_GLM_MTP on CPU: when GLM's CUDA engine loads the MTP head, and that the startup estimate leaves it out."""
 
 from __future__ import annotations
 
 import pytest
 
-from tensorfold.cuda import geometry
-from tensorfold.families.glm5_next.cuda.engine import MTP_DEFAULT, mtp_head, without_mtp
+from providerone.cuda import geometry
+from providerone.families.glm5_next.cuda.engine import MTP_DEFAULT, mtp_head, without_mtp
 
 
 def test_the_setting(monkeypatch):
@@ -19,14 +19,14 @@ def test_the_setting(monkeypatch):
     for value in ("", "1", "0"):                      # a checkpoint without the head never has one
         assert mtp_head(False, False, 0, value) is False
     for bad in ("2", "on", "yes", "-1"):
-        with pytest.raises(ValueError, match="TF_GLM_MTP"):
+        with pytest.raises(ValueError, match="P1_GLM_MTP"):
             mtp_head(False, False, 1, bad)
     for args in ((True, False, 1), (False, False, 1), (False, True, 1)):       # unset or empty: MTP_DEFAULT
         assert mtp_head(*args, "") is mtp_head(*args, MTP_DEFAULT), args
-        monkeypatch.delenv("TF_GLM_MTP", raising=False)
+        monkeypatch.delenv("P1_GLM_MTP", raising=False)
         assert mtp_head(*args) is mtp_head(*args, MTP_DEFAULT), args
     assert MTP_DEFAULT == "1" and mtp_head(True, False, 1) is True       # unset: the head stays beside DFlash2
-    monkeypatch.setenv("TF_GLM_MTP", "auto")
+    monkeypatch.setenv("P1_GLM_MTP", "auto")
     assert mtp_head(True, False, 1) is False
 
 

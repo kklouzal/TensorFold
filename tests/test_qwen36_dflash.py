@@ -11,9 +11,9 @@ pytest.importorskip("triton")
 import torch.nn.functional as F
 from safetensors.torch import save_file
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen3_5_moe.cuda import dflash
-from tensorfold.families.qwen3_5_moe.dflash_metadata import DraftConfig, checked_headers, draft_geometry, draft_weights
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen3_5_moe.cuda import dflash
+from providerone.families.qwen3_5_moe.dflash_metadata import DraftConfig, checked_headers, draft_geometry, draft_weights
 
 
 def config():
@@ -176,7 +176,7 @@ def test_stochastic_chains_keep_request_width_when_another_context_has_no_propos
 @pytest.mark.parametrize("floating", [False, True])
 def test_drafter_precision_copies_only_a_floating_head_and_accounts_for_its_ownership(fixture, monkeypatch,
                                                                                   bits, floating):
-    from tensorfold.cuda.requant import resident_bytes
+    from providerone.cuda.requant import resident_bytes
 
     directory, _raw, cfg, arrays, target = fixture
     copies, projections = [], []
@@ -207,7 +207,7 @@ def test_drafter_precision_copies_only_a_floating_head_and_accounts_for_its_owne
 
 @pytest.mark.parametrize("rows,columns", [(64, 64), (128, 64), (192, 64), (128, 128)])
 def test_shared_affine_packer_publishes_canonical_single_group_strides(rows, columns):
-    from tensorfold.cuda.kernels import qmm
+    from providerone.cuda.kernels import qmm
 
     generator = torch.Generator().manual_seed(rows + columns)
     words = torch.randint(-(2**31), 2**31 - 1, (rows, columns // 8), dtype=torch.int32, generator=generator)
@@ -424,7 +424,7 @@ def test_proposals_are_the_argmax_and_penalized_streams_count_their_path(fixture
     launch is refused."""
     import numpy as np
 
-    from tensorfold.engine.penalties import History, Penalties
+    from providerone.engine.penalties import History, Penalties
 
     directory, _raw, cfg, arrays, target = fixture
     draft = dflash.DFlash(directory, target, context_limit=64)

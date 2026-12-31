@@ -2,9 +2,9 @@
 import pytest
 
 from tests import test_prompt_literals as _literal_fixtures
-from tensorfold.markup_lex import structural_marker
-from tensorfold.server.prompt_literals import PromptEncodingError
-from tensorfold.server.text import render_prompt_ids
+from providerone.markup_lex import structural_marker
+from providerone.server.prompt_literals import PromptEncodingError
+from providerone.server.text import render_prompt_ids
 
 
 # Register the existing decorated fixture without rewrapping its function.

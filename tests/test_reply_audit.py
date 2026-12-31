@@ -5,8 +5,8 @@ from array import array
 
 import pytest
 
-from tensorfold.cuda import reply_audit
-from tensorfold.cuda.reply_audit import Finished, ReplyAudit, invented_call
+from providerone.cuda import reply_audit
+from providerone.cuda.reply_audit import Finished, ReplyAudit, invented_call
 
 PAIRS = ["ab", "cd", "sum"]
 END = 1                         # the end token, which no text shows

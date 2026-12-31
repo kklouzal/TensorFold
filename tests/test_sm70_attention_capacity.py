@@ -2,8 +2,8 @@
 
 import pytest
 
-from tensorfold.cuda.sm70 import attention_native as native
-from tensorfold.cuda.sm70.attention_qualification import REQUIRED_IDENTITY, supports
+from providerone.cuda.sm70 import attention_native as native
+from providerone.cuda.sm70.attention_qualification import REQUIRED_IDENTITY, supports
 
 
 @pytest.mark.parametrize("capacity", [0, 65, 256, 881, 2731, 8192, 8193, 262144])

@@ -12,9 +12,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-from tensorfold.families.qwen4_exp.cuda.history_placement import native_owner_workspace_bytes
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+from providerone.families.qwen4_exp.cuda.history_placement import native_owner_workspace_bytes
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_native_owner_adapter import _weights
 
 pytestmark = pytest.mark.torch

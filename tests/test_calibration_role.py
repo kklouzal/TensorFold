@@ -155,9 +155,9 @@ def test_runner_preserves_primary_and_attempts_all_failed_cleanup(tmp_path, monk
 
 
 def test_provider_phase_text_cannot_replace_activation_ownership(monkeypatch):
-    monkeypatch.setenv("TF_FOUNDATION_RUNTIME_PHASE", "cuda")
-    monkeypatch.setenv("TF_FOUNDATION_STATE", "/fixture/state.json")
-    monkeypatch.delitem(role.sys.modules, "tensorfold_foundation_bootstrap", raising=False)
+    monkeypatch.setenv("P1_FOUNDATION_RUNTIME_PHASE", "cuda")
+    monkeypatch.setenv("P1_FOUNDATION_STATE", "/fixture/state.json")
+    monkeypatch.delitem(role.sys.modules, "providerone_foundation_bootstrap", raising=False)
     monkeypatch.setattr(role, "read", lambda path: {
         "files": {"profile": {"sha256": "expected"}}, "runtime_profile_path": "profile"})
     with pytest.raises(RuntimeError, match="same-process"):
@@ -315,18 +315,18 @@ print(json.dumps({{"restored_path":sys.path,"baseline_wheel":baseline['wheel']['
 
 
 def test_owned_fork_pin_matches_planner_and_exact_hosted_incremental_bundle():
-    from tensorfold.offline_quantization import plan
+    from providerone.offline_quantization import plan
     root=Path(__file__).resolve().parents[1]
     record=json.loads((root/'deploy/gb10/calibration/modelopt-fork/source.json').read_text())
     assert role.MODEL_OPT_COMMIT==plan.PRODUCER_COMMIT==record['fork_commit']
     assert role.MODEL_OPT_UPSTREAM_COMMIT==plan.PRODUCER_UPSTREAM_COMMIT==record['upstream_commit']
     assert role.MODEL_OPT_UPSTREAM_REPOSITORY==plan.PRODUCER_UPSTREAM_REPOSITORY==record['upstream_repository']
-    assert role.MODEL_OPT_REPOSITORY==plan.PRODUCER_REPOSITORY=='https://github.com/kklouzal/TensorFold'
+    assert role.MODEL_OPT_REPOSITORY==plan.PRODUCER_REPOSITORY=='https://github.com/kklouzal/ProviderOne'
     assert role.MODEL_OPT_SOURCE_TYPE==plan.PRODUCER_SOURCE_TYPE=='incremental-git-bundle'
     assert role.MODEL_OPT_BUNDLE_PATH==plan.PRODUCER_BUNDLE_PATH
     assert role.MODEL_OPT_BUNDLE_SHA256==plan.PRODUCER_BUNDLE_SHA256==record['bundle_sha256']
     assert role.sha(root/role.MODEL_OPT_BUNDLE_PATH)==record['bundle_sha256']
     assert role.MODEL_OPT_COMMIT!=role.MODEL_OPT_UPSTREAM_COMMIT
     dockerfile=(root/'deploy/gb10/Dockerfile.calibration').read_text()
-    assert f'tensorfold.modelopt.source="{role.MODEL_OPT_COMMIT}"' in dockerfile
-    assert f'tensorfold.modelopt.upstream="{role.MODEL_OPT_UPSTREAM_COMMIT}"' in dockerfile
+    assert f'providerone.modelopt.source="{role.MODEL_OPT_COMMIT}"' in dockerfile
+    assert f'providerone.modelopt.upstream="{role.MODEL_OPT_UPSTREAM_COMMIT}"' in dockerfile

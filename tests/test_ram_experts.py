@@ -7,11 +7,11 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, serve_options
-from tensorfold.cuda import capacity
-from tensorfold.cuda.geometry import indexed_weights
-from tensorfold.families import qwen4_exp
-from tensorfold.families.qwen4_exp import ram_experts
+from providerone import cli, serve_options
+from providerone.cuda import capacity
+from providerone.cuda.geometry import indexed_weights
+from providerone.families import qwen4_exp
+from providerone.families.qwen4_exp import ram_experts
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine
 
 
@@ -156,7 +156,7 @@ def test_vram_option_name_default_and_help_match_gpu_cache_budget(capsys):
 
 @pytest.mark.parametrize("budget", [None, 0.25])
 def test_vram_option_reaches_cuda_engine_only_when_set(tmp_path, monkeypatch, budget):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
     received, retired = [], []
     engine = cuda_cli_engine(max_len=128, close=lambda: retired.append("engine"))
     app = cuda_cli_app(effective_context_window=128)
@@ -197,7 +197,7 @@ def test_retired_family_keyword_is_refused_before_loading(tmp_path):
 @pytest.mark.parametrize("unified", [False, True])
 def test_admission_accounts_host_authority_on_correct_memory_pool(tmp_path, monkeypatch, unified):
     checkpoint(tmp_path)
-    monkeypatch.setattr("tensorfold.cuda.build.refuse_old_gpu", lambda *a: None)
+    monkeypatch.setattr("providerone.cuda.build.refuse_old_gpu", lambda *a: None)
     monkeypatch.setattr(capacity, "unified", lambda *a: unified)
     monkeypatch.setattr(capacity, "available_bytes", lambda *a: 2**30)
     monkeypatch.setattr(capacity, "page_room", lambda *a: None)
@@ -215,7 +215,7 @@ def test_admission_accounts_host_authority_on_correct_memory_pool(tmp_path, monk
 
 def test_host_cgroup_refusal_precedes_any_cuda_allocation(tmp_path, monkeypatch):
     checkpoint(tmp_path)
-    monkeypatch.setattr("tensorfold.cuda.build.refuse_old_gpu", lambda *a: None)
+    monkeypatch.setattr("providerone.cuda.build.refuse_old_gpu", lambda *a: None)
     monkeypatch.setattr(capacity, "unified", lambda *a: False)
     monkeypatch.setattr(capacity, "host_cgroup_bytes", lambda: 1024)
     with pytest.raises(ValueError, match="container/cgroup"):
@@ -225,7 +225,7 @@ def test_host_cgroup_refusal_precedes_any_cuda_allocation(tmp_path, monkeypatch)
 
 def test_fixed_pool_does_not_manufacture_weight_packing_staging(tmp_path, monkeypatch):
     checkpoint(tmp_path)
-    monkeypatch.setattr("tensorfold.cuda.build.refuse_old_gpu", lambda *a: None)
+    monkeypatch.setattr("providerone.cuda.build.refuse_old_gpu", lambda *a: None)
     monkeypatch.setattr(capacity, "unified", lambda *a: False)
     monkeypatch.setattr(capacity, "host_stream_bytes", lambda: 2**30)
     monkeypatch.setattr(capacity, "available_bytes", lambda *a: 2**30)
@@ -237,7 +237,7 @@ def test_fixed_pool_does_not_manufacture_weight_packing_staging(tmp_path, monkey
 
 
 def test_engine_shutdown_joins_worker_before_closing_cache(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     torch = pytest.importorskip("torch")
     calls, fences = [], []
     device = object()
@@ -258,7 +258,7 @@ def test_engine_shutdown_joins_worker_before_closing_cache(tmp_path, monkeypatch
 
 
 def test_failed_worker_join_keeps_expert_cache_alive(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     torch = pytest.importorskip("torch")
     primary = RuntimeError("worker still active")
     def fail():
@@ -331,8 +331,8 @@ def ram_loader(monkeypatch, tmp_path):
     """CPU-only loader fault injection, including real success-path final cleanup."""
 
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda import expert_cache
-    from tensorfold.families.qwen4_exp.cuda import exl3, weights
+    from providerone.cuda import expert_cache
+    from providerone.families.qwen4_exp.cuda import exl3, weights
 
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen4_exp", "text_config": {}}))
     calls = []

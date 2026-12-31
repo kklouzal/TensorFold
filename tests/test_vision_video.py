@@ -3,9 +3,9 @@
 import numpy as np
 import pytest
 
-from tensorfold.vision.images import ImageInputError, ImageSource, split_images
-from tensorfold.vision.qwen_processing import QwenImageProcessor, media_positions
-from tensorfold.vision.videos import (DEFAULT_VIDEO_LIMITS, VideoInput, VideoLimits, VideoSource, sample_indices,
+from providerone.vision.images import ImageInputError, ImageSource, split_images
+from providerone.vision.qwen_processing import QwenImageProcessor, media_positions
+from providerone.vision.videos import (DEFAULT_VIDEO_LIMITS, VideoInput, VideoLimits, VideoSource, sample_indices,
                                       video_source)
 from tests.test_qwen_vision_processor import CONFIG, ImageProcessor, Tokenizer, image
 
@@ -71,7 +71,7 @@ def test_video_urls_follow_the_image_rules(url, allow, match):
 def test_video_decoding_and_http_framing_have_independent_budgets():
     # Public URLs have small HTTP bodies while decoded media use the fork's
     # preserved 64/96 MiB limits. Large inline data still obey the HTTP cap.
-    from tensorfold.server.request_body import LIMIT
+    from providerone.server.request_body import LIMIT
 
     assert DEFAULT_VIDEO_LIMITS.max_encoded_bytes == 64 * 1024**2
     assert DEFAULT_VIDEO_LIMITS.max_total_encoded_bytes == 96 * 1024**2

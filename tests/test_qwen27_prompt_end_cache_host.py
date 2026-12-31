@@ -31,12 +31,12 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.streams import PrefixCache
-from tensorfold.families.qwen3_5.cuda.engine import KEEP, KEEP_ONE, Qwen27Engine, entry_end
+from providerone.cuda.streams import PrefixCache
+from providerone.families.qwen3_5.cuda.engine import KEEP, KEEP_ONE, Qwen27Engine, entry_end
 
 NL, NL2 = 198, 271          # Qwen's "\n" and "\n\n"
 THINK, END_THINK = 300, 301  # stand-ins for <think> and </think> (the real ids are past the toy vocabularies)
-PKG = "tensorfold.families.qwen3_5.cuda"
+PKG = "providerone.families.qwen3_5.cuda"
 
 
 def _chat(turns):
@@ -370,7 +370,7 @@ def cuda_modules(monkeypatch):
         triton.next_power_of_2 = lambda n: 1 << (n - 1).bit_length()
         monkeypatch.setitem(sys.modules, "triton", triton)
         monkeypatch.setitem(sys.modules, "triton.language", lang)
-    from tensorfold.families.qwen3_5.cuda import decode, decode_tp, forward, multi, prefill
+    from providerone.families.qwen3_5.cuda import decode, decode_tp, forward, multi, prefill
     from tests.kv_arena_stand_in import install
 
     install(monkeypatch)                 # the caches' arenas on host tensors (the policy under test is the same)
@@ -379,8 +379,8 @@ def cuda_modules(monkeypatch):
                               prefill=prefill)
     finally:
         added = [(name, module) for name, module in list(sys.modules.items())
-                 if name not in before and name.startswith("tensorfold.")
-                 and (".cuda" in name or name.startswith("tensorfold.cuda"))]
+                 if name not in before and name.startswith("providerone.")
+                 and (".cuda" in name or name.startswith("providerone.cuda"))]
         for name, module in sorted(added, key=lambda item: len(item[0]), reverse=True):
             parent_name, _, child = name.rpartition(".")
             parent = sys.modules.get(parent_name)
@@ -959,7 +959,7 @@ def _cpu_kernels(torch, monkeypatch, prefill, forward):
 
 
 def _cpu_model(torch, layers=4):
-    from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights
+    from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights
 
     gen = torch.Generator().manual_seed(3)
     c = Config(hidden=128, intermediate=128, layers=layers, heads=2, kv_heads=1, head_dim=64, vocab=VOCAB, k_heads=1,
@@ -1185,7 +1185,7 @@ def test_the_two_rank_prefill_keeps_the_point_as_prefill_does(cpu, monkeypatch, 
     ``keep_at`` it returns ``prefill``'s prompt state, first token and kept state; without, two items as before."""
 
     torch, m = cpu.torch, cpu.m
-    from tensorfold.families.qwen3_5.cuda import distributed
+    from providerone.families.qwen3_5.cuda import distributed
 
     prompt = _prompt(length, 70 + length)
 

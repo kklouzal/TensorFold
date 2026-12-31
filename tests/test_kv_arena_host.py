@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import kv_arena
-from tensorfold.cuda.geometry import ARENA_GRANULE
+from providerone.cuda import kv_arena
+from providerone.cuda.geometry import ARENA_GRANULE
 
 G = 2 << 20
 

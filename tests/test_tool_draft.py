@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from tensorfold.engine.tool_draft import ToolCallProposer, tool_schema
+from providerone.engine.tool_draft import ToolCallProposer, tool_schema
 
 TOOLS = [
     {
@@ -63,8 +63,8 @@ def test_structure_follows_the_call():
 def test_streamed_tool_call_arguments_equal_the_parsed_call():
     import json
 
-    from tensorfold.server.tools import parse_tool_calls_from_content
-    from tensorfold.engine.tool_draft import ToolCallStreamer
+    from providerone.server.tools import parse_tool_calls_from_content
+    from providerone.engine.tool_draft import ToolCallStreamer
 
     tools = [
         {
@@ -97,7 +97,7 @@ def test_streamed_tool_call_arguments_equal_the_parsed_call():
 
 
 def test_unknown_tool_is_not_streamed():
-    from tensorfold.engine.tool_draft import ToolCallStreamer
+    from providerone.engine.tool_draft import ToolCallStreamer
 
     streamer = ToolCallStreamer([{"type": "function", "function": {"name": "read", "parameters": {}}}])
     assert streamer.feed("<tool_call>\n<function=bash>\n<parameter=command>\nls\n") == []
@@ -113,8 +113,8 @@ def test_parameter_values_keep_their_own_whitespace():
     """
     import json
 
-    from tensorfold.server.tools import parse_tool_calls_from_content
-    from tensorfold.engine.tool_draft import ToolCallStreamer
+    from providerone.server.tools import parse_tool_calls_from_content
+    from providerone.engine.tool_draft import ToolCallStreamer
 
     tools = [
         {

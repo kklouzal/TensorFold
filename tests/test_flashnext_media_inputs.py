@@ -4,10 +4,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.media_inputs import ReadyInputSpan  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.families.qwen4_exp.cuda.position_coordinates import IssuedCoordinates, issue_coordinates  # noqa: E402
-from tensorfold.families.qwen4_exp.position_profile import PositionOperands, PositionRole  # noqa: E402
-from tensorfold.families.qwen4_exp.rope import RopeParameters  # noqa: E402
+from providerone.families.qwen4_exp.cuda.media_inputs import ReadyInputSpan  # noqa: E402 - optional backend guard precedes CUDA imports
+from providerone.families.qwen4_exp.cuda.position_coordinates import IssuedCoordinates, issue_coordinates  # noqa: E402
+from providerone.families.qwen4_exp.position_profile import PositionOperands, PositionRole  # noqa: E402
+from providerone.families.qwen4_exp.rope import RopeParameters  # noqa: E402
 
 
 def position():

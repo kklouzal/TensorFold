@@ -156,9 +156,9 @@ def test_gpu_collection_requires_live_guard_and_existing_quota_without_install(m
     calls = []
     r = SimpleNamespace(sha=lambda path: T.ALLOCATOR_SHA, provider_proof=lambda: calls.append('native-proof'))
     monkeypatch.setattr(T, 'role', lambda: r)
-    monkeypatch.setenv('TF_FOUNDATION_RUNTIME_PHASE', 'cuda')
-    monkeypatch.setenv('TF_DIAG_GUARD_NONCE', 'a'*32)
-    monkeypatch.setenv('TF_DIAG_GUARD_RECEIPT', '/receipt/guard/test.json')
+    monkeypatch.setenv('P1_FOUNDATION_RUNTIME_PHASE', 'cuda')
+    monkeypatch.setenv('P1_DIAG_GUARD_NONCE', 'a'*32)
+    monkeypatch.setenv('P1_DIAG_GUARD_RECEIPT', '/receipt/guard/test.json')
     def check(*args):
         calls.append('live-check')
         if not live:
@@ -398,7 +398,7 @@ first=load('first_tool',{str(source)!r});second=load('second_tool',{str(source)!
 prefix=Path({str(tmp_path / 'producer')!r});(prefix/'prefix').mkdir(parents=True)
 for tool in (first,second):
  tool.TEST_APP=Path(sys.prefix);tool.PRODUCER=prefix
-baseline={{'foundation':'/opt/tensorfold-foundation'}}
+baseline={{'foundation':'/opt/providerone-foundation'}}
 sys.path.append(str(prefix/'prefix'))
 before=first.declared_namespace_catalogue(role,baseline)
 import setuptools.build_meta

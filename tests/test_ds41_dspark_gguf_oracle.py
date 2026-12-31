@@ -12,13 +12,13 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda import dspark_weights as dw
+from providerone.families.deepseek_v4.cuda import dspark_weights as dw
 
-GGUF = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_GGUF", ""))
-OFFICIAL = Path(os.environ.get("TENSORFOLD_DS41_DSPARK_OFFICIAL", ""))
+GGUF = Path(os.environ.get("PROVIDERONE_DS41_DSPARK_GGUF", ""))
+OFFICIAL = Path(os.environ.get("PROVIDERONE_DS41_DSPARK_OFFICIAL", ""))
 
 pytestmark = pytest.mark.skipif(not GGUF.is_file() or not (OFFICIAL / "model.safetensors.index.json").is_file(),
-                                reason="set TENSORFOLD_DS41_DSPARK_GGUF (file) and TENSORFOLD_DS41_DSPARK_OFFICIAL "
+                                reason="set PROVIDERONE_DS41_DSPARK_GGUF (file) and PROVIDERONE_DS41_DSPARK_OFFICIAL "
                                        "(directory of the official safetensors release)")
 
 

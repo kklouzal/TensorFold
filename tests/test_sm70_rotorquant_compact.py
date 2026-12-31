@@ -7,10 +7,10 @@ import struct
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.cuda.sm70 import rotorquant_compact as compact
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
-from tensorfold.families.qwen4_exp.cuda.sm70_kv import check_pair
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import rotorquant_compact as compact
+from providerone.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.sm70_kv import check_pair
 
 GOLDENS = json.loads((Path(__file__).parent / 'fixtures/rotorquant_planar4_sm70.json').read_text())
 
@@ -121,10 +121,10 @@ def test_compact_attention_is_bounded_and_causal_with_partial_last_tile(monkeypa
 
 @pytest.mark.parametrize('side', ['key', 'value', 'both'])
 def test_compact_factory_refuses_non_sm70_before_engine_or_optional_drafter(monkeypatch, side):
-    from tensorfold.families import qwen4_exp as family
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold.families.qwen4_exp.cuda import engine
-    import tensorfold.cuda.exl3.format as exl3
+    from providerone.families import qwen4_exp as family
+    from providerone.families.qwen4_exp import gguf
+    from providerone.families.qwen4_exp.cuda import engine
+    import providerone.cuda.exl3.format as exl3
 
     monkeypatch.setattr(exl3, 'is_exl3', lambda _: False)
     monkeypatch.setattr(gguf, 'resolve_gguf', lambda _: None)

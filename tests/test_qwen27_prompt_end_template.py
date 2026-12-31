@@ -22,8 +22,8 @@ import pytest
 pytest.importorskip("tokenizers")
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda.streams import PrefixCache
-from tensorfold.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine, entry_end
+from providerone.cuda.streams import PrefixCache
+from providerone.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine, entry_end
 
 REPO = "TensorFold/Qwen3.8-27B-MLX-4bit"
 FILES = ("tokenizer.json", "tokenizer_config.json", "chat_template.jinja")
@@ -31,7 +31,7 @@ NL, NL2 = 198, 271          # "\n" and "\n\n"
 
 
 def _checkpoint() -> Path | None:
-    from tensorfold import hub
+    from providerone import hub
 
     found = hub.cached(REPO)
     return found if found is not None and all((found / name).is_file() for name in FILES) else None
@@ -51,7 +51,7 @@ REASONING = "The user asks for the capital of France."
 def chat():
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     template = ChatTemplate(CHECKPOINT)
     tok = Tokenizer.from_file(str(CHECKPOINT / "tokenizer.json"))

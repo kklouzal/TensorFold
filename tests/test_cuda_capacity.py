@@ -9,12 +9,12 @@ import pytest
 
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
-from tensorfold import cli
+from providerone import cli
 
 
 @pytest.mark.parametrize("available,room", [(None, None), (17, None), (17, 9), (0, 0)])
 def test_post_load_host_observation_preserves_unknown_unlimited_and_zero(monkeypatch, available, room):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     monkeypatch.setattr(capacity, "_meminfo", lambda: None if available is None else {"MemAvailable": available})
     monkeypatch.setattr(capacity, "host_cgroup_bytes", lambda: room)
@@ -23,7 +23,7 @@ def test_post_load_host_observation_preserves_unknown_unlimited_and_zero(monkeyp
 
 
 def test_post_load_observation_reports_read_failure_and_preserves_cancellation(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     def failed():
         raise ValueError("unreadable cgroup allowance")
@@ -58,7 +58,7 @@ def checkpoint(path, config, tensors):
 @pytest.mark.usefixtures("default_memory_policy")
 @pytest.mark.parametrize("integrated", [False, True])
 def test_explicit_reserve_and_absolute_cap_apply_to_the_same_grant(monkeypatch, integrated):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     gib = capacity.GIB
     runtime = SimpleNamespace(cuda=SimpleNamespace(mem_get_info=lambda: (24 * gib, 32 * gib),
@@ -74,13 +74,13 @@ def test_explicit_reserve_and_absolute_cap_apply_to_the_same_grant(monkeypatch, 
 
 
 def test_finite_large_absolute_caps_do_not_overflow_the_float_intermediate():
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     assert capacity.cuda_limit_bytes({capacity.LIMIT_ENV: "1e300"}) == int(1e300) * capacity.GIB
 
 
 def test_omitted_cuda_context_reaches_engine_as_native(tmp_path, monkeypatch, request):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
 
     observed = []
     def engine(path, **options):
@@ -97,14 +97,14 @@ def test_omitted_cuda_context_reaches_engine_as_native(tmp_path, monkeypatch, re
 
 def test_glm_nonfit_refuses_before_weight_load(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda import capacity
-    from tensorfold.families.glm5_next.cuda import engine
+    from providerone.cuda import capacity
+    from providerone.families.glm5_next.cuda import engine
     import sys
 
     glm = SimpleNamespace(dense_limit=2051, mtp_layers=1, layers=4)
     weights = SimpleNamespace(Config=SimpleNamespace(read=lambda *a: glm), load=None)
-    monkeypatch.setitem(sys.modules, "tensorfold.families.glm5_next.cuda.weights", weights)
-    monkeypatch.setitem(sys.modules, "tensorfold.families.glm5_next.cuda.decode", SimpleNamespace(Engine=None))
+    monkeypatch.setitem(sys.modules, "providerone.families.glm5_next.cuda.weights", weights)
+    monkeypatch.setitem(sys.modules, "providerone.families.glm5_next.cuda.decode", SimpleNamespace(Engine=None))
 
     config = {"max_position_embeddings": 131072, "num_hidden_layers": 2,
               "layer_types": ["linear_attention", "full_attention"], "num_attention_heads": 64,
@@ -129,7 +129,7 @@ def test_glm_nonfit_refuses_before_weight_load(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("override", [None, 0, 12345])
 def test_cli_preserves_default_vs_explicit_context(tmp_path, monkeypatch, request, override):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
     seen = []
     package = SimpleNamespace(cuda_engine=lambda *a, **kw: seen.append(kw) or cuda_cli_engine(context_window=99))
     family = SimpleNamespace(title="Test", model_type="test", package=package)
@@ -204,7 +204,7 @@ class ConstructorComm:
 def fake_runtime(monkeypatch):
     import sys
     import torch
-    from tensorfold.cuda import capacity, kv_arena
+    from providerone.cuda import capacity, kv_arena
 
     original_tensor, original_empty = torch.tensor, torch.empty
     def cpu(fn):
@@ -232,9 +232,9 @@ def fake_runtime(monkeypatch):
         comms.append(comm)
         comm.open(*args, **kwargs)
         return comm
-    monkeypatch.setitem(sys.modules, "tensorfold.cuda.comm", SimpleNamespace(open_comm=comm_owner))
+    monkeypatch.setitem(sys.modules, "providerone.cuda.comm", SimpleNamespace(open_comm=comm_owner))
     for family in ("qwen3_5", "qwen4_exp", "glm5_next"):
-        prefix = f"tensorfold.families.{family}.cuda"
+        prefix = f"providerone.families.{family}.cuda"
         weights = SimpleNamespace(load=load, draft_token_ids=lambda *a: None,
                                   Config=SimpleNamespace(read=lambda *a: SimpleNamespace(dense_limit=2051, mtp_layers=1,
                                                                                          layers=4)))
@@ -243,7 +243,7 @@ def fake_runtime(monkeypatch):
     import torch.distributed as dist
     monkeypatch.setattr(dist, "init_process_group", lambda *a, **kw: None)
     monkeypatch.setattr(dist, "all_gather_into_tensor", lambda recv, send: both(send, recv))
-    monkeypatch.setitem(sys.modules, "tensorfold.families.qwen3_5.cuda.distributed", SimpleNamespace(split_weights=None))
+    monkeypatch.setitem(sys.modules, "providerone.families.qwen3_5.cuda.distributed", SimpleNamespace(split_weights=None))
     try:
         yield calls, capacity
     finally:
@@ -254,19 +254,19 @@ def fake_runtime(monkeypatch):
 
 def construct(family, path, requested, explicit, world, rank=0):
     if family == "linear":
-        from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
         obj = Qwen27Engine.__new__(Qwen27Engine)
         def start():
             return obj.__init__(path, None, tp=world, rank=rank, master="example", context=requested,
                                 context_explicit=explicit)
     elif family == "indexed":
-        from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+        from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
         obj = FlashNextEngine.__new__(FlashNextEngine)
         def start():
             return obj.__init__(path, tp=world, rank=rank, master="example", max_len=requested,
                                 context_explicit=explicit, depth=0)
     else:
-        from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+        from providerone.families.glm5_next.cuda.engine import GlmEngine
         obj = GlmEngine.__new__(GlmEngine)
         def start():
             return obj.__init__(path, rank=rank, master="example", port=29551, context=requested,
@@ -281,9 +281,9 @@ def expected_linear_geometry(text, world):
     their dimensions separately from the constructor and retains its real per-rank cache/prompt geometry.
     Single-request TP2 without a companion takes the serial route, so its geometry has no rejection scratch.
     """
-    from tensorfold.cuda.geometry import gdn_geometry, with_fixed
-    from tensorfold.cuda.sampling import effective_workspace
-    from tensorfold.cuda.speculative import chain_workspace
+    from providerone.cuda.geometry import gdn_geometry, with_fixed
+    from providerone.cuda.sampling import effective_workspace
+    from providerone.cuda.speculative import chain_workspace
 
     assert text["vocab_size"] == 1024
     assert world in (1, 2)
@@ -321,7 +321,7 @@ def test_real_constructors_shrink_default_and_refuse_explicit_before_loading(tmp
                                                                          family, world):
     checkpoint(tmp_path, small_config(), HEAD)
     calls, capacity = fake_runtime
-    from tensorfold.cuda.geometry import gdn_geometry, mla_geometry
+    from providerone.cuda.geometry import gdn_geometry, mla_geometry
     text = small_config()
     geometry = (mla_geometry(text, world, 8) if family == "mla" else
                 gdn_geometry(text, world, 1, indexed=True) if family == "indexed" else
@@ -349,12 +349,12 @@ def test_real_constructors_shrink_default_and_refuse_explicit_before_loading(tmp
 @pytest.mark.torch
 @pytest.mark.parametrize("room,wanted", [(8, None), (1.25, None), (8, "0.5")])
 def test_glm_keeps_other_conversations_in_what_the_window_leaves(tmp_path, monkeypatch, fake_runtime, room, wanted):
-    """GLM's kept conversations get min(TF_GLM_CACHE_GIB, budget - estimate) in whole MiB, inside the reported estimate,
+    """GLM's kept conversations get min(P1_GLM_CACHE_GIB, budget - estimate) in whole MiB, inside the reported estimate,
     so an optional cache never shrinks the window and never pushes the engine past its budget."""
     checkpoint(tmp_path, small_config(), [("lm_head.weight", "U32", [64, 8], 2048)])
     calls, capacity = fake_runtime
     if wanted is not None:
-        monkeypatch.setenv("TF_GLM_CACHE_GIB", wanted)
+        monkeypatch.setenv("P1_GLM_CACHE_GIB", wanted)
     obj, start = construct("mla", tmp_path, None, None, 2)
     with pytest.raises(Loaded):
         start()                                    # 16 GiB: the geometry's own estimate
@@ -371,7 +371,7 @@ def test_glm_keeps_other_conversations_in_what_the_window_leaves(tmp_path, monke
 
 @pytest.mark.parametrize("peer_fit", [0, 9000])
 def test_rank_minimum_agrees_and_refuses_every_rank(peer_fit):
-    from tensorfold.cuda.capacity import Geometry, Weights, make_plan, choose
+    from providerone.cuda.capacity import Geometry, Weights, make_plan, choose
     geometry = Geometry(lambda slots: slots * 32, 8)
     plans = [make_plan(20000, None, False, fit * 32 + 256, Weights(0, 0), geometry)
              for fit in (12000, peer_fit)]
@@ -391,7 +391,7 @@ def test_rank_minimum_agrees_and_refuses_every_rank(peer_fit):
 
 
 def test_rank_mismatched_flags_refuse_before_allocation():
-    from tensorfold.cuda.capacity import Geometry, Weights, make_plan, choose
+    from providerone.cuda.capacity import Geometry, Weights, make_plan, choose
     plan = make_plan(20000, None, False, 2**30, Weights(0, 0), Geometry(lambda slots: slots, 8))
     peer = [20000, 0, 1, 20000]
     with pytest.raises(ValueError, match="same flags"):
@@ -399,7 +399,7 @@ def test_rank_mismatched_flags_refuse_before_allocation():
 
 
 def test_loading_peak_is_separate_from_serving_peak():
-    from tensorfold.cuda.capacity import Geometry, Weights, make_plan, choose
+    from providerone.cuda.capacity import Geometry, Weights, make_plan, choose
     geometry = Geometry(lambda slots: slots, 8)
     plan = make_plan(1000, None, False, 2100, Weights(1000, 1000), geometry)
     assert choose(plan) == 1000
@@ -416,9 +416,9 @@ def test_loading_peak_is_separate_from_serving_peak():
 @pytest.mark.parametrize("explicit", [False, True])
 def test_actual_distributed_startup_agrees_on_smaller_rank_before_loading(tmp_path, monkeypatch, fake_runtime,
                                                                         family, explicit):
-    from tensorfold.cuda.geometry import gdn_geometry, mla_geometry, linear_weights, indexed_weights, split_weights
-    from tensorfold.families.glm5_next.cuda.split import rule
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.cuda.geometry import gdn_geometry, mla_geometry, linear_weights, indexed_weights, split_weights
+    from providerone.families.glm5_next.cuda.split import rule
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
 
     checkpoint(tmp_path, small_config(), HEAD)
     calls, capacity = fake_runtime
@@ -457,7 +457,7 @@ def test_actual_distributed_startup_agrees_on_smaller_rank_before_loading(tmp_pa
 def test_admission_propagates_peer_header_failure_before_loading(tmp_path, fake_runtime):
     calls, capacity = fake_runtime
     checkpoint(tmp_path, small_config(), HEAD)
-    from tensorfold.cuda.geometry import gdn_geometry, linear_weights
+    from providerone.cuda.geometry import gdn_geometry, linear_weights
     with pytest.raises(ValueError, match="another rank could not read"):
         capacity.admit(tmp_path, None, False, None, lambda t: gdn_geometry(t, 2, 12), linear_weights,
                        rank=0, world=2, gather=lambda mine: [mine, [1, 0, -1, 0, 0]])
@@ -465,7 +465,7 @@ def test_admission_propagates_peer_header_failure_before_loading(tmp_path, fake_
 
 
 def test_speculative_reserve_does_not_double_committed_dynamic_kv():
-    from tensorfold.cuda.geometry import gdn_geometry
+    from providerone.cuda.geometry import gdn_geometry
     geometry = gdn_geometry(small_config(), 1, 12)
     # The real decoder clips the kept path before commit; speculative keys live outside committed KV.
     a, b = geometry.needed(32768), geometry.needed(32769)
@@ -477,7 +477,7 @@ def test_fp8_block_scales_are_sized(tmp_path):
     """The FP4 checkpoints store their block scales as ``F8_E4M3`` (the published Swift revision carries
     73,728 of them: the one dtype the startup estimate could not size), one byte a value like every fp8."""
 
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     checkpoint(tmp_path, small_config(), [("model.layers.0.mlp.experts.0.down_proj.weight_scale", "F8_E4M3",
                                            [2560, 40], 2560 * 40)])
@@ -491,7 +491,7 @@ def test_an_unsizable_dtype_names_its_tensor_in_the_operators_message(tmp_path, 
     """A dtype the estimate cannot size must say which tensor carried it, and that has to survive ``admit``,
     whose message is what the operator reads when a rank cannot read its checkpoint."""
 
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     checkpoint(tmp_path, small_config(), [("model.layers.0.w", "F8_E9M9", [4, 4], 16)])
     monkeypatch.setattr(capacity, "available_bytes", lambda torch: 16 * capacity.GIB)
@@ -502,8 +502,8 @@ def test_an_unsizable_dtype_names_its_tensor_in_the_operators_message(tmp_path, 
 
 
 def test_a_4bit_drafter_is_admitted_at_its_packed_bytes(tmp_path):
-    from tensorfold.cuda.capacity import estimate_weights
-    from tensorfold.families.qwen3_5.cuda.affine_memory import draft_bytes, packed_draft
+    from providerone.cuda.capacity import estimate_weights
+    from providerone.families.qwen3_5.cuda.affine_memory import draft_bytes, packed_draft
 
     checkpoint(tmp_path, {}, [("layers.0.mlp.gate_proj.weight", "BF16", [5120, 5120], 2 * 5120 * 5120),
                               ("layers.0.self_attn.k_proj.weight", "BF16", [1024, 5120], 2 * 1024 * 5120),
@@ -517,8 +517,8 @@ def test_a_4bit_drafter_is_admitted_at_its_packed_bytes(tmp_path):
     assert not packed_draft("a.bias", [5120, 5120]) and not packed_draft("a.weight", [5120])
 @pytest.mark.parametrize("model_type", ["qwen3_5", "qwen3_5_moe"])
 def test_capacity_counts_only_declared_main_qwen_layers(tmp_path, model_type):
-    from tensorfold.cuda.capacity import config
-    from tensorfold.cuda.geometry import layer_counts
+    from providerone.cuda.capacity import config
+    from providerone.cuda.geometry import layer_counts
 
     raw = {"model_type": model_type, "text_config": {
         "num_hidden_layers": 3, "num_nextn_predict_layers": 1,
@@ -533,8 +533,8 @@ def test_capacity_counts_only_declared_main_qwen_layers(tmp_path, model_type):
 
 
 def test_capacity_null_layout_keeps_arithmetic_pattern(tmp_path):
-    from tensorfold.cuda.capacity import config
-    from tensorfold.cuda.geometry import layer_counts
+    from providerone.cuda.capacity import config
+    from providerone.cuda.geometry import layer_counts
 
     (tmp_path / "config.json").write_text(json.dumps({"model_type": "qwen3_5", "num_hidden_layers": 4,
                                                      "layer_types": None, "full_attention_interval": 4}))
@@ -545,10 +545,10 @@ def test_capacity_null_layout_keeps_arithmetic_pattern(tmp_path):
 
 @pytest.mark.parametrize("value,expected", [("0", 0), ("-0.0", 0), ("0.125", 2**27), ("16", 16 * 2**30)])
 def test_cuda_reserve_override_accepts_zero_fraction_and_exact_device_size(monkeypatch, value, expected):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", value)
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", value)
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB) == expected
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB, default=512 * 2**20) == expected
     assert capacity.reserve_bytes(64 * capacity.GIB, host=True) == 8 * capacity.GIB
@@ -556,41 +556,41 @@ def test_cuda_reserve_override_accepts_zero_fraction_and_exact_device_size(monke
 
 @pytest.mark.parametrize("value", ["", " ", "bad", "true", "nan", "inf", "-inf", "-1", "16.00001", "1e300"])
 def test_cuda_reserve_rejects_nonfinite_negative_and_oversize_values(monkeypatch, value):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", value)
-    with pytest.raises(ValueError, match="TENSORFOLD_CUDA_MEMORY_RESERVE_GIB"):
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", value)
+    with pytest.raises(ValueError, match="PROVIDERONE_CUDA_MEMORY_RESERVE_GIB"):
         capacity.cuda_reserve_bytes(16 * capacity.GIB)
 
 
 def test_unset_cuda_reserve_preserves_global_and_explicit_caller_defaults(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.delenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", raising=False)
-    monkeypatch.delenv("TENSORFOLD_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MEMORY_RESERVE_GIB", raising=False)
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB) == 4 * capacity.GIB
     assert capacity.cuda_reserve_bytes(64 * capacity.GIB) == math.ceil(64 * capacity.GIB / 10)
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB, default=512 * 2**20) == 512 * 2**20
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB, default=0) == 0
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB) == 8 * capacity.GIB
     assert capacity.cuda_reserve_bytes(16 * capacity.GIB, default=512 * 2**20) == 512 * 2**20
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "0")
-    with pytest.raises(ValueError, match="TENSORFOLD_MEMORY_RESERVE_GIB"):
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "0")
+    with pytest.raises(ValueError, match="PROVIDERONE_MEMORY_RESERVE_GIB"):
         capacity.cuda_reserve_bytes(16 * capacity.GIB)
 
 
 @pytest.mark.parametrize("integrated", [False, True])
 def test_cuda_zero_and_host_eight_reserves_are_independent(monkeypatch, integrated):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     gib = capacity.GIB
     runtime = SimpleNamespace(cuda=SimpleNamespace(mem_get_info=lambda: (24 * gib, 32 * gib),
                               get_device_properties=lambda device: SimpleNamespace(is_integrated=integrated)))
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 64 * gib, "MemAvailable": 26 * gib})
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "0")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "0")
     assert capacity.available_bytes(runtime) == (18 if integrated else 24) * gib
     assert capacity.host_stream_bytes() == 18 * gib
     if not integrated:
@@ -600,48 +600,48 @@ def test_cuda_zero_and_host_eight_reserves_are_independent(monkeypatch, integrat
 
 
 def test_cuda_reserve_avoids_float_overflow_and_checks_exact_upper_bound(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "1e300")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "1e300")
     assert capacity.cuda_reserve_bytes(10**400) == int(1e300) * capacity.GIB
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "16")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "16")
     with pytest.raises(ValueError, match="device memory"):
         capacity.cuda_reserve_bytes(16 * capacity.GIB - 1)
 
 
 def test_unified_missing_meminfo_still_ignores_the_discrete_override(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     gib = capacity.GIB
     runtime = SimpleNamespace(cuda=SimpleNamespace(mem_get_info=lambda: (24 * gib, 32 * gib),
                               get_device_properties=lambda device: SimpleNamespace(is_integrated=True)))
     monkeypatch.setattr(capacity, "_meminfo", lambda: None)
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "8")
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "0")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "8")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "0")
     assert capacity.available_bytes(runtime) == 16 * gib
 
 
 @pytest.mark.parametrize("total,default", [(True, None), (-1, None), (16 * 2**30, True),
                                            (16 * 2**30, -1), (16 * 2**30, 17 * 2**30)])
 def test_cuda_reserve_validates_dynamic_default_geometry_when_selected(monkeypatch, total, default):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.delenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", raising=False)
     with pytest.raises(ValueError, match="CUDA memory"):
         capacity.cuda_reserve_bytes(total, default=default)
 
 
 def test_cuda_override_is_selected_before_an_unused_caller_default(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "0")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "0")
     assert capacity.cuda_reserve_bytes(256 * 2**20, default=512 * 2**20) == 0
 
 
 def test_profile_ceiling_bounds_search_without_relabelling_native():
-    from tensorfold.cuda.capacity import Geometry, Weights, choose, make_plan
-    from tensorfold.cuda.geometry import with_fixed
+    from providerone.cuda.capacity import Geometry, Weights, choose, make_plan
+    from providerone.cuda.geometry import with_fixed
 
     queried = []
     def bounded(slots):
@@ -666,7 +666,7 @@ def test_profile_ceiling_bounds_search_without_relabelling_native():
 
 
 def test_profile_slot_ceiling_accounts_for_reserve():
-    from tensorfold.cuda.capacity import Geometry, Weights, make_plan
+    from providerone.cuda.capacity import Geometry, Weights, make_plan
 
     geometry = Geometry(lambda slots: slots, 8, maximum_slots=131072)
     plan = make_plan(262144, 131064, True, 10**9, Weights(0, 0), geometry)
@@ -675,7 +675,7 @@ def test_profile_slot_ceiling_accounts_for_reserve():
 
 @pytest.mark.parametrize("maximum", [True, 0, -1, 1.5])
 def test_geometry_profile_ceiling_rejects_invalid_boundary(maximum):
-    from tensorfold.cuda.capacity import Geometry
+    from providerone.cuda.capacity import Geometry
 
     with pytest.raises(ValueError, match="maximum slots"):
         Geometry(lambda slots: slots, 0, maximum_slots=maximum)

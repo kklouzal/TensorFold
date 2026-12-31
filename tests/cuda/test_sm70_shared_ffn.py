@@ -9,7 +9,7 @@ does not depend on the call's row count.
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import shared_ffn
+from providerone.cuda.sm70 import shared_ffn
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="needs an SM70 GPU")

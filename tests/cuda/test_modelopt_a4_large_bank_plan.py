@@ -9,9 +9,9 @@ from modelopt_a4_inputs import PREFIX, Reader, individual_reference
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native activation FP4 requires SM12", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped
-from tensorfold.cuda.moe import MoEBuffers
-from tensorfold.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4, load_modelopt_a4
+from providerone.cuda import experts as grouped
+from providerone.cuda.moe import MoEBuffers
+from providerone.cuda.nvfp4.modelopt_experts import ModelOptExpertsA4, load_modelopt_a4
 
 
 @pytest.mark.parametrize("prefill,rows", [(False, 2), (True, 2), (True, 17)])

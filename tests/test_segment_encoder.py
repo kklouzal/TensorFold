@@ -10,7 +10,7 @@ import pytest
 
 tokenizers = pytest.importorskip("tokenizers")
 
-from tensorfold.server.segments import LIMIT, SegmentEncoder, _size  # noqa: E402
+from providerone.server.segments import LIMIT, SegmentEncoder, _size  # noqa: E402
 
 OPEN, END = "<|im_start|>", "<|im_end|>"
 PIECES = ["hello", " world", "\n", "  ", "\t", "é", "é", "日本語", "🙂", "<think>", "</think>", "<tool_call>",
@@ -120,8 +120,8 @@ def test_a_tokenizer_whose_encoding_could_cross_the_opener_is_refused(change):
 
 def test_a_qwen_template_gets_a_message_encoder_that_equals_the_whole_encode(tmp_path):
     pytest.importorskip("jinja2")
-    from tensorfold.cuda.chat_template import ChatTemplate
-    from tensorfold.cuda.server import _segment_encoder
+    from providerone.cuda.chat_template import ChatTemplate
+    from providerone.cuda.server import _segment_encoder
     from tests.test_cuda_markers import TEMPLATE
 
     tok = bpe()
@@ -202,7 +202,7 @@ def test_concurrent_publication_keeps_old_lock_entry_eligibility_and_lru_suffix(
     """Preserve the insert-all/trim semantics; naive per-insert eviction fails here."""
     from array import array
 
-    from tensorfold.server.segments import _Segment
+    from providerone.server.segments import _Segment
     tok = bpe()
     a, x, y = (OPEN + letter for letter in 'AXY')
     def entry(text):
@@ -234,7 +234,7 @@ def small_encoder():
 
 
 def test_cache_size_failure_after_multiple_insertions_cannot_leave_it_over_limit(monkeypatch):
-    from tensorfold.server import segments
+    from providerone.server import segments
 
     enc = small_encoder()
     first, second, third = (OPEN + value for value in ("a" * 512, "b" * 512, "a" * 513))
@@ -259,7 +259,7 @@ def test_cache_size_failure_after_multiple_insertions_cannot_leave_it_over_limit
 
 @pytest.mark.parametrize("cut", ["size", "counter", "map-before", "map-after"])
 def test_cache_publication_exhaustion_clears_charge_and_preserves_primary(monkeypatch, cut):
-    from tensorfold.server import segments
+    from providerone.server import segments
 
     enc = small_encoder()
     enc.encode(OPEN + "a" * 512)
@@ -296,7 +296,7 @@ def test_cache_publication_exhaustion_clears_charge_and_preserves_primary(monkey
 
 @pytest.mark.parametrize("cut", ["size", "counter", "map-before", "map-after"])
 def test_cache_eviction_exhaustion_clears_charge_and_preserves_primary(monkeypatch, cut):
-    from tensorfold.server import segments
+    from providerone.server import segments
 
     enc = small_encoder()
     old, new = OPEN + "a" * 512, OPEN + "b" * 512
@@ -331,7 +331,7 @@ def test_cache_eviction_exhaustion_clears_charge_and_preserves_primary(monkeypat
 
 
 def test_cache_containment_preserves_another_callers_borrowed_hit(monkeypatch):
-    from tensorfold.server import segments
+    from providerone.server import segments
 
     enc = small_encoder()
     old, new = OPEN + "a" * 512, OPEN + "b" * 512
@@ -372,7 +372,7 @@ def test_cache_containment_preserves_another_callers_borrowed_hit(monkeypatch):
 
 
 def test_concurrent_control_authority_change_does_not_publish_stale_positions():
-    from tensorfold.server.prompt_origin import OriginText, trusted
+    from providerone.server.prompt_origin import OriginText, trusted
 
     enc = small_encoder()
     old, outer, inner = (OPEN + value for value in ("aaa", "bbb", "aba"))

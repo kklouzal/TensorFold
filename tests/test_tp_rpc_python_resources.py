@@ -6,12 +6,12 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.retention_resources import (
     continuation_payload_bytes, tp_rpc_python_payload,
 )
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import MAX_PROTOCOL_SEQUENCE, TensorParallelDecoder
+from providerone.families.qwen4_exp.cuda.tp_scheduler import MAX_PROTOCOL_SEQUENCE, TensorParallelDecoder
 
 
 def terms(*, context=128, body=96 << 20, copy=False):

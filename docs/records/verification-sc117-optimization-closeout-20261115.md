@@ -24,7 +24,7 @@ Four fresh processes ran in reference/candidate/candidate/reference order. The s
 - Image `sha256:cf8c0ff6baf353ce6a2a548330855631dee1c09906885968b77154b50296e11b`.
 - SC117 IQ3_S target snapshot `90a3350cd800ec1fe0d1660a38414ad9e985782f`, shared Q8_0 MTP snapshot `766911a6b7369840a91dbcd95f9f997acaab6cd6`.
 - TP8/ETP4, INT8 KV, 24 full 262144-token windows, execution rows 120, prefill chunks 1024, MTP4 at confidence 0.7, existing `m-profile7h` policy.
-- The queued experiment's `TF_SMALL_GATHER_BYTES=131072` was retained. This is **not** the separately recommended 262144-byte configuration; these results do not qualify that configuration or justify extrapolation to it.
+- The queued experiment's `P1_SMALL_GATHER_BYTES=131072` was retained. This is **not** the separately recommended 262144-byte configuration; these results do not qualify that configuration or justify extrapolation to it.
 - C1: four 400-token requests; C4/C8: two batches of 256-token requests each; C24: one 128-token batch; long-prompt cases: one 128-token request after approximately 4K/16K words. Actual token counts and request hashes are retained. Prefixes were fresh within each process; no filesystem-cold claim.
 
 The primary metric is completed tokens divided by full client makespan, including time to first content. Values below are candidate/reference changes in each matched pair:

@@ -5,9 +5,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda import speculative
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.penalties import History, Penalties
+from providerone.cuda import speculative
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.penalties import History, Penalties
 
 
 class Readback:
@@ -128,7 +128,7 @@ def test_newly_computed_penalty_confidences_are_refused_if_nonfinite():
 @pytest.mark.parametrize("kind", ["distinct", "all_tied", "boundary", "old_boundary", "masked", "positive", "negative"])
 def test_policy_bound_q_is_byte_identical_to_full256_support(top_k, kind):
     """Independent full-row ranking also checks both packet paths, not only their token choices."""
-    from tensorfold.engine.rejection import proposal_row
+    from providerone.engine.rejection import proposal_row
 
     logits = torch.randn(4, 2049, generator=torch.Generator().manual_seed(62))
     if kind == "all_tied":

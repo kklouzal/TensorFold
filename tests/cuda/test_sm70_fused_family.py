@@ -5,8 +5,8 @@ from unittest.mock import patch
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import gdn, glue
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import gdn, glue
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 fused family")
 
@@ -313,8 +313,8 @@ def test_padded_ple_uses_real_global_row_count_for_exact_torch_reduction(kept):
 
 def test_full_family_native_logits_and_recurrent_state_against_golden_torch():
     from test_flashnext_sm70_family import _small_weights
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _small_weights(True)
     tokens = [4, 17, 9, 31, 16, 25, 13, 15, 7]
@@ -335,7 +335,7 @@ def test_full_family_native_logits_and_recurrent_state_against_golden_torch():
 @pytest.mark.parametrize("blocks", [1024, 2048, 4096])
 @pytest.mark.parametrize("pattern", ["random", "zero", "cutoff"])
 def test_native_sparse_selector_stable_ids_and_scores_against_torch(blocks, pattern):
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
 
     torch.manual_seed(151)
     rows, ratio, budget, dim = 3, 4, 2048, 128
@@ -359,7 +359,7 @@ def test_native_sparse_selector_stable_ids_and_scores_against_torch(blocks, patt
 
 
 def test_native_qsa_graph_crosses_dense_sparse_boundary_with_one_context_bucket():
-    from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
+    from providerone.families.qwen4_exp.cuda.attention import AttnScratch
 
     torch.manual_seed(42)
     rows, ratio, budget, dim, blocks = 3, 4, 2048, 128, 1024
@@ -483,7 +483,7 @@ def test_iq4nl_ple_embed_equals_host_decode_then_native_embed(rows):
     """The production path before GPU decode: GGUF reference decode on the host (FP16 rows), then the native embed."""
     import numpy as np
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
+    from providerone.families.qwen4_exp.gguf import decode_rows
 
     heads, dims = 16, 160
     rng = np.random.default_rng(rows)
@@ -507,7 +507,7 @@ def test_iq4nl_ple_embed_equals_host_decode_then_native_embed(rows):
 
 def test_iq4nl_ple_embed_torch_reference_captures_in_a_cuda_graph():
     """The reference decode (no native family) runs inside whole-model graph capture: no host->device copies."""
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
 
     rows, heads, dims = 5, 16, 160
     gen = torch.Generator(device="cuda").manual_seed(19)

@@ -1,4 +1,4 @@
-"""Campaign quality gates over a TensorFold OpenAI server (the production HTTP path). Standard library only.
+"""Campaign quality gates over a ProviderOne OpenAI server (the production HTTP path). Standard library only.
 
   tools        strict and non-strict tool-call suite (OpenAI tools; the server parses each model's own call format)
   needle       multi-key needle-in-a-haystack recall at several depths up to the full advertised context
@@ -30,7 +30,7 @@ import traceback
 
 if sys.version_info < (3, 11):
     print(f"Python 3.11+ is required (this is {sys.version.split()[0]}); "
-          "TensorFold's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/campaign_gates.py ...", file=sys.stderr)
+          "ProviderOne's tools use PEP 604 unions. Run it with a Python 3.11 or newer interpreter: python3 tools/campaign_gates.py ...", file=sys.stderr)
     sys.exit(4)                                     # an error, never a gate verdict
 
 if __package__:
@@ -255,7 +255,7 @@ def tool_case(url: str, profile: dict, name: str, strict: bool, sampling: dict, 
     return {"case": name, "strict": strict, "thinking": thinking, "pass": ok, "problems": problems,
             "calls": calls, "content": content[:400], "finish": choice.get("finish_reason"),
             "seconds": round(time.perf_counter() - started, 2),
-            "token_sha": (reply.get("tensorfold") or {}).get("token_sha")}
+            "token_sha": (reply.get("providerone") or {}).get("token_sha")}
 
 
 def sampling_modes(profile: dict, thinking: bool, seed: int) -> dict:
@@ -430,7 +430,7 @@ def _items(args, reply_tokens: int = 0) -> tuple[list[dict], list[dict]]:
 
 def _prompt_ids(url: str, profile: dict, item: dict) -> list[int]:
     """A chat item's prompt ids from the native /tokenize route: a production image's Harness bridge owns
-    /v1/tokenize and returns ids only up to 16,384 tokens (a 400 beyond), while /tokenize is TensorFold's own on
+    /v1/tokenize and returns ids only up to 16,384 tokens (a 400 beyond), while /tokenize is ProviderOne's own on
     every server."""
 
     return post_json(url + "/tokenize", {"model": profile["model"], "messages": item["messages"],

@@ -9,8 +9,8 @@ import pytest
 import torch
 from ds41_planes import planes, weights
 
-from tensorfold.cuda.sm70 import ds41_dense as dense
-from tensorfold.cuda.sm70 import ds41_query
+from providerone.cuda.sm70 import ds41_dense as dense
+from providerone.cuda.sm70 import ds41_query
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
@@ -42,7 +42,7 @@ def inputs(rows, seed, start=127):
 
 
 def table():
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
     return rope_table(device="cuda")
 
 
@@ -54,8 +54,8 @@ class Rows(ds41_query.QueryRows):
 
 
 def test_a_frames_rope_values_are_the_tables_and_past_it_those_of_the_fp32_angle():
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
 
     tables = rope_table(device="cuda"), rope_table(4096, compressed=True, device="cuda")
     places = torch.tensor([0, 1, 4095, 4096, 16_383, 16_384, 105_615, 105_616, 270_001, 700_003, 1_048_575], device="cuda")
@@ -77,9 +77,9 @@ def status():
 
 def separate(qa_kv, wq_b, q_norm, kv_norm, x, positions, rope, valid, latch=None):
     """The separate launches: wq_a and wkv, RMS, wq_b, RoPE + basis, RMS, RoPE, packing."""
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
-    from tensorfold.families.deepseek_v4.cuda.kernels.rotor_rope import rope_rotate
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
+    from providerone.families.deepseek_v4.cuda.kernels.rotor_rope import rope_rotate
 
     latch, rows = status() if latch is None else latch, x.shape[0]
     low, kv = qa_kv(x)
@@ -242,9 +242,9 @@ def test_a_row_does_not_depend_on_its_batch_and_dead_rows_are_zero():
 
 def separate_index(q_norm, index, low, x, positions, rope):
     """The launches an indexer layer's operands took: RMS, projection, RoPE + FP4, head weights."""
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import head_weights, query_buffer
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import head_weights, query_buffer
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
 
     packed, query, heads = query_buffer(x.shape[0], 4, x.device)
     rope_qdq((rms_norm(low, q_norm, EPS) @ index[0].t()).view(-1, 4, 128), positions, rope, fp4=True, group=32, out=query)

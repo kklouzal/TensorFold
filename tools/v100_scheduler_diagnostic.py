@@ -24,7 +24,7 @@ if __package__:
 else:
     from worker_lifetime import Task, drain, raise_failures
 
-SCHEMA='tensorfold.scheduler-five-window-diagnostic-v1'
+SCHEMA='providerone.scheduler-five-window-diagnostic-v1'
 SCOPE='c1-prefill-c1decode2-c8decode2-v1'
 SDK_GIT='05adb434bd30d298eb408a72420b0496ee05f8e3'
 BLOCK=4<<20
@@ -320,7 +320,7 @@ def profiler(torch,grants):
         {torch.profiler.ProfilerActivity.CUDA:activity}],record_shapes=False,profile_memory=False,with_stack=False)
 
 
-CUDA_ACTIVITY_SCHEMA='tensorfold.native-cuda-profiler-coverage-v1'
+CUDA_ACTIVITY_SCHEMA='providerone.native-cuda-profiler-coverage-v1'
 CUDA_ACTIVITY_TYPES=('kernel','cuda_runtime','cuda_driver','gpu_memcpy','gpu_memset')
 
 

@@ -29,7 +29,7 @@ parent directory:
 
 ```bash
 python /qualification-tools/v100_owned_qualification.py \
-  --gpus "$TF_RANK_GPUS" --out /qualification-output/new-native-run \
+  --gpus "$P1_RANK_GPUS" --out /qualification-output/new-native-run \
   -- "${serve_args[@]}" --expert-tensor-parallel-size 4
 ```
 
@@ -44,7 +44,7 @@ holds that preparation; its 171 keys are `tools/v100_execution_manifest.py
 catalogue --lanes 24 --depth 4` (full-width and intermediate row keys, see
 [observed graph demand](../../../docs/records/trials/observed-graph-demand.md#intermediate-row-keys)).
 A manifest also binds the exact checkpoint inventory, so generate it once per
-checkpoint with the serving image and the serving `TF_GGUF_ASSETS_DIR`:
+checkpoint with the serving image and the serving `P1_GGUF_ASSETS_DIR`:
 
 ```bash
 python tools/v100_execution_manifest.py manifest \
@@ -60,8 +60,8 @@ arguments. The measured runs also used, before `--`, `--execution-rows 120
 --expert-tensor-parallel-size 4 --draft-method mtp --mtp-drafts 4
 --mtp-confidence 0.7 --no-prefill-fp8 --no-thinking --max-pending-requests 24
 --max-http-connections 25 --max-waiting-input-bytes 226493088`; and the environment
-`TENSORFOLD_SM70_PROFILE=reference TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN=grouped-v1
-TF_SMALL_GATHER_BYTES=262144 TENSORFOLD_PREFILL_ROWS=1024`. The packet is a
+`PROVIDERONE_SM70_PROFILE=reference PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN=grouped-v1
+P1_SMALL_GATHER_BYTES=262144 PROVIDERONE_PREFILL_ROWS=1024`. The packet is a
 preparation (`trial: true`), not a qualification receipt; without the manifest
 none of this preparation (native owner families, exact-graph catalogue) is
 selected.
@@ -167,7 +167,7 @@ geometries and the analytic zero-key recurrence/replay control. Run
 controls. These source controls do not transfer historical model-quality results
 to the revised arithmetic; full reference parity remains required.
 
-This AMD64 development profile builds the installed TensorFold wheel with the
+This AMD64 development profile builds the installed ProviderOne wheel with the
 SM70 FP16 provider. Original GGUF encodings remain separate from affine/EXL3/
 NVFP4 readers. The same family engine, scheduler, HTTP server, prefix states,
 sampling and cleanup contracts are used. Full-model validation is recorded in
@@ -214,14 +214,14 @@ Actual successor target acceptance after GPU work, compiler issue 6111901 and
 the hardware/model, quality, physical allocation and performance gates remain open.
 
 After `docker load --input /path/to/reviewed-image-archive.tar`,
-`TF_V6_IMAGE` may be the verified local image ID (`sha256:...`). An actual
+`P1_V6_IMAGE` may be the verified local image ID (`sha256:...`). An actual
 registry reference (`repository@sha256:...`) is also accepted when published.
 A Docker image archive is separate from the frozen source archive; its actual
 checksum must be recorded if exported for transfer.
 A local Docker `.Id` is the daemon's immutable local image reference. Do not
 assume it is the OCI config digest or convert it into an invented registry
 RepoDigest. Verify the selected local
-image with `docker image inspect --format '{{.Id}}' "$TF_V6_IMAGE"` before
+image with `docker image inspect --format '{{.Id}}' "$P1_V6_IMAGE"` before
 using the recipes; pull a real registry reference first when choosing that
 transport. No registry publication is implied by this local image.
 
@@ -264,50 +264,50 @@ unless explicitly overridden. The personal INT8/ISO4 deployment ceilings below
 resolve their existing environment settings before this argument array is built:
 
 ```bash
-: "${TF_V6_IMAGE:?Set the verified local sha256 image ID or actual registry digest reference}"
+: "${P1_V6_IMAGE:?Set the verified local sha256 image ID or actual registry digest reference}"
 : "${MODEL_ROOT:?Set the host directory containing the verified local artifacts}"
 : "${GGUF_FILE:?Set the first target shard path under /models}"
 : "${MTP_FILE:?Set the verified shared-Q8 MTP companion path under /models}"
-: "${TF_CACHE_DIR:?Set a dedicated host cache directory}"
-: "${TF_RANK_GPUS:?Set eight physical GPU IDs or UUIDs in rank order}"
-: "${TF_KV_DTYPE:?Set the selected supported KV codec}"
+: "${P1_CACHE_DIR:?Set a dedicated host cache directory}"
+: "${P1_RANK_GPUS:?Set eight physical GPU IDs or UUIDs in rank order}"
+: "${P1_KV_DTYPE:?Set the selected supported KV codec}"
 source deploy/v100/personal_profile.sh
-tf_v100_personal_profile || exit $?
-: "${TF_CONTEXT:?Set the declared prompt-plus-reply context}"
-: "${TF_PARALLEL:?Set auto or an explicitly qualified session ceiling}"
-: "${TF_KV_FULL_WINDOWS:?Set auto or an explicitly qualified full-window ceiling}"
-: "${TF_DRAFTS:=4}"
-: "${TF_DRAFT_CONFIDENCE:?Set the declared MTP confidence policy}"
-: "${TF_MAX_PENDING_REQUESTS:?Set the finite unfinished-request limit}"
-: "${TF_MAX_HTTP_CONNECTIONS:?Set the finite HTTP connection limit}"
-: "${TF_MAX_WAITING_INPUT_BYTES:?Set the positive FIFO input credit}"
-: "${TF_PORT:?Set the candidate HTTP port}"
-: "${TF_MODEL_NAME:?Set the served model identity}"
+p1_v100_personal_profile || exit $?
+: "${P1_CONTEXT:?Set the declared prompt-plus-reply context}"
+: "${P1_PARALLEL:?Set auto or an explicitly qualified session ceiling}"
+: "${P1_KV_FULL_WINDOWS:?Set auto or an explicitly qualified full-window ceiling}"
+: "${P1_DRAFTS:=4}"
+: "${P1_DRAFT_CONFIDENCE:?Set the declared MTP confidence policy}"
+: "${P1_MAX_PENDING_REQUESTS:?Set the finite unfinished-request limit}"
+: "${P1_MAX_HTTP_CONNECTIONS:?Set the finite HTTP connection limit}"
+: "${P1_MAX_WAITING_INPUT_BYTES:?Set the positive FIFO input credit}"
+: "${P1_PORT:?Set the candidate HTTP port}"
+: "${P1_MODEL_NAME:?Set the served model identity}"
 
-serve_args=("$GGUF_FILE" --backend cuda --host 0.0.0.0 --port "$TF_PORT"
-  --name "$TF_MODEL_NAME" --context "$TF_CONTEXT" --parallel "$TF_PARALLEL"
-  --kv-full-windows "$TF_KV_FULL_WINDOWS" --kv-dtype "$TF_KV_DTYPE"
-  --draft-method mtp --drafter "$MTP_FILE" --mtp-drafts "$TF_DRAFTS"
-  --mtp-confidence "$TF_DRAFT_CONFIDENCE" --no-update-check
-  --max-pending-requests "$TF_MAX_PENDING_REQUESTS"
-  --max-http-connections "$TF_MAX_HTTP_CONNECTIONS"
-  --max-waiting-input-bytes "$TF_MAX_WAITING_INPUT_BYTES")
-if [[ -n ${TF_OUTPUT_QUEUE_TOKENS:-} ]]; then
-  serve_args+=(--output-queue-tokens "$TF_OUTPUT_QUEUE_TOKENS")
+serve_args=("$GGUF_FILE" --backend cuda --host 0.0.0.0 --port "$P1_PORT"
+  --name "$P1_MODEL_NAME" --context "$P1_CONTEXT" --parallel "$P1_PARALLEL"
+  --kv-full-windows "$P1_KV_FULL_WINDOWS" --kv-dtype "$P1_KV_DTYPE"
+  --draft-method mtp --drafter "$MTP_FILE" --mtp-drafts "$P1_DRAFTS"
+  --mtp-confidence "$P1_DRAFT_CONFIDENCE" --no-update-check
+  --max-pending-requests "$P1_MAX_PENDING_REQUESTS"
+  --max-http-connections "$P1_MAX_HTTP_CONNECTIONS"
+  --max-waiting-input-bytes "$P1_MAX_WAITING_INPUT_BYTES")
+if [[ -n ${P1_OUTPUT_QUEUE_TOKENS:-} ]]; then
+  serve_args+=(--output-queue-tokens "$P1_OUTPUT_QUEUE_TOKENS")
 fi
-if [[ -n ${TF_QUEUE_TIMEOUT_S:-} ]]; then
-  serve_args+=(--queue-timeout-s "$TF_QUEUE_TIMEOUT_S")
+if [[ -n ${P1_QUEUE_TIMEOUT_S:-} ]]; then
+  serve_args+=(--queue-timeout-s "$P1_QUEUE_TIMEOUT_S")
 fi
 
 docker run --rm --gpus all --ipc host \
-  -p "127.0.0.1:$TF_PORT:$TF_PORT" \
-  -e PYTHONUNBUFFERED=1 -e TENSORFOLD_NO_UPDATE_CHECK=1 \
-  -e TENSORFOLD_PREFILL_ROWS="${TF_PREFILL_ROWS:-}" \
-  -e TF_GGUF_ASSETS_DIR=/cache/gguf_assets \
+  -p "127.0.0.1:$P1_PORT:$P1_PORT" \
+  -e PYTHONUNBUFFERED=1 -e PROVIDERONE_NO_UPDATE_CHECK=1 \
+  -e PROVIDERONE_PREFILL_ROWS="${P1_PREFILL_ROWS:-}" \
+  -e P1_GGUF_ASSETS_DIR=/cache/gguf_assets \
   -e TRITON_CACHE_DIR=/cache/triton \
   -e TORCH_EXTENSIONS_DIR=/cache/sm70-source-cu1292-torch2141-cccl35-nccl2323 \
-  -v "$MODEL_ROOT:/models:ro" -v "$TF_CACHE_DIR:/cache" \
-  "$TF_V6_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$TF_RANK_GPUS" -- "${serve_args[@]}"
+  -v "$MODEL_ROOT:/models:ro" -v "$P1_CACHE_DIR:/cache" \
+  "$P1_V6_IMAGE" /src/tools/launch_cuda_tp.py --gpus "$P1_RANK_GPUS" -- "${serve_args[@]}"
 ```
 
 Use the endpoint's existing key-file authentication before enabling either
@@ -318,7 +318,7 @@ the explicit `--vision --no-graphs --media-profile-manifest` source-bound media
 recipe and its complete processor/decoder/placement/replay resource envelope.
 The text command above does not qualify those media gates.
 
-The maintained Compose profile accepts `TF_MAX_WAITING_INPUT_BYTES` and appends
+The maintained Compose profile accepts `P1_MAX_WAITING_INPUT_BYTES` and appends
 that one flag as quoted data. Set it explicitly for a new FIFO profile. Leave it
 unset for legacy DSpark, which must omit FIFO-only flags. A missing value in a
 new FIFO configuration is still refused by ordinary CLI preflight, without an
@@ -330,7 +330,7 @@ as described below and in the serving-profile guide.
 For the refreshed source SDK, use the base profile plus the explicit overlay:
 
 ```bash
-export TENSORFOLD_V100_IMAGE="${TENSORFOLD_V100_IMAGE:?Set the selected source SDK image}"
+export PROVIDERONE_V100_IMAGE="${PROVIDERONE_V100_IMAGE:?Set the selected source SDK image}"
 docker compose -f deploy/v100/compose.yaml \
   -f deploy/v100/compose.source-sdk.yaml config --quiet
 # After the selected SDK/model qualification and resource checks:
@@ -338,7 +338,7 @@ docker compose -f deploy/v100/compose.yaml \
   -f deploy/v100/compose.source-sdk.yaml up -d
 ```
 
-The overlay requires an explicit nonempty `TENSORFOLD_V100_IMAGE` and clears
+The overlay requires an explicit nonempty `PROVIDERONE_V100_IMAGE` and clears
 only the legacy `TRITON_CACHE_DIR` override with Compose's
 `!reset` support, allowing the new image's SDK/runtime-lock-bound cache and
 protected CUDA 12.9 compiler bindings to apply. It keeps the existing writable
@@ -396,11 +396,11 @@ With the final image selected, ordinary installed-wheel checks can use the
 source-relative fixtures shipped in that image:
 
 ```bash
-docker run --rm --network none -e PYTHONPATH=/src "$TF_V6_IMAGE" \
+docker run --rm --network none -e PYTHONPATH=/src "$P1_V6_IMAGE" \
   -m pytest -c /verification/pytest.ini -q \
   /src/tests/test_cli_retention_options.py /src/tests/test_flashnext_gguf_mtp.py \
   /src/tests/test_retention_wake.py
-docker run --rm --gpus all --ipc host "$TF_V6_IMAGE" \
+docker run --rm --gpus all --ipc host "$P1_V6_IMAGE" \
   -m pytest -c /verification/pytest.ini -q \
   /verification/tests/cuda/test_flashnext_sm70_family.py \
   /verification/tests/cuda/test_flashnext_sm70_mtp.py \
@@ -448,9 +448,9 @@ Build the selected development image with the external source artifact context:
 ```bash
 docker build --network=none \
   --build-context source_artifacts=/path/to/foundation-state/release \
-  --target verification -f deploy/v100/Dockerfile -t tensorfold-v100:source-development .
-docker run --rm --network none tensorfold-v100:source-development \
-  /opt/tensorfold-pins/source_foundation.py audit
+  --target verification -f deploy/v100/Dockerfile -t providerone-v100:source-development .
+docker run --rm --network none providerone-v100:source-development \
+  /opt/providerone-pins/source_foundation.py audit
 ```
 
 The [source foundation procedure](../source-foundation.md) prepares that bundle and
@@ -476,8 +476,8 @@ in git history. Build and verify V100 images through the
 
 ## Historical replicated-layout operator profile
 
-Set `TENSORFOLD_SM70_PROFILE=optimized` before starting the ordinary CUDA
-launcher, or `TF_SM70_PROFILE=optimized` for Compose. The general default remains
+Set `PROVIDERONE_SM70_PROFILE=optimized` before starting the ordinary CUDA
+launcher, or `P1_SM70_PROFILE=optimized` for Compose. The general default remains
 `reference`. The optimized profile checks the pinned Torch/cuBLAS/workspace and
 Volta identity plus TP8 Flash Next geometry before admission and payload loading.
 Its operator/runtime policy participates in the existing worker agreement.
@@ -509,17 +509,17 @@ three-window MTP3 configuration has no tracked production packet, so it uses the
 reference launch):
 
 ```bash
-export TF_V100_LAUNCH=reference
-export TF_SM70_PROFILE=optimized TF_CONTEXT=262144 TF_PARALLEL=3
-export TF_KV_FULL_WINDOWS=3 TF_KV_DTYPE=int8 TF_DRAFT_METHOD=mtp
-export DRAFTER_DIRECTORY=/models/mtp-stock TF_DRAFTS=3 TF_DRAFT_CONFIDENCE=0
+export P1_V100_LAUNCH=reference
+export P1_SM70_PROFILE=optimized P1_CONTEXT=262144 P1_PARALLEL=3
+export P1_KV_FULL_WINDOWS=3 P1_KV_DTYPE=int8 P1_DRAFT_METHOD=mtp
+export DRAFTER_DIRECTORY=/models/mtp-stock P1_DRAFTS=3 P1_DRAFT_CONFIDENCE=0
 docker compose -f deploy/v100/compose.yaml up -d
 ```
 
 DSpark remains maintained and selectable. Its best depth in the bounded 2/3/7
-screen was 3: use `TF_V100_LAUNCH=reference`, `TF_DRAFT_METHOD=dspark`,
-`DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `TF_DRAFTS=3`,
-`TF_PARALLEL=2`, `TF_KV_FULL_WINDOWS=2`, and `TF_CONTEXT=262140`.
+screen was 3: use `P1_V100_LAUNCH=reference`, `P1_DRAFT_METHOD=dspark`,
+`DRAFTER_DIRECTORY=/models/dspark-shadowpa-3f74bdfa`, `P1_DRAFTS=3`,
+`P1_PARALLEL=2`, `P1_KV_FULL_WINDOWS=2`, and `P1_CONTEXT=262140`.
 The model root must contain the matching pinned checkpoint. Actual memory
 admission, native profile pins and rank agreement remain authoritative; these
 counts are specific to this checkpoint/host/configuration. Full-window cache
@@ -571,7 +571,7 @@ an eight-V100 deployment. See
 [A3 qualification status](../../../docs/records/v100-adaptive-validation.md#pp1-expert-partitions-a3).
 
 Flash Next CUDA and this Compose candidate now default to four MTP drafts
-(`TF_DRAFTS=4`); explicit `--mtp-drafts`/`TF_DRAFTS` values remain overrides.
+(`P1_DRAFTS=4`); explicit `--mtp-drafts`/`P1_DRAFTS` values remain overrides.
 Other model families use their own defaults. The first controlled HTTP
 success used explicit depth 6 on source `d48e96a1`, before this default change;
 it does not qualify the new depth 4 profile. See [the installed diagnostic](../../../docs/records/v100-adaptive-validation.md#first-controlled-sc117-http-success).
@@ -580,7 +580,7 @@ An explicit owned-expert native ETP4 component now separates routed width160
 from shared-expert TP8 width80. It maps global router IDs on device and supports
 the caller's FP16 or FP32 slot storage before the existing FP32 partial/reduction
 boundary, with caller-owned route/activation scratch. The Compose production launch selects it
-through the owned-routed parent below; the plain `tensorfold serve` CLI has no flag for it.
+through the owned-routed parent below; the plain `providerone serve` CLI has no flag for it.
 Target/method peak admission, selected-SDK integrated compilation and native
 SM70 execution, model quality, capacity and matched performance remain required
 before selection. A separate offline component compile/load is recorded in the
@@ -625,7 +625,7 @@ H1/P1 and 16 MiB input credit. All 15 canonical generation exchanges preserved
 baseline outputs/IDs, including the two known wrong answers; quality remains
 five of seven cases. A-B-B-A startup controls select 256 for this eager development
 workflow: mean readiness 657.139 s at original-unset 2048 versus 172.268 s at 256,
-73.785% less time. Keep `TF_PREFILL_ROWS=256` in the Compose project's `.env` or
+73.785% less time. Keep `P1_PREFILL_ROWS=256` in the Compose project's `.env` or
 exported launch environment for repeated dev use. Longer-prompt/inference
 performance and other profiles are not qualified. See [the measured scope](../../../docs/records/v100-adaptive-validation.md#prefill-row-development-pilot).
 
@@ -641,7 +641,7 @@ A different image/capability/default policy requires fresh derivation and
 validation. Do not substitute a profile derived for a different native-host
 capability envelope.
 
-The actual eight-GPU Torch/CUDA/NCCL placement gate passes. The frozen Source18 TensorFold reference also passed six bounded
+The actual eight-GPU Torch/CUDA/NCCL placement gate passes. The frozen Source18 ProviderOne reference also passed six bounded
 requests with all 24 full 262,144-token Q8 windows, MTP4 and paid graph replay: all 24 placement receipts validated before generation
 and remained unchanged through clean retirement. The same image/NUMA authority also passed maximal 1Cat and capture-only GDN Value8
 checks with matching complete six-case IDs. The source/image identities and remaining quality and performance gates are recorded in the
@@ -670,8 +670,8 @@ retain the existing weights and forward interfaces. TP8 uses the ordinary NCCL
 communicator and per-peer control acknowledgements. Concurrent TP uses the
 existing scheduler and per-request state ownership.
 
-An earlier qualified host deployment used the same profile with `TF_CONTEXT=237598`,
-`TF_PARALLEL=6` and `TF_KV_DTYPE=int8`. Its checks exercise bounded real prompts,
+An earlier qualified host deployment used the same profile with `P1_CONTEXT=237598`,
+`P1_PARALLEL=6` and `P1_KV_DTYPE=int8`. Its checks exercise bounded real prompts,
 not a complete 237,598-token quality benchmark or six simultaneous full windows.
 The operator environment pins image digest
 `sha256:b223074bfe57d6a4c9a706a49b0eb97ecc0ed73d37ff93170ba419470f655d8d`.
@@ -681,7 +681,7 @@ startup, `/dev/sda` reported real SATA/Btrfs errors; see the qualification note.
 ### Signed Q4 formats: live checks
 
 `rotorquant-signed128-4` and `rotorquant-signed64-norm4`, before the `iso` formats replaced them. Image of the time:
-`local/tensorfold-v100:rotor-q4-r5`; the older C22 INT8 image refuses Q4.
+`local/providerone-v100:rotor-q4-r5`; the older C22 INT8 image refuses Q4.
 
 - The implementation uses FP16 working Q/K/V operands with FP32 reductions and inverse value rotation; it does not use Triton.
 - Each rank materialized four 262148-slot caches (context plus speculation), 8069964032 owned bytes, with the 4 GiB device floor and
@@ -961,7 +961,7 @@ offline diagnostic compile/load in 112.79 seconds through public
 SM70 code generation. The extension exported `experts_owned` and contained an
 SM70 cubin. Complete source/header/tool identities matched before and after,
 and all 58 common and 11 required mapped library identities matched the CPU
-gate. CUDA remained uninitialized and no kernel was invoked. Normal TensorFold
+gate. CUDA remained uninitialized and no kernel was invoked. Normal ProviderOne
 device checks and runtime loaders were unchanged. Standalone `ldd` could not
 resolve five Torch libraries in its separate process; the actual
 Torch-preloaded Python process resolved every required identity. This
@@ -1012,7 +1012,7 @@ the completed-build receipt SHA256 is
 `779ce85651c6236be2874a9b478d04ac1c8560a712b8632bd300792e83cd4c24`.
 The corrected source SDK is local image ID
 `sha256:eb09ff449dba6acc89d7207547a10b767adde592f47fef839f33dc98f269df28`
-(`tensorfold-v100:source-socket-04cf2557`), 23,004,442,479 uncompressed bytes.
+(`providerone-v100:source-socket-04cf2557`), 23,004,442,479 uncompressed bytes.
 This is its observed local OCI index identity, with no registry publication claim.
 The consumer recipe `Dockerfile.binding-verification` that rebuilt the
 application wheel onto that SDK was retired with the CPython 3.15.2 port: its
@@ -1166,7 +1166,7 @@ required. The maintained host-IPC profile remains supported: the measured V100
 host's `/dev/shm` is tmpfs without `noexec`. A legal semaphore count can contain
 ELF magic, so bytes do not distinguish this mutable data from software.
 
-Host data observation schema `tensorfold.host-shared-data-mappings` version 2
+Host data observation schema `providerone.host-shared-data-mappings` version 2
 reports `shared_anonymous` and `posix_semaphores` counts/bytes separately.
 These observations do not identify software or stale its opaque authority when
 allocation changes. Raw runtime identity and CLI audits expose them; callable
@@ -1252,11 +1252,11 @@ from the held descriptor supplies the actual backing device/inode: OverlayFS
 can expose a different stat device from its backing mapping. The probe does not
 write the file and retires before preparation returns. Actual installed-helper
 controls passed on the current V100 SDK; full-model startup and quality remain
-separate gates. See [the helper](../../../src/tensorfold/cuda/sm70/triton_driver.py).
+separate gates. See [the helper](../../../src/providerone/cuda/sm70/triton_driver.py).
 
 #### Application images of November 2026
 
-`tensorfold-v100:py315-app-48c51356-pillow13` (`sha256:67b43e68…`) is the
+`providerone-v100:py315-app-48c51356-pillow13` (`sha256:67b43e68…`) is the
 48c51356 application (the same whole wheel `ec0650f4` as `4b2661d8`) on
 `py315-pillow-48c51356` (`5cdbd3f3`); its installed distributions differ from
 `4b2661d8` only by `pillow==13.0.0`, and its image configuration is identical.
@@ -1325,16 +1325,16 @@ inside the controlled immutable application image. The host owns container,
 device, cgroup and descendant retirement; this inner driver does not launch or
 retire containers. Stage its exact canonical bytes and unchanged
 `benchmark_output.py`/`worker_lifetime.py` helpers read-only. Supply an operator
-spec with schema `tensorfold.v100-native-contract.v1`, complete installed-file
+spec with schema `providerone.v100-native-contract.v1`, complete installed-file
 and selected-test inventories, source/image/SDK/FD/Torch identities and the
 explicit CPU or CUDA route. The source's `validate_spec` defines the closed
 schema; caller-provided byte length and SHA256 bind the complete JSON before use.
 
 ```bash
 python tools/v100_native_contract_driver.py \
-  --spec "$TF_CONTRACT_SPEC" --spec-sha256 "$TF_CONTRACT_SPEC_SHA256" \
-  --spec-bytes "$TF_CONTRACT_SPEC_BYTES" --source "$TF_CONTRACT_SOURCE" \
-  --evidence "$TF_CONTRACT_EVIDENCE"
+  --spec "$P1_CONTRACT_SPEC" --spec-sha256 "$P1_CONTRACT_SPEC_SHA256" \
+  --spec-bytes "$P1_CONTRACT_SPEC_BYTES" --source "$P1_CONTRACT_SOURCE" \
+  --evidence "$P1_CONTRACT_EVIDENCE"
 ```
 
 The source/test snapshot must match the declared inputs and must not replace
@@ -1377,18 +1377,18 @@ Keep the original numerical, status, lifecycle and graph assertions.
 
 The paired [`v100_native_contract_host.py`](../../../tools/v100_native_contract_host.py)
 consumes a hash/byte-bound JSON spec with schema
-`tensorfold.native-contract-host-v1`. Its source `validate_spec` defines the
+`providerone.native-contract-host-v1`. Its source `validate_spec` defines the
 closed resource, image, device, mount, environment and input contract. Use one
 new evidence directory per attempt; do not rewrite Python for different cases.
 
 ```bash
 set -e
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE" --validate-only
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE" --validate-only
 python -B -m tools.v100_native_contract_host \
-  --spec "$TF_HOST_SPEC" --spec-sha256 "$TF_HOST_SPEC_SHA256" \
-  --spec-bytes "$TF_HOST_SPEC_BYTES" --out "$TF_HOST_EVIDENCE"
+  --spec "$P1_HOST_SPEC" --spec-sha256 "$P1_HOST_SPEC_SHA256" \
+  --spec-bytes "$P1_HOST_SPEC_BYTES" --out "$P1_HOST_EVIDENCE"
 ```
 
 Launch only after validation succeeds. Validation alone does not establish the
@@ -1410,7 +1410,7 @@ operation, use the retained token, not a freshly guessed or checked numeric PID:
 
 ```bash
 python -B -m tools.v100_native_contract_host \
-  --out "$TF_HOST_EVIDENCE" --cancel-token "$TF_RETAINED_RUN_TOKEN"
+  --out "$P1_HOST_EVIDENCE" --cancel-token "$P1_RETAINED_RUN_TOKEN"
 ```
 
 Request publication is not retirement. Inspect the owning `host-result.json`,
@@ -1436,10 +1436,10 @@ application image reference by digest using the maintained
 
 ```bash
 docker build --pull=false --network=none \
-  --build-arg "QUALIFICATION_BASE_IMAGE=${TF_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
+  --build-arg "QUALIFICATION_BASE_IMAGE=${P1_QUALIFICATION_BASE_IMAGE:?Supply the verified immutable base reference}" \
   -f deploy/v100/Dockerfile.mapfile-capability \
-  --iidfile "${TF_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
-  -t "${TF_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
+  --iidfile "${P1_QUALIFICATION_IIDFILE:?Supply a fresh owned output path}" \
+  -t "${P1_QUALIFICATION_TAG:?Supply a fresh verification-only tag}" .
 ```
 
 This builds only the owned launcher, not Torch, Python, SDK providers or the
@@ -1512,7 +1512,7 @@ configuration are not published.
 
 CAP40 output uses `schema_version: 2`, capture role
 `verification-cap40-v1` and purpose
-`tensorfold-numa-verification-cap40-worker`. Its three files remain
+`providerone-numa-verification-cap40-worker`. Its three files remain
 `baseline-seccomp.json`, `seccomp.json` and `manifest.json`. The pure authority
 call is `render(baseline, provenance, purpose='worker',
 capture_role='verification-cap40-v1')`; the Host must regenerate and compare all
@@ -1557,7 +1557,7 @@ serving readiness, performance or a deployment-default release.
 
 #### Closed owned-teacher model operation
 
-The separate `tensorfold.v100-owned-teacher-operation-v1` schema with mode
+The separate `providerone.v100-owned-teacher-operation-v1` schema with mode
 `owned-teacher-model-v1` uses the maintained Host/driver lifecycle for an actual
 model operation. Its shared stdlib-only schema and fixed argv live in
 [`v100_owned_model_contract.py`](../../../tools/v100_owned_model_contract.py).
@@ -1688,12 +1688,12 @@ work, separate from these bounded software checks and historical receipts.
 The earlier home-design checkpoints `14fda300` and `72972474` retain their
 recorded processor/stack scope; they do not qualify this refreshed candidate.
 
-Recorded CPU build, 2026-11-17: SDK `tensorfold-v100:py315-sdk-3a8c8ea2`
+Recorded CPU build, 2026-11-17: SDK `providerone-v100:py315-sdk-3a8c8ea2`
 (`sha256:b25a7af2fa0236e8afe9a4b826d8c54eedbe6adf0acc988e676956c22191cddd`),
 producer snapshot `45e95d38`, `MAX_JOBS=56` on 56 host CPUs. All seven
 `media_build.sh` phases exited 0 in under two minutes, with the FFmpeg warning count
 unchanged from the CPython 3.12 build. The resulting
-`tensorfold-v100:py315-media-45e95d38` is local image ID
+`providerone-v100:py315-media-45e95d38` is local image ID
 `sha256:39844d6a40c7b497f6440aff0f21b4197947e923baeeaf601eb93a515f6f7693`,
 23,812,513,423 bytes, 22 layers and 132,702,561 bytes over that SDK. Its build
 ran the policy rebind, media install capture/audit, processor probe and source
@@ -1705,7 +1705,7 @@ pixels against the libaom oracle, and the source process audit passed.
 passed in the image, as did `test_sm70_software_binding.py` with
 `test_sm70_media_software_binding.py` (54).
 `test_sm70_media_software_binding_runtime.py` fails all four cases: the SDK's
-protected `/opt/tensorfold-pins/foundation-sdk-pattern.txt`, `foundation_sdk.sh`
+protected `/opt/providerone-pins/foundation-sdk-pattern.txt`, `foundation_sdk.sh`
 and `source-apt-amd64.sha256` are mode 0664 (copied with the build-context
 mode). The CPython 3.12 media-binding image `a817b9a4` fails the same four cases
 identically, so this SDK file-mode defect predates the port and remains open.
@@ -1796,7 +1796,7 @@ shell-driver unit controls.
 The historical original source audit rejected every TorchVision mapping, including these
 CPU consumer extensions. The additive image retains that failure and the old
 producer, installation manifest and actual cold-audit output under protected
-`/opt/tensorfold-pins/audit-history`. Its explicit `revise-audit-policy` step
+`/opt/providerone-pins/audit-history`. Its explicit `revise-audit-policy` step
 checks every original installed byte against that retained inventory, preserves
 the original framework build receipt, and records separate original-build and
 current-audit producer identities. The new policy accepts ordinary consumer
@@ -1810,12 +1810,12 @@ native-prefix bytes with their original build receipts, followed by fresh
 consumer/source audits and controls. This does not claim a clean media source
 recompile against the corrected framework or transfer earlier application tests.
 The original recorded media build used
-`tensorfold-v100:software-binding-final@sha256:413c39b178688fba6890afb61264da11f2fc175054b6689241a1d5d5aee5de69`;
+`providerone-v100:software-binding-final@sha256:413c39b178688fba6890afb61264da11f2fc175054b6689241a1d5d5aee5de69`;
 that predecessor and its strict-policy failure remain historical evidence.
 
 The corrected rebind is local image ID
 `sha256:f1c72b97ae8949a0aab0b1407edd4fc320671fb129e104e39095eb602ce2e94f`
-(`tensorfold-v100:media-socket-04cf2557`), 23,316,923,844 uncompressed bytes.
+(`providerone-v100:media-socket-04cf2557`), 23,316,923,844 uncompressed bytes.
 It preserves all 34 corrected SDK layers and adds 312,481,365 bytes. The
 maintained offline recipe completed the exact-wheel installation, retained
 baseline/source policy rebind, media audit, official processor probe and source
@@ -1833,7 +1833,7 @@ The consumer recipe `Dockerfile.media-binding-verification` that installed the
 application wheel onto that cp312 media image was retired with the CPython 3.15.2
 port; the media binding tests now run on the media image with the source tree
 mounted (see the CPython 3.15.2 build section). The former defaults, including
-`tensorfold-v100:media-dav1d-candidate@sha256:7c547c67e4783f3767b0cb2f88587331b61cef6b4adb595548f7a19deab8ef91`,
+`providerone-v100:media-dav1d-candidate@sha256:7c547c67e4783f3767b0cb2f88587331b61cef6b4adb595548f7a19deab8ef91`,
 remain historical component identities, with no registry publication claim.
 Framework metadata queries materialize their own lazy cuDNN component before
 collecting mapped-library identity. This changes audit observation order, not

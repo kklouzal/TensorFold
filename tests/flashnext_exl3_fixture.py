@@ -14,7 +14,7 @@ import struct
 
 import torch
 
-from tensorfold.cuda.exl3 import format as fmt
+from providerone.cuda.exl3 import format as fmt
 
 T = "model.language_model."
 PROJECTIONS = ("gate_proj", "up_proj", "down_proj")

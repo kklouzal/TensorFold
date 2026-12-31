@@ -6,10 +6,10 @@ import threading
 
 import pytest
 
-from tensorfold.cuda import http as cuda_http
-from tensorfold.server import auth_http, http as shared_http
-from tensorfold.server.authentication import KeyStore, current_principal
-from tensorfold.server.request_limits import RequestLimit
+from providerone.cuda import http as cuda_http
+from providerone.server import auth_http, http as shared_http
+from providerone.server.authentication import KeyStore, current_principal
+from providerone.server.request_limits import RequestLimit
 from tests.test_api_keys_http import request
 from tests.test_cuda_thinking_controls import app_for
 

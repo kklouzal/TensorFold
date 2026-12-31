@@ -34,10 +34,10 @@ from packaging.tags import sys_tags
 from packaging.utils import canonicalize_name, parse_wheel_filename
 from packaging.version import Version
 
-ROLE_FILE = Path('/opt/tensorfold-calibration/tools/role.py')
-PRODUCER = Path('/opt/tensorfold-calibration')
-TEST_APP = Path('/opt/tensorfold-modelopt-test')
-TEST_STATE = Path('/opt/tensorfold-modelopt-test-state')
+ROLE_FILE = Path('/opt/providerone-calibration/tools/role.py')
+PRODUCER = Path('/opt/providerone-calibration')
+TEST_APP = Path('/opt/providerone-modelopt-test')
+TEST_STATE = Path('/opt/providerone-modelopt-test-state')
 ROOTS = frozenset(('pytest', 'coverage', 'pytest-cov', 'pytest-instafail', 'pytest-rerunfailures', 'pytest-timeout'))
 REPLACE = frozenset(('pytest',))
 TEST_FILE = 'tests/gpu/torch/quantization/test_tensor_quant_cuda.py'
@@ -78,7 +78,7 @@ def inventory(directory):
 
 def old_state():
     r = role()
-    state = r.read(Path(os.environ['TF_FOUNDATION_STATE']))
+    state = r.read(Path(os.environ['P1_FOUNDATION_STATE']))
     return r, state
 
 
@@ -442,14 +442,14 @@ def run(script, arguments):
 
 
 def prove_guarded_collection(torch):
-    if os.environ.get('TF_FOUNDATION_RUNTIME_PHASE') != 'cuda' or not os.environ.get('TF_DIAG_GUARD_NONCE'):
+    if os.environ.get('P1_FOUNDATION_RUNTIME_PHASE') != 'cuda' or not os.environ.get('P1_DIAG_GUARD_NONCE'):
         raise RuntimeError('GPU test collection requires the existing guarded CUDA bootstrap')
     r = role()
     r.provider_proof()
     if r.sha(ALLOCATOR_SOURCE) != ALLOCATOR_SHA:
         raise ValueError('frozen allocator admission helper changed')
     helper = runpy.run_path(str(ALLOCATOR_SOURCE))
-    receipt = helper['read_receipt'](os.environ['TF_DIAG_GUARD_RECEIPT'])
+    receipt = helper['read_receipt'](os.environ['P1_DIAG_GUARD_RECEIPT'])
     budgets = helper['check_live'](os.environ, receipt, time.monotonic_ns())
     total = int(torch.cuda.get_device_properties(0).total_memory)
     fraction = float(torch.cuda.memory.get_per_process_memory_fraction(0))
@@ -604,7 +604,7 @@ def run_pytest(source, output):
 
 def cpu_smoke():
     manifest = verify_runtime()
-    if os.environ.get('TF_FOUNDATION_RUNTIME_PHASE') != 'cpu':
+    if os.environ.get('P1_FOUNDATION_RUNTIME_PHASE') != 'cpu':
         raise RuntimeError('CPU test-environment smoke requires the managed no-device CPU phase')
     modules = {name: importlib.import_module(name) for name in
         ('torch', 'triton', 'transformers', 'pytest', 'coverage', 'pytest_cov',

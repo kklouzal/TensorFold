@@ -10,11 +10,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.geometry import UnitCosts, group_target, layer_groups
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.graphs import MODE_ROUND, buckets, verify_rows
-from tensorfold.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
+from providerone.cuda.geometry import UnitCosts, group_target, layer_groups
+from providerone.cuda.streams import Stream
+from providerone.families.gemma4.sm70 import engine as E
+from providerone.families.gemma4.sm70.graphs import MODE_ROUND, buckets, verify_rows
+from providerone.families.gemma4.sm70.ops import OP_AHEAD, OP_BATCH, OP_FORWARD, OP_LAYERS
 
 L = 6
 BLOCK = 3
@@ -155,7 +155,7 @@ class FakeEngine:
             self.paused = None
             return out
         if op == OP_BATCH:
-            from tensorfold.families.gemma4.sm70.graphs import looks_up
+            from providerone.families.gemma4.sm70.graphs import looks_up
             mode, bucket, count = a, b, c
             entries = [tuple(ids[3 * i:3 * i + 3]) for i in range(count)]
             rest, staged = list(ids[3 * count + d:]), None
@@ -215,7 +215,7 @@ class FakeEngine:
 def decoder(monkeypatch, engine=None):
     """The real Decoder's round code over ``FakeEngine`` (the prefix-cache owner surface stubbed: keep_before and
     keep_end record their place among the operations)."""
-    from tensorfold.cuda import sampling, tp_rows
+    from providerone.cuda import sampling, tp_rows
     monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: 0.0))
     monkeypatch.setattr(tp_rows, "greedy_tokens", lambda packet, n: packet.rows[:n])
 
@@ -535,7 +535,7 @@ def test_an_exact_repeat_is_ready_when_its_first_token_is_sampled(monkeypatch):
 # ------------------------------------------------------------------------------------------------- capacity
 
 def test_gemma_usage_reports_the_shared_pool_reading(monkeypatch):
-    from tensorfold.cuda.memory_gate import NoRoom
+    from providerone.cuda.memory_gate import NoRoom
     d = decoder(monkeypatch)
     e = d.e
     e.budget, e.token_bytes, e.target = 100 * 4096, 64, SimpleNamespace(alloc=4096)
@@ -563,7 +563,7 @@ def test_gemma_usage_reports_the_shared_pool_reading(monkeypatch):
     assert kv["pool_tokens"] == 6400 and kv["reserved_tokens"] == 1024 and kv["context_tokens"] == 102
     assert kv["prefix_cache_tokens"] == 60 * 64 - 1024 and kv["available_tokens"] == 6400 - 1024
     assert kv["max_request_tokens"] == 4096 and kv["usage_ratio"] == 0.16
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
     app = SimpleNamespace(engine=SimpleNamespace(scheduler=SimpleNamespace(decoder=d)))
     assert App._kv_reading(app, 104) == {"context_tokens": 104, "pool_tokens": 6400, "reserved_tokens": 1024,
                                          "available_tokens": 5376, "max_request_tokens": 4096}
@@ -585,7 +585,7 @@ def test_the_watermark_is_read_after_every_prompt_chunk(monkeypatch):
 def test_dflash_rounds_and_accepted_drafts_are_counted_by_width(monkeypatch, tmp_path):
     from test_server_stats import concurrent_app
 
-    from tensorfold.server import stats
+    from providerone.server import stats
     d, everyone, _ = scenario(monkeypatch)
     rounds, accepted = d.verify_rounds_by_active, d.accepted_by_active
     assert sum(rounds) > 0 and rounds[0] == 0
@@ -612,7 +612,7 @@ def test_mode_costs_are_each_group_s_own_device_time(monkeypatch):
     """DeepSeek-V4.1 RoundCosts (D-ST10): a batch's DFlash and serial groups update their (mode, bucket) costs from
     their own CUDA events, and round_ms from the batch's first to last event; host time since launch (which would
     include a prompt group queued ahead) is not used."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode
+    from providerone.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode
     d = decoder(monkeypatch)
     d.costs[(depth_mode(2), 1)] = d.costs[(depth_mode(2), 2)] = 8.0  # shallower depths of buckets 1 and 2
     d.depth_keys = {b: [(MODE_ROUND, b), (depth_mode(2), b)] for b in (1, 2)}
@@ -644,7 +644,7 @@ def test_drafting_streams_decode_serially_while_a_long_prompt_fills(monkeypatch)
     """DeepSeek-V4.1's fill bypass: from two admitted requests, a long fill (a chunk paused across rounds, or more
     than prompt_rows rows left) turns the drafting streams' rounds serial (taps kept); they draft again once it
     filled. Replies stay the serial ones."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL_TAPS
+    from providerone.families.gemma4.sm70.graphs import MODE_SERIAL_TAPS
     d = decoder(monkeypatch)
     decoding = stream(0, 20, 60)
     d.filling.append(decoding)
@@ -871,7 +871,7 @@ def test_an_idle_fence_collects_an_orphan_run_ahead_round(monkeypatch):
 def test_what_does_not_run_ahead(monkeypatch):
     """A stream added, a stream decided on the host (complete rows), a count that could end it, a shape that gathers
     complete rows, or a mode change (a long fill starts) keep the next round host-staged."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL
+    from providerone.families.gemma4.sm70.graphs import MODE_SERIAL
 
     def ready(*streams):
         d = decoder(monkeypatch)
@@ -907,7 +907,7 @@ def test_successor_is_the_host_acceptance():
     alphabet, with the greedy rule over two ranks' packets and device draws replacing some rows."""
     import itertools
 
-    from tensorfold.engine.draft_acceptance import accepted_prefix
+    from providerone.engine.draft_acceptance import accepted_prefix
     n = 3
     cases = list(itertools.product(range(3), repeat=2 * n - 1))
     k = len(cases)
@@ -942,7 +942,7 @@ def test_an_ahead_without_its_previous_round_is_refused():
     engine.last[(MODE_ROUND, 2)] = (1, None, None, None)                # another stream count
     with pytest.raises(RuntimeError, match="previous round of the same rows"):
         engine._run(OP_AHEAD, MODE_ROUND, 2, 2, 0, [])
-    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    from providerone.families.gemma4.sm70.graphs import lookup_mode
     engine.shapes[(lookup_mode(8), 2)] = SimpleNamespace(gather_all=False)   # host-staged rows, split attention
     engine.last[(lookup_mode(8), 2)] = (2, None, None, None)
     with pytest.raises(RuntimeError, match="previous round of the same rows"):
@@ -953,7 +953,7 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
     """With short rounds (one verify row fewer) the decoder picks the depth whose expected tokens per measured ms
     are higher from each stream's draft acceptance, learns that acceptance from its rounds (switching depth as it
     does), and every reply and every row the device ran stays on the serial chain."""
-    from tensorfold.families.gemma4.sm70.graphs import depth_mode
+    from providerone.families.gemma4.sm70.graphs import depth_mode
     MODE_SHORT = depth_mode(2)                                       # the rig's 3-row buckets, one row fewer
     d = decoder(monkeypatch)
     for b in buckets(STREAMS):
@@ -983,7 +983,7 @@ def test_adaptive_depth_takes_the_round_of_more_expected_tokens_per_ms(monkeypat
 
 def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
     """A bucket of several shallower depths takes the one of most expected tokens per ms (the deeper on a tie)."""
-    from tensorfold.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode, drafts
+    from providerone.families.gemma4.sm70.graphs import MODE_SERIAL, depth_mode, drafts
     d = decoder(monkeypatch)
     monkeypatch.setattr(d.e, "round_rows", {1: 6})
     d.costs.update({(MODE_ROUND, 1): 10.0, (depth_mode(3), 1): 7.0, (depth_mode(4), 1): 8.0,
@@ -1011,7 +1011,7 @@ def test_adaptive_depth_chooses_among_every_shallower_depth(monkeypatch):
 
 
 def test_copy_lookup_proposes_what_followed_the_last_match():
-    from tensorfold.families.gemma4.sm70.lookup import CopyLookup
+    from providerone.families.gemma4.sm70.lookup import CopyLookup
     ix = CopyLookup([1, 2, 3, 4, 5, 6, 7, 2, 3], match=2)
     assert ix.propose(3) == [4, 5, 6]                                # after the earlier (2, 3)
     ix.extend([4, 9, 2, 3])
@@ -1029,7 +1029,7 @@ def test_lookup_rounds_verify_copy_proposals_and_keep_the_serial_reply(monkeypat
     device ran stay on the serial chain."""
     import sys
 
-    from tensorfold.families.gemma4.sm70.graphs import looks_up, lookup_mode
+    from providerone.families.gemma4.sm70.graphs import looks_up, lookup_mode
     module = sys.modules[__name__]
     monkeypatch.setattr(module, "target", lambda pos, token: (token * 7 + 3) % 61)   # no position: a cycle
     d = decoder(monkeypatch)
@@ -1072,7 +1072,7 @@ def test_copy_proposals_of_a_media_prompt_hold_only_its_own_tokens():
 def test_lookup_round_wins_only_when_no_stream_is_slower(monkeypatch):
     """A lookup round needs more expected tokens per ms in total and at least each stream's DFlash pace: a stream
     without a copy run sharing the round with one keeps its DFlash round."""
-    from tensorfold.families.gemma4.sm70.graphs import lookup_mode
+    from providerone.families.gemma4.sm70.graphs import lookup_mode
     d = decoder(monkeypatch)
     monkeypatch.setattr(d.e, "round_rows", {2: 3})
     d.costs.update({(MODE_ROUND, 2): 10.0, (lookup_mode(8), 2): 12.0})
@@ -1101,7 +1101,7 @@ def test_split_layout_attends_in_one_tile_parts():
     slot and consecutive positions; unsplit and narrow layouts keep one entry a segment."""
     import torch
 
-    from tensorfold.families.gemma4.sm70.target import Layout
+    from providerone.families.gemma4.sm70.target import Layout
     lay = Layout(torch.device("cpu"), 16, 2, (2, 4), split=True)
     lay.stage([5, 9], [100, 300], [0] * 32)
     lay.upload()

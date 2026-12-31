@@ -4,9 +4,9 @@ import torch
 
 from tests.cuda.test_sm70_paged_attention import shard, sm70  # noqa: F401
 from tests.cuda.test_sm70_paged_attention_diagnostic import cache_for
-from tensorfold.cuda.sm70.reference_owner_tiles import ReferenceTiles, extension
-from tensorfold.families.qwen4_exp import kv_formats
-from tensorfold.families.qwen4_exp.cuda import history_owner as original
+from providerone.cuda.sm70.reference_owner_tiles import ReferenceTiles, extension
+from providerone.families.qwen4_exp import kv_formats
+from providerone.families.qwen4_exp.cuda import history_owner as original
 
 
 def exact(a, b):

@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.cuda import numa_memory as numa
+from providerone.cuda import numa_memory as numa
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA host registration")
 

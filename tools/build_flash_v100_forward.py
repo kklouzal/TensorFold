@@ -15,7 +15,7 @@ import urllib.request
 # One stdlib authority shared with host validation and the cold runtime loader.
 import sys
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'src'))
-from tensorfold.cuda.sm70.flash_v100_artifact import PIN, INPUTS, CUDA_FLAGS
+from providerone.cuda.sm70.flash_v100_artifact import PIN, INPUTS, CUDA_FLAGS
 
 
 
@@ -76,8 +76,8 @@ def download(root):
 def compile_component(root, output, jobs):
     import torch
     from torch.utils import cpp_extension
-    from tensorfold.cuda.sm70.foundation_headers import selected_headers
-    from tensorfold.cleanup import raise_failures
+    from providerone.cuda.sm70.foundation_headers import selected_headers
+    from providerone.cleanup import raise_failures
 
     if os.environ.get('NVIDIA_VISIBLE_DEVICES') != 'void' or torch.cuda.is_initialized():
         raise ValueError('compile-only requires a GPU-hidden SDK process without a CUDA context')
@@ -86,7 +86,7 @@ def compile_component(root, output, jobs):
     headers = selected_headers()
     if headers is None:
         raise ValueError('component compilation requires protected selected SDK headers')
-    owned = Path(__file__).resolve().parents[1] / 'src/tensorfold/cuda/sm70'
+    owned = Path(__file__).resolve().parents[1] / 'src/providerone/cuda/sm70'
     sources = [owned / 'flash_v100_forward.cpp', owned / 'flash_v100_forward.cu', root / 'kernel/forward.cu', root / 'kernel/forward_varlen.cu']
     files = [*sources, owned / 'flash_v100_forward.cuh', owned / 'prefill_dense_contracts.cuh', Path(__file__).resolve(),
         owned / 'flash_v100_NOTICE.txt', owned / 'flash_v100_LICENSE.txt']
@@ -109,7 +109,7 @@ def compile_component(root, output, jobs):
     cleanup = [None, None, None]
     unexpected_cuda = RuntimeError('compile-only process unexpectedly initialized CUDA')
     try:
-        module = cpp_extension.load(name='tf_fa_v100_forward_' + identity[:20], sources=list(map(str, sources)),
+        module = cpp_extension.load(name='p1_fa_v100_forward_' + identity[:20], sources=list(map(str, sources)),
             build_directory=str(directory), verbose=True, with_cuda=True, **options)
         for batch in (1, 256):
             assert module.compacted_workspace_bytes(batch) == 2 * batch * 2051 * 256 * 2 + 4 * (3 * batch + 2)
@@ -166,7 +166,7 @@ def compile_component(root, output, jobs):
 
 def seal_component(root, result, output):
     """Publish a new sealed directory from an actual compile receipt; never rebuild or install."""
-    from tensorfold.cuda.sm70 import flash_v100_artifact as artifact
+    from providerone.cuda.sm70 import flash_v100_artifact as artifact
     import re
 
     verify(root)
@@ -185,7 +185,7 @@ def seal_component(root, result, output):
     native_identity = artifact.file_record(native)
     if native_identity['sha256'] != record['module_sha256']:
         raise ValueError('sealing native ELF differs from compile receipt')
-    owned = Path(__file__).resolve().parents[1] / 'src/tensorfold/cuda/sm70'
+    owned = Path(__file__).resolve().parents[1] / 'src/providerone/cuda/sm70'
     for name in artifact.NATIVE_INPUTS:
         compiled = [sha for path, sha in record['owned_source_sha256'].items() if Path(path).name == name]
         if compiled != [artifact.file_record(owned / name)['sha256']]:

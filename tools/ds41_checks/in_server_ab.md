@@ -2,7 +2,8 @@
 
 **This is experiment code. It is never merged.** `in_server_ab.patch` adds it to the DeepSeek-V4.1 engine at commit
 `9fcee292`. The original ran on the eight GPUs on 2026-12-23 and 2026-12-24 and decided several kernel changes. This copy is
-rebased on `9fcee292` and cut down to its general part. It applies, compiles and passes the CPU tests of the verify graph,
+rebased on `9fcee292` and cut down to its general part. That commit is from before the project's change of name, so the patch
+and its variables use the old name. It applies, compiles and passes the CPU tests of the verify graph,
 but it **has not been run on GPUs**. Check it with a control variant (below) before you trust a result.
 
 ## Why

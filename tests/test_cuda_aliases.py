@@ -9,8 +9,8 @@ from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_
 
 pytest.importorskip("jinja2")
 
-from tensorfold import cli
-from tensorfold.cuda import server
+from providerone import cli
+from providerone.cuda import server
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import HI, app_for, events, request
 

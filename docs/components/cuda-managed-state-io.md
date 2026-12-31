@@ -4,8 +4,8 @@ How a start reads the file that describes the CUDA toolkit of a managed containe
 
 | | |
 | --- | --- |
-| Code | `_read_managed_state` in `src/tensorfold/cuda/build.py` |
-| Used | when a kernel is built in a container that sets `TF_FOUNDATION_STATE` (the [GB10 images](../../deploy/gb10/foundation.md)) |
+| Code | `_read_managed_state` in `src/providerone/cuda/build.py` |
+| Used | when a kernel is built in a container that sets `P1_FOUNDATION_STATE` (the [GB10 images](../../deploy/gb10/foundation.md)) |
 | A change must keep | the size limit, and both errors when reading and closing fail |
 
 - The file is JSON of at most 64 MiB. A larger file is refused.

@@ -9,7 +9,7 @@ clamp boundaries, signed zeros, infinities and NaN.
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.activations import swiglu
+from providerone.families.deepseek_v4.cuda.kernels.activations import swiglu
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -46,7 +46,7 @@ def _upstream():
     from torch.utils.cpp_extension import load_inline
 
     return load_inline(
-        "tf_v41_swiglu_oracle",
+        "p1_v41_swiglu_oracle",
         cpp_sources="void upstream_swiglu(torch::Tensor out, torch::Tensor gate, torch::Tensor up);",
         cuda_sources=_UPSTREAM,
         functions=["upstream_swiglu"],

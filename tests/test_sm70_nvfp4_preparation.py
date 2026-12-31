@@ -8,10 +8,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cli import build_parser
-from tensorfold.serve_options import check
-from tensorfold.families.qwen4_exp.cuda.sm70_weight_manifest import numerical_profile
-from tensorfold.cuda.sm70.nvfp4_layout import LINEAR_REFERENCE
+from providerone.cli import build_parser
+from providerone.serve_options import check
+from providerone.families.qwen4_exp.cuda.sm70_weight_manifest import numerical_profile
+from providerone.cuda.sm70.nvfp4_layout import LINEAR_REFERENCE
 
 
 @pytest.fixture
@@ -37,7 +37,7 @@ def test_prepared_identity_is_reused_without_replacement_and_conflicting_identit
 
 
 def test_growing_source_hash_is_bounded_to_opened_size_plus_one_byte(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import sm70_weight_manifest as authority
+    from providerone.families.qwen4_exp.cuda import sm70_weight_manifest as authority
 
     path = tmp_path / "growing.bin"
     path.write_bytes(b"abc")

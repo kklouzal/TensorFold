@@ -4,7 +4,7 @@ How the keys of the attention index are stored once across eight GPUs, instead o
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/cuda/compact_indexer.py`, `src/tensorfold/cuda/sm70/compact_indexer.*` |
+| Code | `src/providerone/families/qwen4_exp/cuda/compact_indexer.py`, `src/providerone/cuda/sm70/compact_indexer.*` |
 | Used | only by Flash Next on eight V100s (lane paused since November 2026); always on there |
 | A change must keep | one owner per key, and that a rollback restores the exact tail |
 

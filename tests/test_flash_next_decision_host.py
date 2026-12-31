@@ -7,9 +7,9 @@ import sys
 import threading
 import types
 import unittest
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
-ROOT = Path(os.environ.get('TF_DECISION_TEST_SRC', Path(__file__).resolve().parents[1] / 'src'))
+ROOT = Path(os.environ.get('P1_DECISION_TEST_SRC', Path(__file__).resolve().parents[1] / 'src'))
 
 
 def load_source(name, path, injected=None):
@@ -22,8 +22,8 @@ def load_source(name, path, injected=None):
     return module
 
 
-probabilities = load_source('decision_host_probabilities', 'tensorfold/engine/probabilities.py')
-prefixes = load_source('decision_host_prefixes', 'tensorfold/families/qwen4_exp/cuda/prefixes.py')
+probabilities = load_source('decision_host_probabilities', 'providerone/engine/probabilities.py')
+prefixes = load_source('decision_host_prefixes', 'providerone/families/qwen4_exp/cuda/prefixes.py')
 
 
 class Sampling:
@@ -45,7 +45,7 @@ def source_class(path, name, methods, injected):
     return namespace[name]
 
 
-Engine = source_class('tensorfold/families/qwen4_exp/cuda/engine.py', 'FlashNextEngine',
+Engine = source_class('providerone/families/qwen4_exp/cuda/engine.py', 'FlashNextEngine',
                       {'_limit', 'supports_logprobs', 'score_labels'},
                       {'Sampling': Sampling, 'LabelProbabilities': probabilities.LabelProbabilities, 'threading': threading})
 
@@ -139,7 +139,7 @@ class DecisionHostTests(unittest.TestCase):
         def budget(rows, live, *rest):
             seen.append(live)
             return 64 if live else rows
-        Decoder = source_class('tensorfold/families/qwen4_exp/cuda/multi.py', 'MultiDecoder', {'_pass_rows', 'pass_rows_for'},
+        Decoder = source_class('providerone/families/qwen4_exp/cuda/multi.py', 'MultiDecoder', {'_pass_rows', 'pass_rows_for'},
                                {'pass_limit': budget, 'PASS_MIN': 64})
         item = Decoder()
         item.controller = None

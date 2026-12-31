@@ -74,7 +74,7 @@ def test_valid_sse_keeps_optional_missing_hash_explicit(bench, monkeypatch):
 
 
 def test_usage_and_hash_without_text_pieces_cannot_claim_measured_rates(bench, monkeypatch):
-    payload = sse({"usage": {"completion_tokens": 4}, "tensorfold": {"token_sha": "abc"}})
+    payload = sse({"usage": {"completion_tokens": 4}, "providerone": {"token_sha": "abc"}})
     monkeypatch.setattr(bench.urllib.request, "urlopen", lambda *a, **kw: Response(payload))
     row = bench.stream("http://unused", "fixture", bench.PROMPTS[0], 16, 0, 123)
     assert "error" not in row and row["tokens"] == 4 and row["token_sha"] == "abc"
@@ -137,7 +137,7 @@ def test_strict_no_seed_is_refused_before_requests(bench, monkeypatch):
 
 def matrix_fixture():
     import hashlib
-    plan = {'schema': 'tensorfold.phase-matrix-plan-v1', 'run_identity': 'a' * 32, 'model': 'fixture',
+    plan = {'schema': 'providerone.phase-matrix-plan-v1', 'run_identity': 'a' * 32, 'model': 'fixture',
             'profile': 'q8', 'admin_cap': 24, 'levels': [1, 2, 32], 'context': 262144, 'tokens': 3,
             'reps': 1, 'inputs': [6], 'tokenizer_sha256': 'b' * 64, 'filler_ids': [7],
             'cohorts': [], 'excluded_levels': [32]}
@@ -212,7 +212,7 @@ def test_matrix_runner_keeps_one_service_denominators_raw_errors_and_actual_over
             if body is None and kwargs.get('path') == '/stats':
                 stats_calls[0] += 1
                 return {'server': {'instance_id': 'other' if fault == 'restart' and stats_calls[0] > 1 else 'one'},
-                        'object': 'tensorfold.stats',
+                        'object': 'providerone.stats',
                         'model': {'id': 'fixture', 'kv_dtype': 'int8', 'context_length': 262144},
                         'capacity_plan': {'session_capacity': {'resident_capacity': 24, 'configured_ceiling': 24,
                             'context_tokens': 262144, 'full_context_commitments': 24},
@@ -233,7 +233,7 @@ def test_matrix_runner_keeps_one_service_denominators_raw_errors_and_actual_over
             return {'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'natural text'}, 'finish_reason': 'length'}],
                     'usage': {'prompt_tokens': 6, 'completion_tokens': 3, 'total_tokens': 9,
                               'prompt_tokens_details': {'cached_tokens': 0}},
-                    'tensorfold': {'token_ids': [1, 2, 3],
+                    'providerone': {'token_ids': [1, 2, 3],
                                    'token_sha': 'wrong' if fault == 'hash' else __import__('hashlib').sha256(b'1,2,3').hexdigest()[:12], 'cached': 1 if fault == 'cached' else 0,
                                    'prefill_s': .2, 'decode_s': .4}}
     monkeypatch.setattr(live, 'Client', Client)
@@ -283,11 +283,11 @@ def repro_fixture():
         reply = {'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'text'}, 'finish_reason': 'length'}],
                  'usage': {'prompt_tokens': 64, 'completion_tokens': 128, 'total_tokens': 192,
                            'prompt_tokens_details': {'cached_tokens': 0}},
-                 'tensorfold': {'token_ids': ids, 'token_sha': hashlib.sha256(','.join(map(str, ids)).encode()).hexdigest()[:12],
+                 'providerone': {'token_ids': ids, 'token_sha': hashlib.sha256(','.join(map(str, ids)).encode()).hexdigest()[:12],
                                 'cached': 0, 'drafts': True, 'drafted': 100, 'accepted': 80}}
         digest = hashlib.sha256(json.dumps(body, sort_keys=True, separators=(',', ':')).encode()).hexdigest()
         cases.append({'index': index, 'body': body, 'body_sha256': digest, 'reference': reply})
-    return {'schema': 'tensorfold.raw-completion-repro-input-v1', 'model_configuration': configuration, 'cases': cases}
+    return {'schema': 'providerone.raw-completion-repro-input-v1', 'model_configuration': configuration, 'cases': cases}
 
 
 @pytest.mark.parametrize('fault', [None, 'hash', 'geometry', 'mode', 'configuration'])
@@ -336,7 +336,7 @@ def test_repro_runs_twenty_or_conditional_twenty_eight_and_retains_failures(benc
                     if fault == 'final-stats' and final_reads[0] == 2:
                         raise OSError('final stats failed')
                 return {'server': {'instance_id': 'changed' if fault == 'restart' and len(calls) > 2 else 'one'},
-                        'object': 'tensorfold.stats', 'model': data['model_configuration'],
+                        'object': 'providerone.stats', 'model': data['model_configuration'],
                         'capacity_plan': {'expert_parallel': {'tp': 8, 'pp': 1, 'etp': 4, 'ep': 2,
                             'implementation': 'owned-etp4-native-slots-v1'}, 'session_capacity': {'resident_capacity': 32, 'configured_ceiling': 32,
                             'context_tokens': 262144, 'full_context_commitments': 32},
@@ -352,7 +352,7 @@ def test_repro_runs_twenty_or_conditional_twenty_eight_and_retains_failures(benc
             if fault == 'transport' and index == 2:
                 raise transport
             reply = copy.deepcopy(data['cases'][index]['reference'])
-            runtime = reply['tensorfold']
+            runtime = reply['providerone']
             runtime.update(drafts=body['draft'], drafted=100 if body['draft'] else 0, accepted=80 if body['draft'] else 0)
             if fault in ('different', 'repeat-idle') and index == 2 and body['draft']:
                 runtime['token_ids'][6] = 555
@@ -459,7 +459,7 @@ def controlled_matrix(bench, monkeypatch, tmp_path, *, levels=(1, 2, 4), name='r
             if on_call is not None:
                 on_call(label, body, kwargs)
             if body is None and kwargs['path'] == '/stats':
-                return {'server': {'instance_id': 'one'}, 'object': 'tensorfold.stats',
+                return {'server': {'instance_id': 'one'}, 'object': 'providerone.stats',
                     'model': {'id': 'fixture', 'kv_dtype': 'int8', 'context_length': 262144},
                     'capacity_plan': {'session_capacity': {'resident_capacity': 24, 'configured_ceiling': 24,
                         'context_tokens': 262144, 'full_context_commitments': 24},
@@ -478,7 +478,7 @@ def controlled_matrix(bench, monkeypatch, tmp_path, *, levels=(1, 2, 4), name='r
             kwargs['observer']({}, ['bounded text'])
             return {'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': 'bounded text'}, 'finish_reason': 'length'}],
                     'usage': {'prompt_tokens': 6, 'completion_tokens': 3, 'total_tokens': 9, 'prompt_tokens_details': {'cached_tokens': 0}},
-                    'tensorfold': {'token_ids': [1, 2, 3], 'token_sha': hashlib.sha256(b'1,2,3').hexdigest()[:12],
+                    'providerone': {'token_ids': [1, 2, 3], 'token_sha': hashlib.sha256(b'1,2,3').hexdigest()[:12],
                                    'cached': 0, 'prefill_s': .2, 'decode_s': .4}}
     monkeypatch.setattr(live, 'Client', Client)
     args = NS(base='http://unused', model='fixture', output=tmp_path/(name+'.json'), timeout=1,

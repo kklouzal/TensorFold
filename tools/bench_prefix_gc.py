@@ -98,8 +98,8 @@ def _image(rng, args, layout):
     """A host table in ``HostTier.export``'s format, laid out in the 16 GiB/rank arena as a full production tier:
     sessions sharing a preamble, each a chain of row extents (their ids: full prefixes of the session's tokens) and
     entries (a turn's points, prefixes of the session, with one snapshot block each), until the arena is full."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import extent_bytes
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+    from providerone.families.deepseek_v4.cuda.prefix import extent_bytes
+    from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
     preamble = _message(rng, 20_000)
     sessions = args.extents // 3
     per = args.entries / sessions
@@ -165,7 +165,7 @@ def _census(owner):
 def _serve(owner, rng, args, timings):
     """Interleaved agent sessions: each turn re-sends the conversation plus a reply and a new message."""
     import numpy as np
-    from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+    from providerone.families.deepseek_v4.cuda.prefix import chunk_end
     preamble = _message(rng, 20_000)
     sessions = [preamble + _message(rng, int(rng.integers(args.min_tokens, args.serve_max_tokens * 3 // 4)))
                 for _ in range(args.sessions)]
@@ -223,15 +223,15 @@ def main() -> int:
 
     import numpy as np
     import torch  # noqa: F401  (rank 0's import graph)
-    import tensorfold.cli  # noqa: F401
-    import tensorfold.cuda.server  # noqa: F401
-    import tensorfold.families.deepseek_v4.cuda.engine  # noqa: F401
-    import tensorfold.families.deepseek_v4.serving_v41  # noqa: F401
-    from tensorfold.cuda import kv_persist
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
-    from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner
-    from tensorfold.families.deepseek_v4.cuda.target import BLOCK
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    import providerone.cli  # noqa: F401
+    import providerone.cuda.server  # noqa: F401
+    import providerone.families.deepseek_v4.cuda.engine  # noqa: F401
+    import providerone.families.deepseek_v4.serving_v41  # noqa: F401
+    from providerone.cuda import kv_persist
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import PackedLayout
+    from providerone.families.deepseek_v4.cuda.prefix import PrefixOwner
+    from providerone.families.deepseek_v4.cuda.target import BLOCK
+    from providerone.families.gemma4.sm70 import prefix_host
 
     prefix_host._to_slab = lambda slab, offset, tensor: tensor
     rng = np.random.default_rng(args.seed)

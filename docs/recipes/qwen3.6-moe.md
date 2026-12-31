@@ -18,12 +18,12 @@ More than one GPU, EXL3 and GGUF are not supported. Also on this page: [context 
 ## MLX 4-bit
 
 ```bash
-tensorfold pull TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP
-tensorfold serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --name bench
+providerone pull TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP
+providerone serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --name bench
 ```
 
 Tested revision: `81169a9bc511a27c1b4eedb77a2cd98ced431847` (20.9 GB). The weights are `mlx-community/Qwen3.6-35B-A3B-4bit`, in groups of 64, with
-routers and the shared-expert gate at 8 bits. That conversion lacks the MTP layer, so TensorFold's copy adds it as `mtp-4bit.safetensors`. The
+routers and the shared-expert gate at 8 bits. That conversion lacks the MTP layer, so ProviderOne's copy adds it as `mtp-4bit.safetensors`. The
 mlx-community folder works too once that file is in it.
 
 After loading, a GB10 has about 75 GB left for caches. Attention needs 20 KB a token and DeltaNet 63 MB a stream.
@@ -38,7 +38,7 @@ request, turns thinking off.
 ## NVFP4 with DFlash
 
 ```bash
-tensorfold serve /models/heretic-nvfp4 --backend cuda --name heretic \
+providerone serve /models/heretic-nvfp4 --backend cuda --name heretic \
   --drafter /models/qwen36-dflash --context 4096 --vram-experts auto \
   --draft-rows 8 --drafter-bits 16 --vram-experts-pin on
 ```
@@ -81,7 +81,7 @@ The native window is 262,144 tokens; the server takes it if memory allows. `--ya
 ## Several requests
 
 ```bash
-tensorfold serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --parallel 8 --name bench
+providerone serve TensorFold/Qwen3.6-35B-A3B-MLX-4bit-MTP --parallel 8 --name bench
 ```
 
 `--parallel N` decodes up to N requests in shared rounds, and every reply equals the same request served alone. A new prompt fills 1,024 tokens a
@@ -105,7 +105,7 @@ on the label requests at `--parallel 8`, as a lone stream replays the graphs.
 
 ## Measurements
 
-These are the numbers of the original project for the MLX checkpoint; this fork has not repeated them.
+These are the numbers of TensorFold, the original project, for the MLX checkpoint; ProviderOne has not repeated them.
 
 One DGX Spark (GB10) in NVIDIA's `pytorch:26.07-py3` container, checkpoint revision 81169a9, against vLLM serving
 `nvidia/Qwen3.6-35B-A3B-NVFP4` with MTP=3 on the same Spark (`vllm/vllm-openai`, prefix caching, chunked prefill,
@@ -136,11 +136,11 @@ reservation, 72.9 GB at 0.60.
 <a id="cuda-execution"></a>
 ## How it executes
 
-For developers. Code: `src/tensorfold/families/qwen3_5_moe/cuda/`.
+For developers. Code: `src/providerone/families/qwen3_5_moe/cuda/`.
 
 - **MLX prompts** use bf16 activations: 0.90-0.96x the speed of FP8 prompts from 2k to 128k, and 1.23-1.89x vLLM on NVIDIA's NVFP4 export
   from 2k to 64k. `--prefill-fp8` selects FP8 ([prompt precision](cuda.md#prompt-precision)).
-- **Verify windows** run the 27B's shared kernels, with experts from `src/tensorfold/cuda/experts.py`: the router's top 8 of 256 by fp32 logit (ties to
+- **Verify windows** run the 27B's shared kernels, with experts from `src/providerone/cuda/experts.py`: the router's top 8 of 256 by fp32 logit (ties to
   the lower id), weights renormalized over the eight, the shared expert as expert 256 with a sigmoid gate, summed in slot order. A (row, expert) pair
   gives the same bits in any window.
 - **Drafts.** A round first tries a copied continuation when the context repeats eight or more tokens, otherwise a chain of up to three MTP drafts. A

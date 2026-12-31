@@ -94,7 +94,7 @@ def classify_strict_frame(cells, control):
 
 
 def validate_report(report, *, case, image_id, source_commit):
-    require(report.get("schema") == "tensorfold.mtp-four-cell-diagnostic-v1" and report.get("case") == case
+    require(report.get("schema") == "providerone.mtp-four-cell-diagnostic-v1" and report.get("case") == case
             and report.get("image_id_declared") == image_id and report.get("source_commit_declared") == source_commit,
             "diagnostic capture identity differs")
     require(report.get("qualification") is False and report.get("P3_valid") is False
@@ -122,7 +122,7 @@ def validate_report(report, *, case, image_id, source_commit):
             and step["difference"].get("first_observed_retained_stage") == "attention_output"):
         validate_arithmetic_probe(step)
     origin = report.get("native_origin", {})
-    require(origin.get("missing_required_prefixes") == [] and any(row.get("name", "").startswith("tf_sm70_family_")
+    require(origin.get("missing_required_prefixes") == [] and any(row.get("name", "").startswith("p1_sm70_family_")
             for row in origin.get("mapped_elfs", [])) and not report.get("native_origin_failure_type"),
             "post-use native origin observation incomplete; not a numerical cause waiver")
     return "CONDITIONAL_MECHANISM_DIAGNOSTIC_ONLY"
@@ -426,7 +426,7 @@ class StageProbe:
         return record
 
     def bindings(self, weights):
-        from tensorfold.families.qwen4_exp.cuda import mtp, forward, glue
+        from providerone.families.qwen4_exp.cuda import mtp, forward, glue
         if self.stage in ("fc_e", "fc_h", "attention_projection", "logits"):
             owner = mtp if self.stage in ("fc_e", "fc_h") else forward
             selected = {"fc_e": weights.mtp.fc_e, "fc_h": weights.mtp.fc_h,
@@ -500,7 +500,7 @@ class SelectionProbe:
         self.order, self.width, self.cursor = order, width, 0
 
     def binding(self):
-        from tensorfold.cuda.sm70 import family_ops
+        from providerone.cuda.sm70 import family_ops
         original = family_ops.qsa_rows
         def observed(iq, pooled, pos0, scratch, rows, **kwargs):
             if self.cursor == 6:
@@ -694,26 +694,26 @@ def execute(args):
     primary, errors, report, torch = None, [], None, None
     try:
         import sys
-        import tensorfold
+        import providerone
         import torch
-        require("site-packages" in Path(tensorfold.__file__).parts, "installed runtime required")
+        require("site-packages" in Path(providerone.__file__).parts, "installed runtime required")
         require(torch.cuda.is_available() and torch.cuda.get_device_capability() == (7, 0), "actual SM70 required")
-        from tensorfold.cuda.sm70.software_binding import issue_source_binding
+        from providerone.cuda.sm70.software_binding import issue_source_binding
         software = issue_source_binding(required=True).record()
         # Test fixtures are canonical source inputs, never editable mirrors.
         from test_flashnext_sm70_mtp import _weights_with_stock_mtp_protocol
         from test_sm70_gguf_prepared import dense_fixture
         from test_flashnext_sm70_bound_graphs import _qualify_six_lanes, _qualify_mtp
-        from tensorfold.cuda.sm70 import family_ops
-        from tensorfold.families.qwen4_exp.cuda import padded_linears, mtp
-        from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
-        from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-        from tensorfold.families.qwen4_exp.cuda.decode import prefill
-        from tensorfold.families.qwen4_exp.cuda.state import Buffers
-        from tensorfold.families.qwen4_exp.cuda.forward import _kv_check
+        from providerone.cuda.sm70 import family_ops
+        from providerone.families.qwen4_exp.cuda import padded_linears, mtp
+        from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
+        from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+        from providerone.families.qwen4_exp.cuda.decode import prefill
+        from providerone.families.qwen4_exp.cuda.state import Buffers
+        from providerone.families.qwen4_exp.cuda.forward import _kv_check
         require(torch.version.git_version == "05adb434bd30d298eb408a72420b0496ee05f8e3", "pinned owned framework required")
         output = Output(args.out)
-        report = {"schema": "tensorfold.mtp-four-cell-diagnostic-v1", "qualification": False, "P3_valid": False,
+        report = {"schema": "providerone.mtp-four-cell-diagnostic-v1", "qualification": False, "P3_valid": False,
                   "image_id_declared": args.image_id, "source_commit_declared": args.source_commit,
                   "actual_runtime": {"torch": torch.__version__, "torch_git": torch.version.git_version,
                                      "cuda": torch.version.cuda, "python": sys.version}, "software": software,
@@ -1012,7 +1012,7 @@ def execute(args):
                 from .v100_native_contract_driver import observe_native_elfs
             else:
                 from v100_native_contract_driver import observe_native_elfs
-            origin = observe_native_elfs(["tf_sm70_family_"])
+            origin = observe_native_elfs(["p1_sm70_family_"])
             if report is not None:
                 report["native_origin"] = origin
             require(not origin["missing_required_prefixes"], "required post-use native origin absent")
@@ -1022,7 +1022,7 @@ def execute(args):
                 report["native_origin_failure_type"] = type.__dict__["__name__"].__get__(type(error))
     try:
         if report is None:
-            report = {"schema": "tensorfold.mtp-four-cell-diagnostic-v1", "qualification": False, "P3_valid": False, "completed": False}
+            report = {"schema": "providerone.mtp-four-cell-diagnostic-v1", "qualification": False, "P3_valid": False, "completed": False}
         report["retirement_verified"] = retirement_verified
         report["failed"] = primary is not None or bool(errors)
         report["error_types"] = [type.__dict__["__name__"].__get__(type(e)) for e in ([primary] if primary is not None else []) + errors]

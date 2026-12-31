@@ -1,7 +1,7 @@
 """Concurrent device admission must not charge NUMA archives as VRAM."""
 
-from tensorfold.families.qwen4_exp.cuda.multi import _tensors
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.multi import _tensors
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_flashnext_indexer_state import runtime
 
 

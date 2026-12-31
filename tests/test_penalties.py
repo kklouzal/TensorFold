@@ -1,9 +1,9 @@
-"""Presence/frequency/repetition penalties (tensorfold.engine.penalties): the OpenAI/vLLM rule, per verify row."""
+"""Presence/frequency/repetition penalties (providerone.engine.penalties): the OpenAI/vLLM rule, per verify row."""
 
 import numpy as np
 import pytest
 
-from tensorfold.engine.penalties import History, Penalties, penalize
+from providerone.engine.penalties import History, Penalties, penalize
 
 torch = pytest.importorskip("torch")
 
@@ -117,7 +117,7 @@ def test_extreme_repetition_never_makes_a_non_score(r):
 
 def test_the_dflash2_tree_policy_penalizes_each_node_by_its_path():
     """A node's children are ranked by penalized candidate scores counting the reply and the node's own path."""
-    from tensorfold.families.qwen3_5.cuda.draft_tree import best_first
+    from providerone.families.qwen3_5.cuda.draft_tree import best_first
 
     cands = np.array([[5, 6, 7, 8], [5, 6, 7, 8]])
     unary = np.array([[4.0, 3.0, 0.0, -1.0], [4.0, 3.5, 0.0, -1.0]])

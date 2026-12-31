@@ -9,10 +9,10 @@ import torch
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 from test_ds41_index_shard import build  # noqa: E402
 
-from tensorfold.cuda.sm70.ds41_index_select import Selection
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
+from providerone.cuda.sm70.ds41_index_select import Selection
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels.mu_topk import topk as index_topk
 
 
 def graph_us(fn, reps=8, iters=10):

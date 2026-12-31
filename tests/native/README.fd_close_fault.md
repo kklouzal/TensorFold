@@ -43,14 +43,14 @@ source03 provider approval: fifteen ordinary native tests passed without skips,
 source `e4f9e187`, binary `f4408452`. Root supplies that actual binary's mounted path.
 The maintained ROOT generic worker runs the phase in CPU mode with
 `entry_function="run"`, the fresh result directory as its sole path argument,
-and `TENSORFOLD_ROOT_REMOTE_QUALIFICATION=fd-owner-fault-v1`. It injects its
+and `PROVIDERONE_ROOT_REMOTE_QUALIFICATION=fd-owner-fault-v1`. It injects its
 authenticated `ROOT_NATIVE_HELPER`; the phase borrows that context for compiler
 and child logs, bounded reads and atomic receipts. The outer drains the same
 context after every child and log has retired. The CLI remains an isolated
 controller source seam; the generic function phase is the current helper gate.
 
 ```text
-TENSORFOLD_ROOT_REMOTE_QUALIFICATION=fd-owner-fault-v1
+PROVIDERONE_ROOT_REMOTE_QUALIFICATION=fd-owner-fault-v1
 argv=["fd09/run_root_native.py"]
 entry_function="run"
 path_arguments=["/results/fd-fault"]

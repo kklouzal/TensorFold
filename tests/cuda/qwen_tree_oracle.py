@@ -2,7 +2,7 @@
 
 import random
 
-from tensorfold.families.qwen3_5.cuda.multi import ONE, TREE, MultiDecoder
+from providerone.families.qwen3_5.cuda.multi import ONE, TREE, MultiDecoder
 
 V = 256
 

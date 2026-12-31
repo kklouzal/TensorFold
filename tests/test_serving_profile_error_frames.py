@@ -5,12 +5,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.streams import mark_error_state_retired
-from tensorfold.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
-from tensorfold.engine.grammar import GrammarError
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-from tensorfold.server import runtime
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda.streams import mark_error_state_retired
+from providerone.families.qwen4_exp.cuda.profile_construction import ConstructionFatal
+from providerone.engine.grammar import GrammarError
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.server import runtime
+from providerone.server.cancellation import RequestCancelled
 from test_flashnext_tp_scheduler import Decoder
 from test_serving_profile_transitions import pipeline, wait_until
 
@@ -125,7 +125,7 @@ def test_shared_exception_retires_every_supplied_state_and_renewed_traceback(tmp
             owner.error_outcome(current, states=(c,))
         assert calls == [((a,), True), ((b,), True), ((c,), True)]
         assert error.__traceback__ is None
-        assert "_tensorfold_request_state_retired" not in error.__dict__
+        assert "_providerone_request_state_retired" not in error.__dict__
 
 
 def test_previous_cleanup_certificate_cannot_authorize_a_new_unclean_operation(tmp_path, monkeypatch):
@@ -133,7 +133,7 @@ def test_previous_cleanup_certificate_cannot_authorize_a_new_unclean_operation(t
         owner, calls, notices = engines[0].serving_profiles, [], []
         engines[0].w.dflash2 = SimpleNamespace(
             retire_request_after_fence=lambda states, **kwargs: calls.append(states))
-        monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+        monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
         error = mark_error_state_retired(GrammarError("one instance reused"))
         owner.error_outcome(error)
         with pytest.raises(ConstructionFatal):

@@ -86,7 +86,7 @@ def test_backend_version_and_wheel_hash_are_recorded_without_override(producer, 
     assert receipt["source_type"] == "incremental-git-bundle"
     assert receipt["upstream_repository"] == producer.MODEL_OPT_UPSTREAM_REPOSITORY
     assert receipt["upstream_commit"] == producer.MODEL_OPT_UPSTREAM_COMMIT
-    assert receipt["source_repository"] == "https://github.com/kklouzal/TensorFold"
+    assert receipt["source_repository"] == "https://github.com/kklouzal/ProviderOne"
     assert receipt["source_bundle_path"] == producer.MODEL_OPT_BUNDLE_PATH
     assert receipt["source_bundle_sha256"] == producer.MODEL_OPT_BUNDLE_SHA256
     assert receipt["wheel_sha256"] == producer.sha(output / "nvidia_modelopt-0.0.0-py3-none-any.whl")

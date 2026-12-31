@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cleanup import finish, rollback
+from providerone.cuda.scheduler import Scheduler
+from providerone.cleanup import finish, rollback
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -17,7 +17,7 @@ FAMILIES = ("qwen3_5", "qwen3_5_moe")
 
 
 def publication(family, scheduler_type):
-    path = ROOT / "src/tensorfold/families" / family / "cuda/engine.py"
+    path = ROOT / "src/providerone/families" / family / "cuda/engine.py"
     tree = ast.parse(path.read_text())
     constructor = next(node for node in ast.walk(tree)
                        if isinstance(node, ast.FunctionDef) and node.name == "__init__")
@@ -94,7 +94,7 @@ def test_both_actual_constructor_startup_scopes_publish_before_start_and_preserv
 
 
 def test_actual_flashnext_constructor_cleanup_does_not_self_chain_the_startup_failure():
-    path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+    path = ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py"
     tree = ast.parse(path.read_text())
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
     constructor = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
@@ -123,7 +123,7 @@ def test_actual_flashnext_constructor_cleanup_does_not_self_chain_the_startup_fa
 
 
 def test_actual_flashnext_constructor_warms_before_starting_its_published_actor():
-    path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+    path = ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py"
     tree = ast.parse(path.read_text())
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
     constructor = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_initialize")
@@ -149,7 +149,7 @@ def test_actual_flashnext_constructor_warms_before_starting_its_published_actor(
 @pytest.mark.parametrize("policy", ["legacy", "fifo"])
 @pytest.mark.parametrize("rank", [None, 0, 1], ids=["single-device", "tp-leader", "tp-follower"])
 def test_actual_flashnext_startup_statements_defer_public_admission_until_warmup(policy, rank):
-    path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+    path = ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py"
     tree = ast.parse(path.read_text())
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
     constructor = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "__init__")
@@ -244,8 +244,8 @@ def test_actual_flashnext_startup_statements_defer_public_admission_until_warmup
 
 def test_actual_fifo_decoder_still_requires_public_principal_and_enqueue_ticket():
     pytest.importorskip("torch")
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     decoder = object.__new__(MultiDecoder)
     decoder.admission_policy = "fifo"

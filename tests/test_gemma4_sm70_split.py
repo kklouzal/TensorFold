@@ -1,10 +1,10 @@
 """Gemma 4 SM70 Decoder: a prompt chunk runs in layer groups while streams decode (engine.Decoder._plan/_fill),
 against a recording fake engine. No GPU."""
 
-from tensorfold.cuda.geometry import UnitCosts
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70.ops import OP_FORWARD, OP_LAYERS
+from providerone.cuda.geometry import UnitCosts
+from providerone.cuda.streams import Stream
+from providerone.families.gemma4.sm70 import engine as E
+from providerone.families.gemma4.sm70.ops import OP_FORWARD, OP_LAYERS
 
 L = 30
 
@@ -121,11 +121,11 @@ def test_prefill_rows_are_bounded_by_the_native_prompt_kernels(monkeypatch):
 
     import pytest
 
-    from tensorfold import serve_options
-    from tensorfold.cuda.geometry import PREFILL_ROWS_ENV
-    from tensorfold.cuda.sm70 import gemma4_native
-    from tensorfold.families import gemma4
-    from tensorfold.families.gemma4.sm70 import target
+    from providerone import serve_options
+    from providerone.cuda.geometry import PREFILL_ROWS_ENV
+    from providerone.cuda.sm70 import gemma4_native
+    from providerone.families import gemma4
+    from providerone.families.gemma4.sm70 import target
 
     assert target.MAX_PROMPT_ROWS is gemma4_native.MAX_PROMPT_ROWS == 1024
     family = SimpleNamespace(model_type="gemma4", package=gemma4)
@@ -148,7 +148,7 @@ def test_the_first_long_prompt_is_cut_from_the_second_warm_forward(monkeypatch):
     collectives), and the prompt transient is the first forward's (_warm_prompt)."""
     import torch
 
-    from tensorfold.cuda.geometry import group_target, layer_groups
+    from providerone.cuda.geometry import group_target, layer_groups
 
     class Event:
         def __init__(self, at):

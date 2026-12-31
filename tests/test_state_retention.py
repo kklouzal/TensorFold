@@ -5,9 +5,9 @@ import numpy as np
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
-from tensorfold.families.qwen4_exp.cuda.state_retention import state_inventory
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.families.qwen4_exp.cuda.state_retention import state_inventory
 from test_dspark_taps_forward import cpu_weights
 
 
@@ -50,7 +50,7 @@ def test_actual_recovery_versions_are_inventoried_or_refused(materialized):
 
 
 def test_restore_resource_projection_matches_actual_new_payloads_and_excludes_full_windows(materialized, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.state_retention import state_restore_plan, state_restore_resources
+    from providerone.families.qwen4_exp.cuda.state_retention import state_restore_plan, state_restore_resources
 
     state = materialized
     inventory = state_inventory(state, recoveries=(state.snapshot(),), recovery_versions=1)
@@ -72,8 +72,8 @@ def test_restore_resource_projection_matches_actual_new_payloads_and_excludes_fu
 
 
 def test_new_turn_resource_projection_drops_parent_recovery_allocations(materialized):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.state_retention import state_restore_resources
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.state_retention import state_restore_resources
 
     inventory = state_inventory(materialized, recoveries=(materialized.snapshot(),), recovery_versions=1)
     value = state_restore_resources(materialized, ((inventory.metadata, inventory.specs),),
@@ -82,8 +82,8 @@ def test_new_turn_resource_projection_drops_parent_recovery_allocations(material
 
 
 def test_physical_rebind_reuses_owned_canonical_bytes_without_a_python_token_archive(materialized, monkeypatch):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import state_retention
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import state_retention
 
     stream = Stream([1, 2, 3, 4], 3, draft=False)
     old = state_inventory(materialized, stream=stream, recovery_versions=0)
@@ -116,7 +116,7 @@ def test_unresolved_target_rows_cannot_be_published_as_retained_state(materializ
 def test_actual_eight_rank_unique_history_relocates_all_bytes_to_different_slot():
     from types import SimpleNamespace
 
-    from tensorfold.families.qwen4_exp.cuda.state_retention import commit_state_restore, state_restore_plan
+    from providerone.families.qwen4_exp.cuda.state_retention import commit_state_restore, state_restore_plan
     from test_flashnext_history_placement import _seed_zero_indexer_prefix
     from test_sm70_rotorquant_state import model
 
@@ -161,7 +161,7 @@ def test_actual_eight_rank_unique_history_relocates_all_bytes_to_different_slot(
 
 
 def test_tentative_mtp_pages_and_pools_are_never_marked_immutable_backing():
-    from tensorfold.families.qwen4_exp.cuda.state_retention import _history_parts
+    from providerone.families.qwen4_exp.cuda.state_retention import _history_parts
     from test_sm70_rotorquant_state import model
 
     value = State(model(), 256, 4, "fp16", limit=256)
@@ -182,9 +182,9 @@ def test_tentative_mtp_pages_and_pools_are_never_marked_immutable_backing():
 def test_new_turn_rewinds_restored_mtp_proposal_base_and_device_counter():
     from types import SimpleNamespace
 
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
-    from tensorfold.families.qwen4_exp.cuda.state_retention import commit_state_restore, state_restore_plan
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.state_retention import commit_state_restore, state_restore_plan
     from test_compact_indexer import begin
     from test_flashnext_history_placement import _seed_zero_indexer_prefix
     from test_sm70_rotorquant_state import model

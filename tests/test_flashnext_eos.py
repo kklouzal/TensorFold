@@ -7,8 +7,8 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("triton")          # Flash Next's CUDA weights import its triton kernels
 
-from tensorfold.families.qwen4_exp.cuda.weights import Config
-from tensorfold.token_metadata import resolve_eos
+from providerone.families.qwen4_exp.cuda.weights import Config
+from providerone.token_metadata import resolve_eos
 from tests.checkpoint_metadata_fixture import write_checkpoint_metadata as checkpoint
 
 IM_END, ENDOFTEXT = 248046, 248044

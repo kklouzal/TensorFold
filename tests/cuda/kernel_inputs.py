@@ -18,7 +18,7 @@ def wide(shape, lo: int, hi: int, seed: int) -> torch.Tensor:
 def gdn_inputs(rows: int, seed: int):
     """Flash Next GatedDeltaNet step inputs: projections, conv state and weights, state, A_log, dt, norm weight."""
 
-    from tensorfold.families.qwen4_exp.cuda import gdn
+    from providerone.families.qwen4_exp.cuda import gdn
 
     g = torch.Generator(device="cuda").manual_seed(seed)
     p = (torch.randn((rows, gdn.PW), generator=g, device="cuda") * 0.5).to(torch.bfloat16)

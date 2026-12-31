@@ -6,9 +6,9 @@ import time
 
 import pytest
 
-from tensorfold.server.api_records import (ApiRecordLimits, ApiRecordStore, RecordCapacity,
+from providerone.server.api_records import (ApiRecordLimits, ApiRecordStore, RecordCapacity,
                                            RecordConflict, RecordNotFound, RecordOperation, current_operation)
-from tensorfold.server.errors import RequestError
+from providerone.server.errors import RequestError
 
 
 def limits(**changes):
@@ -177,10 +177,10 @@ def test_expiry_reclaims_only_expired_response_not_descendant_snapshot(tmp_path,
     try:
         with begin(store) as operation:
             operation.commit(response("resp_one"))
-        monkeypatch.setattr("tensorfold.server.api_records.time.time", lambda: now + 5)
+        monkeypatch.setattr("providerone.server.api_records.time.time", lambda: now + 5)
         with begin(store, "resp_child", parent="resp_one") as operation:
             operation.commit(response("resp_child"))
-        monkeypatch.setattr("tensorfold.server.api_records.time.time", lambda: now + 11)
+        monkeypatch.setattr("providerone.server.api_records.time.time", lambda: now + 11)
         assert store.get("resp_one", principal="alice") is None
         with begin(store, "resp_next", parent="resp_child") as operation:
             assert len(operation.history) == 4
@@ -195,7 +195,7 @@ def test_private_exclusive_database_owner_and_explicit_limits(tmp_path):
     try:
         with pytest.raises(BlockingIOError):
             ApiRecordStore(path, limits=limits())
-        record = {"schema": "tensorfold.api-record-limits", "version": 1, **limits().__dict__}
+        record = {"schema": "providerone.api-record-limits", "version": 1, **limits().__dict__}
         assert ApiRecordLimits.from_record(json.loads(json.dumps(record))) == limits()
         for invalid in ([], {**record, "version": True}, {**record, "unknown": 1}, {k: v for k, v in record.items() if k != "max_items"}):
             with pytest.raises(ValueError):
@@ -280,7 +280,7 @@ def test_expiry_notifies_only_its_response_alias_after_durable_removal(tmp_path,
     try:
         with begin(store) as operation:
             operation.commit(response("resp_one"))
-        monkeypatch.setattr("tensorfold.server.api_records.time.time", lambda: now + 6)
+        monkeypatch.setattr("providerone.server.api_records.time.time", lambda: now + 6)
         assert store.get("resp_one", principal="alice") is None
         assert events == [(("alice", "response:resp_one"), {"generation": 1, "reason": "expired"})]
         assert store.get("resp_one", principal="alice") is None and len(events) == 1
@@ -299,7 +299,7 @@ def test_failed_abort_listener_retains_original_primary_and_operation_owner(stor
             raise primary
         assert caught.value is primary and store._failure is cleanup
         assert store._operations.get(operation.token) is operation
-        assert operation in primary._tensorfold_retained_owners
+        assert operation in primary._providerone_retained_owners
         with pytest.raises(RuntimeError, match="containment"):
             store.check_health()
     finally:
@@ -351,7 +351,7 @@ def test_supplied_item_id_does_not_require_unneeded_uuid_acquisition(store, monk
     conversation = store.create_conversation("alice", metadata={}, items=[])["id"]
     def unavailable():
         raise OSError("new UUID acquisition unavailable")
-    monkeypatch.setattr("tensorfold.server.api_records.uuid.uuid4", unavailable)
+    monkeypatch.setattr("providerone.server.api_records.uuid.uuid4", unavailable)
     supplied = {"id": "msg_supplied/日本", "role": "user", "content": "preserved"}
     with store.mutation("alice", [supplied], conversation=conversation) as operation:
         store.add_items("alice", conversation, operation.added, operation=operation)
@@ -361,7 +361,7 @@ def test_supplied_item_id_does_not_require_unneeded_uuid_acquisition(store, monk
 
 
 def test_valid_empty_tool_text_arguments_and_nullable_request_flags_are_preserved(store):
-    from tensorfold.server.responses_translate import messages, translate
+    from providerone.server.responses_translate import messages, translate
     items = store.normalize_items("alice", [
         {"type": "function_call", "call_id": "call_one", "name": "tool", "arguments": ""},
         {"type": "function_call_output", "call_id": "call_one", "output": [
@@ -506,7 +506,7 @@ def test_failed_response_is_durable_but_abort_generation_is_never_reused(tmp_pat
 
 
 def test_unpaired_surrogate_identifiers_refuse_before_acceptance(store):
-    from tensorfold.server.responses_translate import translate
+    from providerone.server.responses_translate import translate
     with pytest.raises(RequestError, match="UTF-8"):
         store.normalize_items("alice", [{"id": "msg_\ud800", "role": "user", "content": "text"}])
     for field in ("conversation", "previous_response_id"):

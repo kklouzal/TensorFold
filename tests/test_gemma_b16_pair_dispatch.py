@@ -3,8 +3,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.gemma4.cuda import forward
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda import forward
+from providerone.families.gemma4.cuda.weights import Config
 
 
 def target(policy):

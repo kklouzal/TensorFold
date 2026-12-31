@@ -6,9 +6,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+from providerone import cli, families
+from providerone.families import gemma4
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
 from tests.test_gemma_dflash_w4a16_cli import raw, family
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
@@ -57,8 +57,8 @@ def test_disabled_dflash_refused_before_config(monkeypatch, tmp_path, kwargs):
 @pytest.mark.parametrize('method', ['compressed-tensors', 'modelopt', 'affine'])
 @pytest.mark.parametrize('selected', [None, False, True])
 def test_family_only_true_and_current_profile(monkeypatch, tmp_path, method, selected):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine
     metadata = raw(method) if method != 'affine' else raw(quantization_config={'bits': 4, 'group_size': 64})
     monkeypatch.setattr(families, 'read_config', lambda *_: metadata)
     monkeypatch.setattr(precision, 'mode', lambda: precision.CHECKPOINT)
@@ -79,7 +79,7 @@ def test_family_only_true_and_current_profile(monkeypatch, tmp_path, method, sel
 
 @pytest.mark.parametrize('selected', [None, False])
 def test_e2b_omission_preserves_existing_path(monkeypatch, tmp_path, selected):
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone.families.gemma4.cuda import e2b_engine
     monkeypatch.setattr(families, 'read_config', lambda *_: raw(text_config={'enable_moe_block': False, 'hidden_size': 1536, 'num_hidden_layers': 35}))
     seen = []
     monkeypatch.setattr(e2b_engine, 'E2BEngine', lambda *a, **kw: seen.append(kw) or 'dense')
@@ -92,8 +92,8 @@ def test_e2b_omission_preserves_existing_path(monkeypatch, tmp_path, selected):
 
 @pytest.mark.parametrize('selected', [False, True])
 def test_real_server_forwarding(monkeypatch, tmp_path, request, selected):
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
     seen = []
     def engine(*a, **kw):
         seen.append(kw)

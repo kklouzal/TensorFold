@@ -27,10 +27,10 @@ class GateTests(unittest.TestCase):
 
     def make_spec(self):
         closure = {name: self.sealed(name, b'controlled host helper fixture\n') for name in gate.HELPERS}
-        oracle = {'schema': 'tensorfold.native-ragged-replay-input-v2', 'key': [28, 8],
+        oracle = {'schema': 'providerone.native-ragged-replay-input-v2', 'key': [28, 8],
                   'layouts': [[5, 5, 5, 5, 5, 1, 1, 1], [1, 5, 2, 4, 5, 3, 4, 4]],
                   'slots': 10, 'maximum_context_rows': 10, 'comparison': 'bit-exact', 'mtp_single_row_groups': [3, 5, 6, 7]}
-        demand = self.sealed('demand.json', {'schema': 'tensorfold.source27.actual-graph-demand-result-v1',
+        demand = self.sealed('demand.json', {'schema': 'providerone.source27.actual-graph-demand-result-v1',
                                            'all8_event_and_histogram_census_identical': True})
         keys = [[role, n * rows, n] for n in (1, 2, 4, 8, 16, 24)
                 for rows in (range(1, 6) if n == 1 else (1, 5)) for role in ('verify', 'mtp')]
@@ -46,7 +46,7 @@ class GateTests(unittest.TestCase):
             'installed_check': {'root': str(self.root / 'installed'),
                 'inputs': self.sealed('installed/check-inputs.json', {'fixture': 'inputs'}),
                 'terminal': self.sealed('installed/container-result.json', {'fixture': 'terminal'})},
-            'profile': self.sealed('profile.json', {'schema': 'tensorfold.execution-profile-manifest', 'version': 1,
+            'profile': self.sealed('profile.json', {'schema': 'providerone.execution-profile-manifest', 'version': 1,
                 'artifacts': {'target/model.gguf': {'size': 1, 'sha256': 'c' * 64}}, 'preparation': prep}),
             'oracle': self.sealed('oracle.json', oracle), 'demand': demand,
             'model': {'gpus': [f'GPU-{i:08x}-0000-0000-0000-000000000000' for i in range(8)],
@@ -63,7 +63,7 @@ class GateTests(unittest.TestCase):
             return gate.validate_operation(spec)
 
     def go(self):
-        return {'schema': 'tensorfold.native-ragged-gate-root-go-v1', 'approved': True,
+        return {'schema': 'providerone.native-ragged-gate-root-go-v1', 'approved': True,
             'operation_sha256': 'f' * 64, 'controller_sha256': self.spec['controller_closure']['v100_ragged_replay_gate.py']['sha256'],
             'source_uid': self.spec['source']['source_uid'], 'image': self.spec['image'],
             'boot_id': Path('/proc/sys/kernel/random/boot_id').read_text().strip()}
@@ -152,16 +152,16 @@ class GateTests(unittest.TestCase):
         directory = out / 'qualification'
         directory.mkdir(parents=True)
         files = {path: {'sha256': str(i) * 64} for i, path in enumerate((
-            'src/tensorfold/families/qwen4_exp/cuda/engine.py',
-            'src/tensorfold/families/qwen4_exp/cuda/multi_graphs.py',
-            'src/tensorfold/families/qwen4_exp/cuda/exact_graphs.py',
-            'tools/v100_owned_qualification.py', 'src/tensorfold/cli.py'))}
+            'src/providerone/families/qwen4_exp/cuda/engine.py',
+            'src/providerone/families/qwen4_exp/cuda/multi_graphs.py',
+            'src/providerone/families/qwen4_exp/cuda/exact_graphs.py',
+            'tools/v100_owned_qualification.py', 'src/providerone/cli.py'))}
         sources = dict(zip(('engine', 'graph_controller', 'graph_policy', 'observer_tool'),
                            [row['sha256'] for row in list(files.values())[:4]]))
         policy = gate.object_json(Path(self.spec['profile']['path']).read_bytes())['preparation']['exact_graph_policy']
         layouts = gate.object_json(Path(self.spec['oracle']['path']).read_bytes())['layouts']
         for rank in range(8):
-            accounting = {'schema': 'tensorfold.native-ragged-accounting-v2', 'rank': rank,
+            accounting = {'schema': 'providerone.native-ragged-accounting-v2', 'rank': rank,
                 'catalogue': {**{name: policy['keys'] for name in ('available_keys', 'requested_keys', 'selected_keys', 'captured_keys')},
                     'evidence_sha256': self.spec['demand']['sha256'], 'declined_keys': []},
                 'capture_settlement': {'room_bytes': 1, 'budget_bytes': 2},
@@ -169,7 +169,7 @@ class GateTests(unittest.TestCase):
                              'workspace_bytes': 2 * 2**30, 'effective_device_floor_bytes': 4 * 2**30},
                 'quiescent_sample': {'physical_free_bytes': 8 * 2**30},
                 'actual_states': [{'logical_context': 262144, 'capacity': 262149, 'pos': 0, 'mtp_len': 0}] * 24}
-            row = {'schema': 'tensorfold.native-ragged-replay-oracle-v2', 'rank': rank,
+            row = {'schema': 'providerone.native-ragged-replay-oracle-v2', 'rank': rank,
                 'input_sha256': self.spec['oracle']['sha256'], 'runtime_sources': sources,
                 'resources': {'global_host_obligation_bytes': 123},
                 'cases': [{'exact': True, 'lengths': counts, 'rows': 28, 'participants': 8, 'slots': list(range(8))} for counts in layouts],
@@ -177,7 +177,7 @@ class GateTests(unittest.TestCase):
                 'accounting': {'before_probe': accounting, 'after_probe': accounting}}
             (directory / f'ragged-replay-rank-{rank}.json').write_text(json.dumps(row))
             startup = {'rank': rank, 'world': 8, 'state_count': 24, 'capability': [7, 0],
-                'tool_sha256': sources['observer_tool'], 'runtime_cli_sha256': files['src/tensorfold/cli.py']['sha256'],
+                'tool_sha256': sources['observer_tool'], 'runtime_cli_sha256': files['src/providerone/cli.py']['sha256'],
                 'history_host_obligation': {'global_bytes': 123, 'input_sha256': self.spec['oracle']['sha256']}}
             (directory / f'rank-{rank}.json').write_text(json.dumps(startup))
         frozen = {'files': files}

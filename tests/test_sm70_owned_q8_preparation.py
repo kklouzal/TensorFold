@@ -4,13 +4,13 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import history_owner as history
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import history_owner as history
 
 
 def test_cold_preparation_resolves_operator_in_selected_device_before_return(monkeypatch):
     from contextlib import contextmanager
-    from tensorfold.cuda.sm70 import family_native
+    from providerone.cuda.sm70 import family_native
     calls = []
     @contextmanager
     def device(value):
@@ -27,7 +27,7 @@ def test_cold_preparation_resolves_operator_in_selected_device_before_return(mon
 
 @pytest.mark.parametrize('device,capability', [('cpu', (7, 0)), ('cuda:0', (8, 0))])
 def test_cold_region_refusal_never_resolves_native_module(monkeypatch, device, capability):
-    from tensorfold.cuda.sm70 import family_native
+    from providerone.cuda.sm70 import family_native
     monkeypatch.setattr(torch.cuda, 'get_device_capability', lambda d: capability)
     monkeypatch.setattr(family_native, 'extension', lambda: pytest.fail('native resolution'))
     with pytest.raises(ValueError, match='SM70'):
@@ -81,7 +81,7 @@ def test_owned_operator_preserves_unsupported_autograd_and_inference_domain(faul
                                                   (True, 'sm70-paged-owner-rn-ex2-p2051-v1', False),
                                                   (False, 'sm70-paged-owner-q8-compact-v1', False)])
 def test_only_decode_RN_owner_retains_cold_capability_before_adoption(monkeypatch, prefill, family, prepared):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     owner = object.__new__(history.OwnerBuffers)
     owner._empty_resources()
     owner.prefill, owner.device, owner.rows = prefill, torch.device('cpu'), 1
@@ -98,7 +98,7 @@ def test_only_decode_RN_owner_retains_cold_capability_before_adoption(monkeypatc
 
 
 def test_cold_failure_keeps_configuration_uncommitted_and_original_exception(monkeypatch):
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     owner = object.__new__(history.OwnerBuffers)
     owner._empty_resources()
     owner.prefill, owner.device, owner.rows = False, torch.device('cpu'), 1

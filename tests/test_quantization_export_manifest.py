@@ -6,7 +6,7 @@ import struct
 
 import pytest
 
-from tensorfold.offline_quantization import export_manifest as export
+from providerone.offline_quantization import export_manifest as export
 
 
 def sha(value):
@@ -150,7 +150,7 @@ def test_atomic_no_overwrite_preserves_weights_and_refuses_existing_symlink(root
     path = root / export.MANIFEST_FILE
     assert json.loads(path.read_bytes()) == result
     assert (root / 'model.safetensors').read_bytes() == weights
-    assert not list(root.glob('.tensorfold-quant-*.tmp'))
+    assert not list(root.glob('.providerone-quant-*.tmp'))
     with pytest.raises(FileExistsError):
         export.write_export_manifest(root, provenance, unused_shared_kv_policy='omitted')
     path.unlink()
@@ -169,7 +169,7 @@ def test_publication_race_never_replaces_competing_manifest(root, provenance, mo
     with pytest.raises(FileExistsError):
         export.write_export_manifest(root, provenance, unused_shared_kv_policy='omitted')
     assert (root / export.MANIFEST_FILE).read_bytes() == b'other-owner'
-    assert not list(root.glob('.tensorfold-quant-*.tmp'))
+    assert not list(root.glob('.providerone-quant-*.tmp'))
 
 
 def test_post_link_fsync_error_reports_commit_and_keeps_complete_manifest(root, provenance, monkeypatch):
@@ -241,8 +241,8 @@ def test_metadata_replaced_after_parse_cannot_publish_unvalidated_version(root, 
 
 
 def test_writer_manifest_roundtrips_through_actual_loader_metadata_gate(root, provenance):
-    from tensorfold.cuda.capacity import headers
-    from tensorfold.families.gemma4.cuda.dense_loader import _manifest
+    from providerone.cuda.capacity import headers
+    from providerone.families.gemma4.cuda.dense_loader import _manifest
 
     (root / 'merges.txt').write_bytes(b'')
     expected = export.write_export_manifest(root, provenance, unused_shared_kv_policy='omitted')

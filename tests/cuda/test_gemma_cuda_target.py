@@ -10,11 +10,11 @@ from __future__ import annotations
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda.experts import ExpertLinear, Experts
-from tensorfold.families.gemma4.cuda.forward import ForwardResult, Gemma4Target, apply_rope, rms_norm
-from tensorfold.families.gemma4.cuda.linear import Linear
-from tensorfold.families.gemma4.cuda.state import Snapshot, capacity_bytes
-from tensorfold.families.gemma4.cuda.weights import Config, Gemma4Weights, Layer
+from providerone.families.gemma4.cuda.experts import ExpertLinear, Experts
+from providerone.families.gemma4.cuda.forward import ForwardResult, Gemma4Target, apply_rope, rms_norm
+from providerone.families.gemma4.cuda.linear import Linear
+from providerone.families.gemma4.cuda.state import Snapshot, capacity_bytes
+from providerone.families.gemma4.cuda.weights import Config, Gemma4Weights, Layer
 
 
 def config():

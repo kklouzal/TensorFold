@@ -1,4 +1,4 @@
-"""``--checkpoint-slots`` on the 27B's two-stream CUDA engine (needs TENSORFOLD_MLX_MODEL and TENSORFOLD_QWEN27_DRAFTER)."""
+"""``--checkpoint-slots`` on the 27B's two-stream CUDA engine (needs PROVIDERONE_MLX_MODEL and PROVIDERONE_QWEN27_DRAFTER)."""
 
 from __future__ import annotations
 
@@ -13,8 +13,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-MODEL = os.environ.get("TENSORFOLD_MLX_MODEL", "")
-DRAFTER = os.environ.get("TENSORFOLD_QWEN27_DRAFTER", "")
+MODEL = os.environ.get("PROVIDERONE_MLX_MODEL", "")
+DRAFTER = os.environ.get("PROVIDERONE_QWEN27_DRAFTER", "")
 CONTEXT = 8192
 
 
@@ -22,8 +22,8 @@ def _start(keep, capsys):
     """(kept states, startup line, estimated GiB) of a two-stream engine asked for ``keep`` (None: the default)."""
 
     if not (MODEL and Path(MODEL).is_dir() and DRAFTER and Path(DRAFTER).is_dir()):
-        pytest.skip("needs TENSORFOLD_MLX_MODEL and TENSORFOLD_QWEN27_DRAFTER")
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        pytest.skip("needs PROVIDERONE_MLX_MODEL and PROVIDERONE_QWEN27_DRAFTER")
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     engine = Qwen27Engine(Path(MODEL), Path(DRAFTER), max_rows=12, streams=2, context=CONTEXT, context_explicit=True,
                           keep=keep)

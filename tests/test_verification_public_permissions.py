@@ -39,7 +39,7 @@ class VerificationPermissions(unittest.TestCase):
         self.assertEqual(len(publication), 1)
         index = publication[0]
         operation = shlex.split(stage[index])[1:]
-        self.assertEqual(operation, ['chmod', '-R', 'a+rX', '/opt/TensorFold'])
+        self.assertEqual(operation, ['chmod', '-R', 'a+rX', '/opt/ProviderOne'])
         return rows, stage, index, operation
 
     def test_publication_covers_all_verification_copies_and_inherited_sources(self):
@@ -48,10 +48,10 @@ class VerificationPermissions(unittest.TestCase):
         self.assertTrue(copies)
         self.assertGreater(index, max(copies))
         for name in ('tests', 'deploy', 'tools', 'CHANGELOG.md'):
-            self.assertIn(f'COPY {name} /opt/TensorFold/{name}', stage[:index])
-        self.assertIn('COPY docs/api.md /opt/TensorFold/docs/api.md', stage[:index])
-        self.assertIn('COPY src /opt/TensorFold/src', rows[:rows.index('FROM application AS verification')])
-        self.assertLess(index, stage.index('WORKDIR /opt/TensorFold'))
+            self.assertIn(f'COPY {name} /opt/ProviderOne/{name}', stage[:index])
+        self.assertIn('COPY docs/api.md /opt/ProviderOne/docs/api.md', stage[:index])
+        self.assertIn('COPY src /opt/ProviderOne/src', rows[:rows.index('FROM application AS verification')])
+        self.assertLess(index, stage.index('WORKDIR /opt/ProviderOne'))
         self.assertFalse(any(line.startswith('RUN chmod ') for line in rows[:rows.index('FROM application AS verification')]))
 
     @unittest.skipUnless(os.name == 'posix', 'Linux verification image uses POSIX publication modes')

@@ -78,7 +78,7 @@ An experimental TP4/PP2 ETP2 D0 comparison on eight 32 GiB V100 SXM2 GPUs at
 window and 31 windows of 8,704 tokens. Both arms used runtime image
 `67b43e682057` and driver 580.178.04. The four visits ran in
 separate/shared/shared/separate order, with 86 timed requests and two warmups
-per visit on the cold 8K/512 production matrix. [Tested source `03ace3a4`](https://github.com/kklouzal/TensorFold/commit/03ace3a480bba768b3d50f89134853b118de1a55)
+per visit on the cold 8K/512 production matrix. [Tested source `03ace3a4`](https://github.com/kklouzal/ProviderOne/commit/03ace3a480bba768b3d50f89134853b118de1a55)
 
 | Metric | Shared versus separate |
 | --- | --- |
@@ -171,7 +171,7 @@ Run these two groups in separate fresh Python processes inside the matching
 application image, after its installed-wheel and SDK audits. Mount the frozen
 source read-only at `/source` and use `/source` as the working directory. The
 protocol group injects temporary application/runtime namespaces. Disable the
-unrelated Metal conftest for that group: preloaded real TensorFold modules would
+unrelated Metal conftest for that group: preloaded real ProviderOne modules would
 correctly fail the injected application's origin checks. Keep those guards and
 all assertions enabled.
 
@@ -219,7 +219,7 @@ two warmed C1 decode callbacks and two warmed C8 decode callbacks. The original
 callback executes once; other calls and rank processes continue their existing
 execution. The historical closed prefill-only trace contract stays separate.
 
-The JSON DATA has exactly `schema: tensorfold.scheduler-five-window-diagnostic-v1`,
+The JSON DATA has exactly `schema: providerone.scheduler-five-window-diagnostic-v1`,
 `scope: c1-prefill-c1decode2-c8decode2-v1` and five positive integer byte grants:
 `host_obligation_bytes`, `device_headroom_bytes`, `disk_bytes`,
 `cupti_inflight_buffer_bytes` and `native_log_bytes`. Administrators provide
@@ -407,7 +407,7 @@ to `/models` changes generated GGUF `config.json` path content and cannot reuse
 the original profile hash. Model roots cannot shadow runtime mounts or protected
 application paths. The original mismatched DATA packet remains blocked.
 Tool-origin checks retain every observed helper and alias. A colliding
-`tensorfold.*` module must match its logical path under the selected installed
+`providerone.*` module must match its logical path under the selected installed
 wheel root and that wheel's exact member content; host validation separately
 uses authenticated frozen application sources. A shared basename alone never
 grants tool or application authority. Whole-wheel/FD/SDK checks remain required.
@@ -774,7 +774,7 @@ MTP4 and the 10-key paid graph catalogue. The exact role tensor forecast was
 Captured graphs used 848 MiB within the remaining 1245 MiB allowance, preserving
 the original floor and workspace. All 24 placement receipts validated before
 generation and all eight ranks closed with 75 verify/62 MTP serving graph hits.
-Six complete texts and token-ID arrays match the Source19 Triton 3.2 TensorFold reference,
+Six complete texts and token-ID arrays match the Source19 Triton 3.2 ProviderOne reference,
 including the 64-token serial/MTP pair. The long Flash MTP request accepted
 31 of 67 drafted tokens; the reference accepted 32 of 70. Matching finite
 outputs does not establish identical intermediate numerics or general quality.
@@ -1161,12 +1161,12 @@ DGX Spark (GB10, SM 12.1), `--precision checkpoint`, bf16 KV, one stream. Its 23
   12.0). A 60 s FP8 GEMM stress at the export's shapes stayed within 0.0018-0.0027 relative error of an fp32
   reference.
 - Exactness on the checkpoint (context 4,096): drafted replies equal serial ones token for token, greedy and two
-  seeds, under `checkpoint`, `full` and the FP8-only math SM 8.9-10.x GPUs run. Through `tensorfold serve` (512
+  seeds, under `checkpoint`, `full` and the FP8-only math SM 8.9-10.x GPUs run. Through `providerone serve` (512
   tokens, both thinking modes, short and 4,096-token prompts), each greedy reply resumed from a cached prompt equals its
   cold run (seven cells).
 - Decode, 512 tokens: on the engine path at an 8,192-token context, 76.4 (code), 30.5 (chat), 81.1 (JSON) and 11.1
   (Hindi) tok/s greedy and 70.7 / 26.6 / 79.9 / 11.0 sampled (T 0.6, top-k 20, top-p 0.95), against 11.2-12.2
-  serially; a 16-row verify round took 96-97 ms and a draft 8-10 ms. Through `tensorfold serve` (one run a cell):
+  serially; a 16-row verify round took 96-97 ms and a draft 8-10 ms. Through `providerone serve` (one run a cell):
   greedy 31.0-48.3 tok/s with thinking and 32.8-52.6 without, at short and 4,096-token prompts. Hindi drafts almost
   nothing: the drafter scores only the vocabulary's first 98,304 ids and its control tokens.
 - Prefill on the engine path, each prompt cold: 1,745-1,753 / 2,574-2,581 / 2,221-2,327 tok/s at 4,096 / 16,384 /
@@ -1292,7 +1292,7 @@ it makes no cold-compilation or startup timing claim.
 
 The [machine-readable receipt](receipts/verification-cuda-remediation-20261017.json) records source, images,
 counts, baseline provenance, limits and evidence hashes. Raw development evidence remains in
-`/home/USER/tensorfold-remediate-20261017`; preceding failed logs and receipts remain unchanged.
+`/home/USER/providerone-remediate-20261017`; preceding failed logs and receipts remain unchanged.
 This closing documentation update preserves qualified runtime/test/build bytes; a future rebuild has its
 own wheel metadata and image identity.
 
@@ -1322,7 +1322,7 @@ test and build files unchanged. The immutable AMD64 runtime is
 verification is `sha256:9f1004f96f51ee9e21c39d661dc6bf64fc44856224a9c033ac4a4303dd61abe0`.
 README changes affect future wheel metadata; these image IDs identify the tested artifacts, not a later rebuild.
 The [machine-readable receipt](receipts/verification-api-stats-20261017.json) records inputs, gate scope and evidence hashes.
-Raw local evidence is retained in `/home/USER/tensorfold-resume-20261017`; it is not part of the ordinary build.
+Raw local evidence is retained in `/home/USER/providerone-resume-20261017`; it is not part of the ordinary build.
 
 The host is Linux AMD64, RTX PRO 2000 Blackwell 16 GB (SM120), approximately 62 GiB host RAM,
 70 W GPU power cap. The normal installed Python 3.12.3 image uses the existing CUDA 13.4.1 pins:
@@ -1360,7 +1360,7 @@ four concurrent replies matching solo references, statistics and Prometheus all 
 zero and normal requests produced no failure captures. SIGINT/container retirement passed with exit zero and no OOM.
 These bounded requests do not establish filled-context capacity or broad model quality.
 
-TensorFold never weakens an active strict request. Unsupported strict schemas and active grammar plus
+ProviderOne never weakens an active strict request. Unsupported strict schemas and active grammar plus
 `ignore_eos: true` are refused before generation/SSE. The consumer change
 [Harness `410bbbf`](https://github.com/kklouzal/Harness/commit/410bbbf8222c8f75e469b5a019dc88c712e54b66)
 keeps every schema and execution validator, explicitly chooses non-strict decoding for 22 audited executable tools,
@@ -1432,7 +1432,7 @@ bounded HTTP framing, authentication file/counter ownership, and whole-request
 decision admission. Applicable gates must run on the combined source.
 
 Reviewed source `dfb4669d6b98f26de9ecfd75d3ccf7e90ec747bf` also aligns the
-Harness with installed TensorFold 0.6.6, binds its two HTTP factory exports, and
+Harness with installed ProviderOne 0.6.6, binds its two HTTP factory exports, and
 validates label IDs before CUDA indexing. The ordinary probability arithmetic
 and kernels are retained. Native test corrections preserve collective startup
 and the fork's single shared EXL3 reader, with independent failure retirement.
@@ -1576,13 +1576,13 @@ operation-order reasoning does not establish their integrated performance.
 Flash Next's concurrent rounds read a step's codec status words in its sampling
 packet's host wait, read a window's n-gram rows behind the layers before their
 layer, run on static round tables at a fixed launch geometry, replay CUDA graphs
-captured within `TENSORFOLD_MULTI_GRAPH_MIB`, launch their decode kernels with
+captured within `PROVIDERONE_MULTI_GRAPH_MIB`, launch their decode kernels with
 programmatic dependent launch on GB10, and score and select every stream's
 sparse-attention blocks in one launch, long contexts' with an exact multi-CTA
 select. A GB10 A/B selected them on 2026-10-13: image `arm64-runtime-263d7203`
 served the deployed Flash Next snapshot (`2b170fa6…`) with the production flags
 (`rotorquant6-norm`, `--parallel 4`, MTP depth 4 at confidence 0.5, copy drafts)
-except `TENSORFOLD_MULTI_GRAPH_MIB=1024` (keys captured with and without PDL;
+except `PROVIDERONE_MULTI_GRAPH_MIB=1024` (keys captured with and without PDL;
 the default is 512 MiB), each alternative behind a benchmark-only switch in that
 one container. A cell ran every arm in mirrored order on one resumed
 (prefix-cached; at 300k each cell's first arm prefilled ~43k tokens first)
@@ -1662,7 +1662,7 @@ of ~30k to ~300k, 512-token replies) every reply equalled the previous build's t
 (mean +5.9%) and prompt passes 1.44 to 1.59x; the same build reproduced the previous build's reply tokens at
 ~30k, ~150k, ~300k and ~650k. On GB10 the trees' 8 x 4 shape decoded 0.1 to 0.5% faster than 4 x 4 in each of the
 five requests (mean +0.3%); this build runs 4 x 4 on every chip, and later sources pick the chain shape by chip
-(`CHAIN_ROWS` in `src/tensorfold/cuda/kernels/gdn.py`: 4 on sm_120 with 34 SMs, else 8, the shape before this build).
+(`CHAIN_ROWS` in `src/providerone/cuda/kernels/gdn.py`: 4 on sm_120 with 34 SMs, else 8, the shape before this build).
 Rejected: one pooled-key tile load per stream in concurrent index scoring (no measured gain: a tile's row programs
 already share it through L2). Full-model quality is unchanged by construction (identical tokens); four-stream
 throughput on GB10 was not measured.
@@ -1925,7 +1925,7 @@ then adds the final Dense EXL3 cleanup-fixture rerun. Each retains its actual so
 identity; earlier failed receipts are preserved. Native UID-1000 checks verified all 1,033
 qualified fixture files before and after the final rerun. This closes the scoped Linux CPU lane;
 current baseline model generation and CLI/API results are recorded separately. The selected Rotor7 decoder and new maintained native GPU test are not blanket-certified by this earlier CPU snapshot; their native/model evidence and completed frozen shipping-image/packaging qualification are separate.
-See [verification and development](../fork-reference.md#verification-and-development).
+See [verification and development](../reference.md#verification-and-development).
 
 ## Completed current installed CLI/API qualification
 
@@ -1957,7 +1957,7 @@ The initial same-serving-image GPU probe reported 15,868,952,576 free bytes/16,5
 ## Final release checks
 
 The service-limit inventory in this section records the earlier Linux and MLX
-integration checkpoint. See the [current Linux configuration](../fork-reference.md#service-generation-and-admission)
+integration checkpoint. See the [current Linux configuration](../reference.md#service-generation-and-admission)
 for the maintained serving flags.
 
 Serving can optionally bound CPU request ownership with three positive integer
@@ -2027,7 +2027,7 @@ independently: KL0/PPL1/top1all and KL0.0000254874/PPL1.00004297/top1all.
 Actual native attention was observed at6k contexts. The remaining measured
 long-case variation is recorded explicitly; this is not universal byte identity.
 The optimized profile is now a normal engine selection through
-`TENSORFOLD_SM70_PROFILE`, with reference default, pinned TP8 geometry and
+`PROVIDERONE_SM70_PROFILE`, with reference default, pinned TP8 geometry and
 65–8192 native attention scope/original Torch fallback. Live/API/performance
 selection and the separate expert-parallel full-model comparison remain pending.
 
@@ -2331,7 +2331,7 @@ quality remain unrun; no physical capacity or performance result is inferred.
 
 ## Generic native Host CPU and memory-node allowance
 
-The existing `tensorfold.native-contract-host-v1` resources may include both
+The existing `providerone.native-contract-host-v1` resources may include both
 `cpuset_cpus` and `cpuset_mems`, using sorted distinct integer ID lists (1–4,096
 IDs each, nonnegative signed-64-bit range). The pair is optional; a partial pair,
 invalid values, or an attempt to override the prepared model's sealed `numa`
@@ -2411,7 +2411,7 @@ The fresh r5 reference and candidate both completed on application source
 MTP depth4 and the C36 catalogue. Eight active requests used 256-token prompts
 and 16 forced continuation positions each. The reference disabled native-family,
 prepared-M32 and owned-Q8 preparation; the candidate enabled those declared
-preparation changes. Both kept incumbent GU, TensorFold down and TensorFold
+preparation changes. Both kept incumbent GU, ProviderOne down and ProviderOne
 prefill. This pair does not select among the other expert/backend combinations.
 
 Both owning CLIs and containers exited zero, with all eight closed, nonfailed

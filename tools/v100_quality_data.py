@@ -54,7 +54,7 @@ def object_file(path, expected, maximum=8 << 20):
 
 def authority(path, expected):
     value, data = object_file(path, expected)
-    if value.get("schema") != "tensorfold.sc117-quality-input-identity-v1":
+    if value.get("schema") != "providerone.sc117-quality-input-identity-v1":
         raise ValueError("actual SC117 identity schema required")
     for role in ("target", "mtp"):
         record = value.get(role)
@@ -88,12 +88,12 @@ def measure_frontend_binding():
     Whole-tree before/after hashes remain operator capture provenance; only the
     actually loaded Python closure and native/dependency identities are checked.
     """
-    import tensorfold
-    package_root = Path(tensorfold.__file__).resolve().parent
+    import providerone
+    package_root = Path(providerone.__file__).resolve().parent
     root = package_root.parent
     modules = {}
     for name, module in tuple(sys.modules.items()):
-        if not (name == 'tensorfold' or name.startswith('tensorfold.')) or not isinstance(module, types.ModuleType):
+        if not (name == 'providerone' or name.startswith('providerone.')) or not isinstance(module, types.ModuleType):
             continue
         file = module.__dict__.get('__file__')
         if type(file) is not str or Path(file).suffix != '.py':
@@ -110,7 +110,7 @@ def measure_frontend_binding():
     if not isinstance(native, types.ModuleType) or type(native.__dict__.get('__file__')) is not str:
         raise ValueError('native tokenizer must already be loaded by the normal frontend')
     native_sha = digest(read_regular(Path(native.__file__).resolve(), 64 << 20))
-    actual = {'schema': 'tensorfold.quality-frontend-execution-binding-v1',
+    actual = {'schema': 'providerone.quality-frontend-execution-binding-v1',
         'loaded_source_modules': modules, 'loaded_frontend_source_sha256': aggregate,
         'native_binary_sha256': native_sha, 'platform': sys.platform, 'machine': platform.machine()}
     for package in ('tokenizers', 'jinja2', 'markupsafe'):
@@ -247,7 +247,7 @@ class Publisher:
             (self.output / name).mkdir(mode=0o700)
 
     def put(self, name, data):
-        from tensorfold.offline_quantization.text_corpus import _write_new
+        from providerone.offline_quantization.text_corpus import _write_new
 
         if self.total + len(data) > MAX_OUTPUT:
             raise ValueError("quality output exceeds cumulative byte bound")
@@ -297,7 +297,7 @@ def build(corpus, short_contract, identity, identity_sha, output, frontend, *, g
     if frontend_guard is None:
         raise ValueError('current frontend execution binding guard required')
     binding = frontend_guard()
-    if type(binding) is not dict or binding.get('schema') != 'tensorfold.quality-frontend-execution-binding-v1':
+    if type(binding) is not dict or binding.get('schema') != 'providerone.quality-frontend-execution-binding-v1':
         raise ValueError('validated current frontend binding required')
     for case in cases:
         request, _ = object_file(corpus / case['request'], case['request_identity']['sha256'], MAX_BODY)
@@ -400,7 +400,7 @@ def build(corpus, short_contract, identity, identity_sha, output, frontend, *, g
     if frontend_guard() != binding:
         raise ValueError("frontend execution binding changed during DATA generation")
     result = {
-        "schema": "tensorfold.native-rn-quality-data-v1",
+        "schema": "providerone.native-rn-quality-data-v1",
         "seed": SEED,
         "source_generator": {
             "file": GENERATOR,
@@ -458,9 +458,9 @@ def frontend_files(directory, declared):
 
 def prepare_frontend(directory):
     # Both modes initialize exactly this normal frontend/publisher closure.
-    from tensorfold.token_metadata import load_tokenizer
-    from tensorfold.cuda.chat_template import ChatTemplate
-    from tensorfold.offline_quantization.text_corpus import _write_new
+    from providerone.token_metadata import load_tokenizer
+    from providerone.cuda.chat_template import ChatTemplate
+    from providerone.offline_quantization.text_corpus import _write_new
     tokenizer, template = load_tokenizer(directory), ChatTemplate(directory)
     def frontend(messages):
         return template.encode(tokenizer, template.render(messages, tools=None, enable_thinking=False))
@@ -472,7 +472,7 @@ def capture_identity(base, base_sha, directory, output, template, write_new):
     # No checkpoint payload is read: these remain SHA-bound declarations.
     rows = frontend_files(directory, base['frontend']['files'])
     binding = measure_frontend_binding()
-    current = {'schema': 'tensorfold.sc117-quality-input-identity-v1',
+    current = {'schema': 'providerone.sc117-quality-input-identity-v1',
                'target': base['target'], 'mtp': base['mtp'],
                'base_identity_sha256': base_sha,
                'checkpoint_scope': 'Target/MTP declarations inherited from pinned base; no weights loaded or physically verified.',

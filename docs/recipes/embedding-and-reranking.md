@@ -18,7 +18,7 @@ refuses the flags.
 Add the flags to the main model's command, after the main model:
 
 ```bash
-tensorfold serve MAIN_MODEL ... --tp 8 --embedding-model --rerank-model
+providerone serve MAIN_MODEL ... --tp 8 --embedding-model --rerank-model
 ```
 
 A flag without a directory serves the model of the table above. The first start downloads it from Hugging Face (1.5 GB and 1.2 GB, no

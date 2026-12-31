@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.memory_gate import MemoryGate, NoRoom
-from tensorfold.cuda.streams import PrefixCache
+from providerone.cuda.memory_gate import MemoryGate, NoRoom
+from providerone.cuda.streams import PrefixCache
 from tests.test_qwen27_prompt_end_cache_host import _decoder, _ids_of, _ids_state, cuda_modules  # noqa: F401
 
 pytestmark = pytest.mark.torch
@@ -29,7 +29,7 @@ def _held(dec) -> int:
 def _gated(m, total: int, monkeypatch):
     dec = _decoder(m)
     dec.row_bytes = dec.layer_bytes = 8            # the stand-in state: one layer of float32 keys and values
-    monkeypatch.setattr("tensorfold.cuda.geometry.ARENA_GRANULE", 4)   # its arenas map a row (4 bytes) at a time
+    monkeypatch.setattr("providerone.cuda.geometry.ARENA_GRANULE", 4)   # its arenas map a row (4 bytes) at a time
     dec.memory_gate = MemoryGate(1 << 62, reserve=0, live=lambda: total - _held(dec))
     return dec
 
@@ -67,7 +67,7 @@ def test_cached_prompt_ends_go_before_a_stream_waits(cuda_modules, monkeypatch):
 
 @pytest.mark.parametrize("phase", ["admit", "grow"])
 def test_queued_releases_are_reclaimed_only_after_a_physical_fit_failure(cuda_modules, monkeypatch, phase):  # noqa: F811
-    from tensorfold.cuda import kv_arena
+    from providerone.cuda import kv_arena
 
     m = cuda_modules
     dec = _gated(m, 1 << 30, monkeypatch)

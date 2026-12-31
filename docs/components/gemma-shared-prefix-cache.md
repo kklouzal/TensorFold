@@ -4,7 +4,7 @@ How Gemma 4 26B on one GPU keeps the state of earlier prompts and replies, so th
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/gemma4/cuda/prefix_archive.py` (GPU copies), `src/tensorfold/engine/prefix_blocks.py` (index and byte accounting, without Torch) |
+| Code | `src/providerone/families/gemma4/cuda/prefix_archive.py` (GPU copies), `src/providerone/engine/prefix_blocks.py` (index and byte accounting, without Torch) |
 | Used by | Gemma 4 26B on one GPU, on by default. It serves on the GB10 since 2026-11-11 |
 | Setting | `--prefix-cache-bytes N`; `0` turns the cache off |
 | Not this cache | the slot cache of Gemma on eight V100s, see [the last section](#the-slot-cache-of-eight-v100s) |

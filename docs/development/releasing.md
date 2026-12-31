@@ -39,8 +39,8 @@ The power limit is that host's own choice. Use what your power supplies carry, a
 ```bash
 set -a; . /path/to/ds41.env; set +a
 git switch python-0.6 && git pull --ff-only
-deploy/v100/ds41/build.sh tensorfold-v100:ds41-$(git rev-parse --short=8 HEAD)
-deploy/v100/ds41/kernels.sh tensorfold-v100:ds41-$(git rev-parse --short=8 HEAD)
+deploy/v100/ds41/build.sh providerone-v100:ds41-$(git rev-parse --short=8 HEAD)
+deploy/v100/ds41/kernels.sh providerone-v100:ds41-$(git rev-parse --short=8 HEAD)
 ```
 
 - The image holds one commit: `build.sh` refuses uncommitted changes. Commit documentation changes too before you build.
@@ -74,7 +74,7 @@ docker stop -t 305 "$PRODUCTION"
 # GPU tests, one GPU each (docs/testing-methodology.md)
 # forced decoding in the image of each version
 # test arms: own port, own state, small host tier
-DS41_PORT=8011 DS41_STATE=/srv/tensorfold/test-state DS41_KERNELS=/srv/tensorfold/test-kernels DS41_HOST_BYTES=17179869184 \
+DS41_PORT=8011 DS41_STATE=/srv/providerone/test-state DS41_KERNELS=/srv/providerone/test-kernels DS41_HOST_BYTES=17179869184 \
   deploy/v100/ds41/serve.sh ds41-test "$NEW_IMAGE" || exit 1
 for check in smoke prompt_features prompt_rows mixed_widths; do
   python3 tools/ds41_checks/$check.py --url http://127.0.0.1:8011 || exit 1
@@ -93,7 +93,7 @@ Every release that changes code passes this list on its own image. Limits are in
 | --- | --- | --- |
 | 1 | CPU tests of the changed files, compared with the base commit | no new failure |
 | 2 | GPU tests of the changed kernels and of everything that calls them | all pass, no unexplained skip |
-| 3 | `forced_decode.py`, new against the running version, unless every reply is bit-equal | upper end of the 95 % interval below +0.002 |
+| 3 | `forced_decode.py`, new against the running version, unless every reply is bit-equal ([an image from before 2026-12-31](../testing-methodology.md#the-release-gate-deepseek-v41) needs the older tool) | upper end of the 95 % interval below +0.002 |
 | 4 | `forced_decode.py rows` and the prompt pass, when prompts change | below +0.002; first 64 tokens below +0.01 |
 | 5 | `smoke.py`, `prompt_features.py`, `prompt_rows.py`, `mixed_widths.py` | every line that the running version passes |
 | 6 | `draft_yield.py`, when prompts or drafting change | tokens per round within the noise of the running version in every class |
@@ -115,7 +115,7 @@ the new server running (exit code 3): read its output, then decide. In the relea
 minutes (00:12:36 to 00:15:34 UTC).
 
 The new server gets the settings of `serve.sh` and `ds41.env`. Options that somebody added by hand when the old server was started are not
-repeated. For an API key, set `TENSORFOLD_API_KEY` to the server's keys: the script passes them on, and refuses to start a release if the old
+repeated. For an API key, set `PROVIDERONE_API_KEY` to the server's keys: the script passes them on, and refuses to start a release if the old
 server asks for a key that is not in it.
 
 Afterwards:
@@ -137,11 +137,11 @@ docker stop -t 305 NEW_CONTAINER && docker start OLD_CONTAINER
   middle; the old image on disk stays valid, but the newest chats must be computed again. The launcher logs the time it needs
   (`launcher: shutdown grace`).
 - **Saved chats carry a format number** (`KV_FORMAT` in
-  [`target.py`](../../src/tensorfold/families/deepseek_v4/cuda/target.py)). A server deletes an image of another format at its start. So the
+  [`target.py`](../../src/providerone/families/deepseek_v4/cuda/target.py)). A server deletes an image of another format at its start. So the
   first start of a release with a new format deletes the saved chats, and a rollback deletes the new ones. Chats are only computed
   again, nothing is lost for good, but every user waits once. Say so before such a release and get the operator's yes.
 - **The expert balance file has a version too** (`_VERSION` in
-  [`expert_balance_state.py`](../../src/tensorfold/families/deepseek_v4/cuda/expert_balance_state.py)). A new release rewrites an older
+  [`expert_balance_state.py`](../../src/providerone/families/deepseek_v4/cuda/expert_balance_state.py)). A new release rewrites an older
   file, and the old release then refuses to start with it. Copy `expert-balance.json` before the first start of such a release, and put
   the copy back for a rollback.
 - Raise `KV_FORMAT` whenever stored KV bytes change their meaning. Do not raise it for changes of last bits.

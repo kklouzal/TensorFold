@@ -6,7 +6,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen3_5.cuda.weights import Config  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Config  # noqa: E402
 from tests.checkpoint_metadata_fixture import write_checkpoint_metadata as checkpoint
 
 IM_END, ENDOFTEXT = 248046, 248044

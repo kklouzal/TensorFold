@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.dspark_context_graphs import ContextWorkspace
+from providerone.families.qwen4_exp.cuda.dspark_context_graphs import ContextWorkspace
 from test_dspark_cuda import absorb, bits, features, owner, provider
 
 
@@ -141,8 +141,8 @@ def test_projection_rejects_owned_input_alias_and_tracks_live_device_position_wi
 @pytest.mark.parametrize("cache", ("fp16", "int8"))
 def test_runtime_forward_graph_projection_preserves_target_and_ordinary_context_bytes(tmp_path, monkeypatch, cache):
     from test_dspark_runtime import assert_target, setup as make_setup
-    from tensorfold.families.qwen4_exp.cuda import dspark_context_graphs as module, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda import dspark_context_graphs as module, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     fixture = make_setup.__wrapped__(tmp_path, monkeypatch)
     w, _, runtime, _ = next(fixture)

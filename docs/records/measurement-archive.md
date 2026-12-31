@@ -17,7 +17,7 @@ settings. A later image or configuration requires its own qualification.
 #### GB10 Gemma 4 26B-A4B deployment checkpoints
 
 Current production on port `8888` is container `0aa83b4b`, runtime `e0bdd6b4` /
-source UID `1c166686`, from the [2026-11-11 foundation refresh](../fork-reference.md#pinned-container-stack)
+source UID `1c166686`, from the [2026-11-11 foundation refresh](../reference.md#pinned-container-stack)
 with the [shared-prefix cache replacement](#gemma-shared-prefix-cache). It keeps the
 same fixed profile: the accepted W4A16 DFlash D4 policy with sampled-verification
 clipping (`production-current` selects `deploy-w4-clipping-20261105-v1`). Comparative
@@ -456,7 +456,7 @@ Final quality acceptance, broader workloads and comparative optimization remain
 open. Three proposals are the balanced deployment choice from exploratory
 measurements, not a universal fastest-setting claim. Optimization continues.
 
-`tensorfold quantize plan ./original-bf16-model` remains a header-only
+`providerone quantize plan ./original-bf16-model` remains a header-only
 [planning command](../quantization.md#offline-nvfp4-planning), not a public
 conversion command. The separate experimental producer completed the
 1,024-sample E4B conversion used here: 258 active attention/MLP projections use
@@ -716,7 +716,7 @@ The compact arm's observed **sampled cgroup RAM peak** was approximately **45.21
 
 Separate completed controls include same-format sampling/drafting/grammar/logprob equality, a header-only EXL3 constructor comparison with a **17.17%** conditional reduction, and complete HTTP metadata operations where Linux reused connections improved while fresh-connection differences remained uncertain. They use distinct workloads/source identities and must not be added together as one speedup. The transport result is not model throughput. Exact conditions, intervals, startup costs and remaining gates are in [optimization validation](optimization-validation.md) and [RAM experts](../recipes/ram-experts.md).
 
-Earlier native ARM64 **GB10/SM 121** trials appear in the [deployment records](../../deploy/gb10/history/deployments-2026-10.md). The [Qwen recipe](../recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351) retains the 64 GB M5 Pro memory results from TensorFold 0.3.5.1 with MLX 0.31.2. Two-GPU execution, full KV pairing and head-shape coverage, and general 524k-context quality require separate CUDA checks.
+Earlier native ARM64 **GB10/SM 121** trials appear in the [deployment records](../../deploy/gb10/history/deployments-2026-10.md). The [Qwen recipe](../recipes/qwen3.8-27b.md#a-64-gb-m5-pro-on-0351) retains the 64 GB M5 Pro memory results from ProviderOne 0.3.5.1 with MLX 0.31.2. Two-GPU execution, full KV pairing and head-shape coverage, and general 524k-context quality require separate CUDA checks.
 
 #### Additional exercised checkpoints
 
@@ -853,7 +853,7 @@ prefix points at message boundaries with the pinned host tier, and the 175 ms de
 (180 W, image `67b43e682057`, source `aef6e42a`, `--parallel 32 --context 65536`), the 10-cell greedy screen measured
 30% to 177% higher prefill and higher whole-run output in every cell against the frozen 1Cat-vLLM deployment.
 Median per-user decode was higher at C1 and C8 4K and lower in the other cells. At C32 16K it measured 10.1 vs
-27.2 tok/s per user, with all 32 replies streaming concurrently on TensorFold and at most two in the reference run.
+27.2 tok/s per user, with all 32 replies streaming concurrently on ProviderOne and at most two in the reference run.
 The largest cell p99 inter-token gap was 177.5 ms. The standard short-prompt NLL test was bitwise unchanged
 after correcting sequence-parallel expert routing. On the larger 268-document corpus, prefill NLL rose by
 0.00190 nats/token against the historical `p1` build, with the increase concentrated in prompts of 1,024 tokens
@@ -1002,7 +1002,7 @@ checkpoint's calibrated FP4 activation math is SM12-only), FP32 residual stream,
 norms and cross-rank sums, FP16 KV, original BF16 tied head and router.
 
 Measured on source `6979425e` (working-tree snapshot in image `cf8c0ff6`),
-`TF_SMALL_GATHER_BYTES=262144`, C1, greedy, `--parallel 1`, context 32768,
+`P1_SMALL_GATHER_BYTES=262144`, C1, greedy, `--parallel 1`, context 32768,
 streaming chat with thinking off (decode = (N-1) / first-to-last content delta,
 512 tokens); single runs, descriptive rather than qualified:
 
@@ -1246,10 +1246,10 @@ C8 from 143.5/138.2 to 152.9/150.6 tok/s; greedy golden outputs identical.
 
 Per-layer tensor-parallel partials of 5-22 rows are reduced with a small row all-reduce on the
 NVLink mailboxes (`comm.all_reduce_rows`: rank-ordered FP32 sums rounded once to FP16, bitwise the
-gathered consumer's result) instead of being all-gathered as FP32; `TF_SMALL_ALLREDUCE=0` keeps
+gathered consumer's result) instead of being all-gathered as FP32; `P1_SMALL_ALLREDUCE=0` keeps
 the gather. Single runs on 8x V100 TP8/ETP4: C4 113/109 -> 118/121 tok/s, C8 144/146 -> 148/148,
 C1 unchanged, greedy oracle identical. The all-reduce admits rows while its mailbox regions fit
-`TF_SMALL_GATHER_BYTES` (rows <= 22 at 131072, <= 45 at 262144); with 262144 it also covers C8's
+`P1_SMALL_GATHER_BYTES` (rows <= 22 at 131072, <= 45 at 262144); with 262144 it also covers C8's
 40-row verify, and one A/B on the same HEAD snapshot (d7a90544, m-profile7h, new 56-core host) gave
 C8 153.3 vs 147.7 tok/s mean of 5 and 4 runs (C1 and C4 unchanged within noise, greedy oracle
 identical), so 262144 is the measured choice for SC117 TP8 serving with the all-reduce.
@@ -1259,9 +1259,9 @@ fell back to an NCCL FP32 all-gather past the LL mailboxes) use a bulk row all-r
 NVLink routes: the same rank-ordered FP32 reduce-scatter and single FP16 rounding (bitwise the
 gathered consumer's result), but payload moves as plain 16-byte stores in four row chunks, each
 published by a flag with the system-scope release/acquire pattern (`fence.acq_rel.sys`,
-`ld.acquire.sys`). Prompt rows keep their existing sums. `TF_SMALL_ALLREDUCE_BYTES` sets its per-rank
+`ld.acquire.sys`). Prompt rows keep their existing sums. `P1_SMALL_ALLREDUCE_BYTES` sets its per-rank
 FP32 partial ceiling (default 1,638,400 = 160 x 2560 rows, rounded to a multiple of 16 x world; `0`
-disables; at most 8 MiB); it applies only where `TF_SMALL_GATHER_BYTES` enables the mailboxes, and only
+disables; at most 8 MiB); it applies only where `P1_SMALL_GATHER_BYTES` enables the mailboxes, and only
 the tensor-parallel communicator allocates it (14.1 MiB per GPU at the default on the 8x V100 cube
 mesh). That allocation happens when the engine opens the communicator, before it samples device memory
 for admission, so admission's physical-free sample already excludes it. In-graph on 8x V100-SXM2
@@ -1463,7 +1463,7 @@ their launch grid was clamped to 65,535 blocks of 256 threads. Elements past
 16,776,960 per call were never written, and their rows kept stale buffer contents:
 normalization (rows × 4 streams × 2,560) past 1,638 rows in one prompt piece, the gate
 past 4,095 and stream mixing past 6,553. The deployed default prompt piece is 2,048
-rows (`TENSORFOLD_PREFILL_ROWS` unset), so every SC117 prompt longer than 1,638 tokens
+rows (`PROVIDERONE_PREFILL_ROWS` unset), so every SC117 prompt longer than 1,638 tokens
 was affected: its later prompt rows, the KV/DeltaNet history built from them, and the
 MTP drafter reading those streams. Short prompts were unaffected (golden-vg2 replies
 were identical before and after). The grids are now exact.
@@ -1479,7 +1479,7 @@ the fix it is 1.755 at both 2,048 and 1,792 rows. MTP acceptance on 4K prompts w
 from 26/64, 18/76 and 23/50 accepted drafts to 50/52, 49/53 and 47/51. Measurements
 from configurations with prompt pieces above 1,638 rows before this fix (2,048- and
 4,096-row trials and the deployed default) do not represent the model. The V100
-measurements in this section set `TENSORFOLD_PREFILL_ROWS=1024`, below every affected
+measurements in this section set `PROVIDERONE_PREFILL_ROWS=1024`, below every affected
 size, so they stand. Other kernels' launch grids were audited for the same clamp: every
 other clamped grid loops over its elements.
 
@@ -1668,7 +1668,7 @@ pair and rests mostly on one cell, so treat its size as uncertain.
 follower rank that slept in `poll()` for the leader's next command woke late when it ran
 on the leader's other socket (41–51 µs vs 1–7 µs, then a slower start), so ranks 4–7
 launched every verify about 0.33 ms after ranks 0–3. `ControlPipes.receive`
-(`src/tensorfold/cuda/control_pipes.py`) now polls without blocking for up to 20 ms
+(`src/providerone/cuda/control_pipes.py`) now polls without blocking for up to 20 ms
 (`RECEIVE_SPIN_SECONDS`) before it falls back to the blocking poll with the remaining
 timeout. Leader departure and timeouts are detected exactly as before. Each follower
 therefore keeps one CPU core busy for up to 20 ms after its previous command; an idle
@@ -1686,14 +1686,14 @@ rank failed, the other ranks were already inside a collective it skipped. The le
 never reached the acknowledgment comparison, so the cohort hung indefinitely (seen at C8
 with an owner-local compact-indexer refusal on rank 7). Now the leader confirms each
 follower that raised once every acknowledgment matches, and
-`src/tensorfold/families/qwen4_exp/cuda/tp_scheduler.py` bounds both waits:
+`src/providerone/families/qwen4_exp/cuda/tp_scheduler.py` bounds both waits:
 - A follower without that confirmation within `ERROR_AGREEMENT_S` (120 s) poisons the
   cohort. The supervisor then ends every rank.
 - A leader whose own operation raised waits for acknowledgments for the same bound,
   then poisons the cohort.
 
 Every rank that poisons its cohort, for this or any other reason, logs one line naming
-the failure and its cause (`[tensorfold] rank N: tensor-parallel cohort poisoned by
+the failure and its cause (`[providerone] rank N: tensor-parallel cohort poisoned by
 <type>: ... (cause <type>: ...)`), since the supervisor's retirement carries no reason.
 
 Failures raised alike on every rank keep their per-request outcome; the confirmation
@@ -1710,7 +1710,7 @@ C1). The SM70 family kernel `draft_pick` now applies the host chooser's packet c
 its greedy rule (maximum real FP32 score, lowest global ID among exact ties) on the
 device. Its few result words are copied into pinned memory before the status check's
 wait, so the pick needs no readback of its own
-(`src/tensorfold/families/qwen4_exp/cuda/draft_pick.py`). Errors keep the host chooser's
+(`src/providerone/families/qwen4_exp/cuda/draft_pick.py`). Errors keep the host chooser's
 precedence, and a possibly truncated tie falls back to the original chooser with its
 full-vocabulary repair. The confidence uses the same FP64 operations, so tokens and
 confidences are bitwise those of the host chooser (`tests/cuda/test_sm70_draft_pick.py`,
@@ -1724,13 +1724,13 @@ prefill +0.01%; golden-vg2 identical.
 **Faster QSA selection on V100, same selections (2026-11-18).** The SM70 QSA selector
 picks each verify or draft row's top 512 pooled key groups. The captured round selector,
 eager long decode rows, and prompt selection past 4096 groups share its radix selection
-(`select_greater` in `src/tensorfold/cuda/sm70/qsa_select512.cuh`). Two changes there:
+(`select_greater` in `src/providerone/cuda/sm70/qsa_select512.cuh`). Two changes there:
 - Each radix pass now finds its bin with a parallel scan over the 256 bin counts, instead
   of one thread walking them.
 - The final emission uses one block scan over contiguous per-thread segments, instead of
   one scan per 1024 scores.
 
-The round and eager scorers (`src/tensorfold/cuda/sm70/family.cu`) gain a second body
+The round and eager scorers (`src/providerone/cuda/sm70/family.cu`) gain a second body
 with one thread per pooled group and no warp shuffles. It keeps the key in registers and
 the row's query in shared memory, and replays `warp_sum`'s reduction tree in registers.
 Half×half products are exact in FP32, so the scores are bitwise identical. Each row
@@ -1798,7 +1798,7 @@ because the change only reorders host work and copies. The staging change alone 
 +1.59% (+0.90% trimmed, uncertain) on one earlier pair against `3a99113a`.
 
 **Faster SM70 GDN decode chains, same outputs (2026-11-18).** `chain_body` in
-`src/tensorfold/cuda/sm70/gdn.cu` runs every decode, verify and draft row through the
+`src/providerone/cuda/sm70/gdn.cu` runs every decode, verify and draft row through the
 GDN layers, via `chain_kernel` and `batch_chain_kernel`. It used to process each row
 completely before starting the next, with five block barriers per row. Only the
 delta-rule state update and the read-out depend on the recurrent state. Rows now run in
@@ -1914,7 +1914,7 @@ Cross-cutting software checkpoints, newest first. V100-specific checkpoints are 
 
 **CUDA correctness remediation (2026-10-17):** Qwen MoE private cache copies retain their attention arena identity. Stored-layout Triton QMM and prompt attention now express the selected CUDA FMA order explicitly; legacy Triton results can change where compiler-dependent contraction broke the promised parity. GLM weighted BF16 experts retain their family's separately rounded slot sum, while Flash Next's default FP32 FMA path stays unchanged. The Flash Next n-gram sum test uses independent exact arithmetic and checks the consuming kernel. GLM fixtures now exercise distinct vocabulary shards with native integer token IDs, and interrupted-build tests follow the pinned Torch lock protocol. [Arithmetic and buffer contracts](../components/cuda-kernel-contracts.md) describe the affected boundaries; source/image-specific [verification](optimization-validation.md#cuda-failure-remediation-2026-10-17) records the gates and limits. Final installed-image checks passed **7,642 CPU and 2,012 CUDA tests**, plus full-checkpoint API and three-format exactness checks; the [receipt](receipts/verification-cuda-remediation-20261017.json) identifies the qualified source and images.
 
-**Earlier API/statistics qualification (2026-10-17):** the API/statistics/strict-tool integration at source `2dd77a9a` passed affected installed CPU, focused GPU, three-format exactness and full-checkpoint HTTP checks on the RTX PRO 2000 Blackwell host. TensorFold enforces requested strict schemas or refuses unsupported constraints; the paired [Harness change](https://github.com/kklouzal/Harness/commit/410bbbf8222c8f75e469b5a019dc88c712e54b66) explicitly relaxes only audited tools with execution-time validation. Deploy that consumer change first. [Qualification and limits](optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17) identify the exact images, test results and retained baseline CUDA failures. The aggressive fresh-connection monitoring case did not meet the declared ±0.5% confidence bound; the warm consumer-shaped four-request result also remains inconclusive for two-sided equivalence. No overall instrumentation-overhead claim is made. No GB10 rollout, fresh ARM64 qualification or Apple execution was performed for this change.
+**Earlier API/statistics qualification (2026-10-17):** the API/statistics/strict-tool integration at source `2dd77a9a` passed affected installed CPU, focused GPU, three-format exactness and full-checkpoint HTTP checks on the RTX PRO 2000 Blackwell host. ProviderOne enforces requested strict schemas or refuses unsupported constraints; the paired [Harness change](https://github.com/kklouzal/Harness/commit/410bbbf8222c8f75e469b5a019dc88c712e54b66) explicitly relaxes only audited tools with execution-time validation. Deploy that consumer change first. [Qualification and limits](optimization-validation.md#apistatistics-and-strict-tools-local-qualification-2026-10-17) identify the exact images, test results and retained baseline CUDA failures. The aggressive fresh-connection monitoring case did not meet the declared ±0.5% confidence bound; the warm consumer-shaped four-request result also remains inconclusive for two-sided equivalence. No overall instrumentation-overhead claim is made. No GB10 rollout, fresh ARM64 qualification or Apple execution was performed for this change.
 
 **Earlier Python integration qualification (2026-10-11):** source `dfb4669d6b98f26de9ecfd75d3ccf7e90ec747bf` passed the full installed Linux CPU suite on both native ARM64 and AMD64: **7,320 passed, 177 skipped, no failures or errors per host**. Source `2edfaa515d85ca48a57365552f38a97a17123c3c` subsequently passed affected installed-package, CLI, Harness and actual GPU startup checks on both hosts; unchanged runtime/build/test bytes support scoped reuse of the earlier results. Native CUDA component and synthetic model checks passed on GB10 and RTX PRO 2000 Blackwell.
 
@@ -1938,12 +1938,12 @@ independent close failure. Thirteen targeted host checks passed; the same
 
 ## Results from the reference page (October to December 2026)
 
-These paragraphs stood in the [reference](../fork-reference.md) between its instructions until 2026-12-25. They are results of the named
+These paragraphs stood in the [reference](../reference.md) between its instructions until 2026-12-25. They are results of the named
 sources and images, not a description of today's build.
 
 ### Small all-gathers on eight V100s
 
-`TF_SMALL_GATHER_BYTES=N` routes small all-gathers through a peer-mailbox kernel instead of NCCL. On 8x V100-SXM2 (image `cf8c0ff6`,
+`P1_SMALL_GATHER_BYTES=N` routes small all-gathers through a peer-mailbox kernel instead of NCCL. On 8x V100-SXM2 (image `cf8c0ff6`,
 standalone 8-process check, in-graph median per call) per-rank medians were:
 
 | Bytes per rank | Mailbox kernel | NCCL |
@@ -1986,7 +1986,7 @@ controlled comparison.
   the final rerun ([results](optimization-validation.md)).
 - **Host prefix tier of DeepSeek-V4.1:** a deployment with 16 lanes [restored 23 saved entries](deepseek-v41-v100-diary.md#verified-16-lane-w8-profile)
   at startup.
-- **GB10, October 2026:** forty retired TensorFold containers were removed with their logs preserved. The
+- **GB10, October 2026:** forty retired ProviderOne containers were removed with their logs preserved. The
   [deployment receipt of 2026-10-18](../../deploy/gb10/history/receipts/deployment-nvfp4-20261018.json) records the Flash Next service that
   Gemma 4 replaced.
 
@@ -1995,7 +1995,7 @@ controlled comparison.
 Source `0913d721` exported with `git archive` and mounted read-only into image
 `cf8c0ff6…`; eight V100-SXM2-32GB (150 W cap, driver 580.178.04, governor
 `powersave`), TP8/ETP4, `--parallel 1`, `--context 66048`, FP16 KV, DFlash
-`--drafter-bits 8 --draft-rows 5`, `TF_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
+`--drafter-bits 8 --draft-rows 5`, `P1_SMALL_GATHER_BYTES=262144`, plan `plan-v1`
 (SHA-256 `b88d3803…`, corpus `a7de57cc…`). Five repeats after one warmup request
 per mode and length; geometric means with 95% intervals over repeats. All 50
 measured requests matched planned token counts with zero cached prompt tokens.
@@ -2204,7 +2204,7 @@ scale in block order and applies the tensor's scale once; the K split depends on
 windows keep serial decoding's bits. Prompts run the MXFP8 linears on bf16 rows and the stored bytes, each byte
 times its power of two exact in bf16 and one fp32 sum over the inputs (`--prefill-fp8`: the FP8 prompt matmul).
 Tests check the kernels against an fp64 reference built by an independent numpy dequantizer
-(`tensorfold/cuda/nvfp4/format.py`). Both exports store their RMSNorm weights centred (gamma - 1), and the loader
+(`providerone/cuda/nvfp4/format.py`). Both exports store their RMSNorm weights centred (gamma - 1), and the loader
 tells centred from uncentred norms by their stored values. An n-gram table's shards must share one layout, or the
 load stops.
 
@@ -2229,7 +2229,7 @@ captured for one step's experts replays another step's. A test decodes a checkpo
 step with graphs on and off and compares the tokens; on local-inference-lab's and RadixArk's exports, replies with
 the decode graphs equal replies without them.
 
-local-inference-lab's and RadixArk's exports were served with `tensorfold serve` and checked: drafted replies equal
+local-inference-lab's and RadixArk's exports were served with `providerone serve` and checked: drafted replies equal
 `"draft": false` ones (nine pairs, 2k-16k-token prompts, greedy and sampled), resumed prompts equal fresh ones, and
 each reply of concurrent requests (`--parallel 4`) equals the same request alone. Mia-AiLab's mirror loads and serves
 through the same code; its replies have not been checked on their own.
@@ -2269,31 +2269,31 @@ These comparisons were made when the path was written, on the 0.3.4.1 engine, wi
 3.05 bpw and SAGE, a mixed-K 4.15 bpw pack the contributor built (2 to 8 bits a matrix; not published).
 
 The first comparison is teacher-forced over 2,048 positions: the first 2,049 tokens of ExLlamaV3's
-`eval/eval_texts`, all fed in one pass. TensorFold decodes in 64-row windows. ExLlamaV3 is the fork at 249f22a
+`eval/eval_texts`, all fed in one pass. ProviderOne decodes in 64-row windows. ExLlamaV3 is the fork at 249f22a
 with its mixed-K expert path. The token ids are the same for all three checkpoints, which share one
 tokenizer.
 
-| | top-1 agreement | TensorFold NLL | ExLlamaV3 NLL | TensorFold top-1 acc | ExLlamaV3 top-1 acc |
+| | top-1 agreement | ProviderOne NLL | ExLlamaV3 NLL | ProviderOne top-1 acc | ExLlamaV3 top-1 acc |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | SAGE 4.15 bpw (mixed-K, 2-8 bits) | 0.954 | 1.0640 | 1.0642 | 0.718 | 0.720 |
 | turboderp 3.05 bpw | 0.959 | 0.8510 | 0.8506 | 0.774 | 0.779 |
-| TensorFold, MLX 4-bit (same tokens) | | 1.0574 | | 0.726 | |
+| ProviderOne, MLX 4-bit (same tokens) | | 1.0574 | | 0.726 | |
 
 The two engines' mean NLLs agree within 0.0005. The positions where they pick different tokens are close
 calls. Where ExLlamaV3's top two logits are at least 0.5 apart, the engines agree on 98.8% (SAGE) and 99.1%
 (3.05) of positions; at a gap of at least 1.0 they agree on 99.7%. ExLlamaV3 is no closer to itself when the
 batch shape changes: rerunning the first 1,025 tokens alone, instead of as part of all 2,049, it agrees with its
-own full pass on 96.4% (SAGE) and 97.2% (3.05) of positions. At the same positions TensorFold agrees with
+own full pass on 96.4% (SAGE) and 97.2% (3.05) of positions. At the same positions ProviderOne agrees with
 ExLlamaV3's full pass on 95.5% and 97.0%. The per-position NLL difference has a median of 0.018 and 0.011.
 
-On TensorFold's side, `tests/cuda/test_qwen4_exp_exl3.py` checks the following against the pack that
-`TENSORFOLD_EXL3_FLASHNEXT` names, cut to 4 layers plus the head and the MTP head:
+On ProviderOne's side, `tests/cuda/test_qwen4_exp_exl3.py` checks the following against the pack that
+`PROVIDERONE_EXL3_FLASHNEXT` names, cut to 4 layers plus the head and the MTP head:
 
 - a window of 1 to 128 rows gives one-row steps' logits bit for bit;
 - MTP-drafted decoding gives serial decoding's tokens, eager and in CUDA graphs, greedy and sampled;
 - a real layer's experts match an fp64 reference and are row-invariant.
 
-Through `tensorfold serve` on the full packs, each reply was requested with `"draft": false` and again with
+Through `providerone serve` on the full packs, each reply was requested with `"draft": false` and again with
 drafts. The prompts were the benchmark's two, the raw prompt as chat, and two 256-token chats, each greedy and
 with seeds 1234 to 1238. On both packs, 30 of 30 replies had identical token-id SHA-256s. A drafted round
 emitted 2.93 tokens on average on SAGE and 3.16 on 3.05.
@@ -2302,23 +2302,23 @@ emitted 2.93 tokens on average on SAGE and 3.16 on 3.05.
 
 These are decode tokens per second after the first token, on one Spark. Each cell is one stream, 64-token replies,
 and the median of seeds 1234 to 1238 after one warm-up. Every engine went through the same client:
-`python tools/bench_openai.py http://127.0.0.1:PORT MODEL --tokens 64 --reps 5`. All TensorFold rows ran in
+`python tools/bench_openai.py http://127.0.0.1:PORT MODEL --tokens 64 --reps 5`. All ProviderOne rows ran in
 one exclusive GPU session, with every pack's page cache dropped before each server started. ExLlamaV3 ran behind a
 minimal OpenAI shim around its `Generator`, serially: batch size 1, an 8,192-token cache, n-gram tables in host
 RAM, no drafts. The ExLlamaV3 SAGE row comes from a second session. In that session it first failed to load
 ("Insufficient VRAM in split") while the previous server's pack was still in the page cache. The second session
-also re-measured TensorFold on SAGE serially at 34.6 / 34.4 / 34.8 / 34.6, within 3.5% of the table.
+also re-measured ProviderOne on SAGE serially at 34.6 / 34.4 / 34.8 / 34.6, within 3.5% of the table.
 
 | | Code, sampled | Chat, sampled | Code, greedy | Chat, greedy |
 | --- | ---: | ---: | ---: | ---: |
 | ExLlamaV3, SAGE 4.15 bpw, serial | 22.3 | 22.2 | 22.3 | 22.2 |
-| TensorFold, SAGE 4.15 bpw, serial | 34.3 | 34.0 | 34.5 | 33.5 |
+| ProviderOne, SAGE 4.15 bpw, serial | 34.3 | 34.0 | 34.5 | 33.5 |
 | ExLlamaV3, turboderp 3.05 bpw, serial | 37.0 | 36.9 | 37.1 | 36.9 |
-| TensorFold, turboderp 3.05 bpw, serial | 34.9 | 34.9 | 35.1 | 35.0 |
-| TensorFold, MLX 4-bit, serial | 36.8 | 36.7 | 37.0 | 36.8 |
+| ProviderOne, turboderp 3.05 bpw, serial | 34.9 | 34.9 | 35.1 | 35.0 |
+| ProviderOne, MLX 4-bit, serial | 36.8 | 36.7 | 37.0 | 36.8 |
 
-Serially on the mixed-K pack, TensorFold is 1.51-1.55x ExLlamaV3. On the uniform 3.05 bpw pack
-TensorFold's serial path is 5-6% behind ExLlamaV3's, and on both EXL3 packs it is 5-9% behind its own MLX path.
+Serially on the mixed-K pack, ProviderOne is 1.51-1.55x ExLlamaV3. On the uniform 3.05 bpw pack
+ProviderOne's serial path is 5-6% behind ExLlamaV3's, and on both EXL3 packs it is 5-9% behind its own MLX path.
 With drafts on the current engine (the table above), the 3.05 bpw pack decodes 1.6-2.2x ExLlamaV3's serial speed.
 
 On one GPU, `--parallel N` shares forwards across up to N requests: pure
@@ -2326,7 +2326,7 @@ decode rounds replay CUDA graphs captured at startup within
 the remaining admitted memory by default. It preserves the chosen context,
 one full window's growth, resize overlap, bounded snapshots, vision/serving
 workspace and the configured memory floor; additional streams' context growth
-still shares memory through the gate. `TENSORFOLD_MULTI_GRAPH_MIB=N` sets an
+still shares memory through the gate. `PROVIDERONE_MULTI_GRAPH_MIB=N` sets an
 explicit MiB ceiling (`0` disables capture). Live checks can stop capture with
 a recorded reason; they do not reserve memory against other processes.
 Other rounds run eagerly with the same bits. Automatic sizing passed the
@@ -2365,7 +2365,7 @@ convolution and PLE state, compact-indexer and MTP tails, prompt ends) and rank 
 reads back; entries keep their order, values and blocks, so a conversation restored from the image resumes with the
 same bytes as it would have before the restart. The image restores only under the same checkpoint and MTP companion
 files, stored format, KV codec, `--prefill-rows`, history placement (page size, attention degree), layer geometry and
-arithmetic selections (execution dtype, `TENSORFOLD_SM70_PROFILE`, `--precision`, prompt FP8, the execution
+arithmetic selections (execution dtype, `PROVIDERONE_SM70_PROFILE`, `--precision`, prompt FP8, the execution
 preparation's numerical selection, an NVFP4 source's family manifest), and only when each entry's KV identity (logical context, position profile,
 expert reduction, owned expert plan; not the per-startup coordinate activation, which no stored byte depends on)
 matches the slots; otherwise every rank discards it and the server starts cold. `--kv-persist-max-bytes` bounds the image per rank (the
@@ -2387,7 +2387,7 @@ the share is forced to 0; while replies decode, passes run in automatic layer gr
 
 Prompt piece sizing retains the fork's admitted workspace plan. The default
 chunk geometry is 2,048 rows (1,024 on V100/SM70); the runtime can select a smaller fitting plan.
-`serve --prefill-rows N` or `TENSORFOLD_PREFILL_ROWS=N` (256 through 16,384; the flag overrides the
+`serve --prefill-rows N` or `PROVIDERONE_PREFILL_ROWS=N` (256 through 16,384; the flag overrides the
 environment) explicitly sizes prompt buffers and enters the capacity estimate. Shared-round pacing retains its 128-row floor
 and bounds each pass by the prepared prompt workspace. The current GB10 profile
 explicitly selects 2,048 rows. Choose a value from matched complete-request
@@ -2401,7 +2401,7 @@ on prompts.
 
 `--ple-on-ssd` selects bounded demand reads for supported affine, BF16, FP8
 and NVFP4 n-gram layouts. EXL3 uses its native mapped table. The earlier
-[Apple Silicon memory and throughput measurements](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-flash-next.md#serving)
+[Apple Silicon memory and throughput measurements](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-flash-next.md#serving)
 describe the former MLX implementation.
 
 `--draft-method auto` (the default) selects from the checkpoint passed through
@@ -2448,9 +2448,9 @@ requires image/video-to-text plus multimodal method gates; this text-only
 implementation has not completed those required extensions. Earlier Huihui
 controls remain scoped references. These model/device gates remain unrun.
 
-For the qualified eight-V100 geometry, `TENSORFOLD_SM70_PROFILE=optimized` selects
+For the qualified eight-V100 geometry, `PROVIDERONE_SM70_PROFILE=optimized` selects
 the canonical SM70 operators before admission/loading; Compose uses
-`TF_SM70_PROFILE`. The reference profile remains the general default. Native
+`P1_SM70_PROFILE`. The reference profile remains the general default. Native
 attention has an explicit 65–8192real-query-end scope with original Torch
 fallback elsewhere. This operator profile is independent of `--draft-method`.
 
@@ -2458,7 +2458,7 @@ For resident GGUF concurrent serving, reserve equal full windows with
 `--context LIMIT --parallel N --kv-full-windows N`, N≥2. Choose LIMIT near the
 model maximum, then the largest count admitted with workspace and graph room.
 This flag covers target and selected drafter caches. V100 Compose exposes
-`TF_KV_FULL_WINDOWS` and defaults it to `TF_PARALLEL`. Counts have no parity
+`P1_KV_FULL_WINDOWS` and defaults it to `P1_PARALLEL`. Counts have no parity
 restriction. The default CLI shared growth policy is unchanged.
 
 The selected eight-V100 C22 configuration is stock MTP depth3/confidence0,
@@ -2500,14 +2500,14 @@ expert lease; it does not compete with requests for memory at runtime. Unified
 memory devices retain the existing numeric-budget behavior and reject `auto`.
 
 On a dedicated discrete-GPU host, explicitly setting
-`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` removes that optional margin. Positive
+`PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0` removes that optional margin. Positive
 values replace it with the specified GiB reserve. The selected value is captured
 once and shared by pool planning, final admission and the runtime memory gate,
 including expert followers. Required future KV, snapshots and workspace remain
-reserved. `TENSORFOLD_MEMORY_RESERVE_GIB=8` independently retains 8 GiB of host
+reserved. `PROVIDERONE_MEMORY_RESERVE_GIB=8` independently retains 8 GiB of host
 admission headroom; the discrete-only override never lowers unified RAM reserves.
 
-An explicit `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` is an absolute allocation cap:
+An explicit `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` is an absolute allocation cap:
 automatic sizing subtracts existing allocations and retains its future workspace
 and selected margin within that cap as well as physical free memory.
 `--kv-full-windows N` can reserve fewer full windows than concurrent slots with
@@ -2767,9 +2767,9 @@ Mia-AiLab's checkpoints on Hugging Face (30 Sep 2026):
   `Mia-AiLab/DeepSeek-V4.1-Flash-EXL3-2.9bpw` and `-3.0bpw` (DeepSeek-V4 then had no CUDA engine; the later
   [DeepSeek-V4.1 V100 lane](../recipes/deepseek-v41-v100.md) reads GGUF, not EXL3).
 - Not readable: the GGUF repositories (`Qwable-3.6-27b`, `Qwable-3.6-27b-MTP`, `Qwable-3.6-35b`,
-  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); TensorFold then read no GGUF. Its later GGUF readers
+  `Gemmable-4-12B-MTP-GGUF`, `Gemmable-4-31B-MTP-GGUF`); ProviderOne then read no GGUF. Its later GGUF readers
   are the V100 Flash Next and DeepSeek-V4.1 lanes; the former GLM MLX recipe converted Q8_0 GGUF files offline
-  ([historical GLM recipe](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
+  ([historical GLM recipe](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/glm-5.3-flash.md#8-bit-from-a-q8_0-gguf-without-loss)).
 
 Prompts take bf16 activations by default. What that costs against the FP8 prompt path (`--prefill-fp8`), by
 format ([prompt precision](../recipes/cuda.md#prompt-precision)):
@@ -2791,7 +2791,7 @@ weight-only projections stay W4A16; declared static group-16 A4 uses native math
 on SM12. A routed bank must have uniform activation declarations; mixed A4 and
 weight-only projections require `--precision full`. Its `input_scale` and
 `weight_scale_2` are direct dequantization scales.
-TensorFold uses explicit FP32 round-to-nearest operations and multiplies the
+ProviderOne uses explicit FP32 round-to-nearest operations and multiplies the
 original scales for alpha, without a reciprocal roundtrip. This defines its
 native arithmetic; it does not promise bit identity with ModelOpt training
 fakequant or another runtime's approximate-reciprocal kernel. Shared experts,
@@ -2844,16 +2844,16 @@ share a system prompt or extend a conversation resume there with a fresh prefill
 Cache capacity is fixed at startup and bounds prompt plus reply.
 A positive context that exceeds the startup budget is refused; automatic capacity is an estimate.
 The budget grants a discrete card its free memory less a floor of a tenth of the card, at least 4 GiB, for the
-CUDA context and workspace memory the estimate does not count. `TENSORFOLD_MEMORY_RESERVE_GIB` moves that floor
-(at least 2 GiB), and `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` caps the grant from above in GiB, an absolute budget like
+CUDA context and workspace memory the estimate does not count. `PROVIDERONE_MEMORY_RESERVE_GIB` moves that floor
+(at least 2 GiB), and `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` caps the grant from above in GiB, an absolute budget like
 the MLX one. A floor close to the smallest can end requests with CUDA errors mid-reply
 (`PYTORCH_CUDA_ALLOC_CONF` `=` `expandable_segments:True` reduces fragmentation near the cap).
-`TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` separately sets the discrete GPU reserve,
+`PROVIDERONE_CUDA_MEMORY_RESERVE_GIB` separately sets the discrete GPU reserve,
 accepting finite values from zero to the device's size. It overrides the global
 reserve for discrete CUDA admission and the automatic expert cache's usual
 512 MiB margin, without subtracting it twice. Unset retains existing defaults.
 For a dedicated host with an 8 GiB RAM reserve and all available VRAM, set
-`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0`,
+`PROVIDERONE_MEMORY_RESERVE_GIB=8` and `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0`,
 leave absolute memory-cap variables unset, and launch without container CPU/RAM
 caps. Mandatory allocations and future KV/workspace reservations still apply.
 Host admission observes available RAM at its boundary; it cannot reserve that
@@ -2861,7 +2861,7 @@ headroom against other processes. The local qualification additionally monitors
 `MemAvailable` and stops its owned validation server if it falls below 8 GiB.
 Unified-memory GPUs share physical RAM with host buffers and file-backed model data. Admission uses the
 host's available memory, reclaimable page cache included, less a floor of a tenth of RAM (at least 4 GiB) that
-`TENSORFOLD_MEMORY_RESERVE_GIB` can move, and considers mapped-table residency when sizing an automatic
+`PROVIDERONE_MEMORY_RESERVE_GIB` can move, and considers mapped-table residency when sizing an automatic
 window. It accounts for stream count and retained caches where concurrency is enabled.
 
 Two-rank Flash Next, Nemotron and GLM requests finish on both ranks after a client disconnects, keeping the
@@ -2871,7 +2871,7 @@ collective sequence aligned. `--name` sets the served model ID and `--alias` add
 ([thinking loop guard](../api.md#thinking-loop-guard)).
 
 Qwen3.8-27B and Qwen3.6-35B-A3B keep each attention layer's keys and values in an arena of CUDA virtual memory
-([`kv_arena.py`](../../src/tensorfold/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
+([`kv_arena.py`](../../src/providerone/cuda/kv_arena.py): `cuMemAddressReserve`, `cuMemCreate` and `cuMemMap` through
 `libcuda`). An arena reserves addresses once for the rows its cache may hold and maps physical memory at its end,
 in the driver's allocation granules, as the cache grows: rows never move, so growth copies nothing. Admission rounds
 each cache's rows up to 2 MiB; a supported driver's actual mapping granule divides that bound. A dropped cache's memory goes back to the driver, not to PyTorch's caching allocator, once
@@ -2990,7 +2990,7 @@ with 384 generated; the long one is 28,400 tokens of Python's `typing.py` with 1
 
 | tok/s | Short prose | Short code | Short, thinking on | 28,400-token prompt | First token at 28,400 |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Upstream TensorFold, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
+| TensorFold, MTP | 173.4 | 244.7 | 196.4 | 124.0 | 15.9 s |
 | TensorFold, `--no-drafts` | 118.5 | 119.2 | 119.3 | 92.7 | 15.9 s |
 | TensorFold, `--drafter z-lab/Qwen3.6-35B-A3B-DFlash` | 156.1 | 288.2 | 183.1 | 87.5 | 15.7 s |
 | mlx-vlm 0.7.4, MTP | 111.9 | 141.8 | 120.7 | 85.6 | 14.8 s |
@@ -3019,14 +3019,14 @@ described in [NVFP4 precision](../recipes/cuda.md#nvfp4-precision).
 Under `--precision full`, prompts take bf16 rows on a prompt GEMM that reads the stored bytes: each FP8 byte and each NVFP4 code times its
 block scale is exact in bf16, summed in fp32 over the inputs, the tensor scale last. `--prefill-fp8` restores the FP8
 prompt matmul (FP8 projections as stored, NVFP4 ones staged to e4m3 once a chunk, a step that rounds by 2^-4 at most,
-and e4m3 activations). Decode, measured on one DGX Spark (GB10) through `tensorfold serve` against the MLX 4-bit
+and e4m3 activations). Decode, measured on one DGX Spark (GB10) through `providerone serve` against the MLX 4-bit
 checkpoint on the same engine and box, alternating (MLX, NVFP4, NVFP4, MLX), 64 tokens, five seeds, medians:
 
 The tokenizer results come from CPU comparisons of the two files. In the historical coupled-sampler qualification on one DGX Spark (GB10) with the upstream tokenizer,
 the default `--precision checkpoint` and DFlash2, drafted replies equal serial ones token for token (greedy and seeded,
 also under `full`), and a reply resumed from a cached prompt equals a cold one. 512-token replies decoded at 76.4
 (code), 30.5 (chat), 81.1 (JSON) and 11.1 (Hindi) tok/s greedy on the engine at an 8,192-token context, against
-11.2-12.2 serially, and at 31-53 tok/s through `tensorfold serve` at short and 4,096-token prompts. Prompts ran at
+11.2-12.2 serially, and at 31-53 tok/s through `providerone serve` at short and 4,096-token prompts. Prompts ran at
 about 1,750 / 2,580 / 2,300 tok/s at 4k / 16k / 32k tokens. The tool, needle and KL gates are pending;
 [the validation record](optimization-validation.md#qwen38-27b-aeon-mixed-nvfp4-2026-10-19) has the conditions,
 including the GB10's thermal observations at long prompts.
@@ -3045,7 +3045,7 @@ speed) is pending.
 
 #### Historical Apple Silicon results
 
-A contributor measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for issue #70.
+A contributor measured these on a 64 GB M5 Pro with TensorFold 0.3.5.1 for TensorFold's issue #70.
 The issue's first comment has the archived logs, request bodies and fixture builder.
 
 | | |
@@ -3054,7 +3054,7 @@ The issue's first comment has the archived logs, request bodies and fixture buil
 | Budget | 44.8 GiB: 70% of 64 GB, under the 55 GiB Metal working set (`iogpu.wired_limit_mb=56320`) |
 | Runtime | TensorFold 0.3.5.1 (`beddbb7`, from the tag), Python 3.12.13, mlx and mlx-metal 0.31.2, mlx-lm 0.31.3 |
 | Checkpoints | `TensorFold/Qwen3.8-27B-MLX-4bit@70ae7fac`, `z-lab/Qwen3.8-27B-DFlash2@50307d4c`, `TensorFold/Qwen3.8-27B-oQ2@8cf0a7da` |
-| Launch | `tensorfold serve <model> --name bench`, plus `--drafter none` or `--no-drafts` where named |
+| Launch | `providerone serve <model> --name bench`, plus `--drafter none` or `--no-drafts` where named |
 | Peak memory | `ri_lifetime_max_phys_footprint` from `proc_pid_rusage` |
 
 | Configuration | Fitted context | Peak footprint | Workload that set the peak |
@@ -3087,7 +3087,7 @@ serial, resumed against fresh, by `token_sha`) matched on 8 of 8 short-prompt ce
 tokens with a real resume, and replays after a restart matched too. A conversation grown by 6,144 tokens a turn
 to the 140,288 window kept swap at 653 to 656 MB, with a 43.57 GiB peak footprint.
 
-The [former calibration procedure](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-27b.md#calibration-and-checks)
+The [former calibration procedure](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/qwen3.8-27b.md#calibration-and-checks)
 is part of the historical MLX results.
 
 ### From `cuda-indexed-header-startup.md`

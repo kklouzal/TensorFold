@@ -1,4 +1,4 @@
-"""Real POSIX pseudo-terminal smoke: alternate screen, user logo, keyboard exit and terminal restoration."""
+"""Real POSIX pseudo-terminal smoke: alternate screen, header, keyboard exit and terminal restoration."""
 import os
 import select
 import subprocess
@@ -20,7 +20,7 @@ def test_actual_terminal_entry_and_restoration():
     fcntl.ioctl(slave, termios.TIOCSWINSZ, struct.pack("HHHH", 36, 144, 0, 0))
     env = {key: value for key, value in os.environ.items() if key != "NO_COLOR"}
     env.update(TERM="xterm-256color", COLORTERM="truecolor")
-    process = subprocess.Popen([sys.executable, "-m", "tensorfold.control", "tui", "--demo"],
+    process = subprocess.Popen([sys.executable, "-m", "providerone.control", "tui", "--demo"],
                                stdin=slave, stdout=slave, stderr=slave, env=env)
     os.close(slave)
     collected = b""
@@ -38,7 +38,7 @@ def test_actual_terminal_entry_and_restoration():
                 collected += data
                 if b"\x1b[6n" in data:
                     os.write(master, b"\x1b[1;1R")
-                if b"TENSORFOLD" in collected and not sent_quit:
+                if b"ProviderOne" in collected and not sent_quit:
                     os.write(master, b"q")
                     sent_quit = True
             if process.poll() is not None:
@@ -54,7 +54,7 @@ def test_actual_terminal_entry_and_restoration():
                 break
         assert process.wait(timeout=2) == 0
         assert b"\x1b[?1049h" in collected and b"\x1b[?1049l" in collected
-        assert b"DEMO" in collected and "▀".encode() in collected
+        assert b"DEMO" in collected and b"ProviderOne" in collected
     finally:
         if process.poll() is None:
             process.kill()

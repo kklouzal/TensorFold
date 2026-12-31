@@ -23,7 +23,7 @@ SIZES = (65, 512, 2048, 8192)
 
 @pytest.fixture(scope="module")
 def ops():
-    from tensorfold.cuda.sm70 import ds41_lattice_moe, onecat_ds41
+    from providerone.cuda.sm70 import ds41_lattice_moe, onecat_ds41
 
     onecat_ds41.prepare()
     ds41_lattice_moe.prepare()

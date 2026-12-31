@@ -1,5 +1,5 @@
 {
-  "schema": "tensorfold-compact-planar4-upstream-host-oracle-v1",
+  "schema": "providerone-compact-planar4-upstream-host-oracle-v1",
   "reference_revision": "08e025c06ab521e4fa9e5c08b80af57614543e53",
   "reference_cuda_sha256": "9652235bf4237205917989a0dd71a85f07f5ff3bc87b02f2f09902197c75a86b",
   "reference_constants_sha256": "c116f9a23ef1966689ddac7446d3e0ba1652b2cf2d5b35b597d3ef360aa226a7",

@@ -4,7 +4,7 @@ How the V100 lane of Flash Next receives, checks and decodes images and video, w
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/vision/replay.py`, `media_frontend.py`, `media_work.py`, `media_worker.py` |
+| Code | `src/providerone/vision/replay.py`, `media_frontend.py`, `media_work.py`, `media_worker.py` |
 | Used | optional: `--vision --media-profile-manifest FILE --no-graphs`, with GGUF weights on eight V100s. Lane paused since November 2026; tested on the CPU only, no run on V100s is recorded. Other lanes decode pictures with their own code |
 | A change must keep | explicit limits without defaults, and that a buffer lives until its last reader is done |
 
@@ -12,7 +12,7 @@ The [vision encoder](sm70-vision.md) consumes the result. The tokenizer of the G
 
 ## Ownership and interfaces
 
-`tensorfold.vision.replay.MediaEnvelope` requires every resource bound explicitly:
+`providerone.vision.replay.MediaEnvelope` requires every resource bound explicitly:
 image/video counts, per-item and total encoded upload bytes, dimensions,
 per-frame and cumulative decoded pixels/bytes, selected frames, duration,
 expanded visual rows, worker/thread count, per-worker virtual address space,
@@ -141,7 +141,7 @@ They do not show how large a media profile may be on a V100.
 
 `--media-profile-manifest PATH --vision --no-graphs` selects this path for GGUF
 weights at `--tp 8`. The manifest parser requires
-the complete versioned `tensorfold.sm70-media-profile` envelope, pinned processor
+the complete versioned `providerone.sm70-media-profile` envelope, pinned processor
 and vision source identity, encoder placement, input/cache rows and workspace.
 There are no inferred CPU or media resource limits. The existing text-only
 providers keep their selection.

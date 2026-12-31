@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
 
 @pytest.mark.parametrize("requested", [0, 1, 2, 3])

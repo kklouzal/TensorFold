@@ -17,8 +17,8 @@ from __future__ import annotations
 
 import torch
 
-from tensorfold.families.gemma4.cuda.state import full_format
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as rq
+from providerone.families.gemma4.cuda.state import full_format
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as rq
 
 HALF = 256
 

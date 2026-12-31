@@ -8,10 +8,10 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.families.qwen3_5.cuda.distributed import (
+from providerone.families.qwen3_5.cuda.distributed import (
     gather_rank_partials, output_rows, row_partial, split_input, split_layer, split_output,
 )
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear
 
 
 def _qlinear(n: int, k: int, seed: int = 1, device: str = "cpu") -> QLinear:
@@ -96,9 +96,9 @@ def test_split_layer_maps_attention_gdn_and_mlp():
 
 
 def test_real_mlx_projection_shards_when_checkpoint_is_available():
-    model = os.environ.get("TENSORFOLD_MLX_MODEL")
+    model = os.environ.get("PROVIDERONE_MLX_MODEL")
     if not model:
-        pytest.skip("set TENSORFOLD_MLX_MODEL to validate the stored checkpoint")
+        pytest.skip("set PROVIDERONE_MLX_MODEL to validate the stored checkpoint")
     from safetensors import safe_open
 
     model = Path(model)
@@ -169,10 +169,10 @@ def _nccl_worker(rank: int, port: int):
         assert torch.equal(got, expected)
         # Both ranks execute the same new effective-p collectives. Compare their global-ID probabilities/draws
         # with the supported complete-head sampler, then agree on rejection decisions including a final-slot cut.
-        from tensorfold.cuda.sampling import effective_rows, effective_shards, sample_shards
-        from tensorfold.engine.exact_sampling import Sampling
-        from tensorfold.engine.rejection import ChainPacket, ProbabilityRow, draw, verify
-        from tensorfold.families.qwen3_5.cuda.decode_tp import split_sampling_plan
+        from providerone.cuda.sampling import effective_rows, effective_shards, sample_shards
+        from providerone.engine.exact_sampling import Sampling
+        from providerone.engine.rejection import ChainPacket, ProbabilityRow, draw, verify
+        from providerone.families.qwen3_5.cuda.decode_tp import split_sampling_plan
 
         complete = torch.linspace(-1, 1, 3 * 64, device=f"cuda:{rank}").view(3, 64)
         complete[0].zero_()                       # global boundary ties must use the same real token IDs
@@ -221,8 +221,8 @@ def test_two_process_gloo_rank_order():
 
 
 def test_two_process_nccl_rank_order():
-    if os.environ.get("TENSORFOLD_TEST_NCCL") != "1":
-        pytest.skip("set TENSORFOLD_TEST_NCCL=1 to run the NCCL process test")
+    if os.environ.get("PROVIDERONE_TEST_NCCL") != "1":
+        pytest.skip("set PROVIDERONE_TEST_NCCL=1 to run the NCCL process test")
     if torch.cuda.device_count() < 2:
         pytest.skip("requires two visible CUDA devices")
     from torch.multiprocessing import spawn

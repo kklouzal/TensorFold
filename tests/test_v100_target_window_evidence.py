@@ -97,7 +97,7 @@ def fixture(root, *, score=1, reverse=False, profile='3', confidence=.7, slot_of
                     'packed_first': at, 'packed_last': at+count})
                 at += count
             index = len(stages)
-            value = {'schema': 'tensorfold.target-window-teacher-mtp-stage-v1', 'rank': rank,
+            value = {'schema': 'providerone.target-window-teacher-mtp-stage-v1', 'rank': rank,
                 'worker_PID': pid, 'input_sha256': input_sha, 'stage_index': index, 'window': phase,
                 'participants': len(values), 'rows': at, 'lanes': values, 'kind': kind}
             stages.append(_write(directory/f'mtp-stage-{index:06d}.json', value))
@@ -114,24 +114,24 @@ def fixture(root, *, score=1, reverse=False, profile='3', confidence=.7, slot_of
                     'original_probability': None if phase is None and confidence == 0 else raw_probability,
                     'forced_token': gold, 'forced_probability': 1.0, 'continuation_policy': plan['proposal_policy'],
                     'proposal_cap': cap, 'proposal_index': proposal_index})
-            value = {'schema': 'tensorfold.target-window-teacher-mtp-pick-v1', 'rank': rank,
+            value = {'schema': 'providerone.target-window-teacher-mtp-pick-v1', 'rank': rank,
                 'worker_PID': pid, 'input_sha256': input_sha, 'pick_index': index, 'window': phase,
                 'branch': ('serial-sample' if confidence == 0 else 'serial-sample-draft') if phase is None else 'multi-picks',
                 'source_kind': 'prefill' if phase is None else 'mtp', 'stage_index': stage_index, 'rows': rows}
             picks.append(_write(directory/f'mtp-pick-{index:06d}.json', value))
         profile_record = {'rank': rank, 'world': 8, 'target_banks': 48, 'mtp_banks': 1, 'capability': [7, 0],
                           'fixture_only': True, 'profile_sha256': plan['identity']['profile_sha256']}
-        _write(root/f'rank-{rank}.json', {'schema': 'tensorfold.private-owned-qualification-v1',
+        _write(root/f'rank-{rank}.json', {'schema': 'providerone.private-owned-qualification-v1',
             'rank': rank, 'world': 8, 'target_banks': 48, 'mtp_banks': 1, 'teacher_worker_PID': pid,
             'teacher_profile': profile_record, 'history_host_obligation': {
                 'global_bytes': limits['global_host_obligation_bytes'], 'input_sha256': input_sha}})
-        _write(directory/'setup.json', {'schema': 'tensorfold.target-window-teacher-setup-v1',
+        _write(directory/'setup.json', {'schema': 'providerone.target-window-teacher-setup-v1',
             'input_sha256': input_sha, 'actual_profile': profile_record, 'resources': limits,
             'writer': 'existing-owned-full-vocabulary-npy-writer', 'qualification': False,
             'P3_valid': False, 'runtime_sources': sources})
         prefills, windows = [], []
         for index, name in enumerate(case_order):
-            _write(directory/f'admission-{index}.json', {'schema': 'tensorfold.target-window-teacher-admission-v1',
+            _write(directory/f'admission-{index}.json', {'schema': 'providerone.target-window-teacher-admission-v1',
                 'index': index, 'case_id': name, 'worker_PID': pid, 'rank': rank,
                 'input_sha256': input_sha, 'state': snapshot(name, 0, admitted=True)})
             prompt = len(cases[name]['prompt_ids'])
@@ -182,14 +182,14 @@ def fixture(root, *, score=1, reverse=False, profile='3', confidence=.7, slot_of
             after = {name: snapshot(name, progress[name]) for name in case_order}
             delta = {kind: {role: counts[kind][role]-before_counts[kind][role] for role in ('verify', 'mtp')}
                      for kind in counts}
-            value = {'schema': 'tensorfold.target-window-teacher-window-v1', 'rank': rank, 'worker_PID': pid,
+            value = {'schema': 'providerone.target-window-teacher-window-v1', 'rank': rank, 'worker_PID': pid,
                 'window': index, 'input_sha256': input_sha, 'schedule': schedule, 'before': before, 'after': after,
                 'frames': rows, 'acceptance': acceptance, 'graph_counts_before': before_counts,
                 'graph_counts_after': copy.deepcopy(counts), 'graph_deltas': delta, 'graph_calls': calls,
                 'method': 'mtp', 'depth': 4, 'active_states': 8, 'role': 'forced-target-window',
                 'qualification': False, 'P3_valid': False}
             windows.append(_write(directory/f'window-{index:06d}.json', value))
-        _write(directory/'summary.json', {'schema': 'tensorfold.target-window-teacher-rank-result-v1',
+        _write(directory/'summary.json', {'schema': 'providerone.target-window-teacher-rank-result-v1',
             'rank': rank, 'worker_PID': pid, 'input_sha256': input_sha, 'closed': True,
             'finished': sorted(cases), 'failed': False, 'profile': profile_record, 'prefill': prefills,
             'windows': windows, 'frame_count': number, 'initial_graph_counts': initial,

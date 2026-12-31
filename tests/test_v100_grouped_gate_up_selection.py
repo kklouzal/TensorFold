@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli
+from providerone import cli
 from tools import launch_cuda_tp as launcher
 from tools import v100_owned_qualification as owned
 from tests import test_v100_owned_qualification as qualification
@@ -14,7 +14,7 @@ channel = qualification.channel
 
 
 def selection(rows):
-    from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
+    from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
     return _GroupedGateUp(rows)
 
 
@@ -60,8 +60,8 @@ def test_cli_capability_rejects_untyped_gate_up(value):
 
 @pytest.mark.parametrize("rows", [2, 4])
 def test_real_worker_publishes_bound_requested_actual_marker(channel, monkeypatch, tmp_path, rows):
-    from tensorfold.families.qwen4_exp.cuda import owned_experts
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.families.qwen4_exp.cuda import owned_experts
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     ready = []
@@ -89,7 +89,7 @@ def test_selected_worker_refuses_old_application_before_constructor(channel, mon
     if old == "cli":
         monkeypatch.setattr(cli, "_OwnedExpertQualification", NS(__dataclass_fields__={}))
     else:
-        from tensorfold.families.qwen4_exp.cuda import engine
+        from providerone.families.qwen4_exp.cuda import engine
         class OldEngine:
             def __init__(self, unrelated):
                 pytest.fail("old Engine constructed")
@@ -103,8 +103,8 @@ def test_selected_worker_refuses_old_application_before_constructor(channel, mon
 
 @pytest.mark.parametrize("requested", [None, 4, 2.0])
 def test_unexpected_or_mismatched_plan_poisons_before_receipt_and_ready(channel, monkeypatch, tmp_path, requested):
-    from tensorfold.families.qwen4_exp.cuda import owned_experts
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.families.qwen4_exp.cuda import owned_experts
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     selected = selection(2)
@@ -121,7 +121,7 @@ def test_unexpected_or_mismatched_plan_poisons_before_receipt_and_ready(channel,
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_engine_keeps_selector_private_from_initializer_and_admin_options(monkeypatch, tmp_path, enabled):
-    from tensorfold.families.qwen4_exp.cuda import engine, serving_profiles, serving_runtime
+    from providerone.families.qwen4_exp.cuda import engine, serving_profiles, serving_runtime
 
     seen = []
     monkeypatch.setattr(serving_profiles, "profile_root", lambda p: p)
@@ -138,7 +138,7 @@ def test_engine_keeps_selector_private_from_initializer_and_admin_options(monkey
 
 @pytest.mark.parametrize("owned_mode,value", [(False, 2), (True, 2), (True, True)])
 def test_engine_refuses_invalid_selection_before_initialization(monkeypatch, owned_mode, value):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     monkeypatch.setattr(FlashNextEngine, "_initialize", lambda *a, **kw: pytest.fail("invalid selector initialized"))
     with pytest.raises(ValueError, match="typed owned"):
         FlashNextEngine("unused", _owned_expert_native=owned_mode, _owned_expert_gate_up=value)

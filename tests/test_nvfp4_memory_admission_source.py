@@ -10,10 +10,10 @@ from types import SimpleNamespace as NS
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-spec = importlib.util.spec_from_file_location("memory_candidate", ROOT / "src/tensorfold/families/qwen3_5/cuda/nvfp4_memory.py")
+spec = importlib.util.spec_from_file_location("memory_candidate", ROOT / "src/providerone/families/qwen3_5/cuda/nvfp4_memory.py")
 memory = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(memory)
-capacity_tree = ast.parse((ROOT / 'src/tensorfold/cuda/capacity.py').read_bytes())
+capacity_tree = ast.parse((ROOT / 'src/providerone/cuda/capacity.py').read_bytes())
 SIZES = ast.literal_eval(next(n.value for n in capacity_tree.body if isinstance(n, ast.Assign)
                              and any(isinstance(t, ast.Name) and t.id == 'SIZES' for t in n.targets)))
 
@@ -38,9 +38,9 @@ class Contracts(unittest.TestCase):
     def setUp(self):
         ordinary = builtins.__import__
         def guard(name, *args, **kwargs):
-            if name == 'tensorfold.cuda.capacity':
+            if name == 'providerone.cuda.capacity':
                 return NS(SIZES=SIZES)
-            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'tensorfold', 'cuda', 'ctypes', 'cupy'}:
+            if name.split('.')[0] in {'torch', 'numpy', 'triton', 'mlx', 'providerone', 'cuda', 'ctypes', 'cupy'}:
                 raise AssertionError('actual SDK/native import forbidden: '+name)
             return ordinary(name, *args, **kwargs)
         owner = patch.object(builtins, '__import__', guard)
@@ -114,7 +114,7 @@ class Contracts(unittest.TestCase):
                 loading_bytes(header)
 
     def test_actual_engine_selects_only_the_supported_loading_region(self):
-        source = ROOT / 'src/tensorfold/families/qwen3_5/cuda/engine.py'
+        source = ROOT / 'src/providerone/families/qwen3_5/cuda/engine.py'
         tree = ast.parse(source.read_bytes())
         cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'Qwen27Engine')
         constructor = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
@@ -175,7 +175,7 @@ class Contracts(unittest.TestCase):
                       itemsize=lambda info, name: sizes[info['dtype']])
         ordinary = builtins.__import__
         def imports(name, *args, **kwargs):
-            if name == 'tensorfold.cuda.capacity':
+            if name == 'providerone.cuda.capacity':
                 return capacity
             return ordinary(name, *args, **kwargs)
         with patch.object(builtins, '__import__', imports):
@@ -217,7 +217,7 @@ class Contracts(unittest.TestCase):
             loading_bytes(entries)
 
     def test_loading_schedule_and_pack_geometry_match_owned_source_contract(self):
-        loader = ast.parse((ROOT / 'src/tensorfold/families/qwen3_5/cuda/nvfp4_load.py').read_bytes())
+        loader = ast.parse((ROOT / 'src/providerone/families/qwen3_5/cuda/nvfp4_load.py').read_bytes())
         function = next(n for n in loader.body if isinstance(n, ast.FunctionDef) and n.name == 'load_nvfp4')
         block = next(n for n in function.body if isinstance(n, ast.Try))
         loop_index = next(i for i, n in enumerate(block.body) if isinstance(n, ast.For))
@@ -232,7 +232,7 @@ class Contracts(unittest.TestCase):
                          "Plain(get('embed_tokens.weight').to(torch.bfloat16))")
         self.assertEqual(ast.unparse(weight_call.keywords[3].value), "norm('norm.weight')")
         self.assertEqual(ast.unparse(weight_call.keywords[4].value), "linear('lm_head', prompt=False)")
-        pack = ast.parse((ROOT / 'src/tensorfold/cuda/kernels/qmm.py').read_bytes())
+        pack = ast.parse((ROOT / 'src/providerone/cuda/kernels/qmm.py').read_bytes())
         pack_function = next(n for n in pack.body if isinstance(n, ast.FunctionDef) and n.name == 'pack')
         self.assertEqual(pack_function.args.args[-1].arg, 'chunk')
         self.assertEqual(ast.literal_eval(pack_function.args.defaults[-1]), 4096)

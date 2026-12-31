@@ -15,7 +15,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.server.gemma_values import (
+from providerone.server.gemma_values import (
     GEMMA_NULLS, GemmaJSONStream, THOUGHT_CLOSE, THOUGHT_OPEN, prompt_opens_thought, split_gemma_thinking,
 )
 
@@ -92,7 +92,7 @@ def gemma_template_model_dir(tmp_path):
 
 @pytest.fixture
 def template(model_dir):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
     return prepare_chat_template(model_dir, template_file=TEMPLATE)
 
 
@@ -108,7 +108,7 @@ def test_pinned_google_reference_is_not_a_forced_deployment_default():
     assert hashlib.sha256(TEMPLATE.read_bytes()).hexdigest() == SHA256
     compose = (ROOT / "deploy" / "gb10" / "compose.gemma4.yaml").read_text()
     yaml = pytest.importorskip("yaml")
-    service = yaml.safe_load(compose)["services"]["tensorfold"]
+    service = yaml.safe_load(compose)["services"]["providerone"]
     command = service["command"]
     assert "--chat-template" not in command
     assert not any(v.get("target") == "/templates/" + NAME for v in service["volumes"])
@@ -205,7 +205,7 @@ def test_strict_value_stream_reads_only_the_templates_null_word(null):
 
 
 def test_strict_discovery_selects_json_null_for_this_template(template):
-    from tensorfold.server import strict_gemma_tools as gemma
+    from providerone.server import strict_gemma_tools as gemma
     rendered = template.render(gemma.PROBE, tools=gemma.PROBE_TOOLS, enable_thinking=False)
     rendered_false = template.render(gemma.false_probe(), tools=gemma.PROBE_TOOLS, enable_thinking=False)
     assert gemma.template_null(rendered, rendered_false) == "null"
@@ -215,7 +215,7 @@ def test_strict_discovery_selects_json_null_for_this_template(template):
 
 def _app(tmp_path, script, grammars=None):
     from tests.test_gemma_api_contract import app
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     tmp_path.mkdir(parents=True, exist_ok=True)
     result = app(tmp_path, script, grammars)
@@ -284,7 +284,7 @@ def _strict_grammars():
     pytest.importorskip("torch")
     from tests.test_gemma_api_contract import GemmaTokenizer
     from tests.test_strict_tools import STOP, V
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
 
     return grammar.Grammars(xgr.TokenizerInfo(GemmaTokenizer.words, xgr.VocabType.RAW, vocab_size=V,
                                               stop_token_ids=[STOP]))
@@ -342,8 +342,8 @@ def test_native_template_preserves_malformed_replayed_arguments(template, argume
     assert '_invalid_arguments:' in rendered
     assert 'Invalid arguments; retry.' in rendered and 'Try again.' in rendered
     # Native parsing recovers the original failed value instead of silently replacing it with {}.
-    from tensorfold.markup_lex import markup_regions
-    from tensorfold.server.gemma_values import GEMMA_OPEN, gemma_json
+    from providerone.markup_lex import markup_regions
+    from providerone.server.gemma_values import GEMMA_OPEN, gemma_json
     call = next(region for region in markup_regions(rendered, finished=True)
                 if region.kind == 'call' and region.opener == GEMMA_OPEN and region.complete)
     payload = rendered[call.payload_start:call.payload_end].strip()

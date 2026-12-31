@@ -15,8 +15,8 @@ import triton.language as tl  # noqa: E402
 
 from qsa_select_oracle import qsa_select_reference  # noqa: E402
 
-from tensorfold.families.qwen4_exp.cuda import attention as att  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import attn_multi  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention as att  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attn_multi  # noqa: E402
 
 DEV = "cuda"
 TOP, RATIO = 512, 4

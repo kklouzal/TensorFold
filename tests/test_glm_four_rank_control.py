@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.families.glm5_next.cuda.split import RankReader, split_bytes, split_file
+from providerone.families.glm5_next.cuda.split import RankReader, split_bytes, split_file
 
 
 def methods(*names):
-    path = Path(__file__).resolve().parents[1] / "src/tensorfold/families/glm5_next/cuda/engine.py"
+    path = Path(__file__).resolve().parents[1] / "src/providerone/families/glm5_next/cuda/engine.py"
     tree = ast.parse(path.read_bytes())
     owner = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "GlmEngine")
     selected = [node for node in owner.body if isinstance(node, ast.FunctionDef) and node.name in names]
@@ -75,7 +75,7 @@ def test_a_share_outside_the_requested_world_is_not_misread_as_a_full_checkpoint
     closed = []
     providers = SimpleNamespace(Reader=lambda: object(), ReadAhead=lambda *args: SimpleNamespace(
                                 close=lambda: closed.append("read-ahead")), SafeTensors=None)
-    monkeypatch.setitem(sys.modules, "tensorfold.cuda.direct_read", providers)
+    monkeypatch.setitem(sys.modules, "providerone.cuda.direct_read", providers)
     with pytest.raises(ValueError, match="another rank's share"):
         RankReader(tmp_path, rank=0, ranks=2)
     assert closed == ["read-ahead"]

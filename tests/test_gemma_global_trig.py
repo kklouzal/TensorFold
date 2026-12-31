@@ -4,15 +4,15 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.gemma4.cuda import capacity
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda import capacity
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
 from test_gemma_cuda_modelopt_integration import _capacity_boundary, raw_modelopt
 
 
 @pytest.mark.parametrize('value', [1, None, 'true'])
 @pytest.mark.parametrize('flag', ['global_trig', 'global_trig_prompt'])
 def test_constructor_flags_are_strict(value, flag, tmp_path):
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     with pytest.raises(ValueError, match='bool'):
         Gemma4Engine(tmp_path, **{flag: value})
     with pytest.raises(ValueError, match='bool'):
@@ -23,7 +23,7 @@ def test_constructor_flags_are_strict(value, flag, tmp_path):
 
 
 def test_target_requires_ct_and_an_explicit_valid_context():
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     weights = SimpleNamespace(numerics='ct_nvfp4', config=SimpleNamespace(max_position=131072))
     for context in (None, 0, 131073, True):
         with pytest.raises(ValueError, match='CT arithmetic.*admitted context'):
@@ -34,9 +34,9 @@ def test_target_requires_ct_and_an_explicit_valid_context():
 
 
 def test_capacity_charges_table_once_not_per_layer_or_snapshot(monkeypatch, tmp_path):
-    from tensorfold.families.gemma4.cuda import nvfp4_weights
-    from tensorfold.families.gemma4.cuda.weights import Config
-    import tensorfold.families as families
+    from providerone.families.gemma4.cuda import nvfp4_weights
+    from providerone.families.gemma4.cuda.weights import Config
+    import providerone.families as families
     _capacity_boundary(monkeypatch, uma=True)
     cfg = replace(Config.from_dict(raw_modelopt()), global_head_dim=512, global_kv_heads=2,
                   max_position=131072)
@@ -59,7 +59,7 @@ def test_capacity_charges_table_once_not_per_layer_or_snapshot(monkeypatch, tmp_
 
 def test_table_refuses_invalid_bounds_and_cpu_frequency_before_allocation():
     import torch
-    from tensorfold.families.gemma4.cuda.attention import GlobalTrig
+    from providerone.families.gemma4.cuda.attention import GlobalTrig
     inverse = torch.zeros(256, dtype=torch.float32)
     for context in (True, 0, -1, 2**31, 128):
         with pytest.raises(ValueError, match='CUDA FP32 frequencies.*valid context'):
@@ -67,7 +67,7 @@ def test_table_refuses_invalid_bounds_and_cpu_frequency_before_allocation():
 
 
 def test_target_refuses_state_context_different_from_table():
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     target = object.__new__(Gemma4Target)
     target._global_trig = SimpleNamespace(context=128)
     with pytest.raises(ValueError, match='admitted table context'):
@@ -78,9 +78,9 @@ def test_target_refuses_state_context_different_from_table():
 @pytest.mark.parametrize('prompt_trig', [False, True])
 def test_ct_target_constructs_shared_prompt_and_trig_owners(monkeypatch, prepared, trig, prompt_trig):
     import torch
-    from tensorfold.families.gemma4.cuda import attention
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-    from tensorfold.families.gemma4.cuda.weights import Config
+    from providerone.families.gemma4.cuda import attention
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.weights import Config
     cfg = replace(Config.from_dict(raw_modelopt()), global_head_dim=512, global_kv_heads=2)
     weights = SimpleNamespace(numerics='ct_nvfp4', config=cfg, norm=torch.ones(cfg.hidden),
                               embed=SimpleNamespace(weight=torch.empty((1, cfg.hidden))))
@@ -118,9 +118,9 @@ def test_ct_target_constructs_shared_prompt_and_trig_owners(monkeypatch, prepare
 def test_ct_full_attention_dispatch_preserves_prompt_decode_matrix(
         monkeypatch, prompt, prompt_trig, prepared, trig, expected):
     import torch
-    from tensorfold.families.gemma4.cuda import attention
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
-    from tensorfold.families.gemma4.cuda.weights import Config
+    from providerone.families.gemma4.cuda import attention
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.weights import Config
     cfg = replace(Config.from_dict(raw_modelopt()), layers=1, layer_types=('full_attention',),
                   global_head_dim=512)
     layer = SimpleNamespace(input_norm=None, q=None, k=None, q_norm=None, k_norm=None)

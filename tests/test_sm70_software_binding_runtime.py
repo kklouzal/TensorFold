@@ -8,13 +8,13 @@ import time
 
 import pytest
 
-from tensorfold.cuda.sm70.software_binding import (
+from providerone.cuda.sm70.software_binding import (
     SoftwareBindingError,
     issue_source_binding,
     verify_source_binding,
 )
 
-pytestmark = pytest.mark.skipif(not Path("/opt/tensorfold-pins/v100-source-foundation.json").is_file(),
+pytestmark = pytest.mark.skipif(not Path("/opt/providerone-pins/v100-source-foundation.json").is_file(),
                                 reason="requires actual selected source image")
 
 
@@ -28,7 +28,7 @@ def test_selected_image_issues_only_current_immutable_process_software_authority
     with pytest.raises(SoftwareBindingError, match="forged"):
         verify_source_binding(record)
 
-    root = Path("/opt/tensorfold-pins")
+    root = Path("/opt/providerone-pins")
     mode = root.stat().st_mode & 0o7777
     try:
         root.chmod(0o777)
@@ -39,7 +39,7 @@ def test_selected_image_issues_only_current_immutable_process_software_authority
 
     # Fault injection changes only metadata in this disposable test container;
     # exact package/provider bytes stay untouched and the old authority fails.
-    pins = Path("/opt/tensorfold-pins/source-pins.json")
+    pins = Path("/opt/providerone-pins/source-pins.json")
     before = pins.stat()
     try:
         os.utime(pins, ns=(before.st_atime_ns, before.st_mtime_ns + 1000000))
@@ -71,7 +71,7 @@ def _retire_fork_control(process):
 
 
 def _exercise_fork_control(process):
-    from tensorfold.cleanup import rollback
+    from providerone.cleanup import rollback
 
     try:
         process.start()
@@ -96,7 +96,7 @@ def _cold_single_threaded_fork_control():
 
 
 def test_real_fork_rejection_in_a_fresh_proven_single_threaded_process():
-    from tensorfold.cuda.expert_launch import supervise
+    from providerone.cuda.expert_launch import supervise
 
     environment = dict(os.environ)
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",
@@ -150,7 +150,7 @@ def test_fork_control_preserves_start_failure_and_retains_uncertain_owner(failur
     if failure == "published-start":
         assert process.closed and process.joins == [15]
     else:
-        assert not process.closed and process in result.value._tensorfold_retained_owners
+        assert not process.closed and process in result.value._providerone_retained_owners
         assert all(timeout == 15 for timeout in process.joins)
 
 

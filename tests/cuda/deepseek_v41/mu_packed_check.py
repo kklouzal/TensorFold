@@ -14,7 +14,7 @@ import torch
 import torch.nn.functional as F  # noqa: F401
 from mu_testlib import DEVICE, qdq
 
-from tensorfold.families.deepseek_v4.cuda.kernels import (
+from providerone.families.deepseek_v4.cuda.kernels import (
     attention_ops,
     compression,
     engram,
@@ -320,7 +320,7 @@ if section("index"):
   exact = worst = 0
   checks = 0
   fp32_rounding_seen = False
-  # TensorFold: index heads per rank 16 (overlay), 8 (TP4: 32 / 4) and 4 (TP8: 32 / 8).
+  # ProviderOne: index heads per rank 16 (overlay), 8 (TP4: 32 / 4) and 4 (TP8: 32 / 8).
   for H in (16, 8, 4):
     for trial in range(4):
         layout = random.choice(LAYOUTS)
@@ -349,7 +349,7 @@ if section("index"):
         width = 512 // ratio
         out = torch.full((n, width), float("nan")).half()
         pk.index_scores(q, w, cache, table, positions, valid, token_req, layout=layout, layer=layer, out=out)
-        # TensorFold TP8: an FP32 out holds the unrounded head sums; rounding them once gives the FP16 store.
+        # ProviderOne TP8: an FP32 out holds the unrounded head sums; rounding them once gives the FP16 store.
         out32 = torch.full((n, width), float("nan"))
         pk.index_scores(q, w, cache, table, positions, valid, token_req, layout=layout, layer=layer, out=out32)
         for rr in range(r):
@@ -435,7 +435,7 @@ if section("select"):
             assert torch.equal(got, ref), ("loop selector", lengths, rr)
     print("select OK")
 
-# ------------------------------------------------------------- attend (TensorFold)
+# ------------------------------------------------------------- attend (ProviderOne)
 if section("attend") and DEVICE == "cpu":
     # attention_ops._attend_fused uses torch.bmm(..., out_dtype=torch.float32), a CUDA-only overload.
     print("attend SKIPPED (CPU: torch.bmm out_dtype is CUDA-only; run with DS41MU_DEVICE=cuda)")

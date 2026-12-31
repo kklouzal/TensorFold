@@ -1,5 +1,5 @@
-"""dmv13 dense projections (tensorfold.cuda.sm70.ds41_dense): plane packing, restore, small-M and GEMM bands,
-the vocabulary-shard Q5_K lookup. Synthetic GGUF rows; the real-checkpoint check needs TENSORFOLD_DS41_MODEL, the served
+"""dmv13 dense projections (providerone.cuda.sm70.ds41_dense): plane packing, restore, small-M and GEMM bands,
+the vocabulary-shard Q5_K lookup. Synthetic GGUF rows; the real-checkpoint check needs PROVIDERONE_DS41_MODEL, the served
 model directory."""
 
 import os
@@ -13,7 +13,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device
                           reason="SM70 CUDA required")
 pytestmark = cuda
 
-MODEL = os.environ.get("TENSORFOLD_DS41_MODEL")
+MODEL = os.environ.get("PROVIDERONE_DS41_MODEL")
 
 
 def _q8_rows(rng, n, k):
@@ -84,7 +84,7 @@ def ggml_fp32(raw, gtype, k):
 
 
 def _planes(raw, gtype, k, first_step=0):
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     planes = dense.Planes(dense.FORMAT[gtype], raw.shape[0], k, "cuda")
     planes.pack(torch.from_numpy(raw).cuda(), gtype, first_step)
     return planes
@@ -93,8 +93,8 @@ def _planes(raw, gtype, k, first_step=0):
 @pytest.mark.parametrize("gtype,n,k,first", [(8, 100, 5120, 0), (8, 64, 1024, 32), (13, 96, 1280, 0),
                                               (13, 40, 288, 27), (13, 64, 4096, 0)])
 def test_pack_restore_exact(gtype, n, k, first):
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import onecat_ds41 as native
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import onecat_ds41 as native
     rng = np.random.default_rng(gtype * 1000 + n + k)
     total = (first * 32 + k + 255) // 256 * 256
     raw = (_q8_rows if gtype == 8 else _q5k_rows)(rng, n, total)
@@ -116,7 +116,7 @@ def test_pack_restore_exact(gtype, n, k, first):
 def test_q8_compact_scale_plane():
     """The Q8_0 scale plane holds each step's original FP16 scale word once (lane order of dmv13's rows), for
     chunked packs and an odd column window; restore and dense_rows read it (signed zeros, subnormals kept)."""
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     n, k, first, total = 69, 160, 3, 256
     raw = _q8_rows(np.random.default_rng(4917), n, total)
     words = raw.reshape(n, total // 32, 34)[..., :2]
@@ -147,7 +147,7 @@ def test_q8_compact_scale_plane():
 
 
 def _group(specs, seed):
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     rng = np.random.default_rng(seed)
     scratch = dense.Scratch("cuda", restore_bytes=8 << 20)
     members, weights, exact = [], [], []
@@ -225,7 +225,7 @@ def _accuracy(outs, x, weights):
                                    [(13, 5120, 1024)], [(13, 288, 5120), (13, 288, 5120)], [(13, 5120, 288)],
                                    [(13, 3200, 6144)]])
 def test_launch_shape_no_less_accurate_than_legacy(specs):
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     group, weights, _ = _group(specs, 100 + len(specs) + specs[0][1])
     legacy = dense.Group(group.members, group.scratch)
     legacy.split, legacy.warps, tp = _legacy_shape(group.tiles, group.k)
@@ -280,7 +280,7 @@ def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():
     """The engine's Scratch borrows its restore chunk (Target: its scratch's head): same outputs as an own one."""
-    from tensorfold.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import ds41_dense as dense
     group, _, _ = _group([(13, 3200, 6144)], 13)
     bank = torch.empty(dense.RESTORE_BYTES + 4096, dtype=torch.uint8, device="cuda")
     borrowed = dense.Scratch("cuda", restore_bytes=0)
@@ -291,8 +291,8 @@ def test_borrowed_restore_chunk_serves_the_gemm_band():
 
 
 def test_q5k_rows_vocab_shard():
-    from tensorfold.cuda.sm70 import ds41_dense as dense
-    from tensorfold.cuda.sm70 import onecat_ds41 as native
+    from providerone.cuda.sm70 import ds41_dense as dense
+    from providerone.cuda.sm70 import onecat_ds41 as native
     rng = np.random.default_rng(5)
     table = torch.from_numpy(_q5k_rows(rng, 50, 5120)).cuda()
     ids = torch.tensor([100, 120, 149, 99, 150, 0, 125], dtype=torch.int64, device="cuda")
@@ -307,11 +307,11 @@ def test_q5k_rows_vocab_shard():
     assert torch.equal(wide.view(torch.int32), out.float().view(torch.int32))
 
 
-@pytest.mark.skipif(not MODEL, reason="set TENSORFOLD_DS41_MODEL to the served DeepSeek-V4.1 model directory")
+@pytest.mark.skipif(not MODEL, reason="set PROVIDERONE_DS41_MODEL to the served DeepSeek-V4.1 model directory")
 def test_real_projections_against_fp16_decode():
     import json
-    from tensorfold.families.deepseek_v4.cuda.staging import Staging
-    from tensorfold.families.deepseek_v4.cuda.weights import Loader, Shards
+    from providerone.families.deepseek_v4.cuda.staging import Staging
+    from providerone.families.deepseek_v4.cuda.weights import Loader, Shards
     config = json.loads((Path(MODEL) / "config.json").read_text())
     shards = Shards(Path(config["gguf_file"]), Path(config["engram_file"]))
     staging = Staging()
@@ -330,7 +330,7 @@ def test_real_projections_against_fp16_decode():
 
 
 def test_router_gate_bf16_matches_fp32():
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
     torch.manual_seed(3)
     w32 = torch.randn(384, 5120, device="cuda").to(torch.bfloat16).float()   # BF16-exact FP32 coefficients
     w16 = w32.to(torch.bfloat16)

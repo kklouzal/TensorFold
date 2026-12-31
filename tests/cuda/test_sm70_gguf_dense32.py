@@ -3,8 +3,8 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.gguf_ops import dense32
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+from providerone.cuda.sm70.gguf_ops import dense32
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 dense32 staging")

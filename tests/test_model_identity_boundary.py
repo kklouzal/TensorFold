@@ -13,7 +13,7 @@ import unittest
 from unittest.mock import patch
 
 from snapshot_fd_transport import TransportOwner
-from tensorfold.engine.model_identity import canonical_runtime_json, capture_model_identity
+from providerone.engine.model_identity import canonical_runtime_json, capture_model_identity
 
 
 class JsonControls(unittest.TestCase):
@@ -43,7 +43,7 @@ class IdentityControls(unittest.TestCase):
     def setUp(self):
         # Explicit Python transport substitution; native acquisition/retirement
         # atomicity is qualified separately by ROOT with the actual extension.
-        substitution = patch('tensorfold.file_io._owned_slot', TransportOwner)
+        substitution = patch('providerone.file_io._owned_slot', TransportOwner)
         substitution.start()
         self.addCleanup(substitution.stop)
 
@@ -89,8 +89,8 @@ class IdentityControls(unittest.TestCase):
             reads.append((count, len(value)))
             return value
         # A 1 MiB block keeps this small fixture multichunk; production blocks are larger.
-        with patch('tensorfold.engine.model_identity.os.read', side_effect=read), \
-                patch('tensorfold.engine.model_identity._READ_BYTES', 1 << 20):
+        with patch('providerone.engine.model_identity.os.read', side_effect=read), \
+                patch('providerone.engine.model_identity._READ_BYTES', 1 << 20):
             receipt = self.capture({'empty': empty, 'large': large},
                                    max_file_bytes=len(raw), max_total_bytes=len(raw))
         self.assertEqual(receipt.bytes_read, len(raw))
@@ -126,7 +126,7 @@ class IdentityControls(unittest.TestCase):
     def test_process_owned_immutable_reuse_reads_zero_bytes(self):
         _, files = self.fixture()
         first = self.capture(files)
-        with patch('tensorfold.engine.model_identity.os.read', side_effect=AssertionError('reused input read')):
+        with patch('providerone.engine.model_identity.os.read', side_effect=AssertionError('reused input read')):
             second = self.capture(files, reuse=first, reuse_is_immutable=True)
         self.assertEqual(first.model_prefix, second.model_prefix)
         self.assertEqual(second.bytes_read, 0)
@@ -141,7 +141,7 @@ class IdentityControls(unittest.TestCase):
                 dataclasses.replace(first, **changes)
 
     def test_foreign_process_refuses_before_runtime_or_descriptor_work(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
 
         _, files = self.fixture()
         receipt = self.capture(files)
@@ -210,7 +210,7 @@ class IdentityControls(unittest.TestCase):
                     else:
                         selected.write_bytes({'mutate': b'TOKENS', 'grow': b'tokens!', 'truncate': b'x'}[mode])
                 return real_read(fd, count)
-            with patch('tensorfold.engine.model_identity.os.read', side_effect=read):
+            with patch('providerone.engine.model_identity.os.read', side_effect=read):
                 with self.assertRaises(ValueError):
                     self.capture(files)
 
@@ -227,8 +227,8 @@ class IdentityControls(unittest.TestCase):
             real_close(fd)
             calls.append(fd)
             raise OSError('real descriptor closed, then reported failure')
-        with patch('tensorfold.engine.model_identity.os.read', side_effect=primary), \
-                patch('tensorfold.engine.model_identity.os.close', side_effect=close):
+        with patch('providerone.engine.model_identity.os.read', side_effect=primary), \
+                patch('providerone.engine.model_identity.os.close', side_effect=close):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -236,7 +236,7 @@ class IdentityControls(unittest.TestCase):
         self.assertTrue(primary.__notes__)
 
     def test_owner_is_retained_before_first_fstat_and_hash_work(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         _, files = self.fixture()
         owners, closed = [], []
         primary = KeyboardInterrupt('first fstat interrupted')
@@ -252,10 +252,10 @@ class IdentityControls(unittest.TestCase):
             self.assertIs(scope._records[0].owner, owners[0])
             self.assertIs(failure, primary)
             return original_close(scope, failure)
-        with patch('tensorfold.file_io._owned_slot', Observed), \
-                patch('tensorfold.file_io.os.fstat', side_effect=primary), \
+        with patch('providerone.file_io._owned_slot', Observed), \
+                patch('providerone.file_io.os.fstat', side_effect=primary), \
                 patch.object(model_identity, '_close', side_effect=close), \
-                patch('tensorfold.engine.model_identity.os.read', side_effect=AssertionError('hash started')):
+                patch('providerone.engine.model_identity.os.read', side_effect=AssertionError('hash started')):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -276,7 +276,7 @@ class IdentityControls(unittest.TestCase):
                 if self.calls == 1:
                     raise primary
                 super().close()
-        with patch('tensorfold.file_io._owned_slot', Interrupted):
+        with patch('providerone.file_io._owned_slot', Interrupted):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -284,7 +284,7 @@ class IdentityControls(unittest.TestCase):
         self.assertTrue(owners[0].closed)
 
     def test_unretired_owner_journal_is_bounded_and_preserves_all_failure_context(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         _, files = self.fixture()
         primary = KeyboardInterrupt('hash read interrupted')
         previous = RuntimeError('preexisting failure context')
@@ -301,27 +301,27 @@ class IdentityControls(unittest.TestCase):
                 if self.calls <= 2:
                     raise (first, second)[self.calls - 1]
                 super().close()
-        with patch('tensorfold.file_io._owned_slot', Interrupted), \
-                patch('tensorfold.engine.model_identity.os.read', side_effect=primary):
+        with patch('providerone.file_io._owned_slot', Interrupted), \
+                patch('providerone.engine.model_identity.os.read', side_effect=primary):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
         self.assertEqual(primary.__notes__, 123)
         self.assertEqual(primary.__cause__.exceptions[:3], (previous, first, second))
         self.assertIsInstance(primary.__cause__.exceptions[3], TypeError)
-        scope = primary._tensorfold_model_fd_scope
+        scope = primary._providerone_model_fd_scope
         self.assertEqual(scope.maximum, 1)
         self.assertEqual(len(scope._records), 1)
-        self.assertEqual(primary._tensorfold_model_fd_owners, (owners[0],))
+        self.assertEqual(primary._providerone_model_fd_owners, (owners[0],))
         self.assertFalse(owners[0].closed)
         self.assertEqual(scope.drain(), [])
         model_identity._close(scope, primary)
         self.assertTrue(owners[0].closed)
-        self.assertNotIn('_tensorfold_model_fd_scope', primary.__dict__)
-        self.assertNotIn('_tensorfold_model_fd_owners', primary.__dict__)
+        self.assertNotIn('_providerone_model_fd_scope', primary.__dict__)
+        self.assertNotIn('_providerone_model_fd_owners', primary.__dict__)
 
     def test_successful_cleanup_preserves_suppressed_native_context_without_explicit_cause(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         primary = json.JSONDecodeError('invalid metadata', '{', 1)
         context = StopIteration('parser context')
         primary.__cause__, primary.__context__, primary.__suppress_context__ = None, context, True
@@ -333,11 +333,11 @@ class IdentityControls(unittest.TestCase):
         self.assertIsNone(primary.__cause__)
         self.assertIs(primary.__context__, context)
         self.assertIs(primary.__suppress_context__, True)
-        self.assertNotIn('_tensorfold_model_fd_failures', primary.__dict__)
+        self.assertNotIn('_providerone_model_fd_failures', primary.__dict__)
 
     def test_actual_successful_close_C_RETURN_callback_restores_all_native_transport_fields(self):
-        from tensorfold import file_io
-        from tensorfold.engine import model_identity
+        from providerone import file_io
+        from providerone.engine import model_identity
         _, files = self.fixture()
         for original_suppress in (False, True):
             primary = ValueError('original operation')
@@ -366,7 +366,7 @@ class IdentityControls(unittest.TestCase):
             self.assertIs(primary.__suppress_context__, original_suppress)
 
     def test_cleanup_captures_original_cause_and_context_before_foreign_callbacks(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         primary = KeyboardInterrupt('original operation')
         cause, context = RuntimeError('original cause'), LookupError('original context')
         replacement, cleanup = OSError('callback changed roots'), ValueError('cleanup status')
@@ -383,7 +383,7 @@ class IdentityControls(unittest.TestCase):
         self.assertEqual(primary.__cause__.exceptions, (cause, context, replacement, cleanup))
 
     def test_cleanup_group_allocation_failure_keeps_same_primary_and_all_formed_statuses(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         primary = KeyboardInterrupt('original operation')
         cause, context = RuntimeError('original cause'), LookupError('original context')
         cleanup, allocation = OSError('cleanup status'), MemoryError('group allocation refused')
@@ -397,7 +397,7 @@ class IdentityControls(unittest.TestCase):
                 model_identity._close(Scope(), primary)
         self.assertIs(caught.exception, primary)
         self.assertIs(primary.__cause__, allocation)
-        self.assertEqual(primary._tensorfold_model_fd_failures, [cause, context, cleanup])
+        self.assertEqual(primary._providerone_model_fd_failures, [cause, context, cleanup])
 
     def test_consumed_close_error_never_closes_reused_descriptor_and_keeps_primary_cause(self):
         _, files = self.fixture()
@@ -423,8 +423,8 @@ class IdentityControls(unittest.TestCase):
                 self.assertion_descriptor = descriptor
                 raise secondary
         try:
-            with patch('tensorfold.file_io._owned_slot', Consumed), \
-                    patch('tensorfold.engine.model_identity.os.read', side_effect=primary):
+            with patch('providerone.file_io._owned_slot', Consumed), \
+                    patch('providerone.engine.model_identity.os.read', side_effect=primary):
                 with self.assertRaises(KeyboardInterrupt) as caught:
                     self.capture(files)
             self.assertIs(caught.exception, primary)
@@ -445,15 +445,15 @@ class IdentityControls(unittest.TestCase):
             def close(self):
                 super().close()
                 raise primary
-        with patch('tensorfold.file_io._owned_slot', Consumed), \
-                patch('tensorfold.engine.model_identity.os.read', side_effect=primary):
+        with patch('providerone.file_io._owned_slot', Consumed), \
+                patch('providerone.engine.model_identity.os.read', side_effect=primary):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
         self.assertIsNone(primary.__cause__)
 
     def test_acquisition_failure_is_contained_before_fstat_or_hash(self):
-        from tensorfold.engine import model_identity
+        from providerone.engine import model_identity
         _, files = self.fixture()
         primary = MemoryError('owner acquisition interrupted')
         original_close, journals = model_identity._close, []
@@ -462,10 +462,10 @@ class IdentityControls(unittest.TestCase):
             self.assertIs(error, primary)
             self.assertIsNone(scope._records[0].owner)
             return original_close(scope, error)
-        with patch('tensorfold.file_io._owned_slot', side_effect=primary), \
-                patch('tensorfold.file_io.os.fstat', side_effect=AssertionError('unowned fstat')), \
+        with patch('providerone.file_io._owned_slot', side_effect=primary), \
+                patch('providerone.file_io.os.fstat', side_effect=AssertionError('unowned fstat')), \
                 patch.object(model_identity, '_close', side_effect=close), \
-                patch('tensorfold.engine.model_identity.os.read', side_effect=AssertionError('unowned read')):
+                patch('providerone.engine.model_identity.os.read', side_effect=AssertionError('unowned read')):
             with self.assertRaises(MemoryError) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -473,7 +473,7 @@ class IdentityControls(unittest.TestCase):
         self.assertTrue(journals[0].retired)
 
     def test_closed_slot_is_published_before_open_and_after_acquisition_interrupt_cleanup(self):
-        from tensorfold import file_io
+        from providerone import file_io
         _, files = self.fixture()
         primary, records, owners = KeyboardInterrupt('after owner open acquisition'), [], []
         OriginalRecord = file_io._Record
@@ -492,8 +492,8 @@ class IdentityControls(unittest.TestCase):
                 raise primary
         self_test = self
         with patch.object(file_io, '_Record', Record), patch.object(file_io, '_owned_slot', OpenInterrupted), \
-                patch('tensorfold.file_io.os.fstat', side_effect=AssertionError('interrupted acquisition reached fstat')), \
-                patch('tensorfold.engine.model_identity.os.read', side_effect=AssertionError('interrupted acquisition reached hash')):
+                patch('providerone.file_io.os.fstat', side_effect=AssertionError('interrupted acquisition reached fstat')), \
+                patch('providerone.engine.model_identity.os.read', side_effect=AssertionError('interrupted acquisition reached hash')):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -502,7 +502,7 @@ class IdentityControls(unittest.TestCase):
         self.assertTrue(records[0].done)
 
     def test_published_closed_slot_open_refusal_keeps_no_descriptor(self):
-        from tensorfold import file_io
+        from providerone import file_io
         _, files = self.fixture()
         primary, owners = OSError('ordinary open refused'), []
         class Refused(TransportOwner):
@@ -512,7 +512,7 @@ class IdentityControls(unittest.TestCase):
             def open(self, *args, **kwargs):
                 raise primary
         with patch.object(file_io, '_owned_slot', Refused), \
-                patch('tensorfold.file_io.os.fstat', side_effect=AssertionError('failed open reached fstat')):
+                patch('providerone.file_io.os.fstat', side_effect=AssertionError('failed open reached fstat')):
             with self.assertRaises(OSError) as caught:
                 self.capture(files)
         self.assertIs(caught.exception, primary)
@@ -530,7 +530,7 @@ class IdentityControls(unittest.TestCase):
             def close(self):
                 super().close()
                 raise secondary
-        with patch('tensorfold.file_io._owned_slot', Consumed):
+        with patch('providerone.file_io._owned_slot', Consumed):
             with self.assertRaises(OSError) as caught:
                 receipt.verify_unchanged()
         self.assertIs(caught.exception, secondary)

@@ -6,9 +6,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-from tensorfold.families.gemma4.cuda import capacity
-from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda import capacity
+from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
 
 FIXTURE = Path(__file__).parent / 'fixtures/gemma4_sparkulator_26b_config.json'
 
@@ -49,11 +49,11 @@ def test_prefill_and_decode_share_final_hidden_append_without_tap_requests(monke
 
 
 def spark_admission(monkeypatch):
-    from tensorfold import checkpoint_metadata
-    from tensorfold.cuda import capacity as common
-    from tensorfold.families.gemma4 import sparkulator_metadata
-    from tensorfold.families.gemma4.cuda import modelopt_weights
-    from tensorfold.families.gemma4.cuda.weights import Config
+    from providerone import checkpoint_metadata
+    from providerone.cuda import capacity as common
+    from providerone.families.gemma4 import sparkulator_metadata
+    from providerone.families.gemma4.cuda import modelopt_weights
+    from providerone.families.gemma4.cuda.weights import Config
     raw = json.loads((Path(__file__).parent / 'fixtures/gemma26b_modelopt_metadata.json').read_text())['raw']
     # These CPU controls model the previously qualified workspace profile.
     # They do not qualify the interpreter's installed Torch allocator/backend.
@@ -82,7 +82,7 @@ def test_spark_live_derived_cache_not_multiplied_by_snapshots(monkeypatch, tmp_p
     cfg, spark = spark_admission(monkeypatch)
     small = capacity.admit(tmp_path, 65536, True, max_rows=7, keep=1, drafter_dir=tmp_path/'spark')
     large = capacity.admit(tmp_path, 65536, True, max_rows=7, keep=3, drafter_dir=tmp_path/'spark')
-    from tensorfold.families.gemma4.cuda.state import capacity_bytes, widest_forward
+    from providerone.families.gemma4.cuda.state import capacity_bytes, widest_forward
     expected = 2 * (capacity_bytes(cfg, 65536, widest_forward(7)) + spark.snapshot_bytes(65536))
     assert large['geometry'].needed(65536) - small['geometry'].needed(65536) == expected
     assert small['weights'].resident == 1000 + spark.memory_bytes(16)[0]
@@ -93,7 +93,7 @@ def test_spark_live_derived_cache_not_multiplied_by_snapshots(monkeypatch, tmp_p
 
 def test_spark_bits8_rejected_before_common_admission(monkeypatch, tmp_path):
     spark_admission(monkeypatch)
-    from tensorfold.cuda import capacity as common
+    from providerone.cuda import capacity as common
     monkeypatch.setattr(common, 'admit', lambda *a, **k: pytest.fail('allocation after invalid bits'))
     with pytest.raises(ValueError, match=r'requires.*(BF16|bits16)'):
         capacity.admit(tmp_path, 65536, True, max_rows=7, drafter_dir=tmp_path/'spark', drafter_bits=8)
@@ -108,10 +108,10 @@ def test_unsafe_spark_constructor_retains_external_status_without_cuda_cleanup(m
 
 
 def _factory(monkeypatch, tmp_path, *, fail=False, global_gqa=False, sampled_q=False, cache_bytes=None):
-    from tensorfold import checkpoint_metadata, token_metadata
-    from tensorfold.cuda import chat_template, precision
-    from tensorfold.families.gemma4.cuda import forward, graphs, modelopt_weights, sparkulator
-    from tensorfold.families.gemma4.cuda.weights import Config
+    from providerone import checkpoint_metadata, token_metadata
+    from providerone.cuda import chat_template, precision
+    from providerone.families.gemma4.cuda import forward, graphs, modelopt_weights, sparkulator
+    from providerone.families.gemma4.cuda.weights import Config
     main = json.loads((Path(__file__).parent / 'fixtures/gemma26b_modelopt_metadata.json').read_text())['raw']
     native = json.loads(FIXTURE.read_text())
     cfg = Config.from_dict(main)
@@ -119,7 +119,7 @@ def _factory(monkeypatch, tmp_path, *, fail=False, global_gqa=False, sampled_q=F
     monkeypatch.setattr(checkpoint_metadata, 'read_config', lambda path: native if Path(path) == draft_dir else main)
     monkeypatch.setattr(precision, 'mode', lambda: precision.CHECKPOINT)
     events = []
-    from tensorfold.families.gemma4.cuda.state import State, capacity_bytes
+    from providerone.families.gemma4.cuda.state import State, capacity_bytes
     default_credit = 3 * (capacity_bytes(cfg, 65536, 1024) + SparkulatorConfig.from_dict(native).snapshot_bytes(65536))
     def admit(*args, **kwargs):
         assert (kwargs.get('prefix_cache_bytes') if cache_bytes is not None else None) == cache_bytes
@@ -144,7 +144,7 @@ def _factory(monkeypatch, tmp_path, *, fail=False, global_gqa=False, sampled_q=F
             return state
     monkeypatch.setattr(forward, 'Gemma4Target', Target)
     if global_gqa:
-        from tensorfold.families.gemma4.sparkulator_metadata import GLOBAL_GQA_TORCH_GIT
+        from providerone.families.gemma4.sparkulator_metadata import GLOBAL_GQA_TORCH_GIT
         monkeypatch.setattr(torch.version, 'git_version', GLOBAL_GQA_TORCH_GIT)
     selected_gqa, selected_sampled = global_gqa, sampled_q
     primary = RuntimeError('synthetic unsafe head upload')
@@ -184,7 +184,7 @@ def _factory(monkeypatch, tmp_path, *, fail=False, global_gqa=False, sampled_q=F
                          **({'spark_sampled_q': True} if sampled_q else {}),
                          **({'prefix_cache_bytes': cache_bytes} if cache_bytes is not None else {}))
         assert caught.value is primary and events == ['main-state', 'head']
-        retained = primary._tensorfold_retained_owners
+        retained = primary._providerone_retained_owners
         assert any(owner._spark_load_status.model is partial for owner in retained if isinstance(owner, Gemma4Engine))
     else:
         engine = Gemma4Engine(tmp_path, drafter=str(draft_dir), context=65536,
@@ -248,7 +248,7 @@ def test_gqa_profile_changes_only_explicit_selected_workspace(monkeypatch, tmp_p
 
 def test_gqa_refuses_other_companion_or_unqualified_context_before_allocation(monkeypatch, tmp_path):
     spark_admission(monkeypatch)
-    from tensorfold.cuda import capacity as common
+    from providerone.cuda import capacity as common
     monkeypatch.setattr(common, 'admit', lambda *a, **k: pytest.fail('allocation after unsupported GQA selection'))
     for context in (None, 0, True, 262144):
         with pytest.raises(ValueError, match='explicit context'):
@@ -270,8 +270,8 @@ def test_engine_true_only_sampled_q_forwarding(monkeypatch, tmp_path):
 
 def test_sampled_q_adds_preparation_and_immutable_row_owners_without_changing_target(monkeypatch, tmp_path):
     _, spark = spark_admission(monkeypatch)
-    from tensorfold.cuda.sampling import effective_workspace
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone.cuda.sampling import effective_workspace
+    from providerone.families.gemma4.cuda import e2b_engine
     estimate, observed = 100003, []
     def retained(rows, width, *, proposal_policy):
         observed.append((rows, width, proposal_policy))
@@ -292,7 +292,7 @@ def test_sampled_q_adds_preparation_and_immutable_row_owners_without_changing_ta
 
 def test_sampled_q_wrong_pair_and_overwidth_refused_before_common(monkeypatch, tmp_path):
     spark_admission(monkeypatch)
-    from tensorfold.cuda import capacity as common
+    from providerone.cuda import capacity as common
     monkeypatch.setattr(common, 'admit', lambda *a, **k: pytest.fail('allocation after unsupported sampled-q selection'))
     with pytest.raises(ValueError, match='2..16'):
         capacity.admit(tmp_path, 65536, True, max_rows=17, drafter_dir=tmp_path/'spark', spark_sampled_q=True)
@@ -302,8 +302,8 @@ def test_sampled_q_wrong_pair_and_overwidth_refused_before_common(monkeypatch, t
 
 
 def test_gqa_wrong_torch_rejected_before_engine_device_or_main_weights(monkeypatch, tmp_path):
-    from tensorfold import checkpoint_metadata
-    from tensorfold.families.gemma4.cuda import modelopt_weights
+    from providerone import checkpoint_metadata
+    from providerone.families.gemma4.cuda import modelopt_weights
     native = json.loads(FIXTURE.read_text())
     main = json.loads((Path(__file__).parent / 'fixtures/gemma26b_modelopt_metadata.json').read_text())['raw']
     directory = tmp_path/'spark'
@@ -316,7 +316,7 @@ def test_gqa_wrong_torch_rejected_before_engine_device_or_main_weights(monkeypat
 
 
 def test_gqa_wrong_torch_rejected_before_capacity_header_or_small_budget(monkeypatch, tmp_path):
-    from tensorfold.cuda import capacity as common
+    from providerone.cuda import capacity as common
     monkeypatch.setattr(torch.version, 'git_version', 'unqualified-test-git')
     monkeypatch.setattr(common, 'headers', lambda *a: pytest.fail('header/candidate budget before Torch proof'))
     monkeypatch.setattr(common, 'admit', lambda *a, **k: pytest.fail('common admission before Torch proof'))
@@ -325,7 +325,7 @@ def test_gqa_wrong_torch_rejected_before_capacity_header_or_small_budget(monkeyp
 
 
 def test_disabled_gqa_never_queries_qualified_torch_guard(monkeypatch, tmp_path):
-    from tensorfold.families.gemma4 import sparkulator_metadata
+    from providerone.families.gemma4 import sparkulator_metadata
     monkeypatch.setattr(sparkulator_metadata, 'validate_global_gqa_torch',
                         lambda *a: pytest.fail('disabled GQA queried optional runtime guard'))
     with monkeypatch.context() as factory_patch:
@@ -336,7 +336,7 @@ def test_disabled_gqa_never_queries_qualified_torch_guard(monkeypatch, tmp_path)
 
 def test_gqa_geometry_plans_requested_window_with_larger_native(monkeypatch, tmp_path):
     spark_admission(monkeypatch)
-    from tensorfold.cuda.capacity import make_plan, choose
+    from providerone.cuda.capacity import make_plan, choose
 
     result = capacity.admit(tmp_path, 131072, True, max_rows=7,
                             drafter_dir=tmp_path/'spark', spark_global_gqa=True)

@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f benchmarks/deepseek_v41/tests/test_index_packed.py
 # (blob aaf0a25c759ec59d3cecb58d0390d8d30a2af47c).
-# TensorFold changes: imports; the VLLM_V41K_LIB native-library default is dropped (that CUDA decode-scores path is
+# ProviderOne changes: imports; the VLLM_V41K_LIB native-library default is dropped (that CUDA decode-scores path is
 # not vendored, so the Triton kernel always runs); timing is dropped. Upstream prints the top-512 overlap of the
 # packed path against the FP16 gather + mm path and states no pass threshold, so this port asserts only the
 # output contract (shape, ascending valid indices below each row's live length, -1 padding) and prints the
@@ -12,9 +12,9 @@
 import pytest
 import torch
 
-import tensorfold.families.deepseek_v4.cuda.kernels.attention_ops as ops
-from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+import providerone.families.deepseek_v4.cuda.kernels.attention_ops as ops
+from providerone.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 

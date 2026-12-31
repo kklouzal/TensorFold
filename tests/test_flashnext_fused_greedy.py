@@ -8,8 +8,8 @@ import torch
 
 from greedy_inputs import inputs
 
-from tensorfold.families.qwen4_exp.cuda.device_greedy import GreedyHandoff
-from tensorfold.cuda.sm70 import greedy_native
+from providerone.families.qwen4_exp.cuda.device_greedy import GreedyHandoff
+from providerone.cuda.sm70 import greedy_native
 
 
 

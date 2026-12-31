@@ -26,7 +26,7 @@ else:
     import gemma_shared_prefix_capacity_qualify as native
     import openai_protocol as protocol
 
-SCHEMA = 'tensorfold.gemma-regional-timing-input-v1'
+SCHEMA = 'providerone.gemma-regional-timing-input-v1'
 LEGACY_SHA = 'fb9aafe715f75ad7b43046ddc59567d025df881c0bcd4119ceba63851e6f2d63'
 GENERATOR_SHA = 'e5d2e735baa6abdabe66318655671ab5a5cb1f28ec9fbf9e7ed3f1f55e520f24'
 HISTORICAL_RUNNER_SHA = '10f314f926fb2a181e63a609849941631bac6dd809c1a8fbc4ff0084f05ad9c2'
@@ -182,19 +182,19 @@ def exchange(client, name, path, body, expected_prompt):
     core.require(output == body['max_tokens'] and result['usage']['prompt_tokens'] == expected_prompt
                  and result['usage']['total_tokens'] == expected_prompt + output and result['finish'] == 'length',
                  'fixed accepted work/native input extent differs')
-    actual = ids(result['tensorfold'].get('token_ids'), body['max_tokens'])
-    core.require(len(actual) == output and result['tensorfold'].get('drafts') is True,
+    actual = ids(result['providerone'].get('token_ids'), body['max_tokens'])
+    core.require(len(actual) == output and result['providerone'].get('drafts') is True,
                  'actual accepted IDs/draft path missing')
     cached = core.integer(result['usage'].get('prompt_tokens_details', {}).get('cached_tokens'), 'cached usage')
     core.require(cached <= expected_prompt and marks['terminal_s'] is not None, 'cache or terminal accounting differs')
-    phases = phase_projection(result['tensorfold'], expected_prompt, output, cached)
+    phases = phase_projection(result['providerone'], expected_prompt, output, cached)
     result.update(prompt=expected_prompt, output=output, cached=cached)
     record = {'tag': tag, 'request_sha256': native.digest(body), 'timing': marks,
         'client_call_return_monotonic': returned,
         'evidence_publication_gap_s': returned - marks['arrival_monotonic'] - marks['full_wall_s'],
         'prompt_tokens': expected_prompt, 'accepted_output_tokens': output, 'cached_tokens': cached,
         'uncached_original_input_tokens': expected_prompt - cached, 'output_ids_sha256': native.digest(actual),
-        'server_phases': result['tensorfold'], 'whole_request_output_tps': output / marks['full_wall_s'],
+        'server_phases': result['providerone'], 'whole_request_output_tps': output / marks['full_wall_s'],
         **phases, 'DONE_to_HTTP_close_s': marks['full_wall_s'] - marks['terminal_s'],
         'scope': 'client HTTP/text-arrival phases; SSE pieces maybatchtokens; server phases retain actual scope'}
     return result, record
@@ -281,7 +281,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec, regions = load_inputs(args.inputs, args.inputs_sha256)
     out = core.Evidence(args.out)
-    result = {'schema': 'tensorfold.gemma-regional-timing-result-v1', 'passed': False,
+    result = {'schema': 'providerone.gemma-regional-timing-result-v1', 'passed': False,
         'input_sha256': args.inputs_sha256, 'historical_runner_sha256': HISTORICAL_RUNNER_SHA,
         'arm': args.arm, 'endpoint': args.base_url, 'cells': [],
         'tool_sha256': hashlib.sha256(core.read_bound(Path(__file__), core.CAP)).hexdigest(),

@@ -9,8 +9,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, families, serve_options
-from tensorfold.families import deepseek_v4
+from providerone import cli, families, serve_options
+from providerone.families import deepseek_v4
 
 CONTEXT = 1 << 20
 
@@ -92,8 +92,8 @@ def test_no_drafter_or_two_of_them_is_said_aloud(model, capsys):
 
 
 def test_the_host_tier_leaves_room_for_the_engram_table(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.families.deepseek_v4.cuda.prefix import default_host_bytes
+    from providerone.cuda import capacity
+    from providerone.families.deepseek_v4.cuda.prefix import default_host_bytes
 
     for available, engram, expected in ((334, 103, 128), (213, 103, 66), (100, 103, 0)):
         monkeypatch.setattr(capacity, "_meminfo", lambda a=available: {"MemAvailable": a << 30, "MemTotal": a << 30})

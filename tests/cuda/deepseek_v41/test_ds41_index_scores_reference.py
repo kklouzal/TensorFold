@@ -23,10 +23,10 @@ identical. Only the FP32 head sum's order differs (``tl.sum`` tree): a result mu
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex as rx
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex as rx
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")

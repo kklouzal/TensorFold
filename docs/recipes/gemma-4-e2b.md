@@ -6,7 +6,7 @@ How to serve the dense E2B model in BF16 with its DFlash2 drafter, and with text
 **Today's GB10 image cannot run this model.** Its engine accepts only the exact stack it was checked with: Torch commit `ef46daf1` (CUDA 13.4),
 Transformers 5.17.0 and Triton `3.9.0+gitfc8d31a5`. The GB10 image moved to newer versions on 2026-11-11 (commit `501e5735`), and startup now stops
 with "Gemma E2B requires the protected GB10 CUDA image". To run it, build the image from a checkout of commit `bb7d945b`, or check the engine with
-the new versions and update [`e2b_runtime.py`](../../src/tensorfold/families/gemma4/cuda/e2b_runtime.py).
+the new versions and update [`e2b_runtime.py`](../../src/providerone/families/gemma4/cuda/e2b_runtime.py).
 
 | | |
 | --- | --- |

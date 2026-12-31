@@ -4,7 +4,7 @@ import queue
 
 import pytest
 
-from tensorfold.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.output_mailbox import OutputMailbox
 
 
 def test_pending_and_actual_callback_own_credit_until_completion():

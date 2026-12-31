@@ -1,4 +1,4 @@
-"""A decode timeline of a TensorFold CUDA configuration under torch.profiler (Kineto/CUPTI), with a per-round summary.
+"""A decode timeline of a ProviderOne CUDA configuration under torch.profiler (Kineto/CUPTI), with a per-round summary.
 
   campaign_trace.py --out DIR [--prompts PROMPTS.json --prompt ID] [--tokens 48] [--warm 256] [--serial]
                     [--temperature 0 --top-k K --top-p P --seed N] -- serve MODEL [production flags]
@@ -104,9 +104,9 @@ def summarize(trace: dict, top: int = 25) -> dict:
 @contextmanager
 def stage_markers(engine, record_function):
     """Temporary diagnostics in this isolated producer; restore exact module/class/instance bindings."""
-    from tensorfold.cleanup import raise_failures
-    from tensorfold.cuda import sampling, speculative
-    from tensorfold.engine import rejection
+    from providerone.cleanup import raise_failures
+    from providerone.cuda import sampling, speculative
+    from providerone.engine import rejection
 
     patches, counts = [], {}
     primary = None
@@ -139,7 +139,7 @@ def stage_markers(engine, record_function):
         for source, name, label, boundary in functions:
             original = getattr(source, name)
             for module_name, module in list(sys.modules.items()):
-                if module_name.startswith("tensorfold") and getattr(module, name, None) is original:
+                if module_name.startswith("providerone") and getattr(module, name, None) is original:
                     aliases.append((module, name, label, boundary))
         for owner, name, label, boundary in aliases:
             replace(owner, name, label, boundary=boundary)
@@ -171,7 +171,7 @@ def stage_markers(engine, record_function):
 def trace(app, args) -> None:
     import torch
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     outdir = Path(args.out)
     outdir.mkdir(parents=True, exist_ok=False)

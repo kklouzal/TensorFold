@@ -12,7 +12,7 @@ if not torch.cuda.is_available():
 
 xgr = pytest.importorskip("xgrammar")
 
-from tensorfold.engine import grammar  # noqa: E402
+from providerone.engine import grammar  # noqa: E402
 
 V, STOP, THINK_END = 128, 0, 127
 SCHEMA = {

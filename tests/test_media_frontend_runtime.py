@@ -5,12 +5,12 @@ import threading
 
 import pytest
 
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.media_frontend import MediaExecutor, ReplayMediaFrontend
-from tensorfold.vision.replay import MediaCancelled, ReplayStore
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.media_frontend import MediaExecutor, ReplayMediaFrontend
+from providerone.vision.replay import MediaCancelled, ReplayStore
 from tests.test_media_replay import envelope, image_source, video_source
 
-pytestmark = pytest.mark.skipif(not Path("/opt/tensorfold-media-pins/media-install.json").is_file(),
+pytestmark = pytest.mark.skipif(not Path("/opt/providerone-media-pins/media-install.json").is_file(),
                                 reason="requires the pinned source CPU media image")
 
 
@@ -28,7 +28,7 @@ def test_exec_image_rows_match_independent_whole_official_processor(tmp_path, mo
     lease = store.stage([source], allow_urls=False, cancelled=lambda: False)
     probed = executor.probe_replay(lease.refs[0], cancelled=lambda: False)
     assert probed.grid_thw == (1, 14, 20) and probed.timestamp_policy == "encoded-orientation-pil-rgb-v1"
-    official = AutoImageProcessor.from_pretrained("/opt/tensorfold-media-pins", backend="torchvision", local_files_only=True)
+    official = AutoImageProcessor.from_pretrained("/opt/providerone-media-pins", backend="torchvision", local_files_only=True)
     with Image.open(io.BytesIO(base64.b64decode(source.url.split(",", 1)[1]))) as image:
         expected = official(images=image, return_tensors="pt", device="cpu")["pixel_values"].numpy()
     pixels = executor.pixel_unit(probed, 0, cancelled=lambda: False)
@@ -79,7 +79,7 @@ def test_exec_temporal_pairs_equal_whole_pinned_video_and_repeat_odd_last(tmp_pa
     assert probed.grid_thw == (3, 4, 4)
     colors = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (23, 47, 89), (255, 255, 255))
     frames = torch.stack([torch.tensor(color, dtype=torch.uint8).view(3, 1, 1).expand(3, 48, 64) for color in colors])
-    official = AutoVideoProcessor.from_pretrained("/opt/tensorfold-media-pins", local_files_only=True,
+    official = AutoVideoProcessor.from_pretrained("/opt/providerone-media-pins", local_files_only=True,
                                                   cap_pixels_per_frame=False)
     expected = official(videos=frames, do_sample_frames=False, cap_pixels_per_frame=False,
                         return_tensors="pt", device="cpu")["pixel_values_videos"].numpy()
@@ -109,7 +109,7 @@ def test_exec_worker_rejects_explicit_envelope_violations(tmp_path, changes, mat
 
 
 def test_global_t_resize_is_not_a_pair_budget():
-    from tensorfold.vision.media_worker import _grid
+    from providerone.vision.media_worker import _grid
     from transformers.models.qwen3_vl.video_processing_qwen3_vl import smart_resize
     hw, grid = _grid("video", 61, 1024, 1024)
     assert hw == smart_resize(61, 1024, 1024, temporal_factor=2, factor=32, min_pixels=4096, max_pixels=25_165_824)
@@ -118,7 +118,7 @@ def test_global_t_resize_is_not_a_pair_budget():
 
 def test_actual_vfr_pts_are_preserved_instead_of_frame_index_over_fps(tmp_path):
     import base64
-    from tensorfold.vision.videos import VideoSource
+    from providerone.vision.videos import VideoSource
     raw = (Path(__file__).parent / "fixtures/media_front/colors-vfr.mkv").read_bytes()
     source = VideoSource("data:video/x-matroska;base64," + base64.b64encode(raw).decode())
     store = ReplayStore(tmp_path, envelope())
@@ -135,7 +135,7 @@ def test_actual_vfr_pts_are_preserved_instead_of_frame_index_over_fps(tmp_path):
 @pytest.mark.parametrize("seconds,accepted", [(3.1, False), (3.5, True)])
 def test_video_duration_includes_the_final_frame_presentation(tmp_path, seconds, accepted):
     import base64
-    from tensorfold.vision.videos import VideoSource
+    from providerone.vision.videos import VideoSource
     raw = (Path(__file__).parent / "fixtures/media_front/colors-vfr.mkv").read_bytes()
     source = VideoSource("data:video/x-matroska;base64," + base64.b64encode(raw).decode())
     store = ReplayStore(tmp_path, envelope(max_video_seconds=seconds))
@@ -152,9 +152,9 @@ def test_video_duration_includes_the_final_frame_presentation(tmp_path, seconds,
 
 
 def test_missing_pts_requires_explicit_assumption_and_changes_identity(tmp_path, monkeypatch):
-    from tensorfold.vision import media_worker
+    from providerone.vision import media_worker
     from transformers import AutoVideoProcessor
-    processor = AutoVideoProcessor.from_pretrained("/opt/tensorfold-media-pins", local_files_only=True,
+    processor = AutoVideoProcessor.from_pretrained("/opt/providerone-media-pins", local_files_only=True,
                                                    cap_pixels_per_frame=False)
     original = media_worker._frames
     def missing(*args):
@@ -176,12 +176,12 @@ def test_missing_pts_requires_explicit_assumption_and_changes_identity(tmp_path,
 def test_known_pts_without_a_video_endpoint_are_refused(tmp_path, monkeypatch):
     import base64
     from types import SimpleNamespace
-    from tensorfold.vision import media_worker
-    from tensorfold.vision.videos import VideoSource
+    from providerone.vision import media_worker
+    from providerone.vision.videos import VideoSource
     from transformers import AutoVideoProcessor
     raw = (Path(__file__).parent / "fixtures/media_front/colors-vfr.mkv").read_bytes()
     source = VideoSource("data:video/x-matroska;base64," + base64.b64encode(raw).decode())
-    processor = AutoVideoProcessor.from_pretrained("/opt/tensorfold-media-pins", local_files_only=True,
+    processor = AutoVideoProcessor.from_pretrained("/opt/providerone-media-pins", local_files_only=True,
                                                    cap_pixels_per_frame=False)
     original = media_worker._frames
     def without_duration(*args):

@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, families
-from tensorfold.families import gemma4
+from providerone import cli, families
+from providerone.families import gemma4
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 
 
@@ -69,8 +69,8 @@ def test_modelopt_moe_serve_admits_explicit_flag(tmp_path, option, capability):
 @pytest.mark.parametrize('option,capability', OPTIONS)
 @pytest.mark.parametrize('flag', [False, True])
 def test_cli_forwards_only_explicit_true_to_capable_factory(monkeypatch, tmp_path, request, flag, option, capability):
-    import tensorfold.cuda.server as server
-    from tensorfold.cuda import prompt_precision
+    import providerone.cuda.server as server
+    from providerone.cuda import prompt_precision
 
     seen = []
     def engine(*args, **kwargs):
@@ -94,8 +94,8 @@ def test_cli_forwards_only_explicit_true_to_capable_factory(monkeypatch, tmp_pat
 @pytest.mark.parametrize('option,capability', OPTIONS)
 @pytest.mark.parametrize('selected', [None, False, True])
 def test_family_routes_flag_to_only_moe_modelopt_engine(monkeypatch, tmp_path, selected, option, capability):
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda import engine as engine_module
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda import engine as engine_module
 
     monkeypatch.setattr(families, 'read_config', lambda *_: raw())
     monkeypatch.setattr(precision, 'mode', lambda: precision.CHECKPOINT)

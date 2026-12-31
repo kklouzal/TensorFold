@@ -1,7 +1,7 @@
 """One rank of tests/cuda/test_sm70_small_gather.py:
 ``python small_gather_worker.py RANK WORLD PORT SEED REPLAYS WIDE GATHER128``.
 
-Runs with one visible GPU and TF_SMALL_GATHER_BYTES set by the parent; prints one
+Runs with one visible GPU and P1_SMALL_GATHER_BYTES set by the parent; prints one
 JSON report line. SEED < 0 keeps the fresh generation sequence; otherwise every
 rank seeds the same last generation (near wrap) before its first gather. WIDE=1
 opens the bulk mailbox for FP32 sums too (``fp32_rows``) and checks all_reduce_rows_f32. GATHER128 > 0 opens the
@@ -13,7 +13,7 @@ import sys
 
 import torch
 
-from tensorfold.cuda.comm import NCCL
+from providerone.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
 HIER128 = (96, 5120)       # mailbox of 128-byte lines, FP32 partials of that shape
@@ -177,7 +177,7 @@ def main():
             if not same(got, oracle(part)):
                 report["errors"].append(f"all-reduce {rows} rows")
     report["reduced_shapes"] = reduced
-    # Bulk row all-reduce (TF_SMALL_ALLREDUCE_BYTES): the same oracle, called directly at shapes either path admits.
+    # Bulk row all-reduce (P1_SMALL_ALLREDUCE_BYTES): the same oracle, called directly at shapes either path admits.
     bulk_shapes = 0
     stream = torch.cuda.current_stream().cuda_stream
     for rows in (5, 16, 40, 46, 64, 120, 160):
@@ -394,7 +394,7 @@ def main():
         for _ in range(3):
             comm.all_reduce_rows(part, got)
             comm.all_gather(filler, mixed)
-            comm.all_reduce_rows(wide_part, wide_got)  # bulk where TF_SMALL_ALLREDUCE_BYTES admits 64 rows
+            comm.all_reduce_rows(wide_part, wide_got)  # bulk where P1_SMALL_ALLREDUCE_BYTES admits 64 rows
             comm.all_reduce_rows_ll(ll_part, ll_got)
             comm.all_reduce_rows_hier(hier_part, hier_got)
             comm.all_reduce_rows_hier128(lines_part, lines_got)

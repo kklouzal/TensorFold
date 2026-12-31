@@ -8,11 +8,11 @@ if not torch.cuda.is_available():
 
 from test_flashnext_tp import _checkpoint
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda import multi
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.cuda.streams import Stream
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda import multi
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
 
 @pytest.mark.parametrize("formats,sampling", [(("bf16", "bf16"), None),
@@ -23,7 +23,7 @@ def test_one_shared_window_bounds_three_streams_and_preserves_retry(tmp_path, mo
     # multi-thousand-token numerical fixture. No memory/failure check is mocked.
     monkeypatch.setattr(multi, "FIRST", 8)
     monkeypatch.setattr(multi, "STEP", 16)
-    monkeypatch.setenv("TENSORFOLD_PREFILL_ROWS", "256")
+    monkeypatch.setenv("PROVIDERONE_PREFILL_ROWS", "256")
     _checkpoint(tmp_path)
     engine = FlashNextEngine(tmp_path, streams=3, max_len=64, context_explicit=True,
                              depth=3, confidence=0.0, prefetch=False, graphs=False,
@@ -76,7 +76,7 @@ def test_one_shared_window_bounds_three_streams_and_preserves_retry(tmp_path, mo
         assert len(decoder.free) + len({id(k[1]) for k in decoder.kept}) == 3
         # A partial native resize is retired before admission can reuse it.
         # Fail the MTP layer after the main attention layer was replaced.
-        from tensorfold.families.qwen4_exp.cuda import state
+        from providerone.families.qwen4_exp.cuda import state
 
         free = [id(st) for st in decoder.free]
         held = decoder.memory_gate.held

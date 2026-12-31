@@ -6,7 +6,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import pipeline_transfer as p
+from providerone.families.qwen4_exp.cuda import pipeline_transfer as p
 
 SHA = 'a' * 64
 
@@ -310,7 +310,7 @@ def test_close_failure_preserves_all_roots_and_never_retries(pair):
     comm.fail_close = True
     with pytest.raises(RuntimeError, match='close failure') as caught:
         sender.close(abort=True)
-    assert caught.value._tensorfold_retained_owners == [sender]
+    assert caught.value._providerone_retained_owners == [sender]
     assert sender._slots is slots and sender._slots[0].roots is roots and sender.comm is comm
     with pytest.raises(RuntimeError, match='cannot retry'):
         sender.close(abort=True)
@@ -487,12 +487,12 @@ def test_poison_notifies_once_preserves_prior_owners_and_primary(pair, monkeypat
     primary = Hostile('primary')
     prior = object()
     namespace = BaseException.__dict__['__dict__'].__get__(primary)
-    namespace['_tensorfold_retained_owners'] = [prior]
+    namespace['_providerone_retained_owners'] = [prior]
     with pytest.raises(Hostile) as caught:
         endpoint.poison_control(primary)
     assert caught.value is primary
     assert any(root is notification for root in failure_tree(primary))
-    assert namespace['_tensorfold_retained_owners'] == [prior, endpoint]
+    assert namespace['_providerone_retained_owners'] == [prior, endpoint]
     endpoint.poison_control(primary)
     assert calls == [True]
     endpoint.close(abort=True)
@@ -512,7 +512,7 @@ def test_refusal_retirement_failure_preserves_refusal_and_retained_owner(pair, m
     assert any(root is cleanup for root in failure_tree(refused[0]))
     assert any(type(root) is ValueError and 'cancellation' in str(root)
                for root in failure_tree(refused[0]))
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
     assert _unretired(refused[0]) and pair[0]._poison is cleanup
     for endpoint in pair:
         endpoint.close(abort=True)
@@ -546,7 +546,7 @@ def test_partial_constructor_publishes_every_acquired_owner(monkeypatch, kind, n
     with pytest.raises(RuntimeError) as caught:
         p.HCTransport(comm, profile_sha=SHA, epoch=2, max_rows=4, slots=2)
     assert caught.value is primary
-    owner = caught.value._tensorfold_retained_owners[0]
+    owner = caught.value._providerone_retained_owners[0]
     roots = [owner._stream]
     for slot in owner._slots:
         roots.extend((slot.ready, slot.done, slot.consumed, *slot.buffers))
@@ -618,7 +618,7 @@ def test_consumer_cuda_precheck_fault_quarantines_without_restore(monkeypatch):
         with lease.consume(stream):
             entered.append(True)
     assert caught.value is primary and endpoint._poison is primary
-    assert primary._tensorfold_retained_owners == [endpoint]
+    assert primary._providerone_retained_owners == [endpoint]
     assert notifications == [True] and not entered
     assert actions == [0] and not stream.operations and slot.consumed.recorded is None
     assert slot.views and not slot.consumer

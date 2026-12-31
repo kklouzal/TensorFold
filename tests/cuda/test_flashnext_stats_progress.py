@@ -9,9 +9,9 @@ if not torch.cuda.is_available():
 
 from test_flashnext_forward import V, _model  # noqa: E402
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import FIRST, MultiDecoder  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import FIRST, MultiDecoder  # noqa: E402
 
 PROMPTS = ((700, None), (900, Sampling(seed=9, top_k=20, top_p=0.95)))
 

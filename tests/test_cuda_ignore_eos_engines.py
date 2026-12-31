@@ -38,8 +38,8 @@ def _recording(calls, name):
 
 
 def _flash_next(monkeypatch, calls):
-    mod = importlib.import_module("tensorfold.families.qwen4_exp.cuda.engine")
-    decode = importlib.import_module("tensorfold.families.qwen4_exp.cuda.decode")
+    mod = importlib.import_module("providerone.families.qwen4_exp.cuda.engine")
+    decode = importlib.import_module("providerone.families.qwen4_exp.cuda.decode")
     monkeypatch.setattr(decode, "prefill", lambda e, prompt, sampling, **kw: END)       # the first token ends it
     monkeypatch.setattr(decode, "serial_decode", _recording(calls, "serial"))
     monkeypatch.setattr(decode, "mtp_decode", _recording(calls, "mtp"))
@@ -51,7 +51,7 @@ def _flash_next(monkeypatch, calls):
     eng._abort_comm = eng._receiving = eng._shutdown_sent = False
     eng.e = SimpleNamespace(st=SimpleNamespace(snapshot=lambda: {}), mbuf=None, last_streams=None, kept={})
     eng.w = eng.e.w = SimpleNamespace(meta={"execution_provider": "cuda", "indexer_history": "gpu"})
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
     eng.kv_pair = get_pair("bf16")
     eng.serial, eng.tp, eng.depth, eng.confidence, eng.scheduler = SimpleNamespace(), 1, 3, 0.0, None
     eng.cache, eng.eos, eng.max_len, eng.served = [], (END,), 1024, 0
@@ -59,8 +59,8 @@ def _flash_next(monkeypatch, calls):
 
 
 def _nemotron(monkeypatch, calls):
-    mod = importlib.import_module("tensorfold.families.nemotron_h.cuda.app")
-    decode = importlib.import_module("tensorfold.families.nemotron_h.cuda.decode")
+    mod = importlib.import_module("providerone.families.nemotron_h.cuda.app")
+    decode = importlib.import_module("providerone.families.nemotron_h.cuda.decode")
     pre = SimpleNamespace(pending=END, engine=None, mtp=None, last_hidden=None, kept={})
     monkeypatch.setattr(decode, "prefill", lambda *a, **kw: pre)
     monkeypatch.setattr(decode, "serial_decode", _recording(calls, "serial"))
@@ -124,9 +124,9 @@ def test_rank_one_reads_the_field_rank_zero_sends(modules, monkeypatch, family, 
 
 @pytest.mark.torch
 def test_flash_next_streams_carry_their_own_end_tokens(modules):
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.eos = (END,)
     assert dec._ends(Stream([1], 4)) == (END,) and dec._ends(Stream([1], 4, stop_eos=False)) == ()

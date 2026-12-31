@@ -8,7 +8,7 @@ import os
 import pytest
 import torch
 
-import tensorfold.families.deepseek_v4.cuda.kernels.attention_ops as ops
+import providerone.families.deepseek_v4.cuda.kernels.attention_ops as ops
 
 DEVICE = "cuda" if torch.cuda.is_available() else "cpu"
 pytestmark = pytest.mark.skipif(DEVICE == "cpu" and os.environ.get("TRITON_INTERPRET") != "1",
@@ -92,7 +92,7 @@ def test_a_short_prompt_selects_the_same_split_by_rows_or_by_heads(monkeypatch, 
     from types import SimpleNamespace
 
     from ds41_index_scan_torch import plain_scores
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed
 
     blocks, block, first = 128, 8, 1500 - tokens // 2
     g = torch.Generator().manual_seed(tokens)

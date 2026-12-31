@@ -9,14 +9,14 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cuda import capacity
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.memory_gate import MemoryGate, NoRoom, torch_live
-from tensorfold.cuda.streams import Stream, mark_error_state_retired
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.service_memory import cache_resize_overlap
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.cuda import capacity
+from providerone.cleanup import raise_failures
+from providerone.cuda.memory_gate import MemoryGate, NoRoom, torch_live
+from providerone.cuda.streams import Stream, mark_error_state_retired
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.service_memory import cache_resize_overlap
+from providerone.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 GIB = capacity.GIB
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,8 +32,8 @@ def source_class(path, name, methods, globals):
         node.decorator_list = []
     module = ast.Module(body=[ast.ImportFrom(module="__future__", names=[ast.alias(name="annotations")], level=0),
                               cls], type_ignores=[])
-    globals.setdefault("__name__", "tensorfold.families.qwen4_exp.cuda._host_fixture")
-    globals.setdefault("__package__", "tensorfold.families.qwen4_exp.cuda")
+    globals.setdefault("__name__", "providerone.families.qwen4_exp.cuda._host_fixture")
+    globals.setdefault("__package__", "providerone.families.qwen4_exp.cuda")
     exec(compile(ast.fix_missing_locations(module), str(path), "exec"), globals)
     return globals[name]
 
@@ -82,7 +82,7 @@ def rows_array(array, rows, keep):
     return Array(array.owner, rows, array.shape[1])
 
 
-State = source_class("src/tensorfold/families/qwen4_exp/cuda/state.py", "State",
+State = source_class("src/providerone/families/qwen4_exp/cuda/state.py", "State",
                      {"cache_bytes", "owned_cache_bytes", "layer_bytes", "resize", "_resize_caches", "_poison_resize", "begin_sequence_generation"},
                      {"_rows": rows_array, "KVResizeError": RuntimeError, "traceback": traceback,
                       "raise_failures": raise_failures})
@@ -143,7 +143,7 @@ class AbsoluteGrowthTests(unittest.TestCase):
               "image_rows": SimpleNamespace(begin=lambda *args: None),
               # teacher_scoring.forced's contract without importing torch: no scoring request here
               "teacher_scoring": SimpleNamespace(forced=lambda stream: getattr(stream.probabilities, "forced", None))}
-        cls = source_class("src/tensorfold/families/qwen4_exp/cuda/multi.py", "MultiDecoder",
+        cls = source_class("src/providerone/families/qwen4_exp/cuda/multi.py", "MultiDecoder",
                            {"_cache_overlap", "_grow", "_flush", "_busy", "_evict_kept", "_drop_kept", "_make_room", "_slot_for",
                             "_remember", "_quarantine", "_retire_failed_slot",
                             "admit", "live", "finish"}, ns)

@@ -19,12 +19,12 @@ pytestmark = pytest.mark.skipif(
 
 from test_deepseek_v41_quant_rope import _reference
 
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
-from tensorfold.families.deepseek_v4.cuda.kernels.activations import swiglu
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk, index_topk_parallel
-from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows, unpack_rows
-from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, attention_qdq, rope_table
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from providerone.families.deepseek_v4.cuda.kernels.activations import swiglu
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import index_topk, index_topk_parallel
+from providerone.families.deepseek_v4.cuda.kernels.kv_pack import pack_rows, unpack_rows
+from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, attention_qdq, rope_table
 
 
 @pytest.mark.parametrize("fp4,group,e4m3", [(False, 128, False), (True, 16, True), (True, 32, False)])
@@ -187,7 +187,7 @@ def test_markov_greedy_and_bias():
     # No upstream test exists for markov_fused.py; reference: torch argmax(logits + W_fp32 @ embed(prev)) (lowest
     # index on ties), chained over the steps; and the FP32 bias rows. Sums are FP32 over K in both, so only the
     # reduction order differs: bias is compared at FP32 tolerance and logits are spaced so the argmax is decisive.
-    from tensorfold.families.deepseek_v4.cuda.kernels.markov_fused import MarkovGreedy, markov_bias
+    from providerone.families.deepseek_v4.cuda.kernels.markov_fused import MarkovGreedy, markov_bias
 
     g = torch.Generator().manual_seed(11)
     vocab, rank, steps = 300, 32, 5

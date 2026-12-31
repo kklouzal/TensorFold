@@ -16,7 +16,7 @@ import torch
 
 torch.cuda.get_device_capability = lambda *a: (7, 0)      # build for Volta without a GPU
 torch.cuda.get_arch_list = lambda: ["sm_70"]
-from tensorfold.families.deepseek_v4.cuda.startup import EXTENSIONS
+from providerone.families.deepseek_v4.cuda.startup import EXTENSIONS
 
 start = time.time()
 with ThreadPoolExecutor(8) as pool:

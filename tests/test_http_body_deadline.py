@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.server import request_body
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.errors import RequestError
+from providerone.server import request_body
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.errors import RequestError
 
 
 class Connection:

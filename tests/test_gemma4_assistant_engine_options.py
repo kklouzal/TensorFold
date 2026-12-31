@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
-from tensorfold.engine.rejection import ChainPacket, ProbabilityRow  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.assistant_sampled import RecordedSampledChain  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
+from providerone.engine.rejection import ChainPacket, ProbabilityRow  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.assistant_sampled import RecordedSampledChain  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e4b import e4b_config  # noqa: E402 - optional runtime admitted above
 
@@ -42,9 +42,9 @@ def test_assistant_options_refuse_absent_disabled_and_other_heads_before_gpu(mon
 @pytest.mark.parametrize("values,changed_policy",[(values,changed) for values in product((False,True),repeat=3)
                                                 for changed in (False,True) if not changed or values[2]])
 def test_official_options_forward_exactly_and_admission_only_adds_sampled_q(monkeypatch, tmp_path, values,changed_policy):
-    import tensorfold.cuda.chat_template as template
-    import tensorfold.token_metadata as tokens
-    from tensorfold.families.gemma4.cuda import assistant
+    import providerone.cuda.chat_template as template
+    import providerone.token_metadata as tokens
+    from providerone.families.gemma4.cuda import assistant
     flags = dict(zip(FLAGS, values))
     extra = {"assistant_q_temperature_factor":.75,"assistant_q_top_k":16} if changed_policy else {}
     (tmp_path/"config.json").write_text(json.dumps(e4b_config()))
@@ -107,7 +107,7 @@ def test_official_options_forward_exactly_and_admission_only_adds_sampled_q(monk
 @pytest.mark.parametrize("count,width", [(1, 1), (6, 257), (7, 1024)])
 @pytest.mark.parametrize("proposal_policy",[False,True])
 def test_q_budget_covers_actual_bytes_backed_arrays_packet_and_record_owners(count, width,proposal_policy):
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     rows = tuple(ProbabilityRow(np.arange(width), np.ones(width)) for _ in range(count))
     packet = ChainPacket(tuple(int(str(i % width)) for i in range(count)), rows, 17)
     original=Sampling(seed=1)
@@ -136,8 +136,8 @@ def test_full_vocabulary_q_payload_not_old_256_candidate_estimate():
 
 
 def test_admission_retains_full_q_beside_p_but_reuses_sequential_device_preparation(monkeypatch, tmp_path):
-    import tensorfold.cuda.capacity as capacity
-    from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig
+    import providerone.cuda.capacity as capacity
+    from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig
     cfg = E2BConfig.from_dict(e4b_config())
     draft = SimpleNamespace(hidden=256, backbone_hidden=2560, vocab=262144, block=8, parameter_bytes=1,
                             memory_bytes=lambda _: (1, 2), state_bytes=lambda _: 0)
@@ -182,8 +182,8 @@ def test_q_vocab_override_bound_validated_before_loading_head_or_gpu(monkeypatch
 
 
 def test_q_temperature_overflow_rejects_before_target_prefill_and_reference_bypasses_candidate(monkeypatch):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
     engine=object.__new__(e2b_engine.E2BEngine)
     engine._assistant_sampled_q=True
     engine._assistant_q_parameters=(2.0,None)
@@ -201,8 +201,8 @@ def test_q_temperature_overflow_rejects_before_target_prefill_and_reference_bypa
 
 
 def test_closed_engine_without_head_preserves_base_closed_error(monkeypatch):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
     engine=object.__new__(e2b_engine.E2BEngine)
     engine._assistant_sampled_q=True
     engine.head=None

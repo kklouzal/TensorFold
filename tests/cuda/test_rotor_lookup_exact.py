@@ -10,8 +10,8 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.families.qwen4_exp.cuda import rotorquant_kernel as kernel
-from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_7
+from providerone.families.qwen4_exp.cuda import rotorquant_kernel as kernel
+from providerone.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_7
 
 pytestmark = pytest.mark.torch
 

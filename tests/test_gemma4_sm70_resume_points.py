@@ -10,9 +10,9 @@ from typing import ClassVar
 
 import pytest
 
-from tensorfold.families.gemma4.sm70 import ops
-from tensorfold.families.gemma4.sm70.engine import Decoder
-from tensorfold.families.gemma4.sm70.prefix import state_at, turn_marks
+from providerone.families.gemma4.sm70 import ops
+from providerone.families.gemma4.sm70.engine import Decoder
+from providerone.families.gemma4.sm70.prefix import state_at, turn_marks
 from tests.test_gemma4_sm70_prefix import LOGITS, SNAP, FakeEngine, Owner, fill, ledger
 
 CH, CLOSE, TURN, EOS, TOOL = 100, 101, 106, 1, 50     # <|channel>, <channel|>, <turn|>, <eos>, <|tool_response>
@@ -158,7 +158,7 @@ def test_a_yielded_stream_keeps_its_reply_end_for_its_continuation():
 
 
 def test_reply_and_header_points_are_evicted_spilled_and_restored_with_their_chain(monkeypatch):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)
     # Room for one 2,048-row conversation and a few snapshots: the next one evicts (spills) the first chain.
     e, o = owner(budget=2048 * 10 + 6 * SNAP, host=64 << 20)
@@ -222,12 +222,12 @@ WEATHER = {"type": "function", "function": {
 @pytest.mark.skipif(not (MODEL / "tokenizer.json").exists(), reason="Gemma 4 26B-A4B tokenizer not available")
 @pytest.mark.parametrize("name", ["gemma4-chat-template-harness-20261119-t4.jinja",
                                   "gemma4-chat-template-harness-20261208-t4.jinja",
-                                  "gemma4-chat-template-tensorfold-20261218.jinja"])
+                                  "gemma4-chat-template-providerone-20261218.jinja"])
 @pytest.mark.parametrize("echo", [False, True], ids=["reasoning-dropped", "reasoning-returned"])
 @pytest.mark.parametrize("thinking", [False, True], ids=["thinking-off", "thinking-on"])
 def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(thinking, echo, name):
     """Two tool steps and a new user turn, rendered by the server's template path (harness -t4, its -20261208 T5 variant
-    and -tensorfold-20261218) and encoded by the checkpoint's tokenizer; replies are the tokens of what the model would
+    and -providerone-20261218) and encoded by the checkpoint's tokenizer; replies are the tokens of what the model would
     write (thinking on: its reasoning, without and then with a final newline, closed by ``<channel|>``), split as the
     server splits them. Each next request resumes where the template lets it: thinking off, past the previous step's
     reply (T2 renders the empty channel back); thinking on, at the previous step's reply-start boundary when the client
@@ -235,12 +235,12 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
     '\\n<channel|>'``, which the generated tokens never equal) or past its reply with T5 (as generated). A new user turn
     closes the agent turn: its messages are rendered without the empty channels (thinking off) and without returned
     reasoning, so it resumes at the first step's reply-start boundary; with thinking on and no reasoning returned they
-    render as before, so it resumes at the last step's. -tensorfold-20261218 renders the empty channels in every turn
+    render as before, so it resumes at the last step's. -providerone-20261218 renders the empty channels in every turn
     (T8): with thinking off the new turn resumes at the last prompt's exact end."""
-    from tensorfold.cuda.chat_template import prepare_chat_template
-    from tensorfold.families.gemma4.sm70.prefix import renders_reasoning_verbatim
-    from tensorfold.server.gemma_values import split_gemma_thinking
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.chat_template import prepare_chat_template
+    from providerone.families.gemma4.sm70.prefix import renders_reasoning_verbatim
+    from providerone.server.gemma_values import split_gemma_thinking
+    from providerone.token_metadata import load_tokenizer
 
     tok = load_tokenizer(MODEL)
     template = prepare_chat_template(MODEL, template_file=TEMPLATES / name)
@@ -294,7 +294,7 @@ def test_an_agent_session_on_the_deployed_template_resumes_at_the_kept_points(th
     final = stream(template.encode(tok, template.render(messages, tools=[WEATHER], enable_thinking=thinking)))
     o.prepare_prompt(final)
     o.place(final, 8192, True)
-    if not thinking and "tensorfold" in name:
+    if not thinking and "providerone" in name:
         assert final.cached == len(prompt)
     else:
         assert final.cached == (header if thinking and not echo else first_header)

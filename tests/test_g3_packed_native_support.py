@@ -54,15 +54,15 @@ def bind_input(monkeypatch, tmp_path, value):
     raw = json.dumps(value).encode()
     path = tmp_path / "input.json"
     path.write_bytes(raw)
-    monkeypatch.setenv("TENSORFOLD_G3_NATIVE_INPUT", str(path))
-    monkeypatch.setenv("TENSORFOLD_G3_NATIVE_INPUT_BYTES", str(len(raw)))
-    monkeypatch.setenv("TENSORFOLD_G3_NATIVE_INPUT_SHA256", hashlib.sha256(raw).hexdigest())
+    monkeypatch.setenv("PROVIDERONE_G3_NATIVE_INPUT", str(path))
+    monkeypatch.setenv("PROVIDERONE_G3_NATIVE_INPUT_BYTES", str(len(raw)))
+    monkeypatch.setenv("PROVIDERONE_G3_NATIVE_INPUT_SHA256", hashlib.sha256(raw).hexdigest())
     return path
 
 
 def input_value():
     return {
-        "schema": "tensorfold.g3-packed-native-input-v1",
+        "schema": "providerone.g3-packed-native-input-v1",
         "source_uid": "a" * 64,
         "image_id": "sha256:" + "b" * 64,
         "cuda_home": "/usr/local/cuda-12.9",

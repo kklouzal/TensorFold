@@ -11,7 +11,7 @@ pytestmark = pytest.mark.torch
 
 
 def test_a_rounds_pass_keeps_decoding_its_share(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.controller = None
     dec.streams = {0: SimpleNamespace(done=False)}

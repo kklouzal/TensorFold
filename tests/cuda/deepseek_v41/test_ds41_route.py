@@ -9,8 +9,8 @@ import pytest
 import torch
 import torch.nn.functional as F
 
-from tensorfold.cuda.sm70 import ds41_gate, ds41_hc, ds41_route
-from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+from providerone.cuda.sm70 import ds41_gate, ds41_hc, ds41_route
+from providerone.families.deepseek_v4.cuda.kernels import band, mhc
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")

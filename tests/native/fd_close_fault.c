@@ -19,14 +19,14 @@
 #error "This qualification shim targets Linux only"
 #endif
 
-_Static_assert(sizeof(struct tf_fd_fault_stats) == 14 * sizeof(int64_t), "test protocol size");
+_Static_assert(sizeof(struct p1_fd_fault_stats) == 14 * sizeof(int64_t), "test protocol size");
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
 static pthread_once_t resolver = PTHREAD_ONCE_INIT;
 static int (*real_close)(int);
 static pthread_t arming_thread;
 static struct stat target_identity;
 static char replacement_path[PATH_MAX];
-static struct tf_fd_fault_stats stats;
+static struct p1_fd_fault_stats stats;
 
 static void resolve_close(void)
 {
@@ -61,12 +61,12 @@ static void initialize(void)
     }
 }
 
-TF_FD_FAULT_EXPORT unsigned int tf_fd_fault_stats_size(void)
+P1_FD_FAULT_EXPORT unsigned int p1_fd_fault_stats_size(void)
 {
-    return (unsigned int)sizeof(struct tf_fd_fault_stats);
+    return (unsigned int)sizeof(struct p1_fd_fault_stats);
 }
 
-TF_FD_FAULT_EXPORT int tf_fd_fault_arm(int descriptor, int code, const char *replacement)
+P1_FD_FAULT_EXPORT int p1_fd_fault_arm(int descriptor, int code, const char *replacement)
 {
     struct stat identity;
     size_t length;
@@ -103,7 +103,7 @@ TF_FD_FAULT_EXPORT int tf_fd_fault_arm(int descriptor, int code, const char *rep
     return 0;
 }
 
-TF_FD_FAULT_EXPORT int tf_fd_fault_snapshot(struct tf_fd_fault_stats *out)
+P1_FD_FAULT_EXPORT int p1_fd_fault_snapshot(struct p1_fd_fault_stats *out)
 {
     if (out == NULL) {
         return EINVAL;
@@ -114,7 +114,7 @@ TF_FD_FAULT_EXPORT int tf_fd_fault_snapshot(struct tf_fd_fault_stats *out)
     return 0;
 }
 
-TF_FD_FAULT_EXPORT int tf_fd_fault_reset(void)
+P1_FD_FAULT_EXPORT int p1_fd_fault_reset(void)
 {
     /* Acquiring this mutex awaits any underlying close/open sequence. Reset
      * disarms but never consumes the replacement: the test explicitly owns it.
@@ -133,8 +133,8 @@ TF_FD_FAULT_EXPORT int tf_fd_fault_reset(void)
     return 0;
 }
 
-TF_FD_FAULT_EXPORT int close(int descriptor);
-TF_FD_FAULT_EXPORT int close(int descriptor)
+P1_FD_FAULT_EXPORT int close(int descriptor);
+P1_FD_FAULT_EXPORT int close(int descriptor)
 {
     int entry_errno = errno;
     int result, result_errno;

@@ -8,7 +8,7 @@ pytestmark = pytest.mark.torch
 def test_real_values_pass_and_quantized_bytes_are_refused():
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda.weights import _plain
+    from providerone.families.qwen4_exp.cuda.weights import _plain
 
     for dtype in (torch.bfloat16, torch.float16, torch.float32):
         w = torch.ones(2, 3, dtype=dtype)

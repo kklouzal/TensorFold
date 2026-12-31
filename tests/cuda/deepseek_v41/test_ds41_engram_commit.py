@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import (
+from providerone.families.deepseek_v4.cuda.kernels.mu_state import (
     ERR_CONTEXT, ERR_CONTINUE, ERR_SLOT, ERR_TOKEN, MuEngramHashState,
 )
 

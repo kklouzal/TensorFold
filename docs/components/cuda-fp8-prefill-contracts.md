@@ -4,7 +4,7 @@ When a prompt of the dense Qwen family, or of Qwen3.6, may use FP8 activations.
 
 | | |
 | --- | --- |
-| Code | `fast_prefill` in `src/tensorfold/families/qwen3_5/cuda/weights.py`, `prefill_glue.py` |
+| Code | `fast_prefill` in `src/providerone/families/qwen3_5/cuda/weights.py`, `prefill_glue.py` |
 | Used | optional: only with `--prefill-fp8` |
 | A change must keep | that a model which cannot run it is refused before weights load |
 

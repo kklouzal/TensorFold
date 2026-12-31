@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server.cancellation import RequestCancelled
 from tests.test_cuda_server_disconnect import PacedEngine, app_for
 
 
@@ -38,7 +38,7 @@ class PublishingEngine(PacedEngine):
 
     def reserve_cache_metadata(self, nbytes):
         from types import SimpleNamespace
-        from tensorfold.engine.prefix_blocks import PrefixCapacity
+        from providerone.engine.prefix_blocks import PrefixCapacity
         if self.metadata_failure is not None:
             raise PrefixCapacity("terminal cache failure")
         lease = SimpleNamespace(nbytes=nbytes, closed=False)
@@ -175,8 +175,8 @@ def test_changed_frontend_authority_refused(tmp_path):
 
 
 def test_chat_metadata_pressure_does_not_reject_generation(tmp_path, monkeypatch):
-    from tensorfold.server.errors import CapacityError
-    from tensorfold.server import host_payload
+    from providerone.server.errors import CapacityError
+    from providerone.server import host_payload
 
     frontend, engine = app(tmp_path)
     original = host_payload.json_wire_bound
@@ -291,7 +291,7 @@ def test_actual_stream_tool_ids_are_used_by_terminal_result_and_canonical_render
 
 def test_metadata_bound_precedes_snapshot_serialization(tmp_path, monkeypatch):
     frontend, _ = app(tmp_path)
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     def refuse(nbytes):
         raise PrefixCapacity("no metadata credit")
     frontend.engine.reserve_cache_metadata = refuse
@@ -313,7 +313,7 @@ def test_metadata_lease_is_paid_before_snapshot_and_released_after_publication(t
 
 
 def test_unexpected_failure_retains_credit_and_latches_future_metadata(tmp_path):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     frontend, engine = app(tmp_path)
     engine.failure = RuntimeError("unexpected")
     with pytest.raises(RuntimeError) as caught:
@@ -338,7 +338,7 @@ def test_cancel_retires_metadata_without_terminal_cache_failure(tmp_path):
 
 
 def test_optional_credit_refusal_suppresses_raw_postpass_without_generation_failure(tmp_path):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     frontend, engine = app(tmp_path)
     def refuse(nbytes):
         raise PrefixCapacity("pinned byte budget")
@@ -378,7 +378,7 @@ def test_capture_allocation_failure_retains_registered_owner_and_primary(tmp_pat
 
 
 def test_expected_prepare_refusal_retires_credit_without_terminal_latch(tmp_path):
-    from tensorfold.server.errors import RequestError
+    from providerone.server.errors import RequestError
     frontend, engine = app(tmp_path)
     frontend.context_window = 1
     with pytest.raises(RequestError):
@@ -388,7 +388,7 @@ def test_expected_prepare_refusal_retires_credit_without_terminal_latch(tmp_path
 
 
 def test_final_render_credit_pressure_preserves_valid_reply(tmp_path):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     frontend, engine = app(tmp_path)
     original = engine.reserve_cache_metadata
     def reserve(nbytes):
@@ -487,7 +487,7 @@ def test_unexpected_postprepare_check_failure_retains_credit_and_declares_cpu_do
 
 def _native_style_media(frontend, engine, prepared):
     from types import SimpleNamespace
-    from tensorfold.families.gemma4.cuda.vision import (
+    from providerone.families.gemma4.cuda.vision import (
         PreparedGemmaVision, _CacheData, _CacheMetadata, rebind_prepared, retire_cache_metadata,
     )
     lease = engine.reserve_cache_metadata(1024)
@@ -544,7 +544,7 @@ def test_native_media_failure_declares_cpu_done_and_retains_credit_until_termina
 
 @pytest.mark.parametrize("initially_unfunded", [False, True])
 def test_stream_tool_metadata_pressure_keeps_generation_and_no_unpaid_capture(tmp_path, monkeypatch, initially_unfunded):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     from tests.test_cuda_server_disconnect import TOOLS
     text = "<tool_call>\n<function=measure>\n</function>\n</tool_call>\x00"
     frontend, engine = app(tmp_path, text)
@@ -608,7 +608,7 @@ def test_tool_only_canonical_chat_uses_actual_wire_content_null(tmp_path, stream
 def test_responses_canonical_history_matches_actual_wire_and_stored_next_turn(tmp_path, stream):
     from tests.test_cuda_server_disconnect import TOOLS, serving
     from tests.test_responses_api import call, stream_events
-    from tensorfold.server.responses_translate import messages
+    from providerone.server.responses_translate import messages
     text = "<tool_call>\n<function=measure>\n</function>\n</tool_call>\x00"
     frontend, engine = app(tmp_path, text)
     source = '{% for m in messages %}{{m.role}}:{% if m.content is none %}NULL{% elif m.content == "" %}EMPTY{% else %}{{m.content}}{% endif %}{{m.tool_calls|default([])|tojson}};{% endfor %}{% if add_generation_prompt %}OPEN{% endif %}'
@@ -644,7 +644,7 @@ def test_turn_failure_remains_primary_over_later_intent_cleanup_failure(tmp_path
     frontend, engine = app(tmp_path)
     primary, secondary = RuntimeError("first turn release"), RuntimeError("later cancel")
     # An expected capacity decline leaves the intent for final cancellation.
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     def refuse(nbytes):
         raise PrefixCapacity("no cache metadata room")
     engine.reserve_cache_metadata = refuse
@@ -719,7 +719,7 @@ def test_queued_reuse_cannot_borrow_active_runs_canonical_credit(tmp_path):
 
 
 def test_unfunded_raw_ids_keep_raw_intent_mode(tmp_path):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     frontend, engine = app(tmp_path)
     def refuse(nbytes):
         raise PrefixCapacity("pinned cache metadata")
@@ -826,7 +826,7 @@ def test_inherited_methods_without_exact_archive_capability_keep_legacy_generati
 
 
 def test_contained_capacity_frames_retire_before_metadata_credit_refund(tmp_path):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     frontend, engine = app(tmp_path)
     reserve = engine.reserve_cache_metadata
     refusal = PrefixCapacity("pinned future metadata")
@@ -848,7 +848,7 @@ def test_contained_capacity_frames_retire_before_metadata_credit_refund(tmp_path
 
 
 def test_refusal_frame_cleanup_failure_preserves_authentic_error_and_prior_cause(monkeypatch):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     primary, prior, cleanup = PrefixCapacity("owning refusal"), ValueError("prior cause"), MemoryError("retirement")
     primary.__cause__ = prior
     primary.add_note("keep original note")
@@ -916,7 +916,7 @@ def test_non_json_internal_render_values_preserve_generation_without_snapshot_co
 
 
 def test_expected_initial_validation_error_drops_snapshot_data_before_refund(tmp_path, monkeypatch):
-    from tensorfold.server.errors import RequestError
+    from providerone.server.errors import RequestError
     frontend, engine = app(tmp_path)
     captured = []
     capture = server._CanonicalInput.capture.__func__
@@ -954,7 +954,7 @@ def test_retirement_invalidates_private_snapshot_alias_before_credit_close(tmp_p
 
 
 def test_nonstream_tool_uses_final_authority_without_wire_capture_credit(tmp_path, monkeypatch):
-    from tensorfold.engine.prefix_blocks import PrefixCapacity
+    from providerone.engine.prefix_blocks import PrefixCapacity
     from tests.test_cuda_server_disconnect import TOOLS
     frontend, engine = app(tmp_path, "<tool_call>\n<function=measure>\n</function>\n</tool_call>\x00")
     original = server._CanonicalCredits.set

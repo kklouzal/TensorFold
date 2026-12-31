@@ -7,8 +7,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.kv_arena import owned  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill  # noqa: E402
+from providerone.cuda.kv_arena import owned  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill  # noqa: E402
 
 from qwen_engine_checks import same_state  # noqa: E402
 from test_qwen27_prefill import _model, _prompt  # noqa: E402

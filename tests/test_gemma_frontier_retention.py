@@ -3,7 +3,7 @@ import time
 
 import pytest
 
-from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity
+from providerone.engine.prefix_blocks import PrefixBlocks, PrefixCapacity
 from tests.test_gemma_prefix_archive import archive, fill
 from tests.test_gemma_cuda_engine import _native_metadata_cache
 
@@ -100,8 +100,8 @@ def test_actual_profile_price_equals_constructed_archive_requirements(tmp_path):
     import json
     from gemma_cuda_target_metadata_test import tiny_config
     from test_gemma_cuda_dflash_metadata import config as draft_config
-    from tensorfold.families.gemma4.cuda.capacity import archive_retention_charge
-    from tensorfold.engine.prefix_blocks import retention_config_charge
+    from providerone.families.gemma4.cuda.capacity import archive_retention_charge
+    from providerone.engine.prefix_blocks import retention_config_charge
     model, draft = tmp_path / 'model', tmp_path / 'draft'
     model.mkdir()
     draft.mkdir()
@@ -117,9 +117,9 @@ def test_configured_budget_refuses_before_torch_and_weights(caller, monkeypatch,
     import ast
     import inspect
     import textwrap
-    from tensorfold.families.gemma4.cuda import capacity
-    from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
-    from tensorfold.engine.prefix_blocks import retention_config_charge
+    from providerone.families.gemma4.cuda import capacity
+    from providerone.families.gemma4.cuda.engine import Gemma4Engine
+    from providerone.engine.prefix_blocks import retention_config_charge
     empty = PrefixBlocks(1 << 20)
     base = empty.stats['charged_bytes']
     empty.close()
@@ -165,11 +165,11 @@ def test_storage_chunks_inside_atomic_media_only_omit_intermediate_frontier():
     import numpy as np
     from types import SimpleNamespace
     from gemma_cuda_target_metadata_test import tiny_config
-    from tensorfold.families.gemma4.cuda.weights import Config
-    from tensorfold.families.gemma4.cuda.state import State
-    from tensorfold.families.gemma4.cuda.dflash import DraftState
-    from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
-    from tensorfold.families.gemma4.cuda.vision import VisionFrame, PreparedGemmaVision, _CacheMetadata, _CacheData, prefix_media_tags
+    from providerone.families.gemma4.cuda.weights import Config
+    from providerone.families.gemma4.cuda.state import State
+    from providerone.families.gemma4.cuda.dflash import DraftState
+    from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+    from providerone.families.gemma4.cuda.vision import VisionFrame, PreparedGemmaVision, _CacheMetadata, _CacheData, prefix_media_tags
     raw = tiny_config()
     raw['text_config']['max_position_embeddings'] = 4096
     cfg = Config.from_dict(raw)
@@ -188,7 +188,7 @@ def test_storage_chunks_inside_atomic_media_only_omit_intermediate_frontier():
     metadata.data = _CacheData((90, 91), (identity,), (), (), 'binding', object())
     media = PreparedGemmaVision(tokens, (frame,), ((1, 1501),), (), (), metadata)
     assert prefix_media_tags(media) == ((1, 1501, identity),)
-    from tensorfold.families.gemma4.cuda.engine import _prefill_end
+    from providerone.families.gemma4.cuda.engine import _prefill_end
     start = 0
     native_chunks = []
     while start < len(tokens):

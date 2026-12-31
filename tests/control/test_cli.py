@@ -3,7 +3,7 @@ import sys
 
 import pytest
 
-from tensorfold.control.cli import main, parser
+from providerone.control.cli import main, parser
 
 
 def test_root_parser_registration():
@@ -24,12 +24,12 @@ def test_real_snapshot_cli(tmp_path, suffix):
     path = tmp_path / f"snapshot.{suffix}"
     assert main(["tui", "--demo", "--snapshot", str(path)]) == 0
     data = path.read_text()
-    assert "TENSORFOLD" in data and "DEMO" in data
+    assert "ProviderOne" in data and "DEMO" in data
     assert "cdnjs.cloudflare" not in data
 
 
 def test_monitor_import_does_not_import_tui_or_gpu():
-    code = "before=set(__import__('sys').modules); import tensorfold.control.cli; " \
+    code = "before=set(__import__('sys').modules); import providerone.control.cli; " \
            "loaded=set(__import__('sys').modules)-before; " \
            "assert not any(n.split('.')[0] in {'rich','prompt_toolkit','torch','mlx','tokenizers'} for n in loaded)"
     subprocess.run([sys.executable, "-c", code], check=True, timeout=10)
@@ -38,13 +38,13 @@ def test_monitor_import_does_not_import_tui_or_gpu():
 def test_tui_names_the_venv_install_for_prompt_toolkit(capsys, monkeypatch):
     import builtins
 
-    from tensorfold.control import cli
+    from providerone.control import cli
     real = builtins.__import__
 
     def guarded(name, globals=None, locals=None, fromlist=(), level=0):
         # from .app import ControlApp arrives as name "app" at level 1.
         relative_app = name == "app" and level and fromlist and "ControlApp" in fromlist
-        if relative_app or name == "tensorfold.control.app":
+        if relative_app or name == "providerone.control.app":
             raise ImportError("No module named prompt_toolkit", name="prompt_toolkit")
         return real(name, globals, locals, fromlist, level)
 
@@ -66,8 +66,8 @@ def test_missing_token_does_not_launch(capsys, monkeypatch):
         return real(name, globals, locals, fromlist, level)
 
     monkeypatch.setattr(builtins, "__import__", preflight_only)
-    monkeypatch.delenv("TF_TEST_NO_TOKEN", raising=False)
-    assert main(["tui", "--token-env", "TF_TEST_NO_TOKEN"]) == 1
+    monkeypatch.delenv("P1_TEST_NO_TOKEN", raising=False)
+    assert main(["tui", "--token-env", "P1_TEST_NO_TOKEN"]) == 1
     assert "unset or empty" in capsys.readouterr().err
 
 

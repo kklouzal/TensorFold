@@ -18,14 +18,14 @@ import pytest
 import torch
 
 from gguf_fixture import blocks, scalar_reference
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.gguf_file import GGUFCheckpoint
 
-MODEL = Path(os.environ.get("TF_DS41_GGUF", ""))
-GGML_COMMON = Path(os.environ.get("TF_GGML_COMMON_H", ""))
+MODEL = Path(os.environ.get("P1_DS41_GGUF", ""))
+GGML_COMMON = Path(os.environ.get("P1_GGML_COMMON_H", ""))
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
     or not MODEL.is_file() or not GGML_COMMON.is_file(),
-    reason="needs an SM70 GPU, TF_DS41_GGUF (first file of the DeepSeek-V4.1 GGUF) and TF_GGML_COMMON_H (llama.cpp's "
+    reason="needs an SM70 GPU, P1_DS41_GGUF (first file of the DeepSeek-V4.1 GGUF) and P1_GGML_COMMON_H (llama.cpp's "
            "ggml/src/ggml-common.h)")
 
 LOCAL = 8          # local experts per test bank (EP2 ranks hold 192; any E works)
@@ -124,7 +124,7 @@ def reference(raw, kind):
 
 @pytest.fixture(scope="module")
 def ops():
-    from tensorfold.cuda.sm70 import onecat_ds41
+    from providerone.cuda.sm70 import onecat_ds41
 
     onecat_ds41.prepare()
     return onecat_ds41

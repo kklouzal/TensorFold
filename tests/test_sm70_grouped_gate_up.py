@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.sm70 import gguf_ops
-from tensorfold.families.qwen4_exp.cuda import owned_experts
-from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+from providerone.cuda.sm70 import gguf_ops
+from providerone.families.qwen4_exp.cuda import owned_experts
+from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
 
 @pytest.mark.parametrize("rows", [True, False, 0, 1, 3, 8, 2.0, "2", None])
@@ -89,7 +89,7 @@ def test_prepared_identity_and_arena_bind_private_variant_without_extra_storage(
 
 def test_family_boundary_carries_the_private_selector(monkeypatch):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
 
     selection = gguf_ops._GroupedGateUp(2)
     calls = []

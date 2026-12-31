@@ -87,10 +87,10 @@ def _comm_logger(kind, fn):
 
 
 def install_wrappers():
-    from tensorfold.families.deepseek_v4.cuda import target as T, engram as E
-    from tensorfold.families.deepseek_v4.cuda.kernels import (mu_packed, quant_rope, mhc, mhc_fused, router,
+    from providerone.families.deepseek_v4.cuda import target as T, engram as E
+    from providerone.families.deepseek_v4.cuda.kernels import (mu_packed, quant_rope, mhc, mhc_fused, router,
                                                               mu_state, norm, engram as kengram, attention_ops)
-    from tensorfold.cuda.sm70 import (onecat_ds41, ds41_dense, ds41_decode_moe, ds41_experts, ds41_hc,
+    from providerone.cuda.sm70 import (onecat_ds41, ds41_dense, ds41_decode_moe, ds41_experts, ds41_hc,
                                       ds41_lattice_moe, ds41_query, ds41_route)
     for name, label in [("begin", "begin"), ("end", "head"), ("attention", "attn"), ("_compress", "compress"),
                         ("_select", "indexer"), ("_attend", "attn.core"), ("moe", "moe"),
@@ -206,7 +206,7 @@ def case_names(spec):
 
 
 def rank_main(rank, model, out, port, spec, kv_dtype, yarn_factor):
-    from tensorfold.families.deepseek_v4.cuda import engine as EN
+    from providerone.families.deepseek_v4.cuda import engine as EN
     install_wrappers()
     for i, name in enumerate(case_names(spec)):
         CASES_BY_ID[i] = name
@@ -241,9 +241,9 @@ def rank_main(rank, model, out, port, spec, kv_dtype, yarn_factor):
 
 def drive(e, out, spec, phases):
     import torch
-    from tensorfold.families.deepseek_v4.cuda.engine import F_COMPACT
-    from tensorfold.cuda.tp_rows import greedy_tokens
-    from tensorfold.families.gemma4.sm70.ops import OP_ATTACH
+    from providerone.families.deepseek_v4.cuda.engine import F_COMPACT
+    from providerone.cuda.tp_rows import greedy_tokens
+    from providerone.families.gemma4.sm70.ops import OP_ATTACH
     ids_all = json.load(open(os.path.join(out, "prompt-ids.json")))
     names = {v: k for k, v in CASES_BY_ID.items()}
     max_ctx = max(c for c, _ in spec) if spec else 16384

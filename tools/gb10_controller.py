@@ -27,6 +27,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from gb10_io import digest, opened_file, owned_descriptor, raise_failures
 
+# The folder and the label belong to that host's own tools, which keep the project's former name.
 CAMPAIGN = Path.home() / 'tf-campaign'
 EVIDENCE = CAMPAIGN / 'experiments/performance-resume-20261021'
 TOOLS = CAMPAIGN / 'bin'

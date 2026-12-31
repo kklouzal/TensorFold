@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_backends as backend, paged_attention as native
-from tensorfold.families.qwen4_exp.cuda import owner_preparation as preparation
-from tensorfold.families.qwen4_exp.cuda.owner_execution import GRAPH_FAMILY
+from providerone.cuda.sm70 import attention_backends as backend, paged_attention as native
+from providerone.families.qwen4_exp.cuda import owner_preparation as preparation
+from providerone.families.qwen4_exp.cuda.owner_execution import GRAPH_FAMILY
 
 
 def specification(**changes):
@@ -122,7 +122,7 @@ def test_head_row_layout_is_explicit_private_attention_numeric_identity():
 
 @pytest.mark.parametrize('query_layout', [None, backend.HEAD_QUERY_LAYOUT])
 def test_native_owner_configuration_passes_only_explicit_aten_layout(monkeypatch, query_layout):
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
     captured = []
     class Tiles:
         def __init__(self, rows, panel_rows, device, **kwargs):
@@ -139,7 +139,7 @@ def test_native_owner_configuration_passes_only_explicit_aten_layout(monkeypatch
 
 
 def test_head_row_selector_does_not_admit_iso4_to_q8_owner(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+    from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
     monkeypatch.setattr(backend, 'OwnerTiles', lambda *a, **k:pytest.fail('Iso4 entered a Q8 tile owner'))
     owner = object.__new__(OwnerBuffers)
     owner._native_family_configured, owner.native_states, owner._native_pending = False, None, False

@@ -4,10 +4,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.forward import candidates
-from tensorfold.families.qwen4_exp.cuda.row_sampling import POLICY, RowSamplingScratch, workspace_bytes
-from tensorfold.families.qwen4_exp.cuda.state import CAND
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+from providerone.families.qwen4_exp.cuda.forward import candidates
+from providerone.families.qwen4_exp.cuda.row_sampling import POLICY, RowSamplingScratch, workspace_bytes
+from providerone.families.qwen4_exp.cuda.state import CAND
+from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 
 
 class Buffer:

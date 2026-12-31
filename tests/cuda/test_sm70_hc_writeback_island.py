@@ -4,7 +4,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='actual SM70 HC island qualification required')
 

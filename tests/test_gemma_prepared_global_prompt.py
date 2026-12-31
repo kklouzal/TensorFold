@@ -3,9 +3,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
 from test_gemma_cuda_modelopt_integration import _capacity_boundary
-from tensorfold.families.gemma4.cuda import capacity
+from providerone.families.gemma4.cuda import capacity
 
 
 @pytest.mark.parametrize('value', [1, None, 'true'])
@@ -25,7 +25,7 @@ def test_one_scratch_pair_not_multiplied_by_prefix_snapshots(monkeypatch, tmp_pa
 
 
 def test_target_refuses_unadmitted_or_wrong_arithmetic_scratch_before_tensors():
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     weights = SimpleNamespace(numerics='mlx', config=SimpleNamespace(max_position=128))
     with pytest.raises(ValueError, match='admitted context'):
         Gemma4Target(weights, prepare_global_prompt=True, prompt_context=128)
@@ -37,7 +37,7 @@ def test_target_refuses_unadmitted_or_wrong_arithmetic_scratch_before_tensors():
 
 def test_preparation_precedes_consumption_and_reuses_fixed_pair(monkeypatch):
     import torch
-    from tensorfold.families.gemma4.cuda import attention
+    from providerone.families.gemma4.cuda import attention
     raw = torch.empty((33, 2, 512), dtype=torch.bfloat16)
     keys, values = torch.empty_like(raw), torch.empty_like(raw)
     inv = torch.empty((33, 2), dtype=torch.float32)

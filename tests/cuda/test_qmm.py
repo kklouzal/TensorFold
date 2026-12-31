@@ -6,7 +6,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.kernels import qmm  # noqa: E402
+from providerone.cuda.kernels import qmm  # noqa: E402
 from kernel_inputs import wide as _wide  # noqa: E402
 
 ROWS = [1, 2, 7, 15, 16, 17, 31, 32, 33, 63, 64, 65, 100, 127, 128, 129, 200, 256, 384, 512, 700, 1024, 1500, 2048]
@@ -34,9 +34,9 @@ def test_group_epilogues_preserve_the_exact_cancellation_residual(exponent, sign
 
     from fractions import Fraction
 
-    from tensorfold.families.qwen3_5.cuda import qmm as triton_qmm
-    from tensorfold.families.qwen3_5.cuda.distributed import row_partial
-    from tensorfold.families.qwen3_5.cuda.weights import QLinear
+    from providerone.families.qwen3_5.cuda import qmm as triton_qmm
+    from providerone.families.qwen3_5.cuda.distributed import row_partial
+    from providerone.families.qwen3_5.cuda.weights import QLinear
 
     # First group contributes sign*(-1-2^-7+delta). The second contributes
     # sign*(1-delta)*(1+2^-7), so exact arithmetic leaves -sign*delta*2^-7.
@@ -89,7 +89,7 @@ def test_rows_do_not_depend_on_row_count(n, k, gs):
 def test_27b_triton_bits(n, k):
     """Groups of 64 give the 27B's stored-layout Triton kernel's bits (its serial reference) at every row count."""
 
-    from tensorfold.families.qwen3_5.cuda import qmm as triton_qmm
+    from providerone.families.qwen3_5.cuda import qmm as triton_qmm
 
     w = _weights(n, k, 64, 5 * n + k)
     q = qmm.pack(*w, 64)
@@ -152,7 +152,7 @@ def test_every_nibble_decodes_exactly(n, k, gs):
 @pytest.mark.parametrize("n,k,sk", [(16480, 2560, 1), (13952, 2560, 1), (10240, 2560, 1), (2560, 6144, 8),
                                     (2560, 2560, 4), (79591, 2560, 1), (248320, 2560, 1), (1000, 2560, 2)])
 def test_every_lane_block_and_slice_sum_keep_the_bits(n, k, sk, wide):
-    """Every lane block (TENSORFOLD_QMM_LANE_TILES), with a reduced split K in a cluster or in the buffer and reduce
+    """Every lane block (PROVIDERONE_QMM_LANE_TILES), with a reduced split K in a cluster or in the buffer and reduce
     kernel, gives the row bucket's bits: bf16 and fp32 outputs and unreduced K slices, 1-20 rows and past a block's
     rows, on normal and wide-range inputs and weights (every shape of Flash Next's lane table, among them the head and
     the draft head's odd n, and a ragged n)."""

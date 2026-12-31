@@ -21,9 +21,9 @@ from v41_interpreter import install  # interpreter harness fixes before any kern
 
 install()
 
-from tensorfold.engine.draft_acceptance import accepted_prefix
-from tensorfold.families.gemma4.sm70.graphs import Shape
-from tensorfold.families.gemma4.sm70.target import Layout
+from providerone.engine.draft_acceptance import accepted_prefix
+from providerone.families.gemma4.sm70.graphs import Shape
+from providerone.families.gemma4.sm70.target import Layout
 
 MASK = 77
 

@@ -9,7 +9,7 @@ LAYERS, WINDOW = 40, 128
 
 
 def _model():
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
     return target
 
 
@@ -101,7 +101,7 @@ class _Forward:
     def __init__(self, monkeypatch):
         import torch
 
-        from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc, mhc_fused
+        from providerone.families.deepseek_v4.cuda.kernels import band, mhc, mhc_fused
         T = _model()
         g = torch.Generator().manual_seed(3)
         draw = lambda *shape: torch.randint(1, PRIME, shape, generator=g)
@@ -233,7 +233,7 @@ def test_the_rows_of_each_layer_and_unit():
 
 
 def test_unit_costs_follow_the_rows_of_each_unit():
-    from tensorfold.families.deepseek_v4.cuda.schedule import ChunkCosts
+    from providerone.families.deepseek_v4.cuda.schedule import ChunkCosts
     costs = ChunkCosts(100, [1.0, 1.0, 1.0])
     costs.add([8192, 2048, 0], [80.0, 20.0, 0.01])
     assert costs.predict([8192, 2048, 0]) == [80.0, 20.0, 0.0]
@@ -241,8 +241,8 @@ def test_unit_costs_follow_the_rows_of_each_unit():
 
 
 def test_a_chunk_ends_with_its_last_unit_that_has_rows():
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import ChunkCosts, PromptTurns
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.schedule import ChunkCosts, PromptTurns
     d = object.__new__(Decoder)
     d.e, d.streams, d.turns = SimpleNamespace(units=8), {}, PromptTurns()
     d.costs = ChunkCosts(100, [25.0] * 8)

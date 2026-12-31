@@ -7,10 +7,10 @@ import struct
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.cuda.sm70 import rotorquant_compact as compact
-from tensorfold.families.qwen4_exp.kv_formats import get, get_pair
-from tensorfold.families.qwen4_exp.cuda.sm70_kv import check_pair, check_kernel_fields
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import rotorquant_compact as compact
+from providerone.families.qwen4_exp.kv_formats import get, get_pair
+from providerone.families.qwen4_exp.cuda.sm70_kv import check_pair, check_kernel_fields
 from tests.test_sm70_rotorquant_compact import _source_wire
 
 GOLDENS = json.loads((Path(__file__).parent / 'fixtures/rotorquant_iso4_sm70.json').read_text())

@@ -4,7 +4,7 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.families.gemma4.cuda import attention
+from providerone.families.gemma4.cuda import attention
 
 
 @triton.jit

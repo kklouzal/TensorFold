@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.cuda import small_gather
+from providerone.cuda import small_gather
 
 
 @pytest.mark.parametrize("raw,expected", [("", 0), ("  ", 0), ("0", 0), ("8", 8), ("131072", 131072),
@@ -56,12 +56,12 @@ def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():
 
 
 def test_each_open_has_its_own_store_namespace():
-    first = small_gather.store_prefix("tf_nccl_uid", "a" * 32)
-    second = small_gather.store_prefix("tf_nccl_uid", "b" * 32)
-    assert first.startswith("tf_nccl_uid/small_gather/") and first != second
+    first = small_gather.store_prefix("p1_nccl_uid", "a" * 32)
+    second = small_gather.store_prefix("p1_nccl_uid", "b" * 32)
+    assert first.startswith("p1_nccl_uid/small_gather/") and first != second
     for nonce in ("", "a/b", None):
         with pytest.raises(ValueError):
-            small_gather.store_prefix("tf_nccl_uid", nonce)
+            small_gather.store_prefix("p1_nccl_uid", nonce)
 
 
 class _Store:
@@ -151,4 +151,4 @@ def test_extension_builds_from_a_content_addressed_copy_keyed_by_source_and_flag
     assert [path.stat().st_mtime_ns for path in staged] == before
     monkeypatch.setattr(small_gather, "_FLAGS", ["-O2"])
     other, sources = small_gather._staged()
-    assert other != name and other.startswith("tf_small_gather_") and sources == [str(path) for path in staged]
+    assert other != name and other.startswith("p1_small_gather_") and sources == [str(path) for path in staged]

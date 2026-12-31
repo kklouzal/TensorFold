@@ -7,14 +7,14 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import prompt_precision  # noqa: E402
-from tensorfold.cuda.kernels import qmm as shared  # noqa: E402
-from tensorfold.cuda.kernels.prefill_attention import attention  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.forward import State, commit, tree_forward  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.prefill import prefill_chunk, prefill_state  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.cuda import prompt_precision  # noqa: E402
+from providerone.cuda.kernels import qmm as shared  # noqa: E402
+from providerone.cuda.kernels.prefill_attention import attention  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import State, commit, tree_forward  # noqa: E402
+from providerone.families.qwen3_5.cuda.prefill import prefill_chunk, prefill_state  # noqa: E402
+from providerone.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
 from qwen_engine_checks import same_state  # noqa: E402
 
 V = 256

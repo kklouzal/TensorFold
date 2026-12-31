@@ -7,9 +7,9 @@ import threading
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.server import metrics, stats
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.server import metrics, stats
 from tests.test_cuda_thinking_controls import app_for, ask
 from tests.test_cuda_tool_choice import END, EOS, THINK, Tokens
 
@@ -50,9 +50,9 @@ def guarded(tmp_path, engine, flag=False, thinking=True):
 
 def parts(body, stream):
     if stream:
-        return body["reasoning"], body["content"], body["tensorfold"]
+        return body["reasoning"], body["content"], body["providerone"]
     message = body["choices"][0]["message"]
-    return message.get("reasoning_content"), message["content"], body["tensorfold"]
+    return message.get("reasoning_content"), message["content"], body["providerone"]
 
 
 @pytest.mark.parametrize("stream", [False, True])
@@ -79,9 +79,9 @@ def test_the_request_overrides_the_launch_flag(tmp_path, flag, field, cut):
     engine = LoopEngine()
     fields = {} if field is None else {"thinking_loop_guard": field}
     status, body = ask(guarded(tmp_path, engine, flag=flag), max_tokens=4000, **fields)
-    assert status == 200 and ("thinking_loop" in body["tensorfold"]) is cut and len(engine.prompts) == 1 + cut
+    assert status == 200 and ("thinking_loop" in body["providerone"]) is cut and len(engine.prompts) == 1 + cut
     if not cut:                                              # the model's own reply, untouched
-        assert body["tensorfold"]["token_ids"] == [*chars(LOOP * 40), END, *chars("\n\nok"), EOS]
+        assert body["providerone"]["token_ids"] == [*chars(LOOP * 40), END, *chars("\n\nok"), EOS]
 
 
 def test_a_null_request_field_inherits_the_launch_flag(tmp_path):
@@ -106,31 +106,31 @@ def test_no_guard_without_thinking_or_for_an_ordinary_thought(tmp_path):
     engine = LoopEngine()
     status, body = ask(guarded(tmp_path, engine, flag=True), max_tokens=4000,
                        chat_template_kwargs={"enable_thinking": False})
-    assert status == 200 and len(engine.prompts) == 1 and "thinking_loop" not in body["tensorfold"]
+    assert status == 200 and len(engine.prompts) == 1 and "thinking_loop" not in body["providerone"]
     ordinary = "".join(f"step {i}: weigh option {i * 7919 % 1009} against the plan\n" for i in range(300))
     engine = LoopEngine(thought=ordinary)
     status, body = ask(guarded(tmp_path, engine, flag=True), max_tokens=20000)
-    assert status == 200 and len(engine.prompts) == 1 and "thinking_loop" not in body["tensorfold"]
+    assert status == 200 and len(engine.prompts) == 1 and "thinking_loop" not in body["providerone"]
 
 
 def test_the_guard_and_a_budget_close_once_whichever_comes_first(tmp_path):
     engine = LoopEngine()
     status, body = ask(guarded(tmp_path, engine, flag=True), max_tokens=4000, thinking_budget=40)
-    ids = body["tensorfold"]["token_ids"]
-    assert status == 200 and ids[39:43] == CLOSE and "thinking_loop" not in body["tensorfold"]
+    ids = body["providerone"]["token_ids"]
+    assert status == 200 and ids[39:43] == CLOSE and "thinking_loop" not in body["providerone"]
     assert len(engine.prompts) == 2
     engine = LoopEngine()
     status, body = ask(guarded(tmp_path, engine, flag=True), max_tokens=4000, thinking_budget=3000)
-    assert status == 200 and body["tensorfold"]["thinking_loop"]["rule"] == "single" and len(engine.prompts) == 2
+    assert status == 200 and body["providerone"]["thinking_loop"]["rule"] == "single" and len(engine.prompts) == 2
 
 
 def test_a_stop_string_that_ends_the_reply_inside_the_forced_close_is_not_reported_as_a_close(tmp_path, capsys):
     engine = LoopEngine(width=4, thought="the " * 2000)        # no newline: the close's newline is the first one
     app = guarded(tmp_path, engine, flag=True)
     status, body = ask(app, max_tokens=4000, stop=["\n"])
-    ids = body["tensorfold"]["token_ids"]
+    ids = body["providerone"]["token_ids"]
     assert status == 200 and len(engine.prompts) == 1 and ids[-1] == 10 and END not in ids
-    assert "thinking_loop" not in body["tensorfold"] and stats.snapshot(app)["thinking_loop_guard"]["closed"] == 0
+    assert "thinking_loop" not in body["providerone"] and stats.snapshot(app)["thinking_loop_guard"]["closed"] == 0
     assert "thinking loop guard" not in capsys.readouterr().out
 
 
@@ -145,16 +145,16 @@ def test_stats_and_metrics_count_closes_by_rule(tmp_path):
     section = stats.snapshot(app)["thinking_loop_guard"]
     assert section == {"enabled": True, "closed": 2, "by_rule": {"single": 2, "pair": 0, "triple": 0}}
     text = metrics.render(app)
-    assert "tensorfold:thinking_loop_guard_enabled 1\n" in text
-    assert 'tensorfold:thinking_loop_closes_total{rule="single"} 2\n' in text
-    assert 'tensorfold:thinking_loop_closes_total{rule="triple"} 0\n' in text
+    assert "providerone:thinking_loop_guard_enabled 1\n" in text
+    assert 'providerone:thinking_loop_closes_total{rule="single"} 2\n' in text
+    assert 'providerone:thinking_loop_closes_total{rule="triple"} 0\n' in text
 
 
 @pytest.mark.parametrize("flag, want", [([], False), (["--thinking-loop-guard"], True)])
 def test_the_cli_flag_is_off_by_default_and_reaches_the_app(tmp_path, monkeypatch, request, flag, want):
     from types import SimpleNamespace
 
-    from tensorfold import cli
+    from providerone import cli
     from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
     made = []
     family = SimpleNamespace(title="Test family", model_type="test",

@@ -9,8 +9,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.sm70 import gdn_chunk64 as g3
-from tensorfold.cuda.sm70 import gdn_chunk64_artifact as artifact
+from providerone.cuda.sm70 import gdn_chunk64 as g3
+from providerone.cuda.sm70 import gdn_chunk64_artifact as artifact
 
 
 def identity(data):

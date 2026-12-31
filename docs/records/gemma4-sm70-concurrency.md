@@ -4,13 +4,13 @@ Design, memory budget and tests of `--parallel 1` to `32` for the 26B-A4B lane o
 2026. Outcome: adopted, it was the production server until 2026-12-20; the lane is paused since. How to start it: [Gemma 4
 recipe](../recipes/gemma-4.md#eight-v100s-tp8etp4).
 
-The eight-V100 Gemma 4 26B-A4B provider (`src/tensorfold/families/gemma4/sm70/`) serves up to 32 requests at once.
+The eight-V100 Gemma 4 26B-A4B provider (`src/providerone/families/gemma4/sm70/`) serves up to 32 requests at once.
 This note records the design, the memory budget, numerical contracts and validation status. Measurements are
 listed with their source, image and configuration; anything not listed is unmeasured.
 
 ## Scheduling
 
-Rank 0 runs the shared CUDA `Scheduler` (`tensorfold/cuda/scheduler.py`, also used by the Qwen CUDA engines):
+Rank 0 runs the shared CUDA `Scheduler` (`providerone/cuda/scheduler.py`, also used by the Qwen CUDA engines):
 the admission queue, background priority, cancellation of waiting/filling requests, and per-request token
 delivery on the request's own thread. The provider's `Decoder` (`engine.py`) implements its decoder interface.
 Each scheduler round is pipelined:
@@ -53,7 +53,7 @@ Each scheduler round is pipelined:
    events; each launched chunk's events queue until they complete and are then read, oldest first, never waiting:
    until 2026-12-09 a chunk still running when the next was planned, every chunk run whole under load, was dropped and
    the groups kept an older or the startup cost). Since 2026-12-09 the costs come from DeepSeek V4.1's two-anchor
-   model (`tensorfold.cuda.geometry.UnitCosts`: a small and a large measured chunk, the startup warm-up first; linear
+   model (`providerone.cuda.geometry.UnitCosts`: a small and a large measured chunk, the startup warm-up first; linear
    between them, bounded beyond), not from the latest chunk's per-row cost scaled by the rows, which made a full chunk
    after a short resumed suffix look several times its cost and cut it into too many groups; a tail of at most 16 rows
    is always one group (it runs whole). Live run L18 (8x V100 TP8, 2 streams decoding, against image 05cfd715): after
@@ -72,7 +72,7 @@ Each scheduler round is pipelined:
    rank (its rows at or past the chunk start are rewritten before any read).
 
 Requests without penalties draft with DFlash, greedy and sampled alike. Every verify row is sampled
-from the target distribution by the request's own position-keyed sampler (`tensorfold.cuda.sampling.sample_rows`)
+from the target distribution by the request's own position-keyed sampler (`providerone.cuda.sampling.sample_rows`)
 and a proposal survives only when it equals the token sampled at its row (`engine.draft_acceptance.accepted_prefix`).
 Each emitted token is therefore exactly the token a serial step would have sampled at that position, so a sampled
 reply is the serial reply (rejection sampling with a point-mass proposal: acceptance is the target probability of
@@ -83,7 +83,7 @@ re-probe DFlash every 32 serial rounds. Each group's cost is its own GPU time be
 as DeepSeek V4.1): it was the host time from the group's launch to its collection, which also
 counted the prompt layer group queued ahead of it during fills. While a prompt fills long (a chunk paused across
 rounds, or more than `--prefill-rows` rows left) and at least two requests are admitted (decoding and filling;
-`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the two), drafting requests take serial rounds
+`PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the two), drafting requests take serial rounds
 that keep the drafter's taps (DeepSeek V4.1's fill bypass, since 2026-12-09): the cheaper round
 leaves the prompt's layer groups more of the decode gap. `/stats` `dflash` reports `fill_bypass_width` and
 `bypass_rounds` (`bypass_width` is null: Gemma has no steady bypass). Output does not depend on these choices.
@@ -96,7 +96,7 @@ fill bypass alone, C2/4/8 16K newcomers decode +2.4%, TTFT 3.92 -> 3.71 s; GPU-t
 (serial rounds chosen more often at 4K C16-C32), C32 16K gap p99 185 -> 155 ms. A DFlash round's verify rows
 depend on its batch bucket (since 2026-12-09, as DeepSeek V4.1's per-width DSpark depth): buckets of 8 or more
 requests verify at most 2 rows per request, buckets of 3 to 6 at most 3 (since 2026-12-19), narrower ones
-`--draft-rows` (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
+`--draft-rows` (`PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."`: the rows of a bucket of 1, 2, ... requests, the last for every
 wider one, each 2 to `--draft-rows`). A bucket of 8 at 2 rows fills one 16-row tile, so it always drafts; the
 measured tokens per round are kept per row count. Capacity, drafter rings and snapshots stay sized by `--draft-rows`.
 Adaptive depth (since 2026-12-19): a bucket of 4 or more verify rows also has shallower rounds of every depth from 3 rows
@@ -185,7 +185,7 @@ batches of up to 16 rows
 gather complete vocabulary rows inside their CUDA graph, as the C1 engine did. Other batches exchange
 per-shard maxima (value, index, NaN/+inf flag) and gather complete rows only for the requests that need them
 (requests whose grammar is active, penalty and scored requests, `top_k` above 128). Other sampled requests draw on the device after the round
-(`Gemma4SM70Engine._draw`, `tensorfold.cuda.device_sampling`): every rank keeps its shard and takes the same
+(`Gemma4SM70Engine._draw`, `providerone.cuda.device_sampling`): every rank keeps its shard and takes the same
 all-gathers; top-k off uses the keyed nucleus draw (exact fixed-point masses, a radix-selected top-p boundary), and
 `top_k` 1-128 merges the ranks' top-k score keys into the exact global top k, then one block per row repeats the
 host's `choose_rows` arithmetic in its order (NumPy's pairwise sum, a sequential cumulative sum, min-p, the keyed
@@ -205,7 +205,7 @@ read. Serial steps of drafting requests also append their taps. A stream can the
 and serial rounds in any round.
 
 Readings (since 2026-12-09, as DeepSeek V4.1; host bookkeeping only, no added device wait): every reply's
-`tensorfold` block decomposes its time to first token into `fill_wait_s` (admitted to the decoder's first turn to its
+`providerone` block decomposes its time to first token into `fill_wait_s` (admitted to the decoder's first turn to its
 prompt), `prefill_wall_s` (from there to its last chunk's end on the GPU), `first_token_s` and `prefill_device_s`
 (the GPU time of its chunks), read from the same per-layer CUDA events that size the groups, once they completed.
 `/stats` `dflash` counts DFlash rounds by batch width (`verify_rounds_by_active`) and, per width, the streams whose
@@ -388,7 +388,7 @@ Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine
   arithmetic independent of the row count, the tile and the outputs per warp. Each stream's attention is its own
   segment, with its own KV slot, the C1 chunk size and the C1 split rule. Per-stream results are therefore bitwise equal to the same stream alone.
   Batches beyond one row tile are compute-bound on CUDA cores (FP32 GEMVs at about 2 TFLOP/s).
-- A tensor-core decode path for wide batches (formerly `TF_GEMMA_WIDE_ROWS=N`) was evaluated and removed on
+- A tensor-core decode path for wide batches (formerly `P1_GEMMA_WIDE_ROWS=N`) was evaluated and removed on
   2026-11-20 as an unproven candidate; recover it from git history. Its forwards of at least N rows split
   activations into FP16 hi + lo (about 22 significant bits), decoded weights exactly to FP16 and accumulated in
   FP32, grouped routed experts per local expert at 96 or more rows, used an exact per-row power-of-two-scaled
@@ -396,7 +396,7 @@ Source: `families/gemma4/sm70/vision.py` (tower, identity, chunk rules), `engine
   all-reduced partials. These forwards were not bitwise equal to C1. A stream's greedy reply can differ from its C1 reply once its padded batch is wide
   (observed: 1 of 8 replies at C8 and 3 of 32 at C32 diverged late in otherwise coherent text): a
   load-dependent numerical result. Quality: teacher-forced through the wide arithmetic at C1
-  (`TF_GEMMA_WIDE_ROWS=1`) against the default arithmetic, `tools/quality_eval`, draft rows 3, `--repeat 2`:
+  (`P1_GEMMA_WIDE_ROWS=1`) against the default arithmetic, `tools/quality_eval`, draft rows 3, `--repeat 2`:
   - corpus v1: prefill equivalent; decode d = −0.0049 nats/token, 95% interval [−0.0132, +0.0022],
     inconclusive;
   - BOS-sensitivity corpus: prefill equivalent; decode −0.0026 [−0.0154, +0.0076], inconclusive.

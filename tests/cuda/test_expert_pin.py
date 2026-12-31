@@ -6,8 +6,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.expert_cache import HostExpertCache, entry_bytes_for
-from tensorfold.cuda.expert_pin import ExpertPinPolicy, _native
+from providerone.cuda.expert_cache import HostExpertCache, entry_bytes_for
+from providerone.cuda.expert_pin import ExpertPinPolicy, _native
 
 
 def test_registered_authority_direct_dma_orders_cross_stream_eviction_and_unpins_after_close():
@@ -70,8 +70,8 @@ def test_registered_compact_exl3_waves_keep_native_float_bits(cb, widths):
     from test_exl3_host_cache_cuda import inputs, make_cached, resident
     from test_exl3_host_experts import PREFIX, SHARED, Checkpoint
 
-    from tensorfold.cuda.exl3 import experts as native
-    from tensorfold.cuda.exl3 import host_experts as host
+    from providerone.cuda.exl3 import experts as native
+    from providerone.cuda.exl3 import host_experts as host
 
     pk = Checkpoint(cb=cb, widths=widths)
     authority, _ = host.load_compact(pk, PREFIX, pk.count, SHARED)

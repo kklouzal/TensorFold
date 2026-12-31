@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.server import App
-from tensorfold.engine.call_gate import CallGate
-from tensorfold.server.errors import RequestError
-from tensorfold.server.tools import active_tool_specs, tool_choice_requires_call
+from providerone.cuda.server import App
+from providerone.engine.call_gate import CallGate
+from providerone.server.errors import RequestError
+from providerone.server.tools import active_tool_specs, tool_choice_requires_call
 
 TOOLS = [{"type": "function", "function": {"name": name, "parameters": {"type": "object", "properties": {}}}}
          for name in ("get_weather", "search")]
@@ -81,7 +81,7 @@ def test_a_template_without_tool_call_blocks_refuses():
 
 
 def test_the_call_format_comes_from_the_template():
-    from tensorfold.engine.call_gate import call_format
+    from providerone.engine.call_gate import call_format
 
     qwen = "<|im_start|>assistant\n<tool_call>\n<function=tfprobe_fn>\n</function>\n</tool_call><|im_end|>"
     assert call_format(qwen, "tfprobe_fn", ["<tool_call>", "<|tool_call>"]) == ("<tool_call>", "\n<function=", ">")
@@ -103,14 +103,14 @@ def test_the_call_format_comes_from_the_template():
      ("<｜DSML｜tool_calls>", '<｜DSML｜invoke name="', '"')),
 ])
 def test_call_format_ignores_probe_names_in_schemas_before_and_after_the_call(call, wanted):
-    from tensorfold.engine.call_gate import CALL_MARKS, call_format
+    from providerone.engine.call_gate import CALL_MARKS, call_format
 
     definitions = "tools:tfprobe_fn,other;tfprobe_fn;"
     assert call_format(definitions + call + definitions, "tfprobe_fn", [opener for opener, _ in CALL_MARKS]) == wanted
 
 
 def test_call_format_never_takes_a_name_outside_a_closed_call():
-    from tensorfold.engine.call_gate import CALL_MARKS, call_format
+    from providerone.engine.call_gate import CALL_MARKS, call_format
 
     for opener, closer in CALL_MARKS:
         assert call_format(opener + "other" + closer + "tools:tfprobe_fn;", "tfprobe_fn",
@@ -118,7 +118,7 @@ def test_call_format_never_takes_a_name_outside_a_closed_call():
 
 
 def test_call_format_uses_header_name_and_keeps_probe_before_generation_opener():
-    from tensorfold.engine.call_gate import call_format
+    from providerone.engine.call_gate import call_format
 
     call = '<tool_call>{"name":"tfprobe_fn","arguments":{"echo":"tfprobe_fn"}}</tool_call>'
     assert call_format(call + "<tool_call>", "tfprobe_fn", ["<tool_call>"]) == (

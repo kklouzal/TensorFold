@@ -13,12 +13,12 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.turns import Turns
-from tensorfold.families.glm5_next.cuda.app import GlmApp
-from tensorfold.server.cancellation import RequestCancelled, socket_cancellation
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.turns import Turns
+from providerone.families.glm5_next.cuda.app import GlmApp
+from providerone.server.cancellation import RequestCancelled, socket_cancellation
 from tests.text_tokenizer_fixture import TextTokenizer
 
 WAIT = 10                    # seconds: every wait on a thread, a socket or the engine is bounded by this

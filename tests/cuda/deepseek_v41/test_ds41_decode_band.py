@@ -1,14 +1,14 @@
-"""TensorFold-owned DS41 decode fusions are bitwise their unfused compositions (CUDA, or CPU under TRITON_INTERPRET=1):
+"""ProviderOne-owned DS41 decode fusions are bitwise their unfused compositions (CUDA, or CPU under TRITON_INTERPRET=1):
 rope_qdq == attention_qdq(apply_rope), route_local == route_topk + Target.moe's former EP mapping, add_halves ==
 a.float() + b.float(), draft_tap == the former tap expression (CUDA ATen's mean)."""
 
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.expert_usage import ExpertUsage
-from tensorfold.families.deepseek_v4.cuda.kernels import band, quant_rope as q, router
-from tensorfold.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from providerone.families.deepseek_v4.cuda.expert_usage import ExpertUsage
+from providerone.families.deepseek_v4.cuda.kernels import band, quant_rope as q, router
+from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
@@ -243,7 +243,7 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded, skipped):
     small-integer residuals, so any reduction order gives the same bits."""
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda.target import DRAFT_TAP_LAYERS, Shard, Target
+    from providerone.families.deepseek_v4.cuda.target import DRAFT_TAP_LAYERS, Shard, Target
 
     h, tokens = 1024, 6
     target = Target.__new__(Target)
@@ -287,7 +287,7 @@ def test_spec_valid_is_the_mask_expression():
 def test_shard_padded_sum_is_padded_plus_shared(tokens):
     """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
     widened copy of the routed rows plus the shared rows, zero rows past the tokens included."""
-    from tensorfold.families.deepseek_v4.cuda.target import Shard
+    from providerone.families.deepseek_v4.cuda.target import Shard
 
     shard = Shard.of(tokens, 3, 8)
     g = torch.Generator().manual_seed(tokens)

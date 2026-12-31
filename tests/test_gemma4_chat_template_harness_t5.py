@@ -29,9 +29,9 @@ jinja2 = pytest.importorskip("jinja2")
 
 PAIRS = {   # T5 file -> (its SHA256, the -20261119 file it is derived from)
     "gemma4-chat-template-harness-20261208.jinja": (
-        "4577701d619a314a6b80f87de807a03d7d2f3fc8fe9cd323b135fea6aeddda7c", "gemma4-chat-template-harness-20261119.jinja"),
+        "1529267f0a1550ec6a3cf2bd2c75090aadc4a1284e0d16fb4388b159cf9c51e2", "gemma4-chat-template-harness-20261119.jinja"),
     "gemma4-chat-template-harness-20261208-t4.jinja": (
-        "6e40d0624f96f98cb45c18322ff0c352a4f11d8457d38a50e098e8a8ecf723c1",
+        "f37497217f9da60be89d28fed7d71000203c59bea770a27bcdcd08eb8082c48e",
         "gemma4-chat-template-harness-20261119-t4.jinja"),
 }
 CASES = {**CONVERSATIONS, **EXTRA}
@@ -74,8 +74,8 @@ def _outcome(render, *args, **kwargs):
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_pinned_bytes_selection_and_linear_scans(model_dir, name):
-    from tensorfold.chat_metadata import TemplateSource
-    from tensorfold.cuda.chat_template import LINEAR_SCAN_SOURCES, prepare_chat_template
+    from providerone.chat_metadata import TemplateSource
+    from providerone.cuda.chat_template import LINEAR_SCAN_SOURCES, prepare_chat_template
 
     sha = PAIRS[name][0]
     assert hashlib.sha256(_path(name).read_bytes()).hexdigest() == sha
@@ -121,7 +121,7 @@ def test_plain_render_equals_the_source_file_but_for_the_newline_before_a_return
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_server_render_without_reasoning_is_unchanged(model_dir, name):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
 
     ours = prepare_chat_template(model_dir, template_file=_path(name))
     source = prepare_chat_template(model_dir, template_file=_path(PAIRS[name][1]))
@@ -141,7 +141,7 @@ def test_server_render_without_reasoning_is_unchanged(model_dir, name):
 @pytest.mark.parametrize("case", sorted(CASES))
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_server_render_equals_hugging_face_render(model_dir, name, case, thinking):
-    from tensorfold.cuda.chat_template import prepare_chat_template
+    from providerone.cuda.chat_template import prepare_chat_template
 
     utils = pytest.importorskip("transformers.utils.chat_template_utils")
     ours = prepare_chat_template(model_dir, template_file=_path(name))
@@ -152,8 +152,8 @@ def test_server_render_equals_hugging_face_render(model_dir, name, case, thinkin
 
 @pytest.mark.parametrize("name", sorted(PAIRS))
 def test_a_returned_tool_step_reasoning_renders_as_generated(model_dir, name):
-    from tensorfold.cuda.chat_template import prepare_chat_template
-    from tensorfold.families.gemma4.sm70.prefix import renders_reasoning_verbatim
+    from providerone.cuda.chat_template import prepare_chat_template
+    from providerone.families.gemma4.sm70.prefix import renders_reasoning_verbatim
 
     ours = prepare_chat_template(model_dir, template_file=_path(name))
     source = prepare_chat_template(model_dir, template_file=_path(PAIRS[name][1]))

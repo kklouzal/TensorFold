@@ -80,7 +80,7 @@ def installed(tmp_path, monkeypatch):
     actual = {"torch_git": REVISION, "torch_path": str(library), "immutable": "original",
               "mapped_libraries": [str(library)], "host_driver_libraries": [],
               "torch_build_configuration_sha256": build_sha, "host_observations": host}
-    manifest = {"schema": "tensorfold.v100-source-foundation-install", "version": 2,
+    manifest = {"schema": "providerone.v100-source-foundation-install", "version": 2,
                 "runtime_policy": SOURCE.RUNTIME_POLICY, "mapping_policy": SOURCE.MAPPING_POLICY,
                 "pins_sha256": hashlib.sha256(SOURCE.canonical(pins)).hexdigest(),
                 "include_roots": dict(SOURCE.INCLUDE_ROOTS), "release_qualified": False,
@@ -124,7 +124,7 @@ def test_native_shared_anonymous_backing_is_data_not_a_software_artifact():
         mapped, driver, data = SOURCE.mapped_runtime_artifacts(maps)
         assert data["shared_anonymous"]["mapping_count"] >= 1
         assert data["shared_anonymous"]["mapped_bytes"] >= 2 << 20
-        assert data["schema"] == "tensorfold.host-shared-data-mappings" and data["version"] == 2
+        assert data["schema"] == "providerone.host-shared-data-mappings" and data["version"] == 2
         assert not any("/dev/zero" in path for path in mapped | driver)
     finally:
         mapping.close()
@@ -152,7 +152,7 @@ def test_retired_source_provider_executable_and_unknown_mappings_remain_refused(
 def test_data_only_observations_do_not_stale_software_authority(installed):
     pins, result, actual = installed
     original = SOURCE.audit_process(result, pins)
-    actual["host_data_observations"] = {"schema": "tensorfold.host-shared-data-mappings", "version": 2,
+    actual["host_data_observations"] = {"schema": "providerone.host-shared-data-mappings", "version": 2,
         "shared_anonymous": {"backing": "/dev/zero", "mapping_count": 40, "mapped_bytes": 40 * (2 << 20)},
         "posix_semaphores": {"backing": "/dev/shm/sem.XXXXXX", "mapping_count": 3, "mapped_bytes": 3 * 4096}}
     observed = SOURCE.audit_process(result, pins)

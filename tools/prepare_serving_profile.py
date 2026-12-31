@@ -9,11 +9,11 @@ import os
 from pathlib import Path
 import tempfile
 
-from tensorfold import hub
-from tensorfold.cli_args import add_fifo_arguments, add_retention_arguments
-from tensorfold.cleanup import raise_failures
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.serving_profiles import (
+from providerone import hub
+from providerone.cli_args import add_fifo_arguments, add_retention_arguments
+from providerone.cleanup import raise_failures
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.serving_profiles import (
     FIXED, PATH_OPTIONS, SCHEMA, _path, _required_files, artifact_identity, prepare, read_manifest, stamp,
     validate_service_options,
 )
@@ -120,7 +120,7 @@ def main():
     options, _ = read_manifest(args.options)
     api = {} if args.api is None else read_manifest(args.api)[0]
     fixed = {"tp": args.tp, "rank": 0, "adaptive_sessions": args.adaptive_sessions, "indexer_history": "gpu"}
-    from tensorfold.families.qwen4_exp.cuda.retention_policy import parse_retention_policy
+    from providerone.families.qwen4_exp.cuda.retention_policy import parse_retention_policy
 
     fixed.update(max_waiting_input_bytes=args.max_waiting_input_bytes,
                  max_waiting_input_bytes_per_principal=args.max_waiting_input_bytes_per_principal,

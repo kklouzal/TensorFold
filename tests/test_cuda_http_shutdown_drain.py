@@ -14,9 +14,9 @@ pytest.importorskip("jinja2")
 
 from cuda_http_fixtures import model_directory
 
-from tensorfold.cuda import http as cuda_http
-from tensorfold.cuda import server
-from tensorfold.server.http import Server
+from providerone.cuda import http as cuda_http
+from providerone.cuda import server
+from providerone.server.http import Server
 
 
 class Engine:
@@ -131,7 +131,7 @@ def test_deadline_aborts_stream_with_error_event_and_done(served):
         status, headers, payload = replied[0]
         assert status == 503 and "Retry-After" in headers
         assert done.wait(10)
-        from tensorfold.server import metrics
+        from providerone.server import metrics
         counters = metrics.of(engine.app)          # aborted by the drain deadline: no client left
         assert counters.outcomes["abort"] == 2 and counters.disconnects == 0
     finally:

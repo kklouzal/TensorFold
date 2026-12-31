@@ -13,12 +13,12 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import dspark_reference as ref
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_cuda import (
+from providerone.families.qwen4_exp.cuda import dspark_reference as ref
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_cuda import (
     DSparkCUDA, DeviceWeights, DraftSample, VocabShard, byte_plan, gqa_attention, load_shard,
 )
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
+from providerone.families.qwen4_exp.cuda.dspark_weights import DSparkWeights, plan_weights, tensor_shapes
 from test_flashnext_dspark_metadata import config_dict, header, target, write_tiny
 
 
@@ -413,7 +413,7 @@ def test_weight_shape_dtype_and_checkpoint_identity_are_strict():
 
 @pytest.mark.parametrize('committed', [False, True])
 def test_typed_tap_batch_stages_independent_owned_kv_and_releases_lease(committed):
-    from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+    from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
     c = replace(config(), hidden=256)
     p = provider(c)
     owners = [owner(), owner()]
@@ -444,7 +444,7 @@ def test_typed_tap_batch_stages_independent_owned_kv_and_releases_lease(committe
 
 
 def test_tap_stage_failure_atomic_across_lanes_and_retires_poisoned_lease():
-    from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+    from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
     c = replace(config(), hidden=256)
     p = provider(c)
     owners = [owner(), owner()]
@@ -510,7 +510,7 @@ def test_sampler_reused_ids_q_and_inplace_filters_cannot_rewrite_exported_rows()
 
 
 def test_context_normalization_fixed_rows_retains_complete_independent_token_geometry():
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import context_norm
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import context_norm
     g = torch.Generator().manual_seed(233)
     for shape in ((35, 256), (35, 2, 128)):
         x = torch.randn(shape, generator=g).half()
@@ -546,7 +546,7 @@ def test_context_publication_requires_external_target_numeric_validation():
 
 
 def test_explicit_position_keyed_choice_does_not_fabricate_stochastic_q():
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
     p = provider()
     state = p.make_state(owner(), capacity=32)
     seen = []
@@ -561,7 +561,7 @@ def test_explicit_position_keyed_choice_does_not_fabricate_stochastic_q():
 
 
 def test_sampling_q_contract_cannot_change_mid_proposal():
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
     p = provider()
     state = p.make_state(owner(), capacity=32)
     def sample(logits, *, step, **_):
@@ -575,7 +575,7 @@ def test_sampling_q_contract_cannot_change_mid_proposal():
 
 
 def test_remote_q_contract_disagreement_rejects_all_ranks_before_indexing():
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import PositionKeyedChoice
     c = config()
     group = ThreadGroup(4)
     ps = [provider(c, rank=r, world=4, comm=group.comm(r)) for r in range(4)]

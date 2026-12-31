@@ -14,7 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-SOURCE = Path(importlib.util.find_spec("tensorfold.cuda.sampling").origin)
+SOURCE = Path(importlib.util.find_spec("providerone.cuda.sampling").origin)
 
 
 @pytest.fixture

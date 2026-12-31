@@ -1,10 +1,10 @@
-name: tensorfold-gb10-nvfp4
+name: providerone-gb10-nvfp4
 
 services:
-  tensorfold:
-    image: ${TENSORFOLD_IMAGE:?Set an immutable qualified runtime image}
+  providerone:
+    image: ${PROVIDERONE_IMAGE:?Set an immutable qualified runtime image}
     container_name: qwen38-flash-next-nvfp4
-    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/tensorfold_harness.py]
+    entrypoint: [python3, /opt/harness/cuda_entrypoint.py, python3, /opt/harness/providerone_harness.py]
     command:
       - serve
       - /model
@@ -38,23 +38,23 @@ services:
       - '0'
     environment:
       HF_HUB_OFFLINE: '1'
-      TENSORFOLD_NO_UPDATE_CHECK: '1'
-      TENSORFOLD_MEMORY_RESERVE_GIB: '8'
-      TENSORFOLD_MTP_COPY: '0'
+      PROVIDERONE_NO_UPDATE_CHECK: '1'
+      PROVIDERONE_MEMORY_RESERVE_GIB: '8'
+      PROVIDERONE_MTP_COPY: '0'
       MAX_JOBS: '20'
       OMP_NUM_THREADS: '20'
       MKL_NUM_THREADS: '20'
     volumes:
       - type: bind
-        source: ${TENSORFOLD_MODEL_PATH:?Set the pinned NVFP4 snapshot directory}
+        source: ${PROVIDERONE_MODEL_PATH:?Set the pinned NVFP4 snapshot directory}
         target: /model
         read_only: true
       - type: bind
-        source: ${TENSORFOLD_CACHE:?Set the writable kernel cache directory}
+        source: ${PROVIDERONE_CACHE:?Set the writable kernel cache directory}
         target: /cache
     devices:
-      - nvidia.com/gpu=${TENSORFOLD_GPU_UUID:?Set the GB10 GPU UUID}
-    cpuset: ${TENSORFOLD_CPUSET:-0-19}
+      - nvidia.com/gpu=${PROVIDERONE_GPU_UUID:?Set the GB10 GPU UUID}
+    cpuset: ${PROVIDERONE_CPUSET:-0-19}
     network_mode: host
     ipc: host
     restart: unless-stopped

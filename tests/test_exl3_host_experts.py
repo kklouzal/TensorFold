@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.cuda.exl3 import host_experts as host  # noqa: E402
-from tensorfold.cuda.exl3 import format as fmt  # noqa: E402
+from providerone.cuda.exl3 import host_experts as host  # noqa: E402
+from providerone.cuda.exl3 import format as fmt  # noqa: E402
 
 pytestmark = pytest.mark.torch
 
@@ -469,8 +469,8 @@ def test_oversize_streaming_decoded_payload_must_match_validated_header(kind):
 
 def test_real_oversize_checkpoint_preserves_streaming_bytes_and_loading_admission(tmp_path):
     from safetensors.torch import save_file
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack
-    from tensorfold.families.qwen4_exp import ram_experts
+    from providerone.families.qwen4_exp.cuda.exl3_pack import Pack
+    from providerone.families.qwen4_exp import ram_experts
 
     pk = Checkpoint(widths=((12, 12, 12),) * 2, dims=4096, width=2048)
     base = "model.language_model.layers.0.mlp"

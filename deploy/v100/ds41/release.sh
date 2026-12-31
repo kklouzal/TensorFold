@@ -19,10 +19,10 @@ revision=$(docker image inspect --format '{{index .Config.Labels "org.opencontai
 [[ -n $revision ]] || { echo "release.sh: $image has no revision label: build it with build.sh" >&2; exit 2; }
 [[ $(docker inspect --format '{{.State.Status}}' "$old") == running ]] || { echo "release.sh: $old does not run" >&2; exit 2; }
 if docker inspect "$new" > /dev/null 2>&1; then echo "release.sh: a container $new exists already" >&2; exit 2; fi
-# NEW asks for the keys in TENSORFOLD_API_KEY only. If OLD got its key in another way, NEW would be open to everybody.
-key=(); [[ -z ${TENSORFOLD_API_KEY:-} ]] || key=(-H "Authorization: Bearer ${TENSORFOLD_API_KEY%%,*}")
+# NEW asks for the keys in PROVIDERONE_API_KEY only. If OLD got its key in another way, NEW would be open to everybody.
+key=(); [[ -z ${PROVIDERONE_API_KEY:-} ]] || key=(-H "Authorization: Bearer ${PROVIDERONE_API_KEY%%,*}")
 if [[ $(curl -s -o /dev/null -w '%{http_code}' --max-time 5 "${key[@]}" "http://127.0.0.1:$port/v1/models") == 401 ]]; then
-  echo "release.sh: $old wants an API key: set TENSORFOLD_API_KEY to its keys, or $new would not ask for them" >&2; exit 2
+  echo "release.sh: $old wants an API key: set PROVIDERONE_API_KEY to its keys, or $new would not ask for them" >&2; exit 2
 fi
 
 "$here/kernels.sh" "$image"

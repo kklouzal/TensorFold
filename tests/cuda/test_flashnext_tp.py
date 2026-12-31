@@ -18,10 +18,10 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weights import load  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weights import load  # noqa: E402
 
 D, S, LOW, E, W, V = 1024, 4, 320, 64, 128, 4096
 HEADS, KV, HD, NK, NV, DK, DV, IH, ID = 24, 2, 256, 16, 48, 128, 128, 4, 128
@@ -176,7 +176,7 @@ def _run_ranks(fn, weights: list, **options) -> list:
     after all thread starts acknowledge; a late unacknowledged actor sees
     cancellation before it can borrow weights or issue CUDA work.
     """
-    from tensorfold.cleanup import raise_failures, rollback
+    from providerone.cleanup import raise_failures, rollback
 
     if any(w.comm is not None for w in weights):
         raise RuntimeError("TP fixture weights still belong to another communicator run")
@@ -415,7 +415,7 @@ def test_tp_strict_tool_grammar_reaches_rank_one_and_drafts_give_serial_tokens(m
     pytest.importorskip("xgrammar")
     from toy_grammar import toy_tools
 
-    from tensorfold.engine.grammar import pack
+    from providerone.engine.grammar import pack
 
     grammars, plan, compiled = toy_tools(V, required=True)
     _, ranks, _ = models
@@ -445,7 +445,7 @@ def test_tp_kept_drafts_give_serial_tokens(models, sampling, monkeypatch):
     """The random MTP head's drafts all miss, so rounds here draft serial decoding's own tokens with every fifth
     position wrong: windows keep runs of 1-5 drafts (the verify, commit and replay paths across ranks)."""
 
-    from tensorfold.families.qwen4_exp.cuda import decode
+    from providerone.families.qwen4_exp.cuda import decode
 
     _, ranks, _ = models
     real = decode.draft
@@ -480,7 +480,7 @@ def test_tp_candidates_gathered_in_the_step_match_the_eager_gather(models):
     """The candidates a forward gathers inside its graph pick the same tokens (and probabilities) as gathering
     after the step, greedy and sampled, for the main head and the draft head."""
 
-    from tensorfold.families.qwen4_exp.cuda.decode import choose_gathered, tp_sample_rows
+    from providerone.families.qwen4_exp.cuda.decode import choose_gathered, tp_sample_rows
 
     _, _, drafts = models
     samplings = (None, Sampling(seed=4321, top_k=20, top_p=0.95))
@@ -513,13 +513,13 @@ def _fake_nccl(monkeypatch, hub):
 
     from torch.distributed import TCPStore
 
-    from tensorfold.cuda import comm as comm_mod
+    from providerone.cuda import comm as comm_mod
 
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
 
-    from tensorfold.cleanup import rollback
+    from providerone.cleanup import rollback
 
     owners = []
 
@@ -598,7 +598,7 @@ def test_tp_server_ranks_share_requests_and_stream_serial_tokens(checkpoint, mod
     decode it in lockstep, rank 0 streams the tokens tensor-parallel serial decoding gives, and rank 1 leaves
     when rank 0 shuts down."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     _, ranks, _ = models
     sampling = Sampling(seed=1234, top_k=20, top_p=0.95)
@@ -640,7 +640,7 @@ def test_tp_server_ranks_share_requests_and_stream_serial_tokens(checkpoint, mod
         stats = engines[0].generate(prompt, 20, samp, lambda new: got.extend(new), **kw)
         return got, stats
 
-    from tensorfold.cleanup import raise_failures
+    from providerone.cleanup import raise_failures
 
     primary = None
     try:
@@ -697,7 +697,7 @@ def test_tp_server_ranks_share_requests_and_stream_serial_tokens(checkpoint, mod
 def test_tp_ranks_started_with_different_settings_refuse_to_start(checkpoint, monkeypatch, differ):
     """Two ranks with different draft rules or KV caches would fall out of step: both raise before loading the weights."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     hub = _Hub(2)
     owners = _fake_nccl(monkeypatch, hub)

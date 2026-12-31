@@ -9,7 +9,7 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense, DenseExperts, attach, byte_plan  # noqa: E402
+from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import Dense, DenseExperts, attach, byte_plan  # noqa: E402
 
 
 def stock(tmp_path):
@@ -94,7 +94,7 @@ def test_stock_mtp_rejects_incompatible_target_before_loading(tmp_path):
 
 @pytest.mark.parametrize("change", [None, "theta", "reference", "layout"])
 def test_prepared_stock_mtp_validates_its_own_position_source(tmp_path, monkeypatch, change):
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     target, _ = stock(tmp_path)
     path = tmp_path / "config.json"
@@ -120,7 +120,7 @@ def test_prepared_stock_mtp_validates_its_own_position_source(tmp_path, monkeypa
 
 
 def test_prepared_legacy_mtp_omitted_fields_use_source_native_reference_only(tmp_path):
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     target, _ = stock(tmp_path)  # actual legacy companion omits context and positional parameters
     native = RopeParameters("default", 1000000., 2, 262144, 262144, mrope_section=(1, 0, 0))

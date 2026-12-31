@@ -13,10 +13,10 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda.reply_text import hide_tool_calls, parse_tool_calls
-from tensorfold.engine.tool_draft import ToolCallStreamer
-from tensorfold.server.text import hide_tool_calls as hide_lexical_tool_calls
-from tensorfold.server.tools import normalize_qwen_tool_markup, parse_tool_calls_from_content
+from providerone.cuda.reply_text import hide_tool_calls, parse_tool_calls
+from providerone.engine.tool_draft import ToolCallStreamer
+from providerone.server.text import hide_tool_calls as hide_lexical_tool_calls
+from providerone.server.tools import normalize_qwen_tool_markup, parse_tool_calls_from_content
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_server_errors import EOS, HI, app_for, events, request
 
@@ -195,7 +195,7 @@ def test_a_held_back_tail_after_leading_spaces_is_streamed(tmp_path):
 
 @pytest.mark.parametrize('finished', [False, True])
 def test_missing_envelope_completion_uses_only_the_approved_eos_repair(finished):
-    from tensorfold.server.tools import tool_calls_complete
+    from providerone.server.tools import tool_calls_complete
 
     text = CASES['missing_final_closer'][0]
     streamer = ToolCallStreamer(TOOLS)
@@ -214,7 +214,7 @@ def test_missing_envelope_completion_uses_only_the_approved_eos_repair(finished)
 
 
 def test_eos_repair_does_not_complete_an_open_value_or_junk_between_functions():
-    from tensorfold.server.tools import tool_calls_complete
+    from providerone.server.tools import tool_calls_complete
 
     for text in (UNCHANGED['truncated_mid_value'], UNCHANGED['prose_between_unclosed_functions']):
         streamer = ToolCallStreamer(TOOLS)

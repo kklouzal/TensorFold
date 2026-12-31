@@ -108,8 +108,8 @@ class Engine:
     startup chunk layout (``HostArena.next_size``; every rank agrees)."""
 
     def __init__(self, halflife, pin_ttl, host_bytes):
-        from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
-        from tensorfold.cuda.host_arena import HostArena
+        from providerone.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
+        from providerone.cuda.host_arena import HostArena
         self.context, self.prompt_rows, self.streams, self.keep_slots = CONTEXT, PROMPT_ROWS, STREAMS, KEEP_SLOTS
         self.prefix_value_halflife = halflife
         self.prefix_pin = (pin_ttl, None, 0.25)
@@ -130,8 +130,8 @@ class Engine:
 
 
 def owner(policy, host_bytes, clock):
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE, PrefixIndex
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE, PrefixIndex
 
     in_vram, in_host, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
     halflife = in_vram[1]
@@ -162,8 +162,8 @@ def owner(policy, host_bytes, clock):
 @contextmanager
 def _patched(policy):
     """No slab copies (the ranks' work); a ``-nofork`` policy without fork-into-victim."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.qwen4_exp.cuda import prefixes
     saved = prefix_host._to_slab, prefixes._fork_into_victim
     prefix_host._to_slab = lambda slab, offset, tensor: tensor
     if policy.endswith("-nofork"):
@@ -230,8 +230,8 @@ class Sim:
         self.admit()
 
     def admit(self):
-        from tensorfold.cuda.memory_gate import NoRoom
-        from tensorfold.families.deepseek_v4.cuda.prefix import chunk_end
+        from providerone.cuda.memory_gate import NoRoom
+        from providerone.families.deepseek_v4.cuda.prefix import chunk_end
         o = self.o
         while self.queue and len(o.streams) < STREAMS:
             s = self.queue[0]

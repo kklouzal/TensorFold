@@ -4,7 +4,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_native
+from providerone.cuda.sm70 import family_native
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)

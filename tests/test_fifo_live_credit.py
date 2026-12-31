@@ -4,7 +4,7 @@
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.server.errors import CapacityError
+from providerone.server.errors import CapacityError
 from test_cuda_fifo_admission import Decoder, client, fifo, joined
 
 
@@ -15,7 +15,7 @@ class Growing(Decoder):
 
 
 def test_larger_accepted_subrun_reuses_original_logical_ticket_and_future_credit(monkeypatch):
-    import tensorfold.cuda.scheduler as scheduling
+    import providerone.cuda.scheduler as scheduling
 
     clock = [1.]
     monkeypatch.setattr(scheduling.time, "monotonic", lambda: clock[0])
@@ -69,9 +69,9 @@ def test_other_principal_cannot_consume_a_live_logical_readmission_credit():
 
 def test_interrupted_worker_map_removal_never_retires_a_later_subrun_credit():
     import time
-    from tensorfold.cuda.scheduler import AdmissionStatus, Waiting
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.server.request_limits import RequestLimit
+    from providerone.cuda.scheduler import AdmissionStatus, Waiting
+    from providerone.cuda.streams import Stream
+    from providerone.server.request_limits import RequestLimit
 
     class Registry(dict):
         failed = False

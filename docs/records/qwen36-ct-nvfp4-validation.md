@@ -32,7 +32,7 @@ All target and secondary file hashes come from prior publisher-matched,
 independent post-transfer verification. The secondary also passed independent
 normal and optimized-Python verification before atomic publication. Files were
 mounted read-only; neither checkpoint was rewritten. These receipts were reused
-without rehashing the large weights during evidence assembly. TensorFold loads
+without rehashing the large weights during evidence assembly. ProviderOne loads
 the secondary through its own DFlash v1 block-diffusion implementation; it does
 not import checkpoint Python or reinterpret it as native MTP/dense DFlash2.
 
@@ -51,7 +51,7 @@ completed formal comparison ran in the runtime image. These IDs identify the
 tested local artifacts, rather than a floating image tag or a new-build pass.
 
 The host GPU was an NVIDIA RTX PRO 2000 Blackwell, SM 12.0, with
-16,584,343,552 bytes reported by CUDA. The stack was Python 3.12.3, TensorFold
+16,584,343,552 bytes reported by CUDA. The stack was Python 3.12.3, ProviderOne
 0.6.6, PyTorch `2.16.0.dev20261006+cu134`, Triton distribution
 `3.9.0+gitaad2a60d`, CUDA `13.4.1.012`, xgrammar 0.2.8, tokenizers 0.23.1,
 Transformers 5.17.0 and NCCL 2.30.7. CUDA forward compatibility used driver
@@ -89,8 +89,8 @@ pool sizing. No alternate KV codec was requested.
 Equivalent public serving settings are:
 
 ```bash
-TENSORFOLD_MEMORY_RESERVE_GIB=8 TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0 \
-tensorfold serve /models/heretic-nvfp4 --backend cuda --name heretic \
+PROVIDERONE_MEMORY_RESERVE_GIB=8 PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0 \
+providerone serve /models/heretic-nvfp4 --backend cuda --name heretic \
   --precision checkpoint --drafter /models/qwen36-dflash --parallel 1 \
   --context 4096 --draft-rows 8 --drafter-bits 16 \
   --vram-experts auto --vram-experts-pin on

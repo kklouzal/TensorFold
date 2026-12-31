@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.expert_balance import (
+from providerone.families.deepseek_v4.cuda.expert_balance import (
     DECODE_WEIGHT, HALF_LIFE_PERIODS, LAYER_SWAPS, MIN_GAIN, excess, mean_load, plan_expert_placement, targets)
 
 IDENTITY = (tuple(range(384)),)

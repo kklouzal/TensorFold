@@ -15,7 +15,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.gguf_file import GGUFCheckpoint
 
 
 def inventory(path):
@@ -33,11 +33,11 @@ def inventory(path):
 
 def components():
     modules = {
-        "mixed_gguf_weights": "tensorfold.families.qwen4_exp.cuda.gguf_weights",
-        "fp16_family": "tensorfold.cuda.sm70.family_ops",
-        "native_provider": "tensorfold.cuda.sm70.provider",
-        "native_gguf": "tensorfold.cuda.sm70.gguf_ops",
-        "native_gdn": "tensorfold.cuda.sm70.gdn_native",
+        "mixed_gguf_weights": "providerone.families.qwen4_exp.cuda.gguf_weights",
+        "fp16_family": "providerone.cuda.sm70.family_ops",
+        "native_provider": "providerone.cuda.sm70.provider",
+        "native_gguf": "providerone.cuda.sm70.gguf_ops",
+        "native_gdn": "providerone.cuda.sm70.gdn_native",
     }
     return {name: {"module": module, "available": find_spec(module) is not None}
             for name, module in modules.items()}
@@ -57,8 +57,8 @@ def native_receipt(extension):
 
 def _native_smoke(provider):
     import torch
-    from tensorfold.cuda.sm70 import gdn_native, gguf_ops
-    from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch, widths
+    from providerone.cuda.sm70 import gdn_native, gguf_ops
+    from providerone.families.qwen4_exp.cuda.gdn import GDNScratch, widths
 
     x = torch.ones((2, 10240), device="cuda", dtype=torch.float16)
     result = provider.rms_norm(x, torch.ones(10240, device="cuda"))
@@ -100,7 +100,7 @@ def probe():
     import torch
     from torch.utils import cpp_extension
     import triton
-    from tensorfold.cuda.sm70 import SM70Provider, gdn_native, gguf_ops
+    from providerone.cuda.sm70 import SM70Provider, gdn_native, gguf_ops
 
     provider = SM70Provider()
     extensions = {"provider": provider.prepare(), "gguf": gguf_ops.extension(), "gdn": gdn_native.extension()}

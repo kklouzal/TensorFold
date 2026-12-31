@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda import moe
-from tensorfold.cuda.sm70 import routing_native
+from providerone.cuda import moe
+from providerone.cuda.sm70 import routing_native
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 exact serial router")
@@ -166,10 +166,10 @@ def actual_router_weights():
 @pytest.mark.parametrize("prepared", [False, True])
 def test_exact_router_preserves_actual_geometry_full_logits_partial_commits_and_prefix(cache, prepared, monkeypatch):
     import numpy as np
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import padded_linears
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     monkeypatch.setattr(family_ops, "_NATIVE_ATTENTION", True)
@@ -209,8 +209,8 @@ def test_exact_router_preserves_actual_geometry_full_logits_partial_commits_and_
 
 def test_exact_router_bound_six_lane_capture_matches_logical_rows_at_actual_geometry(monkeypatch):
     from test_flashnext_sm70_bound_graphs import _qualify_six_lanes
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
+    from providerone.cuda.sm70 import family_ops
+    from providerone.families.qwen4_exp.cuda import padded_linears
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     # Match the imported helper's short-context fixture: its module-local

@@ -12,7 +12,7 @@ import gc
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda import e2b_engine
+from providerone.families.gemma4.cuda import e2b_engine
 
 
 def bare_engine():
@@ -155,7 +155,7 @@ def test_failed_retirement_retains_payload_and_never_retries_native_retirement()
 
 
 def test_dense_shared_generate_never_executes_moe_response_publication(monkeypatch):
-    from tensorfold.cuda import sampling as cuda_sampling
+    from providerone.cuda import sampling as cuda_sampling
     engine = bare_engine()
     engine._assistant_sampled_q = False
     engine.context_window, engine.eos = 64, ()

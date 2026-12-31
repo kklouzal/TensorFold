@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.server import authentication
+from providerone.server import authentication
 
 
 def stamp(*, mtime=1):

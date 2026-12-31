@@ -3,7 +3,7 @@ lp-snap-c1es8-numa-admit2-imgtext-share2-fix5-ram4-stepbud-ram3-memfix-ctx1m-ppo
 tests/ds41mu_testlib.py).
 
 The overlay harness rebuilt the upstream 4d57473d kernels from a git checkout with text patches (plain triton,
-libdevice exp -> tl.exp, the trap -> a no-op, PTX RNE -> FP32 RNE). TensorFold vendors those modules with
+libdevice exp -> tl.exp, the trap -> a no-op, PTX RNE -> FP32 RNE). ProviderOne vendors those modules with
 interpreter forms of the same three helpers, so the references here are simply the vendored upstream modules.
 
 DS41MU_DEVICE=cpu (default) requires TRITON_INTERPRET=1; DS41MU_DEVICE=cuda runs the same sections compiled.

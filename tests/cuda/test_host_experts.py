@@ -7,8 +7,8 @@ torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA is required")
 
 # Keep collection safe when Torch is absent or CUDA is unavailable.
-from tensorfold.cuda import experts  # noqa: E402
-from tensorfold.cuda.host_experts import load_host_experts, pack_cpu  # noqa: E402
+from providerone.cuda import experts  # noqa: E402
+from providerone.cuda.host_experts import load_host_experts, pack_cpu  # noqa: E402
 
 
 def inputs(e, n, k, gs, seed):

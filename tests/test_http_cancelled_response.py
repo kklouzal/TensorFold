@@ -3,8 +3,8 @@ import http.client
 import json
 import unittest
 
-from tensorfold.cuda.http import make_handler
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda.http import make_handler
+from providerone.server.cancellation import RequestCancelled
 from tests.test_http_service_limits import _App, _running
 
 

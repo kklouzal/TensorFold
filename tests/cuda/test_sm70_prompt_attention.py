@@ -22,8 +22,8 @@ import torch
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="needs an SM70 GPU")
 
-from tensorfold.cuda.sm70 import paged_attention as rn  # noqa: E402
-from tensorfold.cuda.sm70 import prompt_attention as tc  # noqa: E402
+from providerone.cuda.sm70 import paged_attention as rn  # noqa: E402
+from providerone.cuda.sm70 import prompt_attention as tc  # noqa: E402
 
 DIM, HEADS, WORLD, BUDGET, RATIO = 256, 12, 8, 2048, 4
 WIDTH = BUDGET + RATIO + 2
@@ -45,7 +45,7 @@ ROTOR = ((8, 12), (8, 8), (4, 3), (4, 4), (4, 5), (4, 2), (4, 10), (4, 11))
 
 
 def rotor_encode(x, bits, codec):
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as native
+    from providerone.cuda.sm70 import rotorquant_q4_native as native
     codes = torch.empty(x.shape[0], 1, DIM * bits // 8, dtype=torch.uint8, device=x.device)
     scales = torch.empty(x.shape[0], 1, DIM // 128, dtype=torch.float32, device=x.device)
     native.encode(x.view(-1, 1, DIM), codes, scales, codec=codec)
@@ -117,7 +117,7 @@ def exact(data):
     q = data["q"][:4].permute(1, 0, 2, 3).reshape(ROWS, HEADS, DIM).double()
     if data["kv"] != (8, 0):
         # Rotor values in their stored basis: FP32 centroid * scale (exact decode, no FP16 rounding).
-        from tensorfold.cuda.sm70 import rotorquant_q4_native as native
+        from providerone.cuda.sm70 import rotorquant_q4_native as native
 
         def decode(codes, scales):
             out = torch.empty(codes.shape[0], 1, DIM, dtype=torch.float32, device="cuda")

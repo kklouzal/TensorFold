@@ -121,7 +121,7 @@ def test_cache_exhaustion_stops_before_copying(tmp_path, entries, bytes_limit):
 
 def test_selected_input_requires_the_complete_byte_and_component_identity(tmp_path):
     path = tmp_path / "data.json"
-    data = {"schema": "tensorfold.g3-native-data-v2",
+    data = {"schema": "providerone.g3-native-data-v2",
             "component_hashes": {name: "a" * 64 for name in envelope.COMPONENT_FILES}}
     raw = json.dumps(data).encode()
     path.write_bytes(raw)

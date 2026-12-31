@@ -8,17 +8,17 @@ import types
 
 import pytest
 
-from tensorfold.cuda.sm70 import media_software_binding as media
-from tensorfold.cuda.sm70 import software_binding as source
+from providerone.cuda.sm70 import media_software_binding as media
+from providerone.cuda.sm70 import software_binding as source
 
 SOURCE_PRODUCER = b'''import os,hashlib,json
 def application_nccl_identity(): return {"path":"source-provider","version":23203}
 def runtime_identity():
-    path=os.environ.get("TF_TEST_PROCESS_PATH")
+    path=os.environ.get("P1_TEST_PROCESS_PATH")
     return {"mapped_libraries":[path] if path else [],"host_driver_libraries":[]}
 def audit_process(manifest,pins):
-    actual={"marker":os.environ.get("TF_TEST_SOURCE_RUNTIME","a"*64),"paths":runtime_identity()}
-    return {"schema":"tensorfold.v100-source-foundation-process-audit","version":1,
+    actual={"marker":os.environ.get("P1_TEST_SOURCE_RUNTIME","a"*64),"paths":runtime_identity()}
+    return {"schema":"providerone.v100-source-foundation-process-audit","version":1,
             "software_integrity":"passed","release_qualified":False,
             "runtime_sha256":hashlib.sha256(json.dumps(actual,sort_keys=True).encode()).hexdigest(),
             "pending_gates":["compiler-6111901"],"additional_process_libraries":[],"host_driver_artifacts":[]}
@@ -31,13 +31,13 @@ def audit_install(manifest,pins):
     global CALLS
     CALLS+=1
     runtime_identity()
-    if pins.get("late_source_runtime") and CALLS>1: os.environ["TF_TEST_SOURCE_RUNTIME"]="e"*64
+    if pins.get("late_source_runtime") and CALLS>1: os.environ["P1_TEST_SOURCE_RUNTIME"]="e"*64
     if pins.get("fail"): raise ValueError("owned media refusal")
     if pins.get("mutate"):
         with open(pins["mutate"],"wb") as out: out.write(b"changed in media audit")
-    return {"schema":pins.get("result_schema","tensorfold.v100-media-audit"),"version":1,
+    return {"schema":pins.get("result_schema","providerone.v100-media-audit"),"version":1,
             "software_integrity":"passed","release_qualified":False,"artifact_count":len(manifest["artifacts"]),
-            "runtime_sha256":os.environ.get("TF_TEST_MEDIA_RUNTIME","d"*64),
+            "runtime_sha256":os.environ.get("P1_TEST_MEDIA_RUNTIME","d"*64),
             "pending_gates":["service-input-bounds-and-format-parity"]}
 '''
 
@@ -64,9 +64,9 @@ def protected(tmp_path, monkeypatch):
     monkeypatch.setattr(media, "_ROOT", media_root)
     monkeypatch.setattr(media, "_PRODUCER", producer)
     monkeypatch.setattr(media, "_PROTECTED", media_paths)
-    monkeypatch.setenv("TF_TEST_SOURCE_RUNTIME", "a" * 64)
-    monkeypatch.setenv("TF_TEST_MEDIA_RUNTIME", "d" * 64)
-    monkeypatch.setenv("TF_TEST_PROCESS_PATH", "")
+    monkeypatch.setenv("P1_TEST_SOURCE_RUNTIME", "a" * 64)
+    monkeypatch.setenv("P1_TEST_MEDIA_RUNTIME", "d" * 64)
+    monkeypatch.setenv("P1_TEST_PROCESS_PATH", "")
     return base_paths, media_paths
 
 
@@ -81,15 +81,15 @@ def install(protected, **options):
     files[-1].write_bytes(MEDIA_PRODUCER)
     files[3].write_bytes(b'{"role":"official image"}')
     files[4].write_bytes(b'{"role":"official video"}')
-    pins = {"schema": "tensorfold.v100-media-inputs", "version": 1, "specification_sha256": "c" * 64, **options}
+    pins = {"schema": "providerone.v100-media-inputs", "version": 1, "specification_sha256": "c" * 64, **options}
     files[1].write_bytes(source._canonical(pins))
     files[2].write_bytes(source._canonical({
-        "schema": "tensorfold.v100-media-build", "version": 1,
+        "schema": "providerone.v100-media-build", "version": 1,
         "pins_sha256": hashlib.sha256(source._canonical(pins)).hexdigest(),
         "producer_inputs": {"source_foundation.py": identity(base[2]), "media_foundation.py": identity(files[-1])}}))
     media_data = files[0].parent / "media.data"
     media_data.write_bytes(b"original media input")
-    files[0].write_bytes(source._canonical({"schema": "tensorfold.v100-media-install", "version": 1,
+    files[0].write_bytes(source._canonical({"schema": "providerone.v100-media-install", "version": 1,
         "runtime": {"image_backend": "torchvision", "decoder_backend": "pyav", "packages": {"torch": "source"}},
         "artifacts": [{"path": str(path), **identity(path)} for path in (*files[1:], media_data)]}))
     for path in (*base, *files, base_data, media_data):
@@ -189,7 +189,7 @@ def test_changed_immutable_inputs_cannot_be_verified_or_repaired(protected, whic
 def test_runtime_drift_requires_explicit_reissue_with_same_immutable_anchor(protected, monkeypatch, runtime):
     install(protected)
     old = media.issue_media_binding()
-    monkeypatch.setenv("TF_TEST_" + runtime.upper() + "_RUNTIME", "e" * 64)
+    monkeypatch.setenv("P1_TEST_" + runtime.upper() + "_RUNTIME", "e" * 64)
     with pytest.raises(source.SoftwareBindingError, match="runtime changed"):
         media.verify_media_binding(old)
     new = media.reissue_media_binding(old)
@@ -204,9 +204,9 @@ def test_reissue_retains_files_that_are_no_longer_mapped(protected, monkeypatch,
     install(protected)
     retired = tmp_path / "previously-mapped.so"
     retired.write_bytes(b"original observed process code")
-    monkeypatch.setenv("TF_TEST_PROCESS_PATH", str(retired))
+    monkeypatch.setenv("P1_TEST_PROCESS_PATH", str(retired))
     old = media.issue_media_binding()
-    monkeypatch.delenv("TF_TEST_PROCESS_PATH")
+    monkeypatch.delenv("P1_TEST_PROCESS_PATH")
     replacement = media.reissue_media_binding(old)
     assert retired in replacement._states
     retired.write_bytes(b"changed retired process code")
@@ -222,7 +222,7 @@ def test_accumulated_anchor_has_a_bound_and_never_evicts_to_fit(protected, monke
     monkeypatch.setattr(media, "_MAX_INPUTS", len(before))
     extra = tmp_path / "newly-mapped.so"
     extra.write_bytes(b"new process observation")
-    monkeypatch.setenv("TF_TEST_PROCESS_PATH", str(extra))
+    monkeypatch.setenv("P1_TEST_PROCESS_PATH", str(extra))
     with pytest.raises(source.SoftwareBindingError, match="inventory exceeds"):
         media.reissue_media_binding(old)
     assert old._states == before
@@ -252,7 +252,7 @@ def test_unretired_metadata_failure_preserves_original_scope(protected, monkeypa
     install(protected)
     primary = OSError("unretired media metadata")
     scope = object()
-    primary._tensorfold_checkpoint_file_scope = scope
+    primary._providerone_checkpoint_file_scope = scope
     actual = source._read_protected
 
     def read(path):
@@ -263,7 +263,7 @@ def test_unretired_metadata_failure_preserves_original_scope(protected, monkeypa
     monkeypatch.setattr(source, "_read_protected", read)
     with pytest.raises(OSError) as caught:
         media.issue_media_binding()
-    assert caught.value is primary and caught.value._tensorfold_checkpoint_file_scope is scope
+    assert caught.value is primary and caught.value._providerone_checkpoint_file_scope is scope
 
 
 def test_foreign_pid_refuses_before_directories_or_audits(protected, monkeypatch):

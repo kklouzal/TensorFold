@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from tensorfold.families.glm5_next.cuda import sparse
+from providerone.families.glm5_next.cuda import sparse
 
 
 @pytest.mark.parametrize("pos", [0, 2048, 2051, 4095, 205000])

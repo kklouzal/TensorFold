@@ -8,7 +8,7 @@ its output. ``manifest`` writes a complete ``--execution-profile-manifest``: the
 artifact inventory the loader verifies (``execution_identity.artifact_files`` and
 ``artifact_record`` on the actual target GGUF, prepared metadata and MTP drafter)
 plus that preparation. Run ``manifest`` with the serving image and the serving
-``TF_GGUF_ASSETS_DIR`` so the prepared metadata is the file set the server reads.
+``P1_GGUF_ASSETS_DIR`` so the prepared metadata is the file set the server reads.
 """
 from __future__ import annotations
 
@@ -41,9 +41,9 @@ def catalogue(lanes: int, depth: int) -> list[list]:
 def manifest(target: Path, drafter: Path, preparation: dict) -> dict:
     from types import SimpleNamespace
 
-    from tensorfold import hub
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import artifact_files, artifact_record
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+    from providerone import hub
+    from providerone.families.qwen4_exp.cuda.execution_identity import artifact_files, artifact_record
+    from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 
     if parse_preparation(preparation) is None:
         raise ValueError("the preparation packet must select an explicit preparation object")
@@ -52,7 +52,7 @@ def manifest(target: Path, drafter: Path, preparation: dict) -> dict:
                              mtp_model_dir=Path(drafter), media_profile=None)
     files, _ = artifact_files(engine)
     artifacts = {name: artifact_record(name, path) for name, path in sorted(files.items())}
-    return {"schema": "tensorfold.execution-profile-manifest", "version": 1, "artifacts": artifacts,
+    return {"schema": "providerone.execution-profile-manifest", "version": 1, "artifacts": artifacts,
             "preparation": preparation}
 
 

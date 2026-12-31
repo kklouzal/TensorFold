@@ -5,8 +5,8 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.checkpoint_quantization import effective_config, LinearQuantization
-from tensorfold.cuda.nvfp4.format import LinearMetadata
+from providerone.checkpoint_quantization import effective_config, LinearQuantization
+from providerone.cuda.nvfp4.format import LinearMetadata
 
 FIXTURE = json.loads((Path(__file__).parent/'fixtures/gemma4_awq_header_cases.json').read_text())
 

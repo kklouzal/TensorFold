@@ -11,8 +11,8 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.sm70 import gdn_native, gdn_value8
+from providerone.cleanup import raise_failures
+from providerone.cuda.sm70 import gdn_native, gdn_value8
 from tests.cuda import test_sm70_gdn_batch as incumbent_controls
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
@@ -96,7 +96,7 @@ def test_actual_batch_and_scalar_bits_saved_state_ragged_owners_parity_masks(com
 @pytest.mark.parametrize('keep', [1, 2, 3, 4, 5])
 @pytest.mark.parametrize('negative', [False, True])
 def test_side_capture_changed_actor_frames_and_every_MTP4_accepted_prefix(component, count, keep, negative, record_property):
-    from tensorfold.families.qwen4_exp.cuda.forward import commit
+    from providerone.families.qwen4_exp.cuda.forward import commit
 
     old, candidate = component
     static, states, b, weight, norm, bias, log, neg = incumbent_controls.setup(6, 'random', width=5, slots=max(24,count))

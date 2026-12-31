@@ -3,7 +3,7 @@
   draft_decisions.py read [--url URL] [--save STATS.json]
   draft_decisions.py show STATS.json
 
-The server must run with TENSORFOLD_DS41_DRAFT_DETAIL=1 (ideas 1 and 2) and with TENSORFOLD_DS41_DRAFT_RECORD=8 and rejection
+The server must run with PROVIDERONE_DS41_DRAFT_DETAIL=1 (ideas 1 and 2) and with PROVIDERONE_DS41_DRAFT_RECORD=8 and rejection
 sampling (ideas 2 to 4). The counters begin at its start, so read them once, at the end of a day of ordinary use or of a
 test. The command only reads /stats: it may ask a server that serves users.
 
@@ -266,8 +266,8 @@ def show(stats: dict, short: float, long: float) -> int:
     if not record.get("frames"):
         record = {}
     if not detail.get("copies") and not record:
-        raise client.CannotCheck("no draft counters: start the server with TENSORFOLD_DS41_DRAFT_DETAIL=1 and "
-                                 "TENSORFOLD_DS41_DRAFT_RECORD=8, and read them after some hundred recorded frames")
+        raise client.CannotCheck("no draft counters: start the server with PROVIDERONE_DS41_DRAFT_DETAIL=1 and "
+                                 "PROVIDERONE_DS41_DRAFT_RECORD=8, and read them after some hundred recorded frames")
     if record:
         print(f"{record['frames']} recorded frames, every {record['every']}th")
         sharpen, bonus = record.get("law", (1.0, 0.0))

@@ -4,7 +4,7 @@ Who frees what when a Flash Next engine starts, stops or fails.
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen4_exp/cuda/engine.py` (`FlashNextEngine`) |
+| Code | `src/providerone/families/qwen4_exp/cuda/engine.py` (`FlashNextEngine`) |
 | Used | always |
 | A change must keep | the order: stop new work, finish accepted work, tell the peer, then free |
 

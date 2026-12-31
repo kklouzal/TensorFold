@@ -1,7 +1,7 @@
 """Per-rank VRAM candidates on real DeepSeek-V4.1 rank-0 weights: the ratio-2 compressor's BF16 coefficients and the
 compact Q8_0 dmv13 scale plane, each against its former form.
 
-  python ds41_minor_vram_bench.py extract OUT_DIR              (CPU; reads the model directory TENSORFOLD_DS41_MODEL)
+  python ds41_minor_vram_bench.py extract OUT_DIR              (CPU; reads the model directory PROVIDERONE_DS41_MODEL)
   python ds41_minor_vram_bench.py compressor OUT_DIR OUT.json  (one V100)
   python ds41_minor_vram_bench.py q8 OUT_DIR BASE_DIR OUT.json (one V100; BASE_DIR: the former ds41_dense.py/.cpp/.cu
                                                                 and onecat_dmv13_core.cuh)
@@ -31,7 +31,7 @@ import numpy as np
 
 RANK = 0
 TP = 8
-MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
+MODEL = Path(os.environ.get("PROVIDERONE_DS41_MODEL", "")) / "config.json"       # the served model directory
 COMPRESSOR_LAYERS = (2, 8, 14)
 QA_KV_LAYERS = tuple(range(6))
 DECODE_ROWS = (1, 2, 4, 6, 8, 9, 12, 16, 24, 32, 48, 64)
@@ -44,7 +44,7 @@ PLANES = {"attn_q_a": None, "attn_kv": None, "attn_q_b": "column", "attn_output_
 
 
 def extract(out_dir):
-    from tensorfold.families.deepseek_v4.cuda.weights import Shards
+    from providerone.families.deepseek_v4.cuda.weights import Shards
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     config = json.loads(MODEL.read_text())
@@ -118,9 +118,9 @@ def _errors(got, ref):
 
 def compressor(data_dir, out_path, rounds=2):
     import torch
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+    from providerone.families.deepseek_v4.cuda.target import Target
     from ds41_dense_split_sweep import timed
     ds41_gate.prepare()
     root = Path(data_dir)
@@ -216,17 +216,17 @@ def _base_dense(base_dir):
     """The former ds41_dense module (BASE_DIR sources) under its own extension identity."""
     import hashlib
     import importlib.util
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70.source_cache import stage_sources, update_source_digest
+    from providerone.cuda import build
+    from providerone.cuda.sm70.source_cache import stage_sources, update_source_digest
     base = Path(base_dir).resolve()
-    spec = importlib.util.spec_from_file_location("tensorfold.cuda.sm70._ds41_dense_base", base / "ds41_dense.py")
+    spec = importlib.util.spec_from_file_location("providerone.cuda.sm70._ds41_dense_base", base / "ds41_dense.py")
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     sources, headers = [base / "ds41_dense.cpp", base / "ds41_dense.cu"], [base / "onecat_dmv13_core.cuh"]
     identity = hashlib.sha256(repr(["-O3"]).encode())
     update_source_digest(identity, [*sources, *headers])
     staged = stage_sources(sources, headers=headers, source_root=base)
-    ext = build.load("tf_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0), extra_cflags=["-O3"],
+    ext = build.load("p1_ds41_dense_" + identity.hexdigest()[:20], staged, need=(7, 0), extra_cflags=["-O3"],
                      extra_cuda_cflags=["-O3"])
     module.extension = lambda: ext
     return module
@@ -234,7 +234,7 @@ def _base_dense(base_dir):
 
 def q8(data_dir, base_dir, out_path, rounds=3):
     import torch
-    from tensorfold.cuda.sm70 import ds41_dense as new
+    from providerone.cuda.sm70 import ds41_dense as new
     from ds41_dense_split_sweep import timed
     old = _base_dense(base_dir)
     new.prepare()

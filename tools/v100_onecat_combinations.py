@@ -19,10 +19,10 @@ if __package__:
 else:
     import v100_owned_model_contract as legacy
 
-SCHEMA = 'tensorfold.v100-prepared-expert-teacher-operation-v1'
+SCHEMA = 'providerone.v100-prepared-expert-teacher-operation-v1'
 MODE = 'owned-prepared-expert-teacher-model-v1'
-HOST_RESULT_SCHEMA = 'tensorfold.owned-prepared-expert-teacher-operation-result-v1'
-CLIENT_SCHEMA = 'tensorfold.prepared-expert-teacher-client-v1'
+HOST_RESULT_SCHEMA = 'providerone.owned-prepared-expert-teacher-operation-result-v1'
+CLIENT_SCHEMA = 'providerone.prepared-expert-teacher-client-v1'
 SCOPE = 'rn12-p256-none-v1'
 FAMILY = {'kernel_family': 'sm70-paged-owner-rn-ex2-p2051-v1', 'graph_family': 'uncaptured'}
 SERVICE = {**legacy.SERVICE, **FAMILY}
@@ -37,12 +37,12 @@ require = legacy.require
 
 
 def selectors():
-    result = [{'gu': 'incumbent', 'down': 'tensorfold', 'iq2_source': 'active-frame',
-               'prefill_method': 'tensorfold'}]
-    for gu in ('tensorfold', 'tensorfold-fp32-epilogue', 'onecat-half-epilogue'):
-        for down in ('tensorfold', 'onecat-q8-slots'):
-            for iq2 in (('active-frame',) if gu == 'tensorfold' else ('active-frame', 'raw')):
-                for prefill in ('tensorfold', 'candidate'):
+    result = [{'gu': 'incumbent', 'down': 'providerone', 'iq2_source': 'active-frame',
+               'prefill_method': 'providerone'}]
+    for gu in ('providerone', 'providerone-fp32-epilogue', 'onecat-half-epilogue'):
+        for down in ('providerone', 'onecat-q8-slots'):
+            for iq2 in (('active-frame',) if gu == 'providerone' else ('active-frame', 'raw')):
+                for prefill in ('providerone', 'candidate'):
                     result.append({'gu': gu, 'down': down, 'iq2_source': iq2, 'prefill_method': prefill})
     return result
 
@@ -90,7 +90,7 @@ def validate_sources(value):
 
 def validate_case(value):
     require(type(value) is dict and set(value) == {'schema', 'vocab', 'context', 'input_ids', 'max_frames', 'identity'}
-            and value['schema'] == 'tensorfold.prepared-expert-teacher-case-v1', 'sealed explicit teacher case DATA required')
+            and value['schema'] == 'providerone.prepared-expert-teacher-case-v1', 'sealed explicit teacher case DATA required')
     require(type(value['vocab']) is int and value['vocab'] == 248320
             and type(value['context']) is int and value['context'] == 262144
             and type(value['input_ids']) is list and 0 < len(value['input_ids']) < value['context']
@@ -116,7 +116,7 @@ def validate_teacher_client(value):
             and all(type(value['expected_service'][k]) is type(v) for k, v in SERVICE.items()),
             'prepared teacher client family/scope/selector differs')
     projected = {key: item for key, item in value.items() if key not in extra}
-    projected.update(schema='tensorfold.owned-teacher-client-v1', expected_service=dict(legacy.SERVICE))
+    projected.update(schema='providerone.owned-teacher-client-v1', expected_service=dict(legacy.SERVICE))
     legacy.validate_teacher_client(projected)  # Reuse only the unchanged HTTP/deadline/response DATA contract.
     return value
 
@@ -153,7 +153,7 @@ def validate_teacher_operation_plan(operation, plan, client, *, prepared=None, r
             'prepared client/operation/plan binding differs')
     require(client['execution_manifest_sha256'] == operation['execution_manifest']['sha256'],
             'prepared teacher client sealed profile SHA differs')
-    require(type(plan) is dict and plan.get('schema') == 'tensorfold.owned-teacher-plan-v1'
+    require(type(plan) is dict and plan.get('schema') == 'providerone.owned-teacher-plan-v1'
             and all(plan.get(k) == case[k] for k in ('vocab', 'context', 'input_ids'))
             and type(plan.get('identity')) is dict
             and all(plan['identity'].get(k) == v for k, v in case['identity'].items())
@@ -207,9 +207,9 @@ def validate_host_operation(host, inner):
     validate_operation(inner['operation'])
     validate_sources(inner['source_files'])
     legacy._validate_model_host(host, inner, schema=SCHEMA, mode=MODE)
-    require(host['environment'].get('TENSORFOLD_PREFILL_ROWS') == '256'
-            and host['environment'].get('TENSORFOLD_SM70_PROFILE', 'reference') == 'reference'
-            and host['environment'].get('TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN') == 'grouped-v1',
+    require(host['environment'].get('PROVIDERONE_PREFILL_ROWS') == '256'
+            and host['environment'].get('PROVIDERONE_SM70_PROFILE', 'reference') == 'reference'
+            and host['environment'].get('PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN') == 'grouped-v1',
             'prepared teacher fixed NONE numeric environment differs')
     if 'reference' in inner['operation']:
         mounts = [m for m in host['mounts'] if m['target'] == '/reference']
@@ -233,7 +233,7 @@ def validate_host_result(value, expected):
 
 
 def validate_completed_teacher_host(value, *, authority_sha256, authority_bytes, image_id=None):
-    require(type(value) is dict and value.get('schema') == 'tensorfold.native-contract-host-result-v1'
+    require(type(value) is dict and value.get('schema') == 'providerone.native-contract-host-result-v1'
             and value.get('report_complete') is True and value.get('source_match') is True
             and value.get('health_match') is True and value.get('primary_error') is None
             and value.get('cleanup_errors') == [] and type(value.get('attach_exit')) is int and value['attach_exit'] == 0,
@@ -367,15 +367,15 @@ def complete_cli(host_spec, expected, output, operation_gate, review, *, contrac
                 'executing closed Host/controller contract differs from reviewed frozen source')
     gate, gate_id = _read(operation_gate)
     reviewed, review_id = _read(review)
-    for record, schema in ((gate, 'tensorfold.prepared-teacher-operation-gate-v1'),
-                           (reviewed, 'tensorfold.prepared-teacher-review-v1')):
+    for record, schema in ((gate, 'providerone.prepared-teacher-operation-gate-v1'),
+                           (reviewed, 'providerone.prepared-teacher-review-v1')):
         require(type(record) is dict and set(record) == {'schema', 'host_input_sha256', 'approved'}
                 and record['schema'] == schema and record['host_input_sha256'] == actual['sha256']
                 and record['approved'] is True, 'explicit gate/review DATA must bind this exact Host input')
     require(not output.exists(), 'prepared teacher output must be fresh')
     code = _run_host_cli([sys.executable, str(Path(host.__file__).resolve()), '--spec', str(host_spec.absolute()),
                           '--spec-sha256', actual['sha256'], '--spec-bytes', str(actual['bytes']), '--out', str(output)])
-    terminal = {'schema': 'tensorfold.prepared-teacher-external-cli-v1', 'host_cli_exit': code,
+    terminal = {'schema': 'providerone.prepared-teacher-external-cli-v1', 'host_cli_exit': code,
                 'host_input': actual, 'scope': 'Actual fixed Host subprocess exit; not a Docker attach inference'}
     primary = RuntimeError('prepared Host CLI did not complete positively: ' + str(code)) if code else None
     try:
@@ -393,7 +393,7 @@ def complete_cli(host_spec, expected, output, operation_gate, review, *, contrac
     outcome, host_id = _read(output / 'host-result.json')
     authority, authority_id = _read(output / 'teacher/teacher-authority.json')
     contract.validate_completed_teacher_host(outcome, authority_sha256=authority_id['sha256'], authority_bytes=authority_id['bytes'])
-    completion = {'schema': 'tensorfold.owned-teacher-completion-v1', 'host_result_sha256': host_id['sha256'],
+    completion = {'schema': 'providerone.owned-teacher-completion-v1', 'host_result_sha256': host_id['sha256'],
                   'authority_sha256': authority_id['sha256'], 'host_cli_exit': code,
                   'operation_gate_sha256': gate_id['sha256'], 'review_sha256': review_id['sha256'],
                   'terminal_observation_sha256': hashlib.sha256((output / 'prepared-teacher-cli-terminal.json').read_bytes()).hexdigest()}
@@ -418,7 +418,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     if args.command == 'selectors':
         _quality()._owned_teacher_json(args.out.absolute(), {
-            'schema': 'tensorfold.prepared-expert-teacher-selector-matrix-v1', 'teacher_scope': SCOPE,
+            'schema': 'providerone.prepared-expert-teacher-selector-matrix-v1', 'teacher_scope': SCOPE,
             'selectors': selectors(), 'quality_acceptance': False, 'P3_valid': False}, 8 << 20)
         return 0
     require(legacy.sha(args.spec_sha256) and type(args.spec_bytes) is int and 0 < args.spec_bytes <= 8 << 20,

@@ -7,13 +7,13 @@ from types import SimpleNamespace as NS
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.output_mailbox import OutputMailbox
-from tensorfold.cuda.scheduler import DeliveryOwner
-from tensorfold.cuda.streams import Stream
-from tensorfold.engine.grammar import Constraint
-from tensorfold.families.qwen4_exp.cuda.multi import _slot
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation
-from tensorfold.server.request_limits import RequestLimit
+from providerone.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.scheduler import DeliveryOwner
+from providerone.cuda.streams import Stream
+from providerone.engine.grammar import Constraint
+from providerone.families.qwen4_exp.cuda.multi import _slot
+from providerone.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation
+from providerone.server.request_limits import RequestLimit
 from test_retained_multi_caller import decoder_for, owner
 
 pytest_plugins = ("test_state_retention",)
@@ -109,8 +109,8 @@ def test_actual_live_snapshot_restores_same_cpu_frontier_and_different_slot(mate
 @pytest.mark.parametrize("role", ["temporary", "logical"])
 @pytest.mark.parametrize("ending", ["cancel", "drop"])
 def test_aborted_live_backend_retires_reset_target_once_and_preserves_readonly_parent(materialized, monkeypatch, role, ending):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference
-    from tensorfold.families.qwen4_exp.cuda.retained_host import RetentionIntent
+    from providerone.families.qwen4_exp.cuda.retained_catalog import LOCAL_PRINCIPAL, LogicalReference
+    from providerone.families.qwen4_exp.cuda.retained_host import RetentionIntent
 
     catalog, future, _wake = owner(materialized)
     catalog.configure_admission(max_waiting_input_bytes=4096, max_pending_requests=2)

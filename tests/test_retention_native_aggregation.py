@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+from providerone.families.qwen4_exp.cuda.retention_resources import (
     HostBaseline, finalize_retention_resources, native_sync_fixed_payload, native_sync_prefix_payload,
 )
 from tests.test_retention_resources import resource_decoder
@@ -21,7 +21,7 @@ def _catalog(baseline):
 
 
 def _finalize(catalog, monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     from test_retention_resources import tokenizer
 
     monkeypatch.setattr(capacity, "admit_host_commitment", lambda total, **_kw: {"total": total})
@@ -94,7 +94,7 @@ def test_profile_cannot_credit_a_smaller_protocol_state_or_descriptor_envelope(m
 
 
 def test_single_rank_has_no_native_store_or_rpc_envelope(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import retention_header_resources
+    from providerone.families.qwen4_exp.cuda.retention_resources import retention_header_resources
 
     def forbidden(_which):
         pytest.fail("single-rank Engine has no Store descriptor capability to sample")

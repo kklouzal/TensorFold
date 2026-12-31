@@ -3,7 +3,7 @@ import stat
 
 import pytest
 
-from tensorfold.offline_quantization.text_corpus import _write_new, balanced_counts
+from providerone.offline_quantization.text_corpus import _write_new, balanced_counts
 
 
 def test_full_mix_is_balanced_subject_to_unique_training_capacity():
@@ -27,7 +27,7 @@ def test_artifact_publication_is_complete_readonly_and_never_clobbers(tmp_path):
 
 
 def test_mbpp_excludes_exact_reserved_prompts_and_solutions_without_fuzzy_rules():
-    from tensorfold.offline_quantization.text_corpus import _partition_mbpp
+    from providerone.offline_quantization.text_corpus import _partition_mbpp
     values = [
         (1, "task A", "def a(): return 1"),
         (511, "task B", "def b(): return 2"),
@@ -52,7 +52,7 @@ def test_mbpp_excludes_exact_reserved_prompts_and_solutions_without_fuzzy_rules(
                                          ("revision", "other"), ("split", "test"), ("sha256", "0" * 64)])
 def test_wikitext_caller_claim_cannot_replace_frozen_acquisition(tmp_path, field, value):
     import json
-    from tensorfold.offline_quantization.text_corpus import _wiki_lineage, WIKI_REV, WIKI_URL, WIKI_PARQUET_SHA
+    from providerone.offline_quantization.text_corpus import _wiki_lineage, WIKI_REV, WIKI_URL, WIKI_PARQUET_SHA
     source = {"url": WIKI_URL, "revision": WIKI_REV, "split": "train", "sha256": WIKI_PARQUET_SHA}
     source[field] = value
     (tmp_path / "wikitext-acquisition.json").write_text(json.dumps(source))

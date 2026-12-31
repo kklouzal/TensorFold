@@ -6,7 +6,7 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("triton")
 from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM, Gemma4TextConfig  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.assistant_attention import (  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.assistant_attention import (  # noqa: E402 - optional runtime admitted above
     AssistantAttentionPolicy, assistant_native_reference, install_assistant_attention,
 )
 
@@ -77,7 +77,7 @@ def test_head_cannot_enter_target_canonical_decoder_path():
 
 
 def test_native_reference_nesting_failure_forces_public_hf_without_gqa_candidate(monkeypatch):
-    from tensorfold.families.gemma4.cuda import e2b_attention, e2b_prompt_sdpa
+    from providerone.families.gemma4.cuda import e2b_attention, e2b_prompt_sdpa
     native, kwargs = fixture(513)
     candidate = copy.deepcopy(native)
     policy = install_assistant_attention(candidate, enabled=True)

@@ -18,10 +18,10 @@ import triton.language as tl
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.kv_formats import FORMATS as REGISTERED_FORMATS, KVPairFormat, get_pair  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import attention, attn_multi, glue, kv_pair, kvquant  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import rotorquant_kernel as rotor, rotorquant_ref as ref  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache  # noqa: E402
+from providerone.families.qwen4_exp.kv_formats import FORMATS as REGISTERED_FORMATS, KVPairFormat, get_pair  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention, attn_multi, glue, kv_pair, kvquant  # noqa: E402
+from providerone.families.qwen4_exp.cuda import rotorquant_kernel as rotor, rotorquant_ref as ref  # noqa: E402
+from providerone.families.qwen4_exp.cuda.kvcache import KVCache  # noqa: E402
 from tests.kv_pair_inverse_oracle import inverse_rounding_envelope, native_inverse_rounding_envelope  # noqa: E402
 from tests.kv_pair_native_legacy_oracle import _canonical_legacy_chunk  # noqa: E402
 from tests.kv_pair_failure_evidence import save_failure_snapshot  # noqa: E402
@@ -44,10 +44,10 @@ def pair_id(pair):
 
 @pytest.mark.parametrize("pair", COMPACT_PAIRS, ids=pair_id)
 def test_sm70_compact_pair_refuses_modern_provider_before_target_allocation(monkeypatch, tmp_path, pair):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold.families.qwen4_exp.cuda import engine, weights
+    from providerone.cuda import chat_template
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp import gguf
+    from providerone.families.qwen4_exp.cuda import engine, weights
 
     def forbidden(*args, **kwargs):
         pytest.fail("compact-only format acquired modern target metadata, model weights, or CUDA state")
@@ -70,7 +70,7 @@ def traits(pair):
 
 def dump_failure(name, pair, tensors, error):
     """Keep exact operands before fail; the owned root runner supplies this path."""
-    directory = os.environ.get("TENSORFOLD_KV_PAIR_FAILURE_DIR")
+    directory = os.environ.get("PROVIDERONE_KV_PAIR_FAILURE_DIR")
     if directory:
         try:
             save_failure_snapshot(
@@ -531,8 +531,8 @@ def pair_model():
 
 @pytest.mark.parametrize("pair", PAIRS, ids=pair_id)
 def test_each_pair_prefix_clone_growth_and_continuation_bits(pair, pair_model):
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
-    from tensorfold.families.qwen4_exp.cuda.forward import forward, commit
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.forward import forward, commit
     w = pair_model
     options = dict(capacity=128, max_rows=4, prefill_rows=16, kv_pair=pair)
     source, target = Engine(w, **options), Engine(w, **options)
@@ -566,8 +566,8 @@ def test_each_pair_prefix_clone_growth_and_continuation_bits(pair, pair_model):
 
 @pytest.mark.parametrize("pair", PAIRS, ids=pair_id)
 def test_each_pair_graph_mtp_and_nondefault_stream_same_pair_outputs(pair, pair_model):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
     w = pair_model
     options = dict(capacity=128, max_rows=4, prefill_rows=16, kv_pair=pair)
     sampling = Sampling(seed=592, top_k=20, top_p=.95)
@@ -596,10 +596,10 @@ def test_each_pair_yarn_vision_sparse_multi_uses_same_pair_solo_contract(pair):
     from test_flashnext_forward import _model
     from test_flashnext_vision import _image
     from test_flashnext_yarn import _policy
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
     w = _model(seed=72)
     policy = _policy()
     w.cfg = replace(w.cfg, rope=policy, index_budget=8)
@@ -631,8 +631,8 @@ def test_each_pair_yarn_vision_sparse_multi_uses_same_pair_solo_contract(pair):
 @pytest.mark.parametrize("pair", PAIRS, ids=pair_id)
 def test_every_pair_expert_cache_composition_is_exact_same_pair(pair, pair_model):
     from test_flashnext_ram_experts import _offload
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
     w = pair_model
     options = dict(capacity=128, max_rows=4, prefill_rows=8, kv_pair=pair)
     sampling = Sampling(seed=17, top_k=20, top_p=.95)

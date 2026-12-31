@@ -21,13 +21,13 @@ import weakref
 from unittest.mock import patch
 from snapshot_fd_transport import TransportOwner
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen4_exp/table_lifetime.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen4_exp/table_lifetime.py"
 spec = importlib.util.spec_from_file_location("ssd_lifetime_source_control", SOURCE)
 api = importlib.util.module_from_spec(spec)
 cleanup_spec = importlib.util.spec_from_file_location("ssd_cleanup_control", SOURCE.parents[2] / "cleanup.py")
 CLEANUP = importlib.util.module_from_spec(cleanup_spec)
 cleanup_spec.loader.exec_module(CLEANUP)
-with patch.dict(sys.modules, {"tensorfold.cleanup": CLEANUP}):
+with patch.dict(sys.modules, {"providerone.cleanup": CLEANUP}):
     spec.loader.exec_module(api)
 
 
@@ -229,7 +229,7 @@ class NativeLifetime(unittest.TestCase):
                 life.close()
         self.assertIs(caught.exception, primary)
         self.assertIs(primary.__cause__, allocation)
-        self.assertEqual(primary.__dict__['_tensorfold_retained_failures'], [second, third])
+        self.assertEqual(primary.__dict__['_providerone_retained_failures'], [second, third])
         self.assertEqual(calls, ['pool', 'fds'])
         self.assertTrue(life.closed)
 

@@ -11,13 +11,13 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.prompt_reuse import PromptReuse
-from tensorfold.cuda.server import App
-from tensorfold.cuda.streams import PrefixCache
-from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
-from tensorfold.server.errors import RequestError
-from tensorfold.server.messages import normalize_messages
-from tensorfold.server.prompts import prepare_images
+from providerone.cuda.prompt_reuse import PromptReuse
+from providerone.cuda.server import App
+from providerone.cuda.streams import PrefixCache
+from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
+from providerone.server.errors import RequestError
+from providerone.server.messages import normalize_messages
+from providerone.server.prompts import prepare_images
 from tests.cli_server_fixture import prepared_chat_template
 
 
@@ -181,7 +181,7 @@ def test_prepare_images_errors_are_request_refusals():
 
 
 def test_an_image_prompt_past_the_window_is_context_length_exceeded():
-    from tensorfold.server.errors import CONTEXT_LIMIT, ContextLengthError
+    from providerone.server.errors import CONTEXT_LIMIT, ContextLengthError
 
     class Long(Frontend):
         def prepare(self, rendered, images, *, max_prompt_tokens):
@@ -230,7 +230,7 @@ def test_cuda_run_forwards_vision_without_changing_text_call_options(image, draf
 
 
 def fake_decode(monkeypatch):
-    module = ModuleType("tensorfold.families.qwen3_5.cuda.decode")
+    module = ModuleType("providerone.families.qwen3_5.cuda.decode")
     calls = []
 
     def prefill(weights, prompt, sampling, drafter, *, state=None, vision=None, keep_at=None, **_):
@@ -275,7 +275,7 @@ def test_cuda_concurrent_submission_receives_prepared_vision(monkeypatch):
 
 
 def test_prepare_images_fetches_urls_only_when_the_frontend_allows(monkeypatch):
-    from tensorfold.vision import images
+    from providerone.vision import images
 
     messages = image_messages()
     part = messages[0]["content"][1]
@@ -292,8 +292,8 @@ def test_prepare_images_fetches_urls_only_when_the_frontend_allows(monkeypatch):
 def test_image_preparation_is_bounded_and_refuses_with_capacity_errors(monkeypatch):
     import threading
 
-    from tensorfold.server import prompts
-    from tensorfold.server.errors import CapacityError
+    from providerone.server import prompts
+    from providerone.server.errors import CapacityError
 
     monkeypatch.setattr(prompts, "IMAGE_SLOTS", threading.BoundedSemaphore(1))
     monkeypatch.setattr(prompts, "IMAGE_WAITERS", threading.BoundedSemaphore(1))
@@ -315,9 +315,9 @@ def test_a_streaming_frontend_decodes_many_images_alone_but_renders_and_encodes_
     gives it back; a wait that runs out is a capacity refusal; a count reaches the frontend."""
     import threading
 
-    from tensorfold.server import prompts
-    from tensorfold.server.errors import CapacityError
-    from tensorfold.vision.images import ImageCache, ImageLimits
+    from providerone.server import prompts
+    from providerone.server.errors import CapacityError
+    from providerone.vision.images import ImageCache, ImageLimits
 
     lock = threading.BoundedSemaphore(1)
     monkeypatch.setattr(prompts, "MANY_IMAGES", lock)
@@ -375,7 +375,7 @@ def test_a_streaming_frontend_decodes_many_images_alone_but_renders_and_encodes_
 
 
 def test_request_log_redacts_every_image_part():
-    from tensorfold.server.failure_capture import redact_media
+    from providerone.server.failure_capture import redact_media
 
     body = {"model": "m", "messages": [{"role": "user", "content": [
         {"type": "text", "text": "what is this"},
@@ -387,7 +387,7 @@ def test_request_log_redacts_every_image_part():
 
 
 def test_cuda_required_call_continuation_keeps_the_images(monkeypatch, tmp_path):
-    from tensorfold.vision import qwen_processing
+    from providerone.vision import qwen_processing
 
     app = cuda_app(Frontend(), tmp_path)
     app.vision.frontend = NS(config={"image_token_id": 7})

@@ -8,10 +8,10 @@ from math import isfinite
 import numpy as np
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import expert_balance_state
-from tensorfold.families.deepseek_v4.cuda.expert_balance import (
+from providerone.families.deepseek_v4.cuda import expert_balance_state
+from providerone.families.deepseek_v4.cuda.expert_balance import (
     DECODE_WEIGHT, EVEN, HALF_LIFE_PERIODS, LAYER_SWAPS, MIN_GAIN, MIN_SWAP_GAIN, plan_expert_placement)
-from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
+from providerone.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState
 
 
 # ---- oracle: the scalar implementation -------------------------------------------------------------------------------
@@ -128,7 +128,7 @@ BAD_LOAD_ROWS = ((0.5, -0.0, 0.25), (0.5, float("nan"), 0.1), (0.5, float("inf")
 
 
 def test_history_row_validation_matches_the_per_value_checks():
-    from tensorfold.families.deepseek_v4.cuda.expert_balance_state import (
+    from providerone.families.deepseek_v4.cuda.expert_balance_state import (
         _EXPOSURE_ROW,
         _MAX_EXPOSURE,
         _ints,

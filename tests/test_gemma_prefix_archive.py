@@ -5,11 +5,11 @@ import pytest
 import torch
 
 from gemma_cuda_target_metadata_test import tiny_config
-from tensorfold.families.gemma4.cuda.state import State, capacity_bytes
-from tensorfold.families.gemma4.cuda.weights import Config
-from tensorfold.families.gemma4.cuda.dflash import DraftState
-from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
-from tensorfold.engine.prefix_blocks import PrefixCapacity
+from providerone.families.gemma4.cuda.state import State, capacity_bytes
+from providerone.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.dflash import DraftState
+from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+from providerone.engine.prefix_blocks import PrefixCapacity
 
 
 def archive():
@@ -117,7 +117,7 @@ def test_restore_journal_credit_refusal_happens_before_read_borrow(monkeypatch):
 
 
 def test_host_credit_tracks_all_pending_claims_and_only_expected_physical_decline(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     _engine, owned = archive()
     totals = []
     def admit(total, *, materialized_owned_bytes):
@@ -147,7 +147,7 @@ def test_host_credit_tracks_all_pending_claims_and_only_expected_physical_declin
 
 
 def test_prepare_credit_survives_payload_cold_clear_and_owner_failure_is_cache_only(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     engine, owned = archive()
     class Owner:
@@ -216,7 +216,7 @@ def test_native_import_failure_keeps_target_poisoned_and_pins_paid(monkeypatch):
 
 
 def test_multiple_failed_owner_close_does_not_retry_and_other_owners_retire(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     _engine, owned = archive()
     class Owner:
@@ -280,7 +280,7 @@ def test_frontend_intent_suppresses_raw_then_publishes_only_projected_divergence
 
 
 def test_prepared_metadata_clear_generate_publish_same_intent(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     from test_gemma_cuda_engine import _engine
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     e = _engine(monkeypatch)
@@ -315,9 +315,9 @@ def test_raw_sdk_metadata_decline_does_not_reject_generation_or_fallback_publish
 
 
 def test_raw_metadata_preallocation_retires_when_history_validation_fails_before_lane(monkeypatch):
-    from tensorfold.engine import penalties
+    from providerone.engine import penalties
     from test_gemma_cuda_engine import _engine
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     e = _engine(monkeypatch)
     primary = ValueError('invalid history configuration before native effects')
@@ -333,8 +333,8 @@ def test_raw_metadata_preallocation_retires_when_history_validation_fails_before
 
 
 def test_raw_credit_close_failure_is_cache_only_and_cannot_be_retried(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.families.gemma4.cuda import prefix_archive as module
+    from providerone.cuda import capacity
+    from providerone.families.gemma4.cuda import prefix_archive as module
     from test_gemma_cuda_engine import _engine
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     e = _engine(monkeypatch)
@@ -518,8 +518,8 @@ def test_owner_registration_failure_accepts_no_header_credit():
 
 
 def test_expected_raw_registration_refusal_cannot_hide_credit_retirement_failure(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.engine.prefix_blocks import TemporaryLease
+    from providerone.cuda import capacity
+    from providerone.engine.prefix_blocks import TemporaryLease
     monkeypatch.setattr(capacity, 'admit_host_commitment', lambda *args, **kwargs: {})
     _engine, owned = archive()
     primary, secondary = PrefixCapacity('registry credit refused'), RuntimeError('credit retirement failed')

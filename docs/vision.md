@@ -17,7 +17,7 @@ Next on one or two newer GPUs; the other models have their own page for what dif
 ## Start a server
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-27B-MLX-4bit --vision
+providerone serve TensorFold/Qwen3.8-27B-MLX-4bit --vision
 ```
 
 - The checkpoint must contain its image encoder (floating-point weights), tokenizer, processor files and vision configuration. A
@@ -89,7 +89,7 @@ part of the `vision` extra on Linux):
 
 Frames are sampled as Qwen3-VL's processor does: two a second spread over the whole video, at least 4 and at most
 256, each pair of frames one block that the prompt prefixes with its time (`<1.5 seconds>`). Frames are sized so a
-video takes at most 768 tokens a block and 16,384 in all (`TENSORFOLD_VIDEO_TOKENS`). The tower encodes a run of
+video takes at most 768 tokens a block and 16,384 in all (`PROVIDERONE_VIDEO_TOKENS`). The tower encodes a run of
 blocks of at most 16,384 patches at a time, the scratch one full-size image needs, and blocks never attend to one
 another. A request takes up to two videos of at most 64 MiB each and 96 MiB in all, and up to an hour of footage. The
 CUDA server's generation request body is limited to 96 MiB, and a data URL's base64 counts against it, so inline
@@ -109,7 +109,7 @@ only.
 | Request body, base64 included | 96 MiB | 96 MiB |
 
 ```bash
-tensorfold serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --vision \
+providerone serve TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP --parallel 2 --vision \
   --vision-max-images 50 --vision-image-tokens 16384
 ```
 

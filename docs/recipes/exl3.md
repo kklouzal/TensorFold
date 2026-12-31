@@ -5,15 +5,15 @@ is in the [recipe index](README.md). The routed experts of mixture-of-experts mo
 
 ExLlamaV3's trellis quantization (EXL3) is what the community's best 4-bit and low-bit NVIDIA checkpoints ship as:
 `mul1` codebook at 2 to 6 bits for MiMo-V2.6-Flash, Qwen3.8-27B and Flash Next, `mcg` at 4 bits for
-GLM-5.3-Flash. TensorFold reads all of it with one module, so a family's engine does not need its own EXL3
+GLM-5.3-Flash. ProviderOne reads all of it with one module, so a family's engine does not need its own EXL3
 kernel:
 
-- `src/tensorfold/cuda/exl3/format.py`: the format, per-tensor metadata out of the safetensors headers, and a
+- `src/providerone/cuda/exl3/format.py`: the format, per-tensor metadata out of the safetensors headers, and a
   numpy reference decoder;
-- `src/tensorfold/cuda/exl3/decode.cuh`: header-only device functions that decode a 16x16 tile of any codebook
+- `src/providerone/cuda/exl3/decode.cuh`: header-only device functions that decode a 16x16 tile of any codebook
   and width straight into the B fragments of two `mma.m16n8k16`;
-- `src/tensorfold/cuda/exl3/linear.py`, `linear.cu`: a row-invariant linear layer for 1 to 128 rows;
-- `python -m tensorfold.cuda.exl3.inspect MODEL_DIR`: what a checkpoint holds, from its headers alone.
+- `src/providerone/cuda/exl3/linear.py`, `linear.cu`: a row-invariant linear layer for 1 to 128 rows;
+- `python -m providerone.cuda.exl3.inspect MODEL_DIR`: what a checkpoint holds, from its headers alone.
 
 The GLM-5.3-Flash engine uses the shared `cuda/exl3/experts.py` routed pipeline. Its earlier
 `families/glm5_next/cuda/exl3_mm.py` and `exl3.cu` implementation remains an independent 4-bit `mcg`
@@ -21,7 +21,7 @@ reference for `tests/cuda/test_exl3_experts.py`; keep it separate from the imple
 
 ## What a family has to say
 
-A family whose CUDA engine reads every codebook and width declares it, and TensorFold checks the checkpoint's
+A family whose CUDA engine reads every codebook and width declares it, and ProviderOne checks the checkpoint's
 `config.json` before downloading anything:
 
 ```python
@@ -80,8 +80,8 @@ and all of suh; by inputs, rows of tiles and of suh and all of svh, and add the 
 ## Using it
 
 ```python
-from tensorfold.cuda.exl3 import format as exl3_format
-from tensorfold.cuda.exl3.linear import Exl3Linear
+from providerone.cuda.exl3 import format as exl3_format
+from providerone.cuda.exl3.linear import Exl3Linear
 
 layer = Exl3Linear.load(model_dir, "model.language_model.layers.0.self_attn.q_proj")
 y = layer(x)                                  # x [1..128, K] fp16/bf16/fp32 -> y, same dtype
@@ -93,7 +93,7 @@ kernel wants (`layout="strips"`: a 128-column block's tiles in k order, so a war
 
 To serve a whole checkpoint, walk `format.scan(model_dir).groups`, build one `Exl3Linear` per group, and treat
 the checkpoint's plain tensors (`checkpoint.plain`: embeddings, norms, routers, sometimes a head) as ordinary
-weights of the family's engine. `python -m tensorfold.cuda.exl3.inspect MODEL_DIR` prints exactly that split,
+weights of the family's engine. `python -m providerone.cuda.exl3.inspect MODEL_DIR` prints exactly that split,
 the bits per category, and every group that does not parse.
 
 ## The layer's arithmetic
@@ -122,7 +122,7 @@ again, as for the MLX checkpoints. A family's head, read one row a prompt, keeps
 figures, medians of 9 runs of a CUDA graph of back-to-back calls on an idle DGX Spark (GB10), the same tensors
 through ExLlamaV3's own `LinearEXL3`:
 
-| MiMo-V2.6-Flash 2.50bpw tensor | bits | bytes | rows | TensorFold | ExLlamaV3 |
+| MiMo-V2.6-Flash 2.50bpw tensor | bits | bytes | rows | ProviderOne | ExLlamaV3 |
 | --- | --- | --- | --- | --- | --- |
 | `layers.0.self_attn.q_proj` | 2 | 12.6 MB | 1 | 57.0 us (221 GB/s) | 59.0 us (213 GB/s) |
 | `layers.0.self_attn.q_proj` | 2 | 12.6 MB | 16 | 60.0 us (210 GB/s) | 65.9 us (191 GB/s) |

@@ -20,8 +20,8 @@ import urllib.error
 import urllib.parse
 import urllib.request
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.tensor_file import (
+from providerone.cleanup import raise_failures
+from providerone.tensor_file import (
     MAX_HEADER_BYTES, _metadata_object, _regular_stream, checkpoint_path, parse_header_bytes, read_metadata_json,
 )
 
@@ -158,7 +158,7 @@ class Source:
         else:
             request = urllib.request.Request(self.base + urllib.parse.quote(name, safe="/") + "?download=true",
                                              headers={"Range": f"bytes={start}-{start + count - 1}",
-                                                      "User-Agent": "TensorFold-bounded-MTP-preparation"})
+                                                      "User-Agent": "ProviderOne-bounded-MTP-preparation"})
             try:
                 with self.opener.open(request, timeout=self._remaining()) as response:
                     match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", response.headers.get("Content-Range", ""))
@@ -241,7 +241,7 @@ def prepare(source, output):
             total += hi - lo
     if total > 16 << 30:
         raise ValueError("MTP control payload exceeds the declared 16GiB preparation envelope")
-    plan = {"schema": "tensorfold.mtp-control-import", "version": 1, "source": source.identity,
+    plan = {"schema": "providerone.mtp-control-import", "version": 1, "source": source.identity,
             "config_sha256": hashlib.sha256(config_raw).hexdigest(),
             "index_sha256": hashlib.sha256(index_raw).hexdigest(), "headers": headers,
             "tensor_count": len(tensors), "payload_bytes": total, "tensors": tensors,

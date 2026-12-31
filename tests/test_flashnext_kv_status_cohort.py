@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.forward import _kv_check
-from tensorfold.families.qwen4_exp.cuda.kv_status import KVStatusCohort, workspace_bytes
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.forward import _kv_check
+from providerone.families.qwen4_exp.cuda.kv_status import KVStatusCohort, workspace_bytes
+from providerone.families.qwen4_exp.cuda.state import State
 
 
 def states_for(words, world):

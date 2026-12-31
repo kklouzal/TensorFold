@@ -6,8 +6,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.media_runtime import MediaRuntime, media_resources, media_unit_limit  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.media_producer import producer_resources  # noqa: E402
+from providerone.families.qwen4_exp.cuda.media_runtime import MediaRuntime, media_resources, media_unit_limit  # noqa: E402
+from providerone.families.qwen4_exp.cuda.media_producer import producer_resources  # noqa: E402
 
 
 def profile(encoder_rank):
@@ -75,9 +75,9 @@ def test_runtime_health_checks_authoritative_cpu_work_failure(tmp_path):
 def test_actual_engine_resolves_visual_assets_from_selected_raw_checkpoint(tmp_path, monkeypatch, prepared_metadata):
     import json
     from gguf_fixture import tiny_model
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
-    from tensorfold.families.qwen4_exp.cuda import engine, media_profile
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.gguf import metadata_config
+    from providerone.families.qwen4_exp.cuda import engine, media_profile
 
     source = tmp_path / "raw"
     source.mkdir()
@@ -112,11 +112,11 @@ def test_actual_engine_resolves_visual_assets_from_selected_raw_checkpoint(tmp_p
 def test_bind_issues_native_role_identity_and_complete_model_domain(tmp_path, monkeypatch, stale_override):
     import hashlib
     import json
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold import gguf_file
-    from tensorfold.families.qwen4_exp.cuda import media_runtime
-    from tensorfold.token_metadata import tokenizer_identity
-    from tensorfold import token_metadata
+    from providerone.families.qwen4_exp import gguf
+    from providerone import gguf_file
+    from providerone.families.qwen4_exp.cuda import media_runtime
+    from providerone.token_metadata import tokenizer_identity
+    from providerone import token_metadata
     from test_media_replay import envelope
     from test_qwen4_exp_media_plan import tokenizer as tokenizer_fixture
 
@@ -126,7 +126,7 @@ def test_bind_issues_native_role_identity_and_complete_model_domain(tmp_path, mo
     (tmp_path / "tokenizer.json").write_text(text)
     roles = {"version": 1, "vocab_size": lexical + 3, "control": list(range(2, 6)),
              "unused": list(range(lexical, lexical + 3))}
-    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"tensorfold_token_roles": roles}))
+    (tmp_path / "tokenizer_config.json").write_text(json.dumps({"providerone_token_roles": roles}))
     source_sha = hashlib.sha256(text.encode()).hexdigest()
     weights = SimpleNamespace(cfg=SimpleNamespace(vocab=lexical + 3),
                               meta={"coordinate_profile_identity": "1" * 64})
@@ -209,9 +209,9 @@ def test_startup_publishes_actual_partial_owner_before_source_or_encoder_work():
 
 
 def test_source_phase_captures_complete_content_once_and_adopts_before_any_device(tmp_path, monkeypatch):
-    from tensorfold.engine.model_identity import ModelIdentity
-    from tensorfold.families.qwen4_exp.cuda import execution_identity, media_runtime
-    from tensorfold.cuda.sm70 import media_software_binding
+    from providerone.engine.model_identity import ModelIdentity
+    from providerone.families.qwen4_exp.cuda import execution_identity, media_runtime
+    from providerone.cuda.sm70 import media_software_binding
 
     target, manifest, vision = [tmp_path / name for name in ("target.bin", "profile.json", "vision.bin")]
     for index, path in enumerate((target, manifest, vision)):
@@ -282,7 +282,7 @@ def test_failed_device_fence_preserves_actual_owner_and_backing_directory(tmp_pa
 
 
 def test_ambiguous_directory_removal_spends_path_authority_once(monkeypatch, tmp_path):
-    import tensorfold.families.qwen4_exp.cuda.media_runtime as module
+    import providerone.families.qwen4_exp.cuda.media_runtime as module
 
     owner = runtime(tmp_path / "replay")
     primary, attempts = OSError("ambiguous remove"), []
@@ -301,7 +301,7 @@ def test_ambiguous_directory_removal_spends_path_authority_once(monkeypatch, tmp
 
 
 def test_foreign_process_runtime_does_not_enter_any_owner_cleanup(monkeypatch, tmp_path):
-    import tensorfold.families.qwen4_exp.cuda.media_runtime as module
+    import providerone.families.qwen4_exp.cuda.media_runtime as module
 
     owner = runtime(tmp_path)
     owner.work = SimpleNamespace(close=lambda: pytest.fail("foreign process touched worker"))
@@ -311,7 +311,7 @@ def test_foreign_process_runtime_does_not_enter_any_owner_cleanup(monkeypatch, t
 
 
 def test_replay_directory_is_journaled_before_path_conversion_can_fail(tmp_path, monkeypatch):
-    import tensorfold.families.qwen4_exp.cuda.media_runtime as module
+    import providerone.families.qwen4_exp.cuda.media_runtime as module
 
     owner = runtime(None)
     create = module.tempfile.mkdtemp
@@ -363,9 +363,9 @@ def test_one_encoded_video_can_admit_its_two_temporal_attention_units():
 @pytest.fixture
 def continuation(tmp_path, monkeypatch):
     from dataclasses import replace
-    from tensorfold.families.qwen4_exp.cuda.media_requests import MediaRequests
-    from tensorfold.vision.media_frontend import MediaExecutor, PreparedReplayMedia
-    from tensorfold.vision.replay import ReplayStore
+    from providerone.families.qwen4_exp.cuda.media_requests import MediaRequests
+    from providerone.vision.media_frontend import MediaExecutor, PreparedReplayMedia
+    from providerone.vision.replay import ReplayStore
     from test_media_replay import envelope, image_source, video_source
     from test_qwen4_exp_media_plan import NAMES, planner, probe, tokenizer
 
@@ -466,9 +466,9 @@ def test_continuation_verifies_visual_unit_spans_and_order_unchanged(continuatio
     {"indexer_history": "ram"}, {"dspark_model_dir": Path("draft")}, {"vram_experts": 1.},
 ])
 def test_profile_unsupported_startup_refuses_before_model_or_cuda(monkeypatch, tmp_path, changes):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp import gguf
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _path: tmp_path / "target.gguf")
     def forbidden(*args, **kwargs):

@@ -4,8 +4,8 @@ from contextlib import contextmanager
 
 import pytest
 
-from tensorfold.server.anthropic_translate import Reply, translate, usage
-from tensorfold.server.errors import RequestError
+from providerone.server.anthropic_translate import Reply, translate, usage
+from providerone.server.errors import RequestError
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_tool_choice import Engine, app_for
 from tests.test_responses_api import call, stream_events
@@ -219,7 +219,7 @@ def test_parallel_tool_images_keep_their_tool_id_and_content_order():
 
 
 def test_tool_image_reaches_the_vision_renderer_as_its_tool_result(tmp_path, monkeypatch):
-    from tensorfold.server.messages import normalize_messages
+    from providerone.server.messages import normalize_messages
     from tests.test_vision_server import Frontend, image_messages
 
     url = image_messages()[0]["content"][1]["image_url"]["url"]

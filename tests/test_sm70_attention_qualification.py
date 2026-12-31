@@ -6,7 +6,7 @@ import importlib.metadata
 import os
 
 
-from tensorfold.cuda.sm70 import attention_qualification as q
+from providerone.cuda.sm70 import attention_qualification as q
 
 
 class Qualification(unittest.TestCase):

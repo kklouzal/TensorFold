@@ -7,10 +7,10 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan, POLICY  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
+from providerone.families.qwen4_exp.expert_partition import ExpertPartition  # noqa: E402
+from providerone.families.qwen4_exp.cuda.owned_experts import Plan, POLICY  # noqa: E402
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import Buffers, State  # noqa: E402
 
 
 def policy(*, mtp=True, rows=32, prefill=64):
@@ -63,7 +63,7 @@ def test_actual_three_buffer_storage_uses_existing_activation_and_slot_dtype(mon
     if mtp:
         assert mbuf.moe.y.dtype == torch.float32
     # Slots and serial twins share Buffers, adding no new native tensor owners.
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine
+    from providerone.families.qwen4_exp.cuda.decode import Engine
     engine = NS(w=w, capacity=16, rows=3, prefill_rows=64, buf=buf, mbuf=mbuf, pbuf=pbuf,
                 kv_pair=None, _sample_plan=None, _draft_plan=None, _draft_map=None,
                 logical_context=16, st=State(w, 16, 3, "fp16", limit=16))
@@ -118,7 +118,7 @@ def test_exclusive_native_cannot_reach_reference_compaction(monkeypatch):
 
 
 def test_actual_moe_block_dispatches_target_method_and_prompt_through_owned_arenas(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda import forward
     w = family(monkeypatch)
     plan = policy()
     plan.bind(w)
@@ -167,7 +167,7 @@ def test_default_state_identity_unchanged_and_native_prefix_restore_are_isolated
 
 @pytest.mark.parametrize("value", [1, None, "true"])
 def test_private_optin_is_literal_boolean_before_initialization(value, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     monkeypatch.setattr(FlashNextEngine, "_initialize", lambda *a, **kw: pytest.fail("initialized invalid private policy"))
     with pytest.raises(ValueError, match="literal boolean"):
         FlashNextEngine("unused", _owned_expert_native=value)
@@ -182,7 +182,7 @@ def startup_policy_probe(*, dflash=False, dspark=False, hidden=256):
     import ast
     import copy
     from pathlib import Path
-    path = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen4_exp/cuda/engine.py"
+    path = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen4_exp/cuda/engine.py"
     tree = ast.parse(path.read_text())
     method = next(node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == "_initialize")
     start = next(i for i, node in enumerate(method.body) if isinstance(node, ast.If)
@@ -198,7 +198,7 @@ def startup_policy_probe(*, dflash=False, dspark=False, hidden=256):
                                 for target in node.targets)]
     assert len(private_defaults) == 2
     probe.body = copy.deepcopy([*private_defaults, preparation, *method.body[start:start + 3]])
-    from tensorfold.families.qwen4_exp.cuda import engine as engine_module
+    from providerone.families.qwen4_exp.cuda import engine as engine_module
     namespace = dict(__name__=engine_module.__name__, __package__=engine_module.__package__,
                      sm70=True, indexer_history="gpu", adaptive_sessions=True, session_ceiling=None,
                      execution_rows=None, source_is_gguf=True, tp=8, expert_tensor_parallel_size=4,
@@ -310,7 +310,7 @@ def test_actual_arena_rejects_wrong_activation_extent_and_materialization_alias(
 
 def test_private_policy_is_not_an_administrator_json_option():
     import inspect
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     assert "_owned_expert_native" not in inspect.signature(FlashNextEngine._initialize).parameters
 
 
@@ -318,9 +318,9 @@ def test_dense_tp8_dflash_composes_two_owned_arenas_and_transactional_features(m
     """Actual CPU buffers/windows/transactions; spies prove wiring, not TP arithmetic."""
     import numpy as np
     from test_flashnext_dflash2 import small_config, make_weights
-    from tensorfold.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan
-    from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan
+    from providerone.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
+    from providerone.families.qwen4_exp.cuda import forward
 
     w = family(monkeypatch, mtp=False)
     c = w.cfg
@@ -415,7 +415,7 @@ def test_private_prepare_allows_dense_dflash_without_weakening_dspark_refusal(df
 
 @pytest.mark.parametrize("rows,peer_rows", [(2, 0), (2, 4), (4, 2)])
 def test_grouped_gate_up_modes_refuse_independent_peer_mismatch_before_preparation(rows, peer_rows):
-    from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
+    from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
 
     probe = startup_policy_probe()
     obj = NS(_owned_expert_requested=True, _owned_expert_admin_requested=False, _owned_expert_plan=None,
@@ -432,8 +432,8 @@ def test_grouped_gate_up_modes_refuse_independent_peer_mismatch_before_preparati
 
 @pytest.mark.parametrize("rows", [2, 4])
 def test_uniform_grouped_gate_up_mode_reaches_actual_plan_before_loading(monkeypatch, rows):
-    from tensorfold.cuda.sm70.gguf_ops import _GroupedGateUp
-    from tensorfold.families.qwen4_exp.cuda import owned_experts
+    from providerone.cuda.sm70.gguf_ops import _GroupedGateUp
+    from providerone.families.qwen4_exp.cuda import owned_experts
 
     monkeypatch.setattr(owned_experts, "_GROUPED_DOWN", "grouped-v1")
     selection = _GroupedGateUp(rows)

@@ -6,7 +6,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.cuda.sm70 import gdn_chunk64 as g3
+from providerone.cuda.sm70 import gdn_chunk64 as g3
 
 
 @pytest.mark.parametrize("rows",[1,63,64,65,4096,8192])

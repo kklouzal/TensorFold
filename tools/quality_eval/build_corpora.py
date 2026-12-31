@@ -8,7 +8,7 @@ It writes these files beside this one, byte for byte those that the releases of 
   corpus-short.ds41.tokens.json                       2,880 prompts of 41 to 64 tokens, slices of corpus v2 and of long2,
                                                       each with the next token as its continuation
 
-Needs git with the full history, and the ``tokenizers`` package (a dependency of TensorFold; the serving image has it).
+Needs git with the full history, and the ``tokenizers`` package (a dependency of ProviderOne; the serving image has it).
 MODEL_DIR is the served model directory: the files depend on its tokenizer. No GPU, a few seconds.
 """
 
@@ -64,6 +64,7 @@ def source_text(repo: Path, model: Path) -> str:
 def corpus_bytes(text: str) -> bytes:
     documents = [{"id": f"long-{i:02d}", "kind": "prose", "text": text[start:start + length]}
                  for i, (start, length) in enumerate(SPANS)]
+    # The schema names are part of the pinned bytes (CORPUS_SHA256, TOKENS_SHA256, SHORT_SHA256).
     return json.dumps({"schema": "tensorfold.quality-corpus", "version": 1,
                        "license": "frozen benchmark corpus excerpts (corpus-0913d721)",
                        "notes": "long-context teacher-forced quality corpus v2: every prompt >= ~2K tokens "

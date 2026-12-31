@@ -3,11 +3,11 @@
 import pytest
 
 from nemotron_fakes import tiny_weights
-from tensorfold.cuda.engine_lifetime import EngineLifetime
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.nemotron_h.cuda.app import NemotronEngine
-from tensorfold.families.nemotron_h.cuda.engine import Engine
-from tensorfold.families.nemotron_h.cuda.mtp import MTPHead
+from providerone.cuda.engine_lifetime import EngineLifetime
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.nemotron_h.cuda.app import NemotronEngine
+from providerone.families.nemotron_h.cuda.engine import Engine
+from providerone.families.nemotron_h.cuda.mtp import MTPHead
 
 
 @pytest.mark.parametrize("sampling", [None, Sampling(23, 1.0, 20, 0.95)])
@@ -40,7 +40,7 @@ def test_nemotron_resends_and_thinking_turns_resume(sampling):
 @pytest.mark.parametrize("point", [1, 5, 16, 18])
 def test_nemotron_cut_keeps_fresh_prefix_bits_without_an_extra_forward(point, monkeypatch):
     import torch
-    from tensorfold.families.nemotron_h.cuda.decode import prefill
+    from providerone.families.nemotron_h.cuda.decode import prefill
 
     w = tiny_weights(5)
     eng = Engine(w, max_len=512, graphs=False, prefill_rows=16)
@@ -75,7 +75,7 @@ def test_nemotron_cut_keeps_fresh_prefix_bits_without_an_extra_forward(point, mo
 def test_three_resends_preserve_every_kept_nemotron_state(sampling):
     import torch
     from prefix_checks import same_tokens
-    from tensorfold.families.nemotron_h.cuda.decode import prefill, serial_decode
+    from providerone.families.nemotron_h.cuda.decode import prefill, serial_decode
 
     w = tiny_weights(5)
     app = NemotronEngine.__new__(NemotronEngine)

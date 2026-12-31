@@ -5,13 +5,13 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.reference_arithmetic import (
+from providerone.families.qwen4_exp.cuda.reference_arithmetic import (
     ReferenceArithmetic, statistics_step, probability_step, value_step,
 )
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import (
+from providerone.families.qwen4_exp.cuda.owner_preparation import (
     ArithmeticRequest, OwnerPreparation, parse_preparation, ARITHMETIC_POLICY,
 )
-from tensorfold.families.qwen4_exp.cuda import history_owner as reference
+from providerone.families.qwen4_exp.cuda import history_owner as reference
 
 pytestmark = pytest.mark.torch
 

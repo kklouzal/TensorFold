@@ -41,10 +41,10 @@ def _bits(t):
 
 
 def main(out_path=None):
-    from tensorfold.cuda.sm70 import ds41_dense, ds41_gate
-    from tensorfold.families.deepseek_v4.cuda.kernels.index_shard import head_weights
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.target import SP_MIN, Shard, Target
+    from providerone.cuda.sm70 import ds41_dense, ds41_gate
+    from providerone.families.deepseek_v4.cuda.kernels.index_shard import head_weights
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.target import SP_MIN, Shard, Target
 
     torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False       # as engine.py sets it
     ds41_dense.prepare()

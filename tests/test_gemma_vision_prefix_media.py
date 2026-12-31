@@ -5,11 +5,11 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.gemma4.cuda.vision import (
+from providerone.families.gemma4.cuda.vision import (
     GemmaCudaVision, GemmaVisionProcessor, prefix_media_tags, rebind_prepared, retire_cache_metadata,
 )
-from tensorfold.vision.images import ImageInput
-from tensorfold.vision.videos import VideoInput
+from providerone.vision.images import ImageInput
+from providerone.vision.videos import VideoInput
 from test_gemma_cuda_vision_processor import standard_processor, get_aspect_ratio_preserving_size
 from test_prompt_literals import tokenizer as _literal_tokenizer_fixture
 
@@ -204,7 +204,7 @@ def test_future_image_identity_not_in_prior_frame_tag():
 
 
 def test_credit_exhaustion_preserves_generation_but_blocks_all_media_cache():
-    from tensorfold.server.errors import CapacityError
+    from providerone.server.errors import CapacityError
     raw, processor = standard_processor()
     frontend = GemmaVisionProcessor(raw, processor, get_aspect_ratio_preserving_size)
     image = ImageInput(8, 4, bytes(4 * 8 * 3))
@@ -227,7 +227,7 @@ def test_credit_exhaustion_preserves_generation_but_blocks_all_media_cache():
 
 
 def test_credit_once_before_hashes_and_rebind_borrows_same_lease(monkeypatch):
-    from tensorfold.families.gemma4.cuda import vision as module
+    from providerone.families.gemma4.cuda import vision as module
     events = []
     original = module._frame_content_hash
     def hashed(frame):
@@ -257,7 +257,7 @@ def test_credit_once_before_hashes_and_rebind_borrows_same_lease(monkeypatch):
 
 def test_original_request_credit_is_used_without_second_cache_debit():
     from types import SimpleNamespace
-    from tensorfold.server import host_payload as hp
+    from providerone.server import host_payload as hp
     pool = hp.HostPayloadPool(1 << 20, body_bound=lambda n: n, generation_bound=lambda n, o, e: (n + o, o, 0, 0),
                              encoding_bound=lambda n: n, cache_bound=lambda n, copying: n)
     raw, processor = standard_processor()
@@ -277,7 +277,7 @@ def test_original_request_credit_is_used_without_second_cache_debit():
 
 
 def test_metadata_capture_failure_retains_credit_until_registry_retirement(monkeypatch):
-    from tensorfold.families.gemma4.cuda import vision as module
+    from providerone.families.gemma4.cuda import vision as module
     raw, processor = standard_processor()
     frontend = GemmaVisionProcessor(raw, processor, get_aspect_ratio_preserving_size)
     lease, captured = metadata_credit(1), []
@@ -298,7 +298,7 @@ def test_metadata_capture_failure_retains_credit_until_registry_retirement(monke
 
 
 def test_failure_notification_error_does_not_replace_primary_or_skip_cpu_retirement(monkeypatch):
-    from tensorfold.families.gemma4.cuda import vision as module
+    from providerone.families.gemma4.cuda import vision as module
     raw, processor = standard_processor()
     frontend = GemmaVisionProcessor(raw, processor, get_aspect_ratio_preserving_size)
     lease, captured = metadata_credit(1), []
@@ -326,8 +326,8 @@ def test_failure_notification_error_does_not_replace_primary_or_skip_cpu_retirem
 def test_literal_origin_canonical_roundtrip_does_not_reclassify_quoted_media(literal_tokenizer):
     import json
     from transformers import GemmaTokenizer
-    from tensorfold.server.prompt_literals import PromptLiterals, RenderedPrompt
-    from tensorfold.server.prompt_origin import origin_concat, trusted
+    from providerone.server.prompt_literals import PromptLiterals, RenderedPrompt
+    from providerone.server.prompt_origin import origin_concat, trusted
     raw, processor = standard_processor()
     names = {"image_token": "<|image|>", "boi_token": "<|image>", "eoi_token": "<image|>",
              "audio_token": "<|audio|>", "boa_token": "<|audio>", "eoa_token": "<audio|>"}
@@ -363,7 +363,7 @@ def test_literal_origin_canonical_roundtrip_does_not_reclassify_quoted_media(lit
 def test_funded_payload_covers_actual_slotted_metadata_lifetime(monkeypatch):
     import dataclasses
     import sys
-    from tensorfold.families.gemma4.cuda import vision as module
+    from providerone.families.gemma4.cuda import vision as module
     measured_offsets = []
     original = module._cache_metadata_bound
     def observe(offsets, frames, row_copy_bytes):
@@ -403,7 +403,7 @@ def test_funded_payload_covers_actual_slotted_metadata_lifetime(monkeypatch):
 
 
 def test_shared_optional_owner_clears_every_prepared_alias_before_credit_refund():
-    from tensorfold.families.gemma4.cuda.vision import continued
+    from providerone.families.gemma4.cuda.vision import continued
     raw, frontend, prepared = prepared_input()
     direct_alias = prepared
     rebound = rebind_prepared(prepared, frontend.canonical_tokens(prepared, "<|image|> : <|image|> : 123"))

@@ -10,7 +10,7 @@ import pytest
 @pytest.mark.parametrize('enabled',[False,True])
 @pytest.mark.parametrize('stock_mtp',[False,True])
 def test_same_single_plan_reaches_admission_loader_and_receipt(enabled, stock_mtp):
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families.qwen4_exp.cuda import engine
     path=Path(engine.__file__)
     tree=ast.parse(path.read_text())
     method=next(n for n in ast.walk(tree) if isinstance(n,ast.FunctionDef) and n.name=='_initialize')

@@ -5,7 +5,7 @@ from pathlib import Path
 
 
 def consumer_extent(pairs, experts, tile=16):
-    path = Path(__file__).parents[1] / "src/tensorfold/cuda/nvfp4/experts_a4.py"
+    path = Path(__file__).parents[1] / "src/providerone/cuda/nvfp4/experts_a4.py"
     tree = ast.parse(path.read_text())
     cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "ExpertsA4")
     method = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "run_plan")

@@ -8,7 +8,7 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda import comm
+from providerone.cuda import comm
 
 pytestmark = pytest.mark.skipif(os.name == "nt", reason="NCCL is outside the native Windows runtime contract")
 
@@ -38,13 +38,13 @@ def test_explicit_override_is_authoritative_even_if_invalid(monkeypatch, failure
         if failure:
             raise primary
         return result
-    monkeypatch.setenv("TF_NCCL_LIB", override)
+    monkeypatch.setenv("P1_NCCL_LIB", override)
     monkeypatch.setattr(comm.ctypes, "CDLL", load)
     monkeypatch.setattr(comm, "_python_nccl_library", forbidden)
     monkeypatch.setattr(comm.glob, "glob", forbidden)
     monkeypatch.setattr(comm.ctypes.util, "find_library", forbidden)
     if failure:
-        with pytest.raises(RuntimeError, match="TF_NCCL_LIB") as caught:
+        with pytest.raises(RuntimeError, match="P1_NCCL_LIB") as caught:
             comm._library()
         assert caught.value.__cause__ is primary
     else:
@@ -61,7 +61,7 @@ def test_active_namespace_locations_precede_torch_and_system(monkeypatch, tmp_pa
     else:
         library_file(second / "nccl")
     namespace(monkeypatch, [str(first), str(second)])
-    monkeypatch.setenv("TF_NCCL_LIB", "")
+    monkeypatch.setenv("P1_NCCL_LIB", "")
     monkeypatch.setattr(comm.glob, "glob", forbidden)
     monkeypatch.setattr(comm.ctypes.util, "find_library", forbidden)
     monkeypatch.setattr(comm.ctypes, "CDLL", lambda path: path)
@@ -83,7 +83,7 @@ def test_real_active_package_spec_does_not_execute_nvidia_python(monkeypatch, tm
     # it must not accidentally select the container's real regular package.
     monkeypatch.setattr(sys, "path", [str(root)])
     comm.importlib.invalidate_caches()
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.ctypes, "CDLL", lambda path: path)
     assert comm._library() == selected
     assert "nvidia" not in sys.modules and "nvidia.nccl" not in sys.modules
@@ -92,7 +92,7 @@ def test_real_active_package_spec_does_not_execute_nvidia_python(monkeypatch, tm
 def test_broken_active_package_does_not_select_an_unrelated_library(monkeypatch, tmp_path):
     (tmp_path / "nccl" / "include").mkdir(parents=True)
     namespace(monkeypatch, [str(tmp_path)])
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.ctypes, "CDLL", forbidden)
     monkeypatch.setattr(comm.glob, "glob", forbidden)
     monkeypatch.setattr(comm.ctypes.util, "find_library", forbidden)
@@ -103,7 +103,7 @@ def test_broken_active_package_does_not_select_an_unrelated_library(monkeypatch,
 def test_unloadable_active_wheel_preserves_actual_error_without_fallback(monkeypatch, tmp_path):
     path = library_file(tmp_path / "nccl")
     namespace(monkeypatch, [str(tmp_path)])
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.glob, "glob", forbidden)
     monkeypatch.setattr(comm.ctypes.util, "find_library", forbidden)
     # Real dlopen of the invalid fixture proves the foreign failure is retained.
@@ -123,7 +123,7 @@ def test_torch_bundle_precedes_system_and_must_itself_load(monkeypatch, load_fai
         if load_failure:
             raise primary
         return selected
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(comm.glob, "glob", lambda pattern: [path])
     monkeypatch.setattr(comm.ctypes.util, "find_library", forbidden)
@@ -144,7 +144,7 @@ def test_system_search_retains_expected_absence_fallback_and_deduplicates(monkey
         if path == "unavailable-soname":
             raise OSError("system linker candidate unavailable")
         return path
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(comm.glob, "glob", lambda pattern: ["unavailable-soname", "/usr/lib/native/libnccl.so.2"]
                         if pattern == "/usr/lib/*/libnccl.so.2" else [])
@@ -156,14 +156,14 @@ def test_system_search_retains_expected_absence_fallback_and_deduplicates(monkey
 
 def test_missing_system_library_preserves_the_loader_error(monkeypatch):
     primary = OSError("controlled missing system library")
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.importlib.util, "find_spec", lambda name: None)
     monkeypatch.setattr(comm.glob, "glob", lambda pattern: [])
     monkeypatch.setattr(comm.ctypes.util, "find_library", lambda name: "libnccl.so.2")
     def failed(path):
         raise primary
     monkeypatch.setattr(comm.ctypes, "CDLL", failed)
-    with pytest.raises(RuntimeError, match="set TF_NCCL_LIB") as caught:
+    with pytest.raises(RuntimeError, match="set P1_NCCL_LIB") as caught:
         comm._library()
     assert caught.value.__cause__ is primary
 
@@ -172,7 +172,7 @@ def test_namespace_discovery_failures_are_not_hidden_as_package_absence(monkeypa
     primary = PermissionError("controlled environment access failure")
     def failed(name):
         raise primary
-    monkeypatch.delenv("TF_NCCL_LIB", raising=False)
+    monkeypatch.delenv("P1_NCCL_LIB", raising=False)
     monkeypatch.setattr(comm.importlib.util, "find_spec", failed)
     monkeypatch.setattr(comm.ctypes, "CDLL", forbidden)
     with pytest.raises(PermissionError) as caught:

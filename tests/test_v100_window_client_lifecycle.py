@@ -103,7 +103,7 @@ def client_fixture(monkeypatch, tmp_path, *, malformed=False):
             with lock:
                 entered.append(index)
                 assert entered == list(range(index+1))
-                record = {'schema': 'tensorfold.target-window-teacher-admission-v1',
+                record = {'schema': 'providerone.target-window-teacher-admission-v1',
                           'index': -1 if malformed else index, 'rank': 0,
                           'case_id': case['case_id'], 'input_sha256': teacher['input_sha256']}
                 frames._owned_teacher_publish(directory/f'admission-{index}.json', record, 1 << 20)
@@ -116,7 +116,7 @@ def client_fixture(monkeypatch, tmp_path, *, malformed=False):
                     'usage': {'prompt_tokens': len(case['prompt_ids']), 'completion_tokens': len(ids),
                               'total_tokens': len(case['prompt_ids'])+len(ids),
                               'prompt_tokens_details': {'cached_tokens': 0}},
-                    'tensorfold': {'token_ids': ids, 'drafts': True, 'cached': 0,
+                    'providerone': {'token_ids': ids, 'drafts': True, 'cached': 0,
                                   'drafted': sum(row['rows']-1 for row in lanes),
                                   'accepted': sum(row['keep']-1 for row in lanes),
                                   'token_sha': hashlib.sha256(','.join(map(str, ids)).encode()).hexdigest()[:12]}}

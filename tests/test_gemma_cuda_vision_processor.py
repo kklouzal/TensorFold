@@ -16,9 +16,9 @@ from transformers.models.gemma4.image_processing_gemma4 import (  # noqa: E402
 from transformers.models.gemma4.processing_gemma4 import Gemma4Processor  # noqa: E402
 from transformers.models.gemma4.video_processing_gemma4 import Gemma4VideoProcessor  # noqa: E402
 
-from tensorfold.families.gemma4.cuda.vision import GemmaVisionProcessor  # noqa: E402
-from tensorfold.vision.images import ImageInput  # noqa: E402
-from tensorfold.vision.videos import VideoInput  # noqa: E402
+from providerone.families.gemma4.cuda.vision import GemmaVisionProcessor  # noqa: E402
+from providerone.vision.images import ImageInput  # noqa: E402
+from providerone.vision.videos import VideoInput  # noqa: E402
 from test_gemma_cuda_vision_contracts import configuration  # noqa: E402
 
 

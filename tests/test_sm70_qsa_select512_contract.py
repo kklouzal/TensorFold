@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import torch
 
-from tensorfold.cuda.sm70 import family_native
+from providerone.cuda.sm70 import family_native
 
 ROOT = Path(__file__).parent.parent
 SPEC = importlib.util.spec_from_file_location('candidate_qsa_test_oracle', ROOT / 'tests/cuda/test_sm70_qsa_select512.py')
@@ -44,8 +44,8 @@ def test_oracle_contains_nonfinite_only_in_causal_prefix_and_invalid_lengths():
 
 
 def test_candidate_header_joins_existing_verified_family_source_identity_without_compile(monkeypatch):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import provider, source_cache, rotorquant_q4_tables
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import provider, source_cache, rotorquant_q4_tables
     before = torch.cuda.is_initialized()
     captured = {}
     monkeypatch.setattr(provider, '_native', lambda: SimpleNamespace(__name__='verified_sm70_provider'))
@@ -63,7 +63,7 @@ def test_candidate_header_joins_existing_verified_family_source_identity_without
     identity = hashlib.sha256(b'verified_sm70_provider')
     for path in [*captured['sources'], *captured['headers']]:
         identity.update(path.name.encode() + b'\0' + path.read_bytes())
-    assert captured['name'] == 'tf_sm70_family_' + identity.hexdigest()[:20]
+    assert captured['name'] == 'p1_sm70_family_' + identity.hexdigest()[:20]
     assert captured['options']['need'] == (7, 0)
     assert '--fmad=false' in captured['options']['extra_cuda_cflags']
     assert torch.cuda.is_initialized() is before

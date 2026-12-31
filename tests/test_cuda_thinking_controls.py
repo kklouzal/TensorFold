@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from tests.test_cuda_tool_choice import CLOSE, END, EOS, THINK, TOOLS, Tokens, events
 from tests.test_cuda_tool_choice import app_for as tool_app
@@ -71,7 +71,7 @@ def ask(app, stream=False, **fields):
     chunks = [c for c in events(text) if c.get("choices")]
     deltas = [c["choices"][0]["delta"] for c in chunks]
     return status, {"reasoning": "".join(d.get("reasoning_content", "") for d in deltas),
-                    "content": "".join(d.get("content", "") for d in deltas), "tensorfold": chunks[-1]["tensorfold"]}
+                    "content": "".join(d.get("content", "") for d in deltas), "providerone": chunks[-1]["providerone"]}
 
 
 def rendered(engine):
@@ -172,7 +172,7 @@ def test_the_budget_closes_the_think_block_at_the_configured_limit(tmp_path, bud
     for width in (1, 3, 4, 7):
         status, body = ask(app_for(tmp_path, ChainEngine(width)), stream, thinking_budget=budget)
         assert status == 200
-        replies.append(body["tensorfold"]["token_ids"])
+        replies.append(body["providerone"]["token_ids"])
     want = meant(THINK, budget, 24)
     assert all(reply == want for reply in replies)
     text = Tokens().decode(want)
@@ -188,17 +188,17 @@ def test_the_request_budget_else_the_server_default(tmp_path, request_budget, se
     engine = ChainEngine()
     fields = {} if request_budget is None else {"thinking_budget": request_budget}
     status, body = ask(app_for(tmp_path, engine, budget=server_budget), **fields)
-    assert status == 200 and body["tensorfold"]["token_ids"] == meant(THINK, cut or 0, 24)
+    assert status == 200 and body["providerone"]["token_ids"] == meant(THINK, cut or 0, 24)
     assert len(engine.prompts) == (1 if cut is None else 2)
 
 
 def test_no_budget_without_thinking_or_after_the_model_closes(tmp_path):
     engine = ChainEngine()
     status, body = ask(app_for(tmp_path, engine), thinking_budget=3, chat_template_kwargs={"enable_thinking": False})
-    assert status == 200 and len(engine.prompts) == 1 and END not in body["tensorfold"]["token_ids"]
+    assert status == 200 and len(engine.prompts) == 1 and END not in body["providerone"]["token_ids"]
     engine = ChainEngine(end_at=1)
     status, body = ask(app_for(tmp_path, engine), thinking_budget=8)
-    ids = body["tensorfold"]["token_ids"]
+    ids = body["providerone"]["token_ids"]
     assert status == 200 and len(engine.prompts) == 1 and ids.index(END) == 1   # the model closed first: no cut
 
 
@@ -236,7 +236,7 @@ def test_the_budget_then_a_required_call(tmp_path):
 def test_the_budget_under_a_grammar_closes_at_think_end_and_the_grammar_starts_at_once(tmp_path):
     xgr = pytest.importorskip("xgrammar")
     torch = pytest.importorskip("torch")
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
 
     V, STOP, THINK_END = 128, 0, 127
     info = xgr.TokenizerInfo([""] + [chr(t) for t in range(1, V)], xgr.VocabType.RAW, vocab_size=V,
@@ -294,14 +294,14 @@ def test_the_budget_under_a_grammar_closes_at_think_end_and_the_grammar_starts_a
 
 @pytest.mark.parametrize('explicit,default,expected', [(None, 4, 4), (0, 4, 0), (8, 4, 8), (-1, 4, -1)])
 def test_budget_resolution_preserves_absence_and_explicit_zero(explicit, default, expected):
-    from tensorfold.server.request_options import thinking_budget
+    from providerone.server.request_options import thinking_budget
     assert thinking_budget(explicit, default) == expected
 
 
 @pytest.mark.parametrize('explicit', [False, True, 1.5, '0'])
 def test_budget_resolver_requires_already_parsed_integer(explicit):
-    from tensorfold.server.request_options import thinking_budget
-    from tensorfold.server.errors import RequestError
+    from providerone.server.request_options import thinking_budget
+    from providerone.server.errors import RequestError
     with pytest.raises(RequestError):
         thinking_budget(explicit, 4)
 

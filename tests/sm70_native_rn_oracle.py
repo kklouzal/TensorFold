@@ -723,7 +723,7 @@ def compact_finish_authority(codec, snapshots, expected):
     import re
     import struct
 
-    prefix = "src/tensorfold/cuda/sm70/"
+    prefix = "src/providerone/cuda/sm70/"
     authority_name = prefix+"rotorquant_compact.py"
     generator_name = prefix+"rotorquant_q4_tables.py"
     header_name = prefix+"rotorquant_q4_tables.cuh"

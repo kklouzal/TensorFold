@@ -4,9 +4,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.gemma4.cuda.assistant import Gemma4AssistantHead
-from tensorfold.families.gemma4.cuda.assistant_masked import TensorMaskedEmbedder
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.gemma4.cuda.assistant import Gemma4AssistantHead
+from providerone.families.gemma4.cuda.assistant_masked import TensorMaskedEmbedder
 from tests.test_gemma_assistant import tiny
 
 
@@ -14,7 +14,7 @@ from tests.test_gemma_assistant import tiny
 def construct(monkeypatch):
     import safetensors
     import transformers
-    from tensorfold.families.gemma4.cuda import assistant as implementation
+    from providerone.families.gemma4.cuda import assistant as implementation
     original,held = tiny(query_heads=4,kv_heads=2)
     target = original.target
     target.config = SimpleNamespace(hidden=32,vocab=64)
@@ -46,7 +46,7 @@ def construct(monkeypatch):
 @pytest.mark.parametrize('flag',['assistant_attention_gqa','assistant_device_chain','assistant_sampled_q'])
 @pytest.mark.parametrize('value',[0,1,None,'true'])
 def test_flags_fail_before_any_metadata_or_allocation(flag,value,monkeypatch):
-    from tensorfold.families.gemma4.cuda import assistant as implementation
+    from providerone.families.gemma4.cuda import assistant as implementation
     def forbidden(*args):
         raise AssertionError('invalid flag reached metadata/allocation')
     monkeypatch.setattr(implementation,'checked_headers',forbidden)
@@ -91,8 +91,8 @@ def test_all_flags_native_reference_nested_failure_preserves_aliases_and_fusion(
     (True,True,True,'q'),(False,True,True,'device'),(True,False,True,'device'),
     (False,True,False,'native'),(True,False,False,'native')])
 def test_exact_routing_and_oracle_forces_native(construct,monkeypatch,sampled,opt_q,opt_device,expected):
-    from tensorfold.families.gemma4.cuda import assistant_masked,assistant_sampled
-    import tensorfold.cuda.sampling as sampling
+    from providerone.families.gemma4.cuda import assistant_masked,assistant_sampled
+    import providerone.cuda.sampling as sampling
     head,_,_ = construct(assistant_device_chain=opt_device,assistant_sampled_q=opt_q)
     seen = []
     sentinel = object()
@@ -123,7 +123,7 @@ def test_exact_routing_and_oracle_forces_native(construct,monkeypatch,sampled,op
 
 
 def test_late_candidate_installation_failure_does_not_publish_model_alias(construct,monkeypatch):
-    from tensorfold.families.gemma4.cuda import assistant_attention
+    from providerone.families.gemma4.cuda import assistant_attention
     def fail(*args,**kwargs):
         raise RuntimeError('candidate installer failed')
     monkeypatch.setattr(assistant_attention,'install_assistant_attention',fail)
@@ -145,7 +145,7 @@ def test_late_candidate_installation_failure_does_not_publish_model_alias(constr
     {'assistant_q_top_k':16},{'assistant_q_temperature_factor':True},
     {'assistant_q_top_k':True}])
 def test_nondefault_or_malformed_q_parameters_fail_before_metadata(values,monkeypatch):
-    from tensorfold.families.gemma4.cuda import assistant as implementation
+    from providerone.families.gemma4.cuda import assistant as implementation
     def forbidden(*args):
         raise AssertionError('q parameter boundary reached metadata/allocation')
     monkeypatch.setattr(implementation,'checked_headers',forbidden)
@@ -154,8 +154,8 @@ def test_nondefault_or_malformed_q_parameters_fail_before_metadata(values,monkey
 
 
 def test_q_parameter_routing_keeps_native_greedy_and_native_reference(construct,monkeypatch):
-    from tensorfold.families.gemma4.cuda import assistant_sampled
-    import tensorfold.cuda.sampling as sampling
+    from providerone.families.gemma4.cuda import assistant_sampled
+    import providerone.cuda.sampling as sampling
     head,_,_=construct(assistant_sampled_q=True,assistant_q_temperature_factor=.75,assistant_q_top_k=16)
     calls=[]
     def q(*args,**kwargs):

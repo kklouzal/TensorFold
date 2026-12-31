@@ -2,7 +2,7 @@
 from pathlib import Path
 import pytest
 
-from tensorfold.cuda.sm70 import flash_v100_artifact as artifact
+from providerone.cuda.sm70 import flash_v100_artifact as artifact
 from tools import v100_onecat_campaign as campaign
 from tests.test_flash_v100_artifact import sealed  # noqa: F401 - shared pytest fixture dependency
 from tests.test_v100_onecat_campaign import ModelArmTests
@@ -15,7 +15,7 @@ def bundle(tmp_path,sealed,monkeypatch):
     capture=tmp_path/'frozen';package=Path(artifact.__file__).parents[2]
     files={}
     for name in artifact.OWNED:
-        original=artifact.owned_path(name);relative=Path('src/tensorfold')/original.relative_to(package)
+        original=artifact.owned_path(name);relative=Path('src/providerone')/original.relative_to(package)
         target=capture/'source'/relative;target.parent.mkdir(parents=True,exist_ok=True)
         target.write_bytes(original.read_bytes());files[str(relative)]={'type':'file',**campaign.identity(target)}
     source={'source_uid':'c'*64,'files':files}
@@ -57,7 +57,7 @@ def test_invalid_or_unbound_artifact_fails_before_model_launch(bundle,tmp_path,k
     elif kind=='changed':
         file=next((exports/'native').iterdir());file.write_bytes(file.read_bytes()+b'!')
     else:
-        file=capture/'source/src/tensorfold/cuda/sm70/flash_v100_artifact.py';file.write_text('unexpected')
+        file=capture/'source/src/providerone/cuda/sm70/flash_v100_artifact.py';file.write_text('unexpected')
     with pytest.raises((ValueError,FileNotFoundError)):
         campaign._flash_exports(capture,source,settings,profile)
 

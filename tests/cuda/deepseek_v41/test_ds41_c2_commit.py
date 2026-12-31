@@ -2,7 +2,7 @@
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.mu_state import ERR_CONTINUE, MuC2State
+from providerone.families.deepseek_v4.cuda.kernels.mu_state import ERR_CONTINUE, MuC2State
 
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

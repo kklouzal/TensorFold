@@ -16,10 +16,10 @@ pytest.importorskip("triton")
 if not torch.cuda.is_available():
     pytest.skip("Gemma4 attention kernels need CUDA", allow_module_level=True)
 
-from tensorfold.families.gemma4.cuda import attention  # noqa: E402
-from tensorfold.families.gemma4.cuda.forward import apply_rope, ct_rms_norm, rms_norm  # noqa: E402
-from tensorfold.families.gemma4.cuda.state import State, capacity_bytes, ring_slots, sliding_slots  # noqa: E402
-from tensorfold.families.gemma4.cuda.weights import Config  # noqa: E402
+from providerone.families.gemma4.cuda import attention  # noqa: E402
+from providerone.families.gemma4.cuda.forward import apply_rope, ct_rms_norm, rms_norm  # noqa: E402
+from providerone.families.gemma4.cuda.state import State, capacity_bytes, ring_slots, sliding_slots  # noqa: E402
+from providerone.families.gemma4.cuda.weights import Config  # noqa: E402
 
 DEV = torch.device("cuda")
 EPS = 1e-6

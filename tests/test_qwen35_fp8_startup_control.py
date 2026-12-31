@@ -13,7 +13,7 @@ from unittest.mock import patch
 from tests.nvfp4_host_protocol import linear_metadata_class
 
 ROOT = Path(__file__).resolve().parents[1]
-WEIGHTS = ROOT / 'src/tensorfold/families/qwen3_5/cuda/weights.py'
+WEIGHTS = ROOT / 'src/providerone/families/qwen3_5/cuda/weights.py'
 NVFP4 = WEIGHTS.with_name('nvfp4_load.py')
 
 
@@ -76,24 +76,24 @@ def imports(*, fp8=True, spec=None, exl3=False, nvfp4=False, own=False, headers=
         result.__dict__.update(values)
         modules[name] = result
         return result
-    module('tensorfold')
-    module('tensorfold.cuda', prompt_precision=SimpleNamespace(fp8=lambda: fp8),
+    module('providerone')
+    module('providerone.cuda', prompt_precision=SimpleNamespace(fp8=lambda: fp8),
            precision=SimpleNamespace(CHECKPOINT='checkpoint', mode=lambda: 'checkpoint'))
-    module('tensorfold.quantization', resolve_affine=lambda raw, name: spec, validate_shapes=lambda *args: None)
-    module('tensorfold.families')
-    module('tensorfold.families.qwen3_5')
-    module('tensorfold.families.qwen3_5.cuda')
-    module('tensorfold.families.qwen3_5.cuda.exl3_load', quant_config=lambda path: {} if exl3 else None,
+    module('providerone.quantization', resolve_affine=lambda raw, name: spec, validate_shapes=lambda *args: None)
+    module('providerone.families')
+    module('providerone.families.qwen3_5')
+    module('providerone.families.qwen3_5.cuda')
+    module('providerone.families.qwen3_5.cuda.exl3_load', quant_config=lambda path: {} if exl3 else None,
            load_exl3=lambda *a: 'EXL3 selected')
-    module('tensorfold.families.qwen3_5.cuda.nvfp4_load', quantized=lambda path: nvfp4,
+    module('providerone.families.qwen3_5.cuda.nvfp4_load', quantized=lambda path: nvfp4,
            load_nvfp4=lambda *a: 'NVFP4 selected')
     module('triton')
     module('triton.language')
     module('triton.language.core', TRITON_MAX_TENSOR_NUMEL=1 << 20)
-    module('tensorfold.cuda.capacity', headers=lambda path: headers or {})
-    module('tensorfold.cuda.nvfp4', format=SimpleNamespace(config_block=lambda raw: {}, scheme=lambda parts: 'bf16',
+    module('providerone.cuda.capacity', headers=lambda path: headers or {})
+    module('providerone.cuda.nvfp4', format=SimpleNamespace(config_block=lambda raw: {}, scheme=lambda parts: 'bf16',
                                                         LinearMetadata=linear_metadata_class()))
-    module('tensorfold.cuda.nvfp4.linear', Fp4Linear=object, Fp8Linear=object, Staging=lambda: object())
+    module('providerone.cuda.nvfp4.linear', Fp4Linear=object, Fp8Linear=object, Staging=lambda: object())
     with patch.dict(sys.modules, modules):
         yield modules
 
@@ -165,7 +165,7 @@ class Controls(unittest.TestCase):
             def close(self):
                 events.append('close')
         scope = source_scope(WEIGHTS, {'load', '_fp8_prefill_metadata', '_validate_fp8_prefill'},
-                             __name__='tensorfold.families.qwen3_5.cuda.weights', __package__='tensorfold.families.qwen3_5.cuda',
+                             __name__='providerone.families.qwen3_5.cuda.weights', __package__='providerone.families.qwen3_5.cuda',
                              Path=Path, Config=SimpleNamespace(read=lambda path: cfg), _Tensors=Reader,
                              GDN=SimpleNamespace, Attention=SimpleNamespace,
                              read_metadata_json=lambda path: {}, checkpoint_path=lambda path, name: path / name,
@@ -204,7 +204,7 @@ class Controls(unittest.TestCase):
         self.assertEqual(events, ['payload', 'close'])
 
     def test_malformed_projection_declarations_stop_before_reader(self):
-        scope = source_scope(WEIGHTS, {'load'}, __package__='tensorfold.families.qwen3_5.cuda', Path=Path)
+        scope = source_scope(WEIGHTS, {'load'}, __package__='providerone.families.qwen3_5.cuda', Path=Path)
         for names in ([], ['gate_proj'], ('gate_proj', 'gate_proj'), ('weight',), (True,), (1,)):
             with imports(exl3=True):
                 with self.assertRaises(ValueError):
@@ -238,7 +238,7 @@ class Controls(unittest.TestCase):
             self.assertIs(selected, scope['fast_prefill'](weights))
 
     def test_EXL3_delegates_without_FP8_glue_admission(self):
-        scope = source_scope(WEIGHTS, {'load'}, __package__='tensorfold.families.qwen3_5.cuda', Path=Path)
+        scope = source_scope(WEIGHTS, {'load'}, __package__='providerone.families.qwen3_5.cuda', Path=Path)
         with imports(exl3=True):
             self.assertEqual(scope['load'](Path('/labeled-model')), 'EXL3 selected')
 
@@ -254,7 +254,7 @@ class Controls(unittest.TestCase):
                 def close(self):
                     events.append('close')
             helpers = source_scope(WEIGHTS, {'_validate_fp8_prefill', '_rotary_frequencies'})
-            scope = source_scope(NVFP4, {'load_nvfp4'}, __package__='tensorfold.families.qwen3_5.cuda',
+            scope = source_scope(NVFP4, {'load_nvfp4'}, __package__='providerone.families.qwen3_5.cuda',
                                  Path=Path, skipped=lambda name: False, SUFFIXES=('weight',),
                                  prompt_precision=SimpleNamespace(fp8=lambda: fp8),
                                  read_metadata_json=lambda path: {}, checkpoint_path=lambda path, name: path / name,
@@ -262,7 +262,7 @@ class Controls(unittest.TestCase):
                                  maths=lambda: ({'nvfp4': own, 'fp8': own}, 'labeled mode'))
             metadata = {'model.layers.0.linear_attn.in_proj_qkv.weight': {'dtype': 'BF16', 'shape': [1, 1]}}
             with imports(headers=metadata) as modules:
-                fake = ModuleType('tensorfold.families.qwen3_5.cuda.weights')
+                fake = ModuleType('providerone.families.qwen3_5.cuda.weights')
                 fake.__dict__.update(GDN=object, Attention=object, Config=SimpleNamespace(read=lambda path: cfg),
                                      Layer=object, Weights=object, _Tensors=Reader,
                                      _close_failed_checkpoint=lambda reader, error: reader.close(),

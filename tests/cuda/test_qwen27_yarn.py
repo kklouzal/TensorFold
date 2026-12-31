@@ -12,8 +12,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda import glue
-from tensorfold.families.qwen4_exp.rope import RopeParameters
+from providerone.families.qwen3_5.cuda import glue
+from providerone.families.qwen4_exp.rope import RopeParameters
 
 
 def _inputs(rows=7, heads=4, kv_heads=1, d=256, seed=3):
@@ -61,7 +61,7 @@ def test_yarn_frequencies_and_amplitude_match_the_reference():
 
 
 def test_yarn_config_carries_the_policy_frequencies(tmp_path):
-    from tensorfold.families.qwen3_5.cuda.weights import Config, _rotary_frequencies
+    from providerone.families.qwen3_5.cuda.weights import Config, _rotary_frequencies
 
     text = {"model_type": "qwen3_5_text", "hidden_size": 5120, "intermediate_size": 17408, "num_hidden_layers": 4,
             "num_attention_heads": 24, "num_key_value_heads": 4, "head_dim": 256, "vocab_size": 248320,
@@ -84,8 +84,8 @@ def test_yarn_config_carries_the_policy_frequencies(tmp_path):
 def _yarn_model(policy):
     """test_qwen27_prefill's two-layer model (DeltaNet, then attention) under the policy's frequencies and amplitude."""
 
-    from tensorfold.families.qwen3_5.cuda.qmm_fast import prepare
-    from tensorfold.families.qwen3_5.cuda.weights import GDN, Attention, Config, Layer, QLinear, Weights
+    from providerone.families.qwen3_5.cuda.qmm_fast import prepare
+    from providerone.families.qwen3_5.cuda.weights import GDN, Attention, Config, Layer, QLinear, Weights
 
     gen = torch.Generator(device="cuda").manual_seed(21)
 
@@ -117,9 +117,9 @@ def test_every_forward_path_rotates_with_the_yarn_amplitude(monkeypatch):
     """Prompt chunks, batched prompt rows, decode/verify trees and concurrent windows each pass the Config's amplitude
     to the rotation (whose arithmetic under it is checked above), and their row invariance holds under YaRN."""
 
-    from tensorfold.families.qwen3_5.cuda.forward import State, multi_tree_forward, tree_forward
-    from tensorfold.families.qwen3_5.cuda.multi import private
-    from tensorfold.families.qwen3_5.cuda.prefill import prefill_chunk, prefill_rows
+    from providerone.families.qwen3_5.cuda.forward import State, multi_tree_forward, tree_forward
+    from providerone.families.qwen3_5.cuda.multi import private
+    from providerone.families.qwen3_5.cuda.prefill import prefill_chunk, prefill_rows
 
     policy = RopeParameters.from_config({"text_config": {
         "head_dim": 128, "max_position_embeddings": 262144,

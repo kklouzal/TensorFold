@@ -6,14 +6,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli
-from tensorfold.server import authentication
-from tensorfold.serve_options import check_numbers, prepare_service_options
+from providerone import cli
+from providerone.server import authentication
+from providerone.serve_options import check_numbers, prepare_service_options
 
 
 @pytest.mark.parametrize("flag", ["--max-pending-requests-per-principal", "--max-waiting-input-bytes-per-principal"])
 def test_principal_request_quota_requires_authentication_before_model_metadata(monkeypatch, flag):
-    monkeypatch.delenv("TENSORFOLD_API_KEY", raising=False)
+    monkeypatch.delenv("PROVIDERONE_API_KEY", raising=False)
     monkeypatch.setattr(cli, "_config_dir", lambda *_a, **_k: pytest.fail("unauthenticated quota read model metadata"))
     args = cli.build_parser().parse_args(["serve", "unresolved-model", "--no-update-check",
                                           "--max-pending-requests", "4",
@@ -25,12 +25,12 @@ def test_principal_request_quota_requires_authentication_before_model_metadata(m
 @pytest.mark.parametrize("source", ["argument", "environment", "file"])
 @pytest.mark.parametrize("flag", ["--max-pending-requests-per-principal", "--max-waiting-input-bytes-per-principal"])
 def test_principal_quota_reuses_one_consumed_authentication_store(tmp_path, monkeypatch, source, flag):
-    monkeypatch.delenv("TENSORFOLD_API_KEY", raising=False)
+    monkeypatch.delenv("PROVIDERONE_API_KEY", raising=False)
     flags = []
     if source == "argument":
         flags = ["--api-key", "fixture-key"]
     elif source == "environment":
-        monkeypatch.setenv("TENSORFOLD_API_KEY", "fixture-key")
+        monkeypatch.setenv("PROVIDERONE_API_KEY", "fixture-key")
     else:
         path = tmp_path / "keys.txt"
         path.write_text("fixture-key\n")
@@ -54,7 +54,7 @@ def test_principal_quota_reuses_one_consumed_authentication_store(tmp_path, monk
     with pytest.raises(RuntimeError, match="configured metadata boundary"):
         cli.cmd_serve(args)
     assert len(stores) == 1 and stores[0].enabled and args.auth is stores[0]
-    assert args.api_key == [] and "TENSORFOLD_API_KEY" not in cli.os.environ
+    assert args.api_key == [] and "PROVIDERONE_API_KEY" not in cli.os.environ
 
 
 def adaptive_command(directory, *extra):
@@ -116,8 +116,8 @@ def test_actual_unique_profile_requires_explicit_waiting_input_budget(tmp_path, 
 
 
 def test_principal_waiting_byte_limit_is_not_clamped_to_global_budget(tmp_path, monkeypatch):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
     from test_position_cli import gguf_source
 
     directory = gguf_source(tmp_path / "model")
@@ -137,8 +137,8 @@ def test_principal_waiting_byte_limit_is_not_clamped_to_global_budget(tmp_path, 
 
 @pytest.mark.parametrize("tier", ["gpu", "ram"])
 def test_policy_and_fifo_values_reach_cli_and_family_unchanged(tmp_path, monkeypatch, tier):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
     from test_position_cli import gguf_source
 
     directory = gguf_source(tmp_path / "model")
@@ -180,7 +180,7 @@ def test_ram_progress_budget_is_global_for_the_actual_world(tmp_path, monkeypatc
 
 @pytest.mark.parametrize("flag", ["--max-waiting-input-bytes", "--output-queue-tokens"])
 def test_fifo_and_retention_are_rejected_for_a_legacy_profile(tmp_path, flag):
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path), flag, "4096"])
     check_numbers(args)
@@ -190,8 +190,8 @@ def test_fifo_and_retention_are_rejected_for_a_legacy_profile(tmp_path, flag):
 
 
 def test_enabled_dspark_cli_and_factory_preserve_legacy_admission(tmp_path, monkeypatch):
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp.cuda import engine
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp.cuda import engine
     from test_position_cli import gguf_source
 
     directory = gguf_source(tmp_path / "model")
@@ -226,8 +226,8 @@ def test_enabled_dspark_cli_and_factory_preserve_legacy_admission(tmp_path, monk
 @pytest.mark.parametrize("limits", [{}, {"max_waiting_input_bytes_per_principal": 8192}, {"output_queue_tokens": 1}])
 def test_actual_dspark_preload_keeps_no_position_context_and_legacy_admission(tmp_path, monkeypatch, limits):
     import torch
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda import dspark_admission, engine
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda import dspark_admission, engine
     from test_flashnext_shared_head import pair
 
     target, _companion = pair(tmp_path)
@@ -265,8 +265,8 @@ def test_actual_dspark_preload_keeps_no_position_context_and_legacy_admission(tm
 @pytest.mark.parametrize("value", [0, -1, True, 1.5, "8192"])
 @pytest.mark.parametrize("name", ["max_waiting_input_bytes_per_principal", "output_queue_tokens"])
 def test_real_engine_rejects_invalid_queue_budget_before_source_metadata(tmp_path, monkeypatch, value, name):
-    from tensorfold.families.qwen4_exp import gguf
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp import gguf
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     monkeypatch.setattr(gguf, "resolve_gguf", lambda *_a, **_k: pytest.fail("invalid byte cap read source metadata"))
     with pytest.raises(ValueError, match=name + " must be a positive integer"):
@@ -274,9 +274,9 @@ def test_real_engine_rejects_invalid_queue_budget_before_source_metadata(tmp_pat
 
 
 def test_mtp_gguf_drafter_resolution_never_prepares_a_second_target_frontend(tmp_path, monkeypatch):
-    from tensorfold import hub
-    from tensorfold.families import qwen4_exp
-    from tensorfold.families.qwen4_exp import gguf_assets
+    from providerone import hub
+    from providerone.families import qwen4_exp
+    from providerone.families.qwen4_exp import gguf_assets
     from test_flashnext_shared_head import pair
 
     _target, companion = pair(tmp_path)
@@ -288,8 +288,8 @@ def test_mtp_gguf_drafter_resolution_never_prepares_a_second_target_frontend(tmp
 
 
 def test_explicit_mtp_gguf_position_preflight_uses_its_actual_role(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp import gguf_assets
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
+    from providerone.families.qwen4_exp import gguf_assets
+    from providerone.families.qwen4_exp.gguf import metadata_config
     from test_flashnext_shared_head import pair
     from test_position_cli import position_manifest
 
@@ -316,9 +316,9 @@ def test_explicit_mtp_gguf_position_preflight_uses_its_actual_role(tmp_path, mon
 @pytest.mark.parametrize("output_tokens", [None, 1])
 def test_real_engine_preload_binds_fifo_and_typed_policy_before_cuda(tmp_path, monkeypatch, tier, principal_bytes, output_tokens):
     import torch
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda import engine, speculation
-    from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda import engine, speculation
+    from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
     from test_flashnext_shared_head import pair
 
     target, _companion = pair(tmp_path)
@@ -349,7 +349,7 @@ def test_real_engine_preload_binds_fifo_and_typed_policy_before_cuda(tmp_path, m
     assert seen == [({"admission_policy": "fifo", "max_waiting_input_bytes": 4096,
                      "max_waiting_input_bytes_per_principal": principal_bytes,
                      "output_queue_tokens": output_tokens, "queue_timeout_s": .25}, policy)]
-    from tensorfold.cuda.scheduler import Scheduler
+    from providerone.cuda.scheduler import Scheduler
     from test_cuda_fifo_admission import Decoder
 
     scheduler = Scheduler(Decoder(), max_pending_requests=2, **seen[0][0])
@@ -362,7 +362,7 @@ def test_real_engine_preload_binds_fifo_and_typed_policy_before_cuda(tmp_path, m
 
 
 def limits_record():
-    return {"schema": "tensorfold.api-record-limits", "version": 1, "max_responses": 4,
+    return {"schema": "providerone.api-record-limits", "version": 1, "max_responses": 4,
             "max_conversations": 4, "max_items": 32, "max_total_bytes": 1048576,
             "max_record_bytes": 65536, "max_input_items": 4, "max_output_items": 8,
             "max_history_items": 16, "max_history_bytes": 262144, "max_active_operations": 2,
@@ -431,10 +431,10 @@ def test_logical_store_closes_after_its_request_and_model_owners(drain_failure):
 @pytest.mark.parametrize("failure_phase,large_body", [(None, False), ("app", False), ("binding", False),
                                                      ("handler", False), (None, True)])
 def test_cuda_cli_forwards_policy_and_owns_store_before_handler_publication(tmp_path, monkeypatch, request, failure_phase, large_body):
-    from tensorfold.cuda import server
-    from tensorfold.families import qwen4_exp
-    from tensorfold.server.api_records import ApiRecordStore
-    from tensorfold.server.request_body import LIMIT
+    from providerone.cuda import server
+    from providerone.families import qwen4_exp
+    from providerone.server.api_records import ApiRecordStore
+    from providerone.server.request_body import LIMIT
     from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
     from test_position_cli import gguf_source
 
@@ -518,9 +518,9 @@ def test_cuda_cli_forwards_policy_and_owns_store_before_handler_publication(tmp_
 
 
 def test_managed_profile_keeps_policy_typed_and_binds_its_record_to_identity(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-    from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+    from providerone.families.qwen4_exp.cuda.serving_profiles import prepare
     from test_serving_profile_manifest import profile_files
 
     root, path, raw = profile_files(tmp_path)
@@ -563,9 +563,9 @@ def test_managed_profile_keeps_policy_typed_and_binds_its_record_to_identity(tmp
 
 @pytest.mark.parametrize("tier", ["gpu", "ram"])
 def test_profile_preparation_cli_carries_actual_fifo_and_typed_retention_settings(tmp_path, monkeypatch, capsys, tier):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.retention_policy import parse_retention_policy
-    from tensorfold.families.qwen4_exp.cuda.serving_profiles import prepare
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.retention_policy import parse_retention_policy
+    from providerone.families.qwen4_exp.cuda.serving_profiles import prepare
     from test_serving_profile_manifest import profile_files
     from tools import prepare_serving_profile
 

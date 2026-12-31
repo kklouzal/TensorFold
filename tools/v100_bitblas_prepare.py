@@ -25,7 +25,7 @@ PYTHON_COMMIT = '9c9620678d2c292843a8d91506b573ff3d12eebc'
 ROWS = (1, 5, 32, 120)
 SHAPES = (('gu-reference', 160, 2560), ('down-reference', 2560, 160),
           ('hc-down', 320, 10240), ('hc-inject', 4, 10240), ('hc-up', 10240, 320))
-SCHEMA = 'tensorfold.bitblas-fp16-padded-pilot-v2'
+SCHEMA = 'providerone.bitblas-fp16-padded-pilot-v2'
 PADDING_POLICY = 'default-volta-simt-n8-k128-v2'
 
 
@@ -225,7 +225,7 @@ def compiler_identity():
     if any(re.search(r'#define\s+' + name + r'\s+' + str(value) + r'\b', text) is None
            for name, value in expected.items()):
         raise ValueError('pilot requires explicit protected CUTLASS4.8.1 headers')
-    from tensorfold.cuda.sm70.foundation_headers import selected_headers
+    from providerone.cuda.sm70.foundation_headers import selected_headers
 
     foundation = selected_headers()
     if foundation is None or include != foundation.roots[1].resolve(strict=True):
@@ -436,7 +436,7 @@ def assemble_reviewed(old_manifest, corrected_manifest, output, *, wheel, compil
     """CPU-only recompilation/copy assembly; never relabel old data tests."""
     old_path, corrected_path = Path(old_manifest), Path(corrected_manifest)
     old, corrected = json.loads(old_path.read_text()), json.loads(corrected_path.read_text())
-    if (old.get('schema') != 'tensorfold.bitblas-fp16-pilot-v1'
+    if (old.get('schema') != 'providerone.bitblas-fp16-pilot-v1'
             or corrected.get('schema') != SCHEMA or old.get('BitBLAS') != VERSION
             or corrected.get('BitBLAS') != VERSION
             or old.get('project_python_commit') != PYTHON_COMMIT
@@ -511,14 +511,14 @@ def assemble_reviewed(old_manifest, corrected_manifest, output, *, wheel, compil
 
 def _runtime_library():
     # Installed SDK execution uses its owned module. A standalone checkout's
-    # CPU tools may not have TensorFold installed; load the same stdlib source
+    # CPU tools may not have ProviderOne installed; load the same stdlib source
     # directly, without importing Torch or changing global DLL search paths.
     import importlib
     import sys
-    source=Path(__file__).resolve().parents[1]/'src/tensorfold/cuda/sm70/bitblas_library.py'
+    source=Path(__file__).resolve().parents[1]/'src/providerone/cuda/sm70/bitblas_library.py'
     if not source.is_file():
-        return importlib.import_module('tensorfold.cuda.sm70.bitblas_library')
-    name='_tensorfold_bitblas_library_host'
+        return importlib.import_module('providerone.cuda.sm70.bitblas_library')
+    name='_providerone_bitblas_library_host'
     if name not in sys.modules:
         spec=importlib.util.spec_from_file_location(name,source)
         module=importlib.util.module_from_spec(spec)
@@ -581,7 +581,7 @@ def diagnose(manifest_path, output):
     # Explicit GPU component diagnostics, never a benchmark or serving choice.
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
 
     require_device(torch)
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -630,7 +630,7 @@ def diagnose(manifest_path, output):
             if observed['actual_nonfinite'] and not observed['expected_nonfinite']:
                 write_record(output / (case['id'] + '-failure.json'), {
                     'case': case, 'physical_case': physical, 'kind': 'unexpected-nonfinite-output',
-                    'against_tensorfold_reference': observed, 'quality_acceptance': False})
+                    'against_providerone_reference': observed, 'quality_acceptance': False})
                 raise ValueError('finite pilot inputs produced unexpected nonfinite output')
             if observed['actual_nonfinite'] or observed['expected_nonfinite']:
                 write_record(output/(case['id']+'-nonfinite-failure.json'), observed)
@@ -659,12 +659,12 @@ def diagnose(manifest_path, output):
             if not graph_equal:
                 write_record(output / (case['id'] + '-failure.json'), {
                     'case': case, 'physical_case': physical, 'kind': 'changed-input-graph-eager-mismatch',
-                    'against_tensorfold_reference': observed,
+                    'against_providerone_reference': observed,
                     'graph_vs_same_library_eager': numerical_observation(captured, result, torch),
                     'artifact_library': record['library'], 'quality_acceptance': False})
                 raise ValueError('changed-input graph replay differs from same-library eager execution')
             report = {'case': case, 'physical_case': physical, 'padding_storage': storage,
-                      'against_tensorfold_reference': observed,
+                      'against_providerone_reference': observed,
                       'changed_input_and_weight_graph_bitwise': graph_equal, 'actual_output_dtype': str(result.dtype),
                       'loaded_runtime_provider': library.runtime_provider, 'loaded_native_provider': library.native_provider}
             write_record(output / (case['id'] + '.json'), report)
@@ -680,7 +680,7 @@ def diagnose(manifest_path, output):
     return result
 
 
-FIXED_SCHEMA = 'tensorfold.bitblas-fixed-m32-pilot-v3'
+FIXED_SCHEMA = 'providerone.bitblas-fixed-m32-pilot-v3'
 
 
 def fixed32_budget(case):
@@ -754,7 +754,7 @@ def prepare_fixed32(source_manifest, output):
 def diagnose_fixed32(manifest_path, output):
     import torch
 
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense
 
     manifest_path = Path(manifest_path)
     manifest = json.loads(manifest_path.read_text())
@@ -860,7 +860,7 @@ def diagnose_fixed32(manifest_path, output):
             if not torch.equal(captured.view(torch.int32), result.view(torch.int32)):
                 write_record(output/(case['id']+'-graph-failure.json'), numerical_observation(captured, result, torch))
                 raise ValueError('fixed32 staged graph differs from identical eager pipeline')
-            report = {'case': case, 'storage': fixed32_budget(case), 'against_tensorfold_reference': observed,
+            report = {'case': case, 'storage': fixed32_budget(case), 'against_providerone_reference': observed,
                       'changed_input_weight_graph_bitwise': True, 'loaded_native_provider': library.native_provider,
                       'loaded_runtime_provider': library.runtime_provider}
             write_record(output/(case['id']+'.json'), report)

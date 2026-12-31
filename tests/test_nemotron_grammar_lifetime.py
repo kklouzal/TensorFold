@@ -9,7 +9,7 @@ from types import SimpleNamespace, ModuleType
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-PATH = REPO / "src/tensorfold/families/nemotron_h/cuda/decode.py"
+PATH = REPO / "src/providerone/families/nemotron_h/cuda/decode.py"
 
 
 class Injected(RuntimeError):

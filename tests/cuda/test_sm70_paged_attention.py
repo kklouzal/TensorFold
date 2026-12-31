@@ -10,8 +10,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import paged_attention as operator
-from tensorfold.cuda.sm70 import rotorquant_compact as compact
+from providerone.cuda.sm70 import paged_attention as operator
+from providerone.cuda.sm70 import rotorquant_compact as compact
 
 
 @pytest.fixture(autouse=True)

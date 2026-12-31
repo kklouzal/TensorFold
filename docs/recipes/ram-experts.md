@@ -24,7 +24,7 @@ On a GPU that shares memory with the CPU, such as a GB10, the feature gains noth
 ## Start
 
 ```bash
-tensorfold serve /models/Qwen3.8-Flash-Next-exl3 \
+providerone serve /models/Qwen3.8-Flash-Next-exl3 \
   --backend cuda --vram-experts auto \
   --context 2048 --parallel 4 --kv-dtype int8
 ```
@@ -32,7 +32,7 @@ tensorfold serve /models/Qwen3.8-Flash-Next-exl3 \
 With a fixed cache size, and the n-gram table read from disk:
 
 ```bash
-tensorfold serve /models/Qwen3.8-Flash-Next-MLX-4bit-MTP \
+providerone serve /models/Qwen3.8-Flash-Next-MLX-4bit-MTP \
   --backend cuda --vram-experts 8 --ple-on-ssd \
   --context 32768 --parallel 4 --kv-dtype int8
 ```
@@ -48,10 +48,10 @@ A context that does not fit stops the start; a shorter `--context`, fewer reques
 | `--vram-experts-pin off` | Default: experts stay in ordinary memory and pass through a small pinned buffer. |
 | `--vram-experts-pin auto`, `on` | Pins all experts, so uploads are direct. `auto` falls back to ordinary memory, `on` stops if pinning is not possible. |
 | `--kv-full-windows N` | With `auto`: reserves fewer full contexts than requests, which then share the rest. Requests can wait. |
-| `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB` | GPU memory to leave free instead of the 512 MiB margin; `0` removes it. |
-| `TENSORFOLD_CUDA_MEMORY_LIMIT_GB` | Upper limit for all GPU memory of the server. |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | System RAM to leave free. |
-| `TENSORFOLD_PACKED_EXPERT_CACHE` | MLX 4-bit only: keeps packed experts on disk between starts ([setup](../components/packed-expert-cache.md)). |
+| `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB` | GPU memory to leave free instead of the 512 MiB margin; `0` removes it. |
+| `PROVIDERONE_CUDA_MEMORY_LIMIT_GB` | Upper limit for all GPU memory of the server. |
+| `PROVIDERONE_MEMORY_RESERVE_GIB` | System RAM to leave free. |
+| `PROVIDERONE_PACKED_EXPERT_CACHE` | MLX 4-bit only: keeps packed experts on disk between starts ([setup](../components/packed-expert-cache.md)). |
 
 ## How the space is divided
 
@@ -84,7 +84,7 @@ on the CPU; a run on two real GPUs is still missing ([setup and scope](../record
 
 ## How it works
 
-Code: `src/tensorfold/cuda/host_experts.py`, `src/tensorfold/cuda/expert_cache.py` and `src/tensorfold/cuda/exl3/`.
+Code: `src/providerone/cuda/host_experts.py`, `src/providerone/cuda/expert_cache.py` and `src/providerone/cuda/exl3/`.
 
 - **Loading.** Experts are read and packed a few at a time and never pass through the GPU as a whole. Bytes and precision of the checkpoint are
   kept: MLX groups are only reordered, EXL3 trellis streams stay compact, and NVFP4 codes and scales are permuted.

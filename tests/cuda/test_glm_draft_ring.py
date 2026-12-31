@@ -12,7 +12,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.geometry import draft_ring_rows  # noqa: E402
+from providerone.cuda.geometry import draft_ring_rows  # noqa: E402
 from test_glm_engine import DRAFT, D, V, _drafter  # noqa: E402
 from test_glm_engine import _sampling_contract as _sampling_contract  # noqa: E402 - register scoped mock transport
 
@@ -20,7 +20,7 @@ from test_glm_engine import _sampling_contract as _sampling_contract  # noqa: E4
 @pytest.mark.parametrize("window", [2047, 48])
 @pytest.mark.parametrize("causal", [False, True])
 def test_the_window_loop_and_the_ring_keep_the_full_loops_bits(window, causal):
-    from tensorfold.families.glm5_next.cuda.dflash2 import _dattn_kernel
+    from providerone.families.glm5_next.cuda.dflash2 import _dattn_kernel
 
     gen = torch.Generator(device="cuda").manual_seed(window)
     H, KV, N, HD = 16, 4, 8, 128
@@ -49,7 +49,7 @@ def test_the_window_loop_and_the_ring_keep_the_full_loops_bits(window, causal):
 
 
 def _weights():
-    from tensorfold.families.glm5_next.cuda import qmm
+    from providerone.families.glm5_next.cuda import qmm
 
     g = torch.Generator(device="cuda").manual_seed(5)
     embed = (torch.randn((V, D), generator=g, device="cuda") * 0.05).bfloat16()
@@ -68,7 +68,7 @@ def _engine_stub():
 
 @pytest.fixture(scope="module", params=[2048, 49], ids=["window2047", "window48"])
 def pair(request, tmp_path_factory):
-    from tensorfold.families.glm5_next.cuda.dflash2 import Drafter
+    from providerone.families.glm5_next.cuda.dflash2 import Drafter
 
     path = tmp_path_factory.mktemp(f"dring{request.param}")
     _drafter(path)
@@ -86,7 +86,7 @@ def pair(request, tmp_path_factory):
 def _drive(pair, seed: int) -> int:
     """Rounds far past the window on both drafters, a kept state taken, overwritten, restored; candidates compared."""
 
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.families.glm5_next.cuda import decode
 
     flat, ring = pair
     rng = np.random.default_rng(seed)
@@ -150,7 +150,7 @@ def test_the_ring_drafts_the_flat_buffers_bits_in_cuda_graphs(pair):
 def engine_ring(tmp_path_factory):
     """The synthetic GLM engine with DFlash2 in a 128-row ring (window 48) and 128-row prompt chunks."""
 
-    from tensorfold.families.glm5_next.cuda.engine import GlmEngine
+    from providerone.families.glm5_next.cuda.engine import GlmEngine
     from test_glm_engine import _TwoCopies, _checkpoint
 
     path = tmp_path_factory.mktemp("glm_ring")
@@ -187,7 +187,7 @@ def test_a_kept_prompt_point_resumes_the_rings_drafts_round_by_round(engine_ring
     """A prompt kept one token early (the engine's len - 1) in a ring wrapped past its window: an identical resend and
     a next turn resumed from it draft, round by round, what a fresh prefill of the same prompt drafts."""
 
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.families.glm5_next.cuda import decode
 
     e, drafter = engine_ring.e, engine_ring.drafter
     prompt = [int(t) for t in np.random.default_rng(41).integers(0, 1000, size=300)]      # 128 + 128 + 44 rows
@@ -208,7 +208,7 @@ def test_a_kept_prompt_point_resumes_the_rings_drafts_round_by_round(engine_ring
 def test_a_kept_point_its_chunk_wrote_past_keeps_no_ring_window(engine_ring):
     """Past the ring's slack behind the chunk's end the kept point's window is gone: DFlash2 won't resume from it."""
 
-    from tensorfold.families.glm5_next.cuda import decode
+    from providerone.families.glm5_next.cuda import decode
 
     e, drafter = engine_ring.e, engine_ring.drafter
     rows, slack = e.prefill_rows, drafter.ring - drafter.window

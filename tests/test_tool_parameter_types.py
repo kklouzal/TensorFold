@@ -2,9 +2,9 @@ import json
 
 import pytest
 
-from tensorfold.cuda.reply_text import parse_tool_calls as parse_cuda_tool_calls
-from tensorfold.engine.tool_draft import ToolCallStreamer
-from tensorfold.server.tools import parse_tool_calls_from_content
+from providerone.cuda.reply_text import parse_tool_calls as parse_cuda_tool_calls
+from providerone.engine.tool_draft import ToolCallStreamer
+from providerone.server.tools import parse_tool_calls_from_content
 
 
 @pytest.mark.parametrize(

@@ -10,15 +10,15 @@ import time
 
 import pytest
 
-from tensorfold.cuda.sm70 import media_software_binding as media
-from tensorfold.cuda.sm70.software_binding import SoftwareBindingError
+from providerone.cuda.sm70 import media_software_binding as media
+from providerone.cuda.sm70.software_binding import SoftwareBindingError
 
-pytestmark = pytest.mark.skipif(not Path("/opt/tensorfold-media-pins/media-install.json").is_file(),
+pytestmark = pytest.mark.skipif(not Path("/opt/providerone-media-pins/media-install.json").is_file(),
                                 reason="requires reviewed source media image")
 
 
 def test_actual_combined_binding_and_explicit_warm_reissue(tmp_path):
-    from tensorfold.cuda.expert_launch import supervise
+    from providerone.cuda.expert_launch import supervise
 
     authority = media.issue_media_binding()
     record = media.verify_media_binding(authority)
@@ -55,7 +55,7 @@ def test_actual_combined_binding_and_explicit_warm_reissue(tmp_path):
 
 def test_actual_protected_hierarchy_and_metadata_mutation_cannot_be_repaired():
     authority = media.issue_media_binding()
-    root = Path("/opt/tensorfold-media-pins")
+    root = Path("/opt/providerone-media-pins")
     mode = root.stat().st_mode & 0o7777
     try:
         root.chmod(0o777)
@@ -96,7 +96,7 @@ def _cold_media_fork_control():
 
 
 def test_actual_combined_authority_cannot_cross_a_safe_real_fork():
-    from tensorfold.cuda.expert_launch import supervise
+    from providerone.cuda.expert_launch import supervise
 
     environment = dict(os.environ)
     environment.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1",

@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.vision.qwen_checkpoint import vision_tensors
-from tensorfold.vision.qwen_processing import QwenImageProcessor, _processor_options, media_positions
+from providerone.vision.qwen_checkpoint import vision_tensors
+from providerone.vision.qwen_processing import QwenImageProcessor, _processor_options, media_positions
 
 
 CONFIG = {"model_type": "qwen3_5", "image_token_id": 10, "video_token_id": 11,
@@ -148,7 +148,7 @@ def test_index_selects_vision_shards_without_opening_language_shards(tmp_path):
 
 
 def test_a_continued_image_prompt_extends_positions_as_a_fresh_prepare_would():
-    from tensorfold.vision.qwen_processing import continued
+    from providerone.vision.qwen_processing import continued
 
     front = QwenImageProcessor(CONFIG, ImageProcessor(), Tokenizer())
     prepared = front.prepare("a<start><image><end>b", [image()])

@@ -16,15 +16,15 @@ if not torch.cuda.is_available():
 
 from test_flashnext_forward import V, _model  # noqa: E402
 
-from tensorfold.cuda import pdl  # noqa: E402
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import attn_multi, gdn_multi, multi_graphs  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import _kv_check, compute, stage  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError  # noqa: E402
+from providerone.cuda import pdl  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attn_multi, gdn_multi, multi_graphs  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import _kv_check, compute, stage  # noqa: E402
+from providerone.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import KVNumericError  # noqa: E402
 
 RQ = "rotorquant6-norm"
 PROMPTS = [[5, 17, 99, 250], [1023, 7, 64, 300, 11, 12], [13], [8, 8, 9, 2000, 31]]
@@ -178,7 +178,7 @@ def test_static_chain_entries_equal_the_plan_builder():
 
     import numpy as np
 
-    from tensorfold.cuda.kernels import gdn as shared
+    from providerone.cuda.kernels import gdn as shared
 
     w = _model()
     dec = MultiDecoder(w, slots=4, capacity=1024, depth=4)
@@ -306,10 +306,10 @@ def test_graph_rounds_emit_each_streams_solo_tokens(depth, confidence):
 
 
 def test_copy_drafts_and_prompt_passes_through_graph_rounds(monkeypatch):
-    """T5/T7: copy drafts (TENSORFOLD_MTP_COPY=1, repetitive prompts) and a prompt filling in the rounds' forwards
+    """T5/T7: copy drafts (PROVIDERONE_MTP_COPY=1, repetitive prompts) and a prompt filling in the rounds' forwards
     (eager mixed rounds between replayed ones) emit each stream's solo tokens; slots grow past their first rows."""
 
-    monkeypatch.setenv("TENSORFOLD_MTP_COPY", "1")
+    monkeypatch.setenv("PROVIDERONE_MTP_COPY", "1")
     w = _model(5)
     g = torch.Generator().manual_seed(11)
     loop = [7, 300, 41, 9, 1500, 22, 64, 5] * 8
@@ -374,7 +374,7 @@ def test_uncapturable_experts_decline_graphs_and_decode_eagerly(monkeypatch):
 
 
 def test_a_budget_too_small_stops_capture_and_rounds_run_eagerly(monkeypatch):
-    """T13 (budget): a key whose memory passes TENSORFOLD_MULTI_GRAPH_MIB is dropped and capture stops there; the
+    """T13 (budget): a key whose memory passes PROVIDERONE_MULTI_GRAPH_MIB is dropped and capture stops there; the
     remaining rounds run eagerly with the same tokens; 0 declines graphs."""
 
     w = _model()
@@ -411,7 +411,7 @@ def test_graph_memory_is_measured_bounded_and_taken_from_the_cache_room():
     assert record["bytes"] == sum(max(0, key["bytes"]) for key in record["keys"])
     assert record["room_bytes"] == max(record["bytes"], record["settled_bytes"])
     assert dec.memory_gate.room == room - record["room_bytes"]
-    from tensorfold.families.qwen4_exp.cuda.service_memory import private_pool_spare
+    from providerone.families.qwen4_exp.cuda.service_memory import private_pool_spare
 
     if record["allocator"]["accounting"] == "native-pool-inactive":
         snapshot = torch.cuda.memory_snapshot(mempool_id=dec.graphs.pool, include_traces=False)
@@ -480,7 +480,7 @@ def test_a_failed_slot_restore_after_a_failed_capture_is_attached_to_the_capture
 
 def test_failed_capture_tensor_locals_survive_real_frame_clear_and_keep_pool_receipt(monkeypatch):
     """assertRaises-style traceback clearing cannot change the failed pool's admitted inactive-byte constant."""
-    from tensorfold.families.qwen4_exp.cuda.service_memory import private_pool_spare
+    from providerone.families.qwen4_exp.cuda.service_memory import private_pool_spare
 
     w = _model()
     refs = _solo(w, PROMPTS[:1], SAMPLINGS[:1], 8, RQ, capacity=1024, prefill_rows=16)
@@ -586,7 +586,7 @@ def test_the_engine_refuses_a_decoder_whose_graph_budget_differs_from_its_plan(t
     """Admission plans the captured rounds' budget from what the concurrent decoder will capture; a decoder that
     declines (here: every model) while the plan reserved it is an internal inconsistency, refused at startup."""
 
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     from test_flashnext_tp import _checkpoint
 

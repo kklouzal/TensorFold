@@ -6,9 +6,9 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen3_5.cuda.forward import State, commit, tree_forward
-from tensorfold.families.qwen3_5.cuda.decode import draft_decode, serial_decode
-from tensorfold.families.qwen3_5.cuda.weights import Config, GDN, Layer, QLinear, Weights
+from providerone.families.qwen3_5.cuda.forward import State, commit, tree_forward
+from providerone.families.qwen3_5.cuda.decode import draft_decode, serial_decode
+from providerone.families.qwen3_5.cuda.weights import Config, GDN, Layer, QLinear, Weights
 
 
 def _model():
@@ -77,7 +77,7 @@ def test_tiled_weights_give_the_same_bits():
 
     import copy
 
-    from tensorfold.families.qwen3_5.cuda import qmm_fast
+    from providerone.families.qwen3_5.cuda import qmm_fast
 
     w = _model()
     tiled = copy.deepcopy(w)
@@ -151,7 +151,7 @@ def test_wide_copy_windows_keep_serial_tokens():
                 base.head, base.inv_freq)
     prompt = [3, 1, 4, 1, 5, 9, 2, 6] * 6                      # a repeated stretch so copies exist from the start
     st, pending = State(w), None
-    from tensorfold.families.qwen3_5.cuda.decode import next_copy_rows, prefill
+    from providerone.families.qwen3_5.cuda.decode import next_copy_rows, prefill
 
     st, pending = prefill(w, prompt, None)
     serial = serial_decode(w, st, pending, 160, None, stop_eos=False).tokens
@@ -174,8 +174,8 @@ def test_penalized_tree_and_copy_rounds_keep_serial_tokens(sampled):
 
     import dataclasses
 
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.penalties import History, Penalties
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.penalties import History, Penalties
 
     base = _model()
     w = Weights(dataclasses.replace(base.config, layers=64), base.embed, [base.layers[0]] * 64, base.norm,
@@ -205,7 +205,7 @@ def test_penalized_tree_and_copy_rounds_keep_serial_tokens(sampled):
             return guesses[:max_nodes], [-1, 0, 1, 2, -1][:max_nodes]
 
         def propose_chain(self, pending, context_length, max_nodes, sampling, history=None):
-            from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+            from providerone.engine.rejection import ChainPacket, ProbabilityRow
 
             assert history is not None
             tokens = tuple(self.propose_tree(pending, context_length, max_nodes, sampling)[0][:4])

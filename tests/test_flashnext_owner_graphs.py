@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import owner_graphs
+from providerone.families.qwen4_exp.cuda import owner_graphs
 
 
 @pytest.mark.parametrize("rows,expected", [(1, (1,)), (18, (1, 2, 4, 8, 16, 18)),
@@ -23,7 +23,7 @@ def test_invalid_row_envelope_is_rejected(rows):
 @pytest.fixture
 def prepared_owner(monkeypatch):
     import torch
-    from tensorfold.cuda import cohort
+    from providerone.cuda import cohort
 
     status = SimpleNamespace(free=1 << 20, active=False, notifications=[], ends=0)
     graphs = []

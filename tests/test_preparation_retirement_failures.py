@@ -8,8 +8,8 @@ import pytest
 @pytest.mark.parametrize("helper", ["stage", "draft", "media"])
 @pytest.mark.parametrize("cleanup_fails", [False, True])
 def test_expected_refusal_preserves_cleanup_failure_and_contains_uncertain_cohort(helper, cleanup_fails, monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda import execution_identity as identity, media_runtime, stage_topology
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda import execution_identity as identity, media_runtime, stage_topology
 
     primary = identity._ManifestRefusal("expected preparation refusal")
     retirement = OSError("preparation key retirement failed")

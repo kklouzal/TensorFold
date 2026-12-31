@@ -46,7 +46,7 @@ class ObservedConstructor(Exception):
 class Contracts(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/speculation.py"
+        path = ROOT / "src/providerone/families/qwen4_exp/cuda/speculation.py"
         cls.module_name = "_sm70_bound_fixture_geometry"
         specification = importlib.util.spec_from_file_location(cls.module_name, path)
         cls.geometry_module = importlib.util.module_from_spec(specification)
@@ -168,7 +168,7 @@ class Contracts(unittest.TestCase):
         source = ast.parse(MTP.read_text())
         self.assertTrue(any(isinstance(n, ast.ImportFrom) and n.module == "dataclasses"
                             and any(v.name == "replace" for v in n.names) for n in source.body))
-        records = ast.parse((ROOT / "src/tensorfold/families/qwen4_exp/cuda/weight_types.py").read_text())
+        records = ast.parse((ROOT / "src/providerone/families/qwen4_exp/cuda/weight_types.py").read_text())
         for name in ("HC", "AttnW", "MoEW", "LayerW", "MTPW"):
             record = next(n for n in records.body if isinstance(n, ast.ClassDef) and n.name == name)
             self.assertIn("dataclass", [ast.unparse(n) for n in record.decorator_list])
@@ -176,7 +176,7 @@ class Contracts(unittest.TestCase):
                                  for n in record.body))
 
     def test_companion_dense_constructor_only_borrows_or_copies_target_weight(self):
-        path = ROOT / "src/tensorfold/families/qwen4_exp/cuda/sm70_mtp_weights.py"
+        path = ROOT / "src/providerone/families/qwen4_exp/cuda/sm70_mtp_weights.py"
         tree = ast.parse(path.read_text())
         dense = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == "Dense")
         constructor = copy.deepcopy(next(n for n in dense.body if isinstance(n, ast.FunctionDef) and n.name == "__init__"))

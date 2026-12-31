@@ -12,16 +12,16 @@ from qwen_engine_checks import same_state
 from safetensors.torch import save_file
 from test_qwen36_moe import WIDTH, D, E, V, _model
 
-from tensorfold.cleanup import rollback
-from tensorfold.cuda import moe, prompt_precision
-from tensorfold.cuda.nvfp4.cache_a4 import A4ExpertCache
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4
-from tensorfold.cuda.nvfp4.host_layout import entry_layout_a4
-from tensorfold.families.qwen3_5.cuda.forward import State
-from tensorfold.families.qwen3_5.cuda.prefill import Piece, prefill_batch, prefill_chunk, prefill_rows, prefill_state
-from tensorfold.families.qwen3_5_moe.cuda.dflash import DFlash
-from tensorfold.families.qwen3_5_moe.cuda.nvfp4_load import NativeMoE, SharedExpert
-from tensorfold.families.qwen3_5_moe.dflash_metadata import DraftConfig
+from providerone.cleanup import rollback
+from providerone.cuda import moe, prompt_precision
+from providerone.cuda.nvfp4.cache_a4 import A4ExpertCache
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4
+from providerone.cuda.nvfp4.host_layout import entry_layout_a4
+from providerone.families.qwen3_5.cuda.forward import State
+from providerone.families.qwen3_5.cuda.prefill import Piece, prefill_batch, prefill_chunk, prefill_rows, prefill_state
+from providerone.families.qwen3_5_moe.cuda.dflash import DFlash
+from providerone.families.qwen3_5_moe.cuda.nvfp4_load import NativeMoE, SharedExpert
+from providerone.families.qwen3_5_moe.dflash_metadata import DraftConfig
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)

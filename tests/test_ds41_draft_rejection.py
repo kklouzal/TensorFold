@@ -4,10 +4,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.sm70.ds41_reject import BLOCK, BLOCK_TOKEN, TOKEN, resolve_block
-from tensorfold.cuda.device_sampling import lane_noise, policy_values, row_words, whole_row
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.deepseek_v4.cuda.dspark_serving import (
+from providerone.cuda.sm70.ds41_reject import BLOCK, BLOCK_TOKEN, TOKEN, resolve_block
+from providerone.cuda.device_sampling import lane_noise, policy_values, row_words, whole_row
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.deepseek_v4.cuda.dspark_serving import (
     REJECTION_ENV, SHARPEN, SHARPEN_ENV, STEER, STEER_ENV, block_rejection, proposal_law, rejects, verify_words)
 
 
@@ -65,7 +65,7 @@ def frame(rejection, flagged, recorder=None):
     """A verify shape's frame without a GPU: what it launches, in order."""
     import torch
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import SpecShape
+    from providerone.families.deepseek_v4.cuda.dspark_graph import SpecShape
 
     calls, logits = [], torch.empty(2, 3)
     step = SimpleNamespace(token_req=None, qsl=None, positions=None, ids=torch.empty(2))
@@ -115,7 +115,7 @@ def staging(rejection=True, bucket=3):
     import numpy as np
     import torch
 
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import REJECT_ROW, SpecShape
+    from providerone.families.deepseek_v4.cuda.dspark_graph import REJECT_ROW, SpecShape
 
     rows = REJECT_ROW + 1 if rejection else REJECT_ROW
     pages = {slot: range(64) for slot in range(8)}
@@ -130,7 +130,7 @@ def staging(rejection=True, bucket=3):
 
 
 def entry(slot, reject=0, noise=(5, 6)):
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import VerifyEntry
+    from providerone.families.deepseek_v4.cuda.dspark_graph import VerifyEntry
 
     return VerifyEntry(slot=slot, position=10, anchor=1, noise=noise, reject=reject)
 
@@ -147,7 +147,7 @@ def test_a_frame_is_flagged_exactly_when_a_staged_lane_is():
 
 @pytest.mark.parametrize("before,after", [(True, False), (False, True)])
 def test_a_run_ahead_frame_on_another_shape_takes_the_flag_with_the_staged_frame(before, after):
-    from tensorfold.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyOutput
+    from providerone.families.deepseek_v4.cuda.dspark_graph import FixedVerifyOwner, VerifyOutput
 
     (shape, row), (successor, _) = staging(), staging()
     shape.stage([entry(0, int(before)), entry(1)])

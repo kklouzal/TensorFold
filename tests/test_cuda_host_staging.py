@@ -5,14 +5,14 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import capacity
+from providerone.cuda import capacity
 
 GIB = capacity.GIB
 
 
 @pytest.fixture
 def startup(monkeypatch, default_memory_policy):
-    from tensorfold.cuda import build
+    from providerone.cuda import build
 
     memory = {"MemTotal": 16 * GIB, "MemAvailable": 8 * GIB}
     monkeypatch.setattr(capacity, "_meminfo", lambda: memory)
@@ -49,7 +49,7 @@ def test_insufficient_host_staging_refuses_even_when_gpu_fits(startup):
 @pytest.mark.parametrize("override,room", [(None, 6), ("2", 6), ("6", 2)])
 def test_host_staging_reserve(startup, monkeypatch, override, room):
     if override is not None:
-        monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", override)
+        monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", override)
     assert capacity.host_stream_bytes() == room * GIB
 
 
@@ -94,7 +94,7 @@ def test_a_unified_grant_is_available_memory_less_its_floor(startup, monkeypatch
     weights["target"] = capacity.Weights(GIB, GIB, 2 * GIB)
     monkeypatch.setattr(capacity, "unified", lambda torch: True)
     if override is not None:
-        monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", override)
+        monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", override)
     # the shared pool is available RAM less the floor, whether the default tenth of RAM or the override sized it
     floor = max(4 * GIB, total // 10) if override is None else int(float(override) * GIB)
     budget = max(0, host_free - floor)

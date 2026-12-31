@@ -6,7 +6,7 @@ import sys
 import pytest
 from tokenizers import Tokenizer, models, normalizers, pre_tokenizers, processors
 
-from tensorfold.token_metadata import load_tokenizer, resolve_eos
+from providerone.token_metadata import load_tokenizer, resolve_eos
 
 
 def write(directory, name, value):
@@ -57,7 +57,7 @@ def test_inference_tokenizer_disables_saved_batch_length_policies_only(tmp_path,
 
 
 def test_saved_batch_length_policies_do_not_disable_exact_segment_encoding(tmp_path):
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.server.segments import SegmentEncoder
 
     tok = Tokenizer(models.WordLevel({"[UNK]": 0, "<turn>": 1, "word": 2}, unk_token="[UNK]"))
     tok.pre_tokenizer = pre_tokenizers.WhitespaceSplit()
@@ -156,7 +156,7 @@ def test_family_default_applies_only_without_declared_eos(tmp_path):
 
 
 def test_metadata_resolvers_import_without_accelerator_runtime():
-    result = subprocess.run([sys.executable, "-c", ("import sys; import tensorfold.token_metadata, tensorfold.chat_metadata; "
+    result = subprocess.run([sys.executable, "-c", ("import sys; import providerone.token_metadata, providerone.chat_metadata; "
                              "assert not any(m in sys.modules for m in ('torch','triton','mlx'))")],
                             check=False, capture_output=True, text=True)
     assert result.returncode == 0, result.stderr

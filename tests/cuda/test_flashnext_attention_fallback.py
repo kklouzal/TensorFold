@@ -4,9 +4,9 @@ import pytest
 import torch
 
 from test_flashnext_sm70_family import _small_weights
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda.forward import commit, forward
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

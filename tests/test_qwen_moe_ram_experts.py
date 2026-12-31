@@ -7,8 +7,8 @@ from dataclasses import replace
 
 import pytest
 
-from tensorfold.cuda.capacity import SIZES
-from tensorfold.families.qwen3_5_moe import ram_experts as ram
+from providerone.cuda.capacity import SIZES
+from providerone.families.qwen3_5_moe import ram_experts as ram
 
 
 def checkpoint(path):

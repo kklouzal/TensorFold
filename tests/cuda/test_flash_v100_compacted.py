@@ -3,7 +3,7 @@ import json
 import threading
 import pytest
 import torch
-from tensorfold.cuda.sm70 import flash_v100_forward as fa
+from providerone.cuda.sm70 import flash_v100_forward as fa
 from tests.cuda.test_flash_v100_forward import native
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

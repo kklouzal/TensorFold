@@ -3,10 +3,10 @@
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_native as native
-from tensorfold.cuda.sm70 import attention_qualification as policy
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda.attention import AttnScratch
+from providerone.cuda.sm70 import attention_native as native
+from providerone.cuda.sm70 import attention_qualification as policy
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda.attention import AttnScratch
 
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")

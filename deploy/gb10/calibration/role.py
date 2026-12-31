@@ -29,13 +29,13 @@ from packaging.version import Version
 
 MODEL_OPT_COMMIT = "a851b028ecbd5f843eb1fc05b93cc2d0abed0de3"
 MODEL_OPT_SOURCE_TYPE = "incremental-git-bundle"
-MODEL_OPT_REPOSITORY = "https://github.com/kklouzal/TensorFold"
+MODEL_OPT_REPOSITORY = "https://github.com/kklouzal/ProviderOne"
 MODEL_OPT_UPSTREAM_REPOSITORY = "https://github.com/NVIDIA/Model-Optimizer"
 MODEL_OPT_UPSTREAM_COMMIT = "e352caca3c36236fc15adea2627a9d42788380c4"
 MODEL_OPT_BUNDLE_PATH = "deploy/gb10/calibration/modelopt-fork/modelopt-triton39.bundle"
 MODEL_OPT_BUNDLE_SHA256 = "adfee7d91e371c90eebe8c4da33c4eb1572760322187d8f67662990c34a9221d"
 BASE = "sha256:2a772b064f593ae9a4436562c4c26ceaa60cec55709992cbf966b74b16bc649c"
-GUARD = "/opt/tensorfold-pins/foundation_guard.py"
+GUARD = "/opt/providerone-pins/foundation_guard.py"
 PURE_BINDINGS = {"nvidia-modelopt", "nvidia-ml-py"}
 BUILD_TOOLS = {"setuptools-scm", "vcs-versioning"}
 
@@ -234,7 +234,7 @@ def seal_inputs(prefix: Path, manifest_path: Path) -> dict:
     tools = Path(__file__).resolve().parent
     result = {"manifest_sha256": sha(manifest_path), "files": tree(prefix),
               "tools": tree(tools), "requirements_sha256": sha(manifest_path.with_name("requirements.lock"))}
-    git_state = Path("/opt/tensorfold-calibration/git-state.json")
+    git_state = Path("/opt/providerone-calibration/git-state.json")
     if git_state.exists():
         result["git_state_sha256"] = sha(git_state)
     return result
@@ -280,7 +280,7 @@ def audit(prefix: Path, manifest: dict) -> None:
                 magic = stream.read(4)
             if magic == b"\x7fELF":
                 if native_helpers is None:
-                    from tensorfold_foundation_runtime import elf, provider_kind
+                    from providerone_foundation_runtime import elf, provider_kind
                     native_helpers = elf, provider_kind
                 elf, provider_kind = native_helpers
                 soname = elf(path)["soname"]
@@ -289,13 +289,13 @@ def audit(prefix: Path, manifest: dict) -> None:
 
 
 def provider_proof() -> None:
-    state = read(Path(os.environ["TF_FOUNDATION_STATE"]))
-    bootstrap = sys.modules.get("tensorfold_foundation_bootstrap")
+    state = read(Path(os.environ["P1_FOUNDATION_STATE"]))
+    bootstrap = sys.modules.get("providerone_foundation_bootstrap")
     expected = state["files"][state["runtime_profile_path"]]["sha256"]
     if (bootstrap is None or not bootstrap.RUNTIME_OWNERS
             or bootstrap.ACTIVE_PROFILE_SHA256 != expected):
         raise RuntimeError("producer lacks actual same-process managed foundation activation")
-    from tensorfold_foundation_runtime import mapped_runtime
+    from providerone_foundation_runtime import mapped_runtime
     mapped_runtime(state["runtime"], allow_vision=True)
 
 
@@ -391,12 +391,12 @@ def argument_parser() -> argparse.ArgumentParser:
         prepare_parser.add_argument(f"--{flag}", type=Path, required=True)
     prepare_parser.add_argument("--kind", choices=("producer", "build-tools"), default="producer")
     wheel_parser = commands.add_parser("check-wheels")
-    wheel_parser.add_argument("--manifest", type=Path, default=Path("/opt/tensorfold-calibration/manifest.json"))
+    wheel_parser.add_argument("--manifest", type=Path, default=Path("/opt/providerone-calibration/manifest.json"))
     wheel_parser.add_argument("--wheels", type=Path, required=True)
     for command in ("seal", "run"):
         action = commands.add_parser(command)
         for flag, default in (("prefix", "prefix"), ("manifest", "manifest.json"), ("seal", "seal.json")):
-            action.add_argument(f"--{flag}", type=Path, default=Path("/opt/tensorfold-calibration") / default)
+            action.add_argument(f"--{flag}", type=Path, default=Path("/opt/providerone-calibration") / default)
         if command == "run":
             action.add_argument("script")
             action.add_argument("script_args", nargs=argparse.REMAINDER)
@@ -420,7 +420,7 @@ def main() -> None:
             seal = read(args.seal)
             if seal != seal_inputs(args.prefix, args.manifest):
                 raise ValueError("calibration prefix seal changed")
-            if os.environ.get("TF_FOUNDATION_RUNTIME_PHASE") not in {"cpu", "cuda"}:
+            if os.environ.get("P1_FOUNDATION_RUNTIME_PHASE") not in {"cpu", "cuda"}:
                 raise RuntimeError("producer requires the original managed CPU/GPU guard launcher")
             # Check the effective union rather than installing/removing baseline packages.
             run_script(args.script, args.script_args, args.prefix, manifest, seal, args.manifest)

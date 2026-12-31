@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.capacity import Geometry
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.cuda.sm70 import attention_native
-from tensorfold.families.qwen4_exp.cuda import padded_linears
-from tensorfold.families.qwen4_exp.cuda import engine
+from providerone.cuda.capacity import Geometry
+from providerone.cuda.sm70 import family_ops
+from providerone.cuda.sm70 import attention_native
+from providerone.families.qwen4_exp.cuda import padded_linears
+from providerone.families.qwen4_exp.cuda import engine
 
 
 def geometry_wrapper(monkeypatch, streams, each, mtp, native):
@@ -26,7 +26,7 @@ def geometry_wrapper(monkeypatch, streams, each, mtp, native):
     monkeypatch.setattr(attention_native, "workspace_bytes", lambda rows, heads, dim, cap: rows*cap)
     base = Geometry(lambda cap: cap*10, 123, 7)
     observed = []
-    env = {"__package__": "tensorfold.families.qwen4_exp.cuda", "target_geometry":
+    env = {"__package__": "providerone.families.qwen4_exp.cuda", "target_geometry":
            lambda text, count, short=None: observed.append(text) or base, "tp": 8, "streams": streams,
            "each": each, "mtp": mtp, "rows0": 2048, "head_dim": 256,
            "concurrent": streams > 1, "row_envelope": lambda count: count * each,

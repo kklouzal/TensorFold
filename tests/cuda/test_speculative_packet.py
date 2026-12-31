@@ -6,9 +6,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda import speculative
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.penalties import History, Penalties
+from providerone.cuda import speculative
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.penalties import History, Penalties
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
@@ -73,7 +73,7 @@ def test_a_successful_readback_finishes_packet_work_before_releasing_source_owne
 @pytest.mark.parametrize("dtype", [torch.float32, torch.bfloat16])
 @pytest.mark.parametrize("guard", [1, 8, 32])
 def test_bound_native_q_bytes_and_same_config_replay_match_full256(monkeypatch, top_k, kind, dtype, guard):
-    from tensorfold.engine.rejection import proposal_row
+    from providerone.engine.rejection import proposal_row
 
     monkeypatch.setattr(speculative, "_PROPOSAL_GUARD", guard)
     logits = torch.randn((6, 4099), generator=torch.Generator(device="cuda").manual_seed(91),

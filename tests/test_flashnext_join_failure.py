@@ -12,12 +12,12 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.cuda.sampling import validate_policy  # noqa: E402 - optional backend admission precedes imports
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import multi  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.cuda.sampling import validate_policy  # noqa: E402 - optional backend admission precedes imports
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import multi  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 VOCAB = 8
 

@@ -5,9 +5,9 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.software_binding import issue_source_binding
-from tensorfold.families.qwen4_exp.cuda.history_owner import OwnerBuffers
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.cuda.sm70.software_binding import issue_source_binding
+from providerone.families.qwen4_exp.cuda.history_owner import OwnerBuffers
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_native_owner_adapter import _weights
 
 

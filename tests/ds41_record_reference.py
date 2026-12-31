@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
-from tensorfold.cuda.sm70.ds41_reject import BINS, BLOCK, BONUSES, DRAFTS, FACTORS, RECORD_SHAPE
+from providerone.cuda.sm70.ds41_reject import BINS, BLOCK, BONUSES, DRAFTS, FACTORS, RECORD_SHAPE
 
 U64 = (1 << 64) - 1
 BINS_AT = 2 * DRAFTS * (1 + len(FACTORS))

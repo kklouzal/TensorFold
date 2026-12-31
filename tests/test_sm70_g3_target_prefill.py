@@ -4,11 +4,11 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
-from tensorfold.families.qwen4_exp.cuda import gdn_prefill_policy as policy
-from tensorfold.families.qwen4_exp.cuda.forward import Cut
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda import gdn_chunk64_prefill as adapter
+from providerone.families.qwen4_exp.cuda import gdn_prefill_policy as policy
+from providerone.families.qwen4_exp.cuda.forward import Cut
+from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+from providerone.families.qwen4_exp.cuda.state import State
 from tests.test_sm70_gdn_chunk64_prefill import cpu_prepared, cpu_state
 
 
@@ -141,7 +141,7 @@ def test_actual_pbuf_capacity_is_not_attention_role_minimum_or_layer_multiplied(
 
 
 def test_new_mode_is_numeric_and_absent_baseline_spec_is_unchanged():
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import RN_KERNEL_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_preparation import RN_KERNEL_FAMILY
     base = {'kernel_family':RN_KERNEL_FAMILY,'rn_heads_per_block':12,'graph_family':'uncaptured',
             'graph_budget_bytes':0,'trial':True}
     original = parse_preparation(base)
@@ -156,7 +156,7 @@ def test_new_mode_is_numeric_and_absent_baseline_spec_is_unchanged():
 
 @pytest.mark.parametrize('codec_fails',[False,True])
 def test_actual_target_compute_owns_phase_and_preserves_final_codec_check(monkeypatch,codec_fails):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, forward
+    from providerone.families.qwen4_exp.cuda import compact_indexer, forward
 
     prepared,tensors,_,segs,cuts = prepared_group(monkeypatch)
     buffers = SimpleNamespace(prefill=True,split=None,ids=torch.zeros(6,dtype=torch.long),
@@ -199,8 +199,8 @@ def test_actual_target_compute_owns_phase_and_preserves_final_codec_check(monkey
 
 
 def test_requested_capability_fails_before_native_initialization_when_host_authority_absent(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.cuda.sm70 import gdn_chunk64
+    from providerone.cuda import capacity
+    from providerone.cuda.sm70 import gdn_chunk64
 
     owner = policy.Owner(policy.Request.parse(request()),policy.forecast(geometry(),256,256,policy.Request.parse(request())))
     def missing_authority(*args,**kwargs):raise MemoryError('host physical authority unavailable')
@@ -227,8 +227,8 @@ def test_reader_registration_failure_rolls_back_prior_readers_and_preserves_prim
 def test_requested_missing_gdn_package_is_a_clear_cold_failure_not_fallback(monkeypatch):
     from importlib.metadata import PackageNotFoundError
 
-    from tensorfold.cuda import capacity
-    from tensorfold.cuda.sm70 import gdn_chunk64
+    from providerone.cuda import capacity
+    from providerone.cuda.sm70 import gdn_chunk64
 
     selected = policy.Request.parse(request())
     owner = policy.Owner(selected,policy.forecast(geometry(),256,256,selected))
@@ -274,7 +274,7 @@ def test_explicit_worker_handoff_reuses_compiled_set_and_refuses_live_group(monk
 
 @pytest.mark.parametrize('version',['legacy','rn12','aten'])
 def test_existing_closed_teacher_contracts_cannot_admit_g3_as_transport(version):
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import RN_KERNEL_FAMILY
+    from providerone.families.qwen4_exp.cuda.owner_preparation import RN_KERNEL_FAMILY
     from tools import v100_target_window_teacher as window
 
     value = {'kernel_family':RN_KERNEL_FAMILY,'rn_heads_per_block':12,'graph_family':'uncaptured',

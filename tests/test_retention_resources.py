@@ -6,8 +6,8 @@ import sys
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.retention_resources import (
     continuation_payload_bytes, finalize_retention_resources, retained_constraint_reason,
     HostBaseline, native_sync_control_payload, native_sync_data_payload, require_native_payload_runtime,
     retained_recovery_extra, retention_device_resources,
@@ -18,7 +18,7 @@ from tensorfold.families.qwen4_exp.cuda.retention_resources import (
 def resource_decoder(context=128, *, copy=False):
     """Use the actual enqueue reservation query without device resources."""
     pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     decoder = object.__new__(MultiDecoder)
     decoder.capacity, decoder.depth = context + 3, 2
@@ -69,7 +69,7 @@ def test_native_control_and_rpc_are_global_and_do_not_re_add_manifest_backing():
 
 
 def test_native_data_extra_bounds_selected_vector_growth_without_repaying_python_or_pinned():
-    from tensorfold.cuda.store_fields import MAX_KEY_BYTES
+    from providerone.cuda.store_fields import MAX_KEY_BYTES
 
     def allocated_peak(payload):
         # Independent selected-STL recurrence from the pinned source evidence:
@@ -124,7 +124,7 @@ def test_native_payload_source_identity_dispatch_keeps_actual_runtime_proof(monk
 
 def test_native_payload_bound_rejects_different_actual_runtime_content(monkeypatch, tmp_path):
     pytest.importorskip("torch")
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
+    from providerone.families.qwen4_exp.cuda import execution_identity
 
     wrong = tmp_path / "libstdc++.so.6.fake"
     wrong.write_bytes(b"not the selected ELF")
@@ -144,7 +144,7 @@ def test_native_payload_bound_requires_finite_existing_hard_fd_limit(monkeypatch
 
 @pytest.mark.parametrize("variant", ["implementation", (3, 12, 3), (3, 14, 2), (3, 15, 1), (3, 15, 3), (3, 16, 0)])
 def test_new_unique_native_payload_rejects_unproved_python_layout_before_native_reads(monkeypatch, variant):
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
+    from providerone.families.qwen4_exp.cuda import execution_identity
 
     def forbidden(*_args):
         pytest.fail("unsupported Python must refuse before process/native identity reads")
@@ -169,7 +169,7 @@ def test_recovery_allowance_reuses_existing_authority_without_baseline_double_ch
 
 
 def test_runtime_device_limits_and_header_delta_share_actual_boundary_credit():
-    from tensorfold.families.qwen4_exp.cuda.media_mtp import boundary_resources
+    from providerone.families.qwen4_exp.cuda.media_mtp import boundary_resources
 
     slots, keep, points = 3, 2, 4
     policy = RetentionPolicy("gpu", slots, 10)
@@ -296,7 +296,7 @@ def test_native_constraint_gate_preserves_unconfigured_and_nonretained_gpu_paths
 
 
 def test_finalizer_checks_global_remaining_room_and_freezes_actual_frontend(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
 
     calls = []
     def admit(total, *, materialized_owned_bytes):
@@ -335,7 +335,7 @@ def test_resource_arithmetic_refuses_unrepresentable_commitments_before_allocati
 
 
 def test_runtime_record_admits_exactly_the_selected_build(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+    from providerone.families.qwen4_exp.cuda import retention_resources as resources
 
     facts = resources._CPYTHON
     assert facts.version == (3, 15, 2)
@@ -359,7 +359,7 @@ def test_runtime_record_admits_exactly_the_selected_build(monkeypatch):
 
 
 def test_projections_have_no_compiled_depth_and_pay_failure_notes():
-    from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+    from providerone.families.qwen4_exp.cuda import retention_resources as resources
 
     policy = resources._JsonPayloadPolicy("payload-fixture", (), sys.getrecursionlimit(), 8192)
     for n in (0, 7, 20000, 1 << 20, 96 << 20):
@@ -379,7 +379,7 @@ def test_projections_have_no_compiled_depth_and_pay_failure_notes():
 
 
 def test_selected_note_bound_covers_actual_worst_key_reprs():
-    from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+    from providerone.families.qwen4_exp.cuda import retention_resources as resources
 
     # Apostrophes double in repr; one printable astral character widens it to UCS4.
     key = "\U0001F600" + "'" * 4000 + '"'
@@ -401,7 +401,7 @@ def test_selected_note_bound_covers_actual_worst_key_reprs():
 def test_certified_encoder_notes_need_both_the_walker_and_the_stack_proof():
     from dataclasses import replace
 
-    from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+    from providerone.families.qwen4_exp.cuda import retention_resources as resources
 
     base = resources._JsonPayloadPolicy("payload-fixture", (), sys.getrecursionlimit(), 8192)
     contained = replace(base, contained_encoder_failures=True)

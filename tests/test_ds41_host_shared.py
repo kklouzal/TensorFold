@@ -19,13 +19,13 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
+from providerone.families.qwen4_exp.cuda.prefix_index import compact
 from tests.test_deepseek_v41_prefix import _fill, _rows, _target
 from tests.test_ds41_host_persist import IDENTITY, MIB, _Rig
 
 torch = pytest.importorskip("torch")
 
-MEMFD = "tensorfold-host-prefix"
+MEMFD = "providerone-host-prefix"
 
 
 # ------------------------------------------------------------------------------------------------- harness
@@ -119,7 +119,7 @@ class _Cudart:
 
 def _cuda(monkeypatch, refuse=lambda name: False) -> _Cudart:
     """host_arena sees a device (its page-lock calls go to the stub); nothing else does."""
-    from tensorfold.cuda import host_arena
+    from providerone.cuda import host_arena
 
     stub = _Cudart(refuse)
 
@@ -135,7 +135,7 @@ def _cuda(monkeypatch, refuse=lambda name: False) -> _Cudart:
 
 
 def _arenas(world, cap):
-    from tensorfold.cuda.host_arena import HostArena
+    from providerone.cuda.host_arena import HostArena
     return [HostArena(cap, shared=(r, world.gather(r))) for r in range(world.n)]
 
 
@@ -222,8 +222,8 @@ def test_a_refused_unregistration_is_raised_and_every_chunk_is_still_released(mo
 def test_a_vote_refused_by_another_rank_releases_the_mapped_chunk(monkeypatch):
     """SlotState.hgrow: this rank mapped the chunk, another rank's vote refuses it: drop_last unmaps and unlocks it
     and the capacity becomes what is pinned (the startup pin's refusal, ``prefix.SlotState.hpin``)."""
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
     stub = _cuda(monkeypatch)
@@ -244,10 +244,10 @@ def _pair(monkeypatch, persist=(None, None), cap=32 * MIB, shared=True, identica
     """(rank 0's rig, rank 1's SlotState over its own pool): rank 1 follows every announcement of rank 0. Shared: one
     arena mapped by both (pinned whole first, as at startup); else rank 1's own. ``identical``: rank 1's pool starts
     as rank 0's does (``_chain`` fills both alike)."""
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
-    from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.gemma4.sm70 import prefix_host as gemma_host
+    from providerone.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
 
     monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
     monkeypatch.setattr(gemma_host.HostTier, "_snap", staticmethod(     # no device copy of the logits on CPU
@@ -467,7 +467,7 @@ def test_the_per_rank_tier_issues_no_extra_collective(monkeypatch):
 def test_stats_name_the_one_copy_bytes_without_per_rank(monkeypatch):
     """K3: one copy every rank maps is not a per-rank byte count: /stats keys drop ``_per_rank`` and add ``shared``;
     Prometheus keeps its series names, says so in their help and adds ``prefix_host_shared 1``."""
-    from tensorfold.server import metrics, stats
+    from providerone.server import metrics, stats
 
     rig, _follower = _pair(monkeypatch)
     rig.spill(rig.chain(640, 3, base=40_000))
@@ -502,8 +502,8 @@ def test_stats_name_the_one_copy_bytes_without_per_rank(monkeypatch):
 # ------------------------------------------------------------------------------------------------- persistence
 def _identity(target):
     """The engine's identity fields the converter reads (``DS41Engine._kv_identity``) over a test target."""
-    from tensorfold.families.deepseek_v4.cuda.prefix import SlotState
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+    from providerone.families.deepseek_v4.cuda.prefix import SlotState
+    from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
     layout = target.pool.layout
     return dict(IDENTITY, regions={str(k): list(v) for k, v in sorted(layout.regions.items())},
@@ -512,7 +512,7 @@ def _identity(target):
 
 
 def _persists(root, identity, shared):
-    from tensorfold.families.deepseek_v4.cuda.prefix import open_persist
+    from providerone.families.deepseek_v4.cuda.prefix import open_persist
     return tuple(open_persist(root, identity, rank, 2, 1 << 40, shared=shared) for rank in range(2))
 
 
@@ -528,8 +528,8 @@ def _write(monkeypatch, root, *, shared, identical=True):
 
 def _restore_both(root, identity, *, shared=True, cap=32 * MIB):
     """Both ranks' startup restore at once (threads; every collective through one ``_World``) -> [(meta, state)]."""
-    from tensorfold.cuda import kv_persist
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import kv_persist
+    from providerone.families.deepseek_v4.cuda import prefix
 
     world = _World()
     persists = _persists(root, identity, shared)
@@ -615,7 +615,7 @@ def test_ranks_whose_tables_name_different_chunks_restore_nothing_and_wait_for_n
 @pytest.mark.parametrize("written, reading", [(True, False), (False, True)])
 def test_a_one_copy_image_and_a_per_rank_image_are_not_read_as_each_other(monkeypatch, tmp_path, capsys, written,
                                                                           reading):
-    from tensorfold.families.deepseek_v4.cuda.prefix import open_persist
+    from providerone.families.deepseek_v4.cuda.prefix import open_persist
 
     assert "host_shared" not in open_persist(tmp_path / "plain", IDENTITY, 0, 1, 1 << 40).identity   # unchanged
     root = tmp_path / "kv"
@@ -702,7 +702,7 @@ def test_the_converter_refuses_while_a_server_holds_the_directory(monkeypatch, t
 
 
 def test_an_interrupted_conversion_leaves_the_per_rank_image(monkeypatch, tmp_path):
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     tool = _tool()
     root = tmp_path / "kv"
@@ -761,7 +761,7 @@ def test_the_converter_validates_the_image_before_reading_payloads(monkeypatch, 
     ("gemma4", 8, {}, "DeepSeek-V4.1"),
 ])
 def test_serve_options_validate_the_shared_flag(tmp_path, model_type, tp, fields, error):
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
 
     family = SimpleNamespace(title="Test family", model_type=model_type,
                              package=SimpleNamespace(cuda_engine=lambda *a, **k: None, CUDA_TP8=True))
@@ -774,9 +774,9 @@ def test_serve_options_validate_the_shared_flag(tmp_path, model_type, tp, fields
 
 
 def test_the_flag_reaches_the_engine_and_is_off_by_default(monkeypatch, tmp_path):
-    from tensorfold import cli
-    from tensorfold.cuda import precision, prompt_precision
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone import cli
+    from providerone.cuda import precision, prompt_precision
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     class Reached(Exception):
         pass

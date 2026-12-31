@@ -1,8 +1,8 @@
 """Producer-stop/cancel-retirement order; CPU stand-ins, no target effects."""
 import pytest
 
-from tensorfold.cuda import health
-from tensorfold.server.cancellation import RequestCancelled
+from providerone.cuda import health
+from providerone.server.cancellation import RequestCancelled
 from tests.test_cuda_canonical_publication import app
 from tests.test_gemma_cuda_engine import _engine
 from tests.test_gemma_dflash_graph import engine_for, runtime as runtime  # pytest fixture re-export

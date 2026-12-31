@@ -20,7 +20,7 @@ seconds for the client to end.
 partial file stays as evidence. If the last `fsync` fails, the new file can exist although it is not safely on disk, so the existence of a file alone proves
 nothing.
 
-The helper uses `tensorfold.cleanup`. A run from a frozen source packet must include `gb10_io.py` and that module.
+The helper uses `providerone.cleanup`. A run from a frozen source packet must include `gb10_io.py` and that module.
 
 ```sh
 python3 -B -m pytest tests/test_gb10_controller_io.py -q

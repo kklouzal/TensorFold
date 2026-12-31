@@ -13,10 +13,10 @@ import pytest
 torch = pytest.importorskip("torch")
 pytestmark = pytest.mark.torch
 
-from tensorfold.families.qwen4_exp.cuda import gguf_mtp_weights as mtp  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import attach, byte_plan  # noqa: E402
-from tensorfold.gguf_file import GGUFCheckpoint, _shard  # noqa: E402 - keep imports behind the optional Torch guard
-from tensorfold.families.qwen4_exp.gguf import decode_rows, metadata_config, token_id_identity  # noqa: E402
+from providerone.families.qwen4_exp.cuda import gguf_mtp_weights as mtp  # noqa: E402
+from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import attach, byte_plan  # noqa: E402
+from providerone.gguf_file import GGUFCheckpoint, _shard  # noqa: E402 - keep imports behind the optional Torch guard
+from providerone.families.qwen4_exp.gguf import decode_rows, metadata_config, token_id_identity  # noqa: E402
 
 
 def _string(value):
@@ -51,7 +51,7 @@ def fixture(tmp_path, *, world=8, rank=3, mutate=None, vocabulary_copies=False, 
     target = SimpleNamespace(cfg=local, meta={"full": full}, device=torch.device("cpu"),
                              embed=object(), head=object(), mtp=None)
     if etp is not None:
-        from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
+        from providerone.families.qwen4_exp.expert_partition import ExpertPartition
 
         partition = ExpertPartition(world, rank, experts, full.moe_width, etp)
         if partition.groups > 1:
@@ -197,7 +197,7 @@ def test_unknown_tensor_is_not_ignored(tmp_path):
 
 
 def test_full_companion_never_reads_or_materializes_vocabulary_copies(tmp_path, monkeypatch):
-    from tensorfold.cuda.direct_read import Reader
+    from providerone.cuda.direct_read import Reader
 
     target, file, _ = fixture(tmp_path, vocabulary_copies=True)
     checkpoint = GGUFCheckpoint.open(file)
@@ -272,7 +272,7 @@ def test_shared_token_identity_rejects_invalid_role_metadata(field, value):
 
 @pytest.mark.parametrize("directory", [False, True])
 def test_mtp_only_source_preparation_uses_its_own_role_without_trunk_or_ple(tmp_path, monkeypatch, directory):
-    from tensorfold.families.qwen4_exp.position_profile import (
+    from providerone.families.qwen4_exp.position_profile import (
         _source, prepare_position_vectors, resolve_position_profile,
     )
 
@@ -333,7 +333,7 @@ def test_mtp_role_metadata_rejects_incompatible_physical_source(tmp_path, change
 
 
 def test_configured_floating_mtp_source_keeps_its_config_with_unrelated_gguf(tmp_path):
-    from tensorfold.families.qwen4_exp.position_profile import _source
+    from providerone.families.qwen4_exp.position_profile import _source
 
     raw = {"model_type": "qwen4_exp", "text_config": {"head_dim": 8, "hidden_size": 64,
            "max_position_embeddings": 262144, "rope_parameters": {"rope_theta": 10000000.,
@@ -347,7 +347,7 @@ def test_configured_floating_mtp_source_keeps_its_config_with_unrelated_gguf(tmp
 
 @pytest.mark.parametrize("change", [None, "theta", "reference", "sections"])
 def test_bound_mtp_validates_own_source_role_before_payload(tmp_path, monkeypatch, change):
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     def declared(metadata, _entries):
         metadata["qwen4exp.context_length"] = 262144
@@ -385,8 +385,8 @@ def test_same_vocabulary_size_does_not_admit_different_token_ids(tmp_path):
 
 def test_shared_materializer_preserves_target_leaf_order_hc_aliases_and_router_staging(tmp_path, monkeypatch):
     import weakref
-    from tensorfold.cuda.direct_read import Reader
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
+    from providerone.cuda.direct_read import Reader
+    from providerone.families.qwen4_exp.cuda import gguf_weights
 
     target, file, source = fixture(tmp_path)
     prototype, _, _ = mtp.model_plan(target, file, tp=(3, 8))
@@ -437,8 +437,8 @@ def test_shared_materializer_preserves_target_leaf_order_hc_aliases_and_router_s
 
 
 def test_shared_materializer_invokes_expert_and_table_owners_once(tmp_path):
-    from tensorfold.cuda.direct_read import Reader
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
+    from providerone.cuda.direct_read import Reader
+    from providerone.families.qwen4_exp.cuda import gguf_weights
 
     target, file, _ = fixture(tmp_path)
     prototype, _, _ = mtp.model_plan(target, file, tp=(3, 8))
@@ -462,8 +462,8 @@ def test_shared_materializer_invokes_expert_and_table_owners_once(tmp_path):
 def test_actual_artifact_plan_when_explicitly_supplied():
     import os
 
-    selected = os.environ.get("TENSORFOLD_TEST_MTP_GGUF")
-    target_metadata = os.environ.get("TENSORFOLD_TEST_TARGET_METADATA_GGUF")
+    selected = os.environ.get("PROVIDERONE_TEST_MTP_GGUF")
+    target_metadata = os.environ.get("PROVIDERONE_TEST_TARGET_METADATA_GGUF")
     if not selected or not target_metadata:
         pytest.skip("optional pinned companion and actual target metadata not supplied")
     full = SimpleNamespace(hidden=2560, layers=48, heads=24, kv_heads=2, head_dim=256,
@@ -494,7 +494,7 @@ def test_actual_artifact_plan_when_explicitly_supplied():
 @pytest.mark.parametrize("etp", [2, 4, 8])
 @pytest.mark.parametrize("rank", range(8))
 def test_mtp_descriptors_byteplan_and_hc_aliases_match_expanded_row_oracle(tmp_path, monkeypatch, etp, rank):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights
     from test_flashnext_gguf_weights import row_runs_reference
 
     target, path, _ = fixture(tmp_path, rank=rank, experts=8, etp=etp)

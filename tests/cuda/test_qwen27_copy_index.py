@@ -2,7 +2,7 @@
 
 import random
 
-from tensorfold.families.qwen3_5.cuda.decode import CopyIndex, copy_chain, next_copy_rows
+from providerone.families.qwen3_5.cuda.decode import CopyIndex, copy_chain, next_copy_rows
 
 
 def test_index_matches_full_scan_as_context_grows():

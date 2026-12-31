@@ -17,12 +17,12 @@ pytest.importorskip("triton")
 
 from tokenizers import Tokenizer, models
 
-from tensorfold.cuda import allocation_bound, capacity, expert_pin, geometry, kv_arena, precision, prompt_precision
-from tensorfold.cuda.nvfp4 import cache_a4
-from tensorfold.families.qwen3_5.cuda import multi, nvfp4_load, nvfp4_memory
-from tensorfold.families.qwen3_5_moe import dflash_metadata, ram_experts
-from tensorfold.families.qwen3_5_moe.cuda import chain_graphs, dflash, weights
-from tensorfold.families.qwen3_5_moe.cuda.nvfp4_engine import QwenNvfp4MoeEngine
+from providerone.cuda import allocation_bound, capacity, expert_pin, geometry, kv_arena, precision, prompt_precision
+from providerone.cuda.nvfp4 import cache_a4
+from providerone.families.qwen3_5.cuda import multi, nvfp4_load, nvfp4_memory
+from providerone.families.qwen3_5_moe import dflash_metadata, ram_experts
+from providerone.families.qwen3_5_moe.cuda import chain_graphs, dflash, weights
+from providerone.families.qwen3_5_moe.cuda.nvfp4_engine import QwenNvfp4MoeEngine
 
 GIB = 1 << 30
 ALLOCATION_OVERHEAD = 2 << 20
@@ -217,7 +217,7 @@ def startup(tmp_path, monkeypatch):
     monkeypatch.setattr(ram_experts, "runtime_geometry", runtime)
     monkeypatch.setattr(dflash_metadata, "draft_geometry", draft_runtime)
     monkeypatch.setattr(multi.MultiDecoder, "calibrate", calibrate)
-    monkeypatch.setattr("tensorfold.cuda.scheduler.Scheduler", Scheduler)
+    monkeypatch.setattr("providerone.cuda.scheduler.Scheduler", Scheduler)
     return state
 
 
@@ -434,7 +434,7 @@ def test_admission_failure_retires_bootstrap_and_preserves_primary(startup, fail
                             "pins-close"]
     assert not state.loads and not state.drafts and engine.expert_cache is state.caches[0]
     if cleanup_fails:
-        assert primary.__cause__ is cleanup and engine in primary._tensorfold_retained_owners
+        assert primary.__cause__ is cleanup and engine in primary._providerone_retained_owners
         assert not engine._closed and not state.caches[0].closed and not state.pins[0].closed
         state.pin_close_error = None
         engine.close()

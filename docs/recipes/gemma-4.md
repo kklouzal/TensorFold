@@ -29,15 +29,15 @@ What the lanes can do:
 Checkpoint: `AEON-7/Gemma-4-26B-A4B-it-Uncensored-NVFP4`. Drafter: `z-lab/gemma-4-26B-A4B-it-DFlash`. Download both completely before
 the start; the server does not run Python code from a checkpoint.
 
-The checkpoint was calibrated for FP4 activations, so it needs an SM 12.x GPU (Blackwell) and `--precision checkpoint`. TensorFold keeps
+The checkpoint was calibrated for FP4 activations, so it needs an SM 12.x GPU (Blackwell) and `--precision checkpoint`. ProviderOne keeps
 the original FP4 codes, block scales and calibration. Embedding, head, router and vision weights stay BF16.
 
 ```sh
-tensorfold serve /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
+providerone serve /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
   --drafter /models/gemma4-dflash --drafter-bits 8 --draft-rows 5 \
   --parallel 1 --context 262144 --vision --host 0.0.0.0 --port 8888 \
   --name gemma4-26b --thinking --thinking-budget 0 \
-  --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja
+  --chat-template deploy/gb10/gemma4-chat-template-providerone-20261218.jinja
 ```
 
 On a GB10, use the container: [`compose.gemma4.yaml`](../../deploy/gb10/compose.gemma4.yaml) with a copy of
@@ -55,7 +55,7 @@ under [chat template](#chat-template).
 | `--kv-dtype` | `rotorquant8-norm` | Smaller KV, see below. The default is `bf16`. |
 | `--prefix-cache-bytes` | bytes, `0` = off | Budget of the prompt archive. Default: room for three copies of a full context. |
 | `--thinking-budget` | `0` | No limit from the server; a request can set its own. |
-| `TENSORFOLD_MEMORY_RESERVE_GIB` | `16` | Memory a GB10 keeps free for the rest of the machine. |
+| `PROVIDERONE_MEMORY_RESERVE_GIB` | `16` | Memory a GB10 keeps free for the rest of the machine. |
 
 Four more options are off by default. The GB10 service sets all of them (recorded 2026-11-11):
 
@@ -79,7 +79,7 @@ Four more options are off by default. The GB10 service sets all of them (recorde
 RotorQuant changes the output: stored keys and values carry a small error. The quality comparison with BF16 on this lane (teacher-forced
 scores, recall in long contexts) was never run. Only the compressed-tensors NVFP4 checkpoint accepts these formats. The attention kernels
 read the packed rows directly, and rollback, prefix restore and graph replay give the same bits
-([kernel contract](../../src/tensorfold/families/gemma4/cuda/rotor_attention.py)).
+([kernel contract](../../src/providerone/families/gemma4/cuda/rotor_attention.py)).
 
 ### Measured on a GB10
 
@@ -108,11 +108,11 @@ On 2026-10-18, a 512-token coding reply took 41.16 and 41.37 tok/s without draft
 
 ## One GPU, MLX affine weights
 
-TensorFold reads the original MLX projections in groups of 64, 4-bit or mixed 4/6-bit, without requantizing them. This path was tested
+ProviderOne reads the original MLX projections in groups of 64, 4-bit or mixed 4/6-bit, without requantizing them. This path was tested
 part by part; a full-model start, output check and speed measurement on CUDA were never recorded.
 
 ```sh
-tensorfold serve /models/gemma4 --backend cuda --drafter /models/gemma4-dflash \
+providerone serve /models/gemma4 --backend cuda --drafter /models/gemma4-dflash \
   --drafter-bits 16 --draft-rows 16 --parallel 1 --context 0 --vision \
   --host 0.0.0.0 --port 8888 --name gemma4-26b
 ```
@@ -126,7 +126,7 @@ tensorfold serve /models/gemma4 --backend cuda --drafter /models/gemma4-dflash \
 ## Eight V100s (TP8/ETP4)
 
 The same AEON checkpoint on eight V100-SXM2-32GB GPUs of one host. DeepSeek-V4.1 has used that machine since 2026-12-20, so this lane is
-paused: its code, tests and scripts stay, and it returns to service by starting it. Code: `src/tensorfold/families/gemma4/sm70/`.
+paused: its code, tests and scripts stay, and it returns to service by starting it. Code: `src/providerone/families/gemma4/sm70/`.
 
 V100s have no FP4 or BF16 tensor cores. The FP4 weights are decoded exactly in the kernels and multiplied with FP16 activations; residuals,
 norms and sums are FP32. Replies therefore differ from the GB10's in the last bits.
@@ -143,7 +143,7 @@ Two ways:
 python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/gemma4-nvfp4 --backend cuda --precision checkpoint \
   --drafter /models/gemma4-dflash --drafter-bits 8 --parallel 32 --context 262144 \
   --kv-dtype rotorquant8-norm --name gemma4-26b-a4b --thinking --thinking-budget 0 --vision \
-  --chat-template deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja --host 0.0.0.0 --port 8000
+  --chat-template deploy/gb10/gemma4-chat-template-providerone-20261218.jinja --host 0.0.0.0 --port 8000
 ```
 
 The host-RAM tier is pinned at startup. If proactive compaction is off on the host, run `sudo sysctl vm.compact_memory=1` once just
@@ -161,9 +161,9 @@ before each start ([host settings](../../README.md#required-host-settings-for-de
 | `--prefix-host-bytes B` | 64 GiB over the eight GPUs, at most a quarter of free RAM | Host-RAM tier for kept chats; `0` turns it off. |
 | `--kv-persist-dir DIR` | off | Keeps chats over a restart. See [below](#keep-chats-over-a-restart). |
 | `--no-graphs` | off | Runs without captured CUDA graphs. |
-| `TF_SMALL_GATHER_BYTES` | 262144 | Fast NVLink path for small sums, set by the engine itself (6.2 to 5.0 ms per step without drafts). |
-| `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS` | built-in table | Rows by batch width, for experiments. |
-| `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` | built in | From how many requests drafting pauses while a prompt fills. |
+| `P1_SMALL_GATHER_BYTES` | 262144 | Fast NVLink path for small sums, set by the engine itself (6.2 to 5.0 ms per step without drafts). |
+| `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS` | built-in table | Rows by batch width, for experiments. |
+| `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` | built in | From how many requests drafting pauses while a prompt fills. |
 
 Refused here: `--parallel` above 32, `--kv-key-dtype`, `--kv-value-dtype`, `--vision-urls`, `--vision-offload`, and the one-GPU options
 `--delta4-head`, `--prepare-global-prompt`, `--dflash-head-w4a16`, `--clip-sampled-verification`, `--lossless-head`, `--prefix-cache-bytes`,
@@ -250,16 +250,16 @@ drafting work made decoding faster still, step by step: [history](../records/per
 
 ## Chat template
 
-Use [`gemma4-chat-template-tensorfold-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja) with
+Use [`gemma4-chat-template-providerone-20261218.jinja`](../../deploy/gb10/gemma4-chat-template-providerone-20261218.jinja) with
 `--chat-template`, on one GPU and on eight V100s. It was checked live on the V100s and not yet on a GB10.
 
 | Template | Tool results | Next agent step reuses the last reply |
 | --- | --- | --- |
 | The checkpoint's own | in a `tool` turn that the model was not trained on; the thought of a tool call is lost | no |
 | [Google's current one](../../deploy/gb10/gemma4-chat-template-google-4d7ae498.jinja) | in the trained format | no |
-| `tensorfold-20261218` | in the trained format, and tool parameters are written out completely | yes; with thinking on, only if the client sends `reasoning_content` back |
+| `providerone-20261218` | in the trained format, and tool parameters are written out completely | yes; with thinking on, only if the client sends `reasoning_content` back |
 
-[What each version changes](../records/gemma4-cuda-validation.md#chat-template-tensorfold-20261218). Harness checks the template's fingerprint, so
+[What each version changes](../records/gemma4-cuda-validation.md#chat-template-providerone-20261218). Harness checks the template's fingerprint, so
 update its pin when you change the file.
 
 A request turns thinking off with `chat_template_kwargs.enable_thinking=false`. For Harness, use the container's entrypoint: it adds
@@ -288,5 +288,5 @@ On one GPU a fixed seed with the same settings repeats the drafted reply ([check
 - [Several requests on eight V100s](../records/gemma4-sm70-concurrency.md) and the
   [throughput work of 2026-11-15](../records/gemma4-sm70-throughput-20261115.md).
 - [Measurement archive](../records/measurement-archive.md#gemma-4-26b-a4b-aeon-nvfp4-on-eight-v100s-2026-11-15).
-- [Measurements on Apple Silicon](https://github.com/kklouzal/TensorFold/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/gemma-4.md#what-decides-the-speed)
+- [Measurements on Apple Silicon](https://github.com/kklouzal/ProviderOne/blob/ffc4fa7f6c3def9d8e046078994a702a37f8a5bd/docs/recipes/gemma-4.md#what-decides-the-speed)
   from the removed MLX backend.

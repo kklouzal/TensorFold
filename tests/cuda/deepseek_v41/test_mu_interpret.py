@@ -54,7 +54,7 @@ def test_mu_reindex_and_topk_under_triton_interpreter():
 
 @pytest.mark.skipif(triton is None, reason="needs triton (interpreter mode)")
 def test_mu_reindex_tp8_index_heads_under_triton_interpreter():
-    """TensorFold TP8: 4 indexer heads per rank (scores incl. FP32 out, and the select glue)."""
+    """ProviderOne TP8: 4 indexer heads per rank (scores incl. FP32 out, and the select glue)."""
     out = _run("mu_reindex_check.py", "scores", "select", DS41MU_INDEX_HEADS="4")
     for name in ("scores", "select"):
         assert f"{name} OK" in out

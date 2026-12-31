@@ -12,7 +12,7 @@ qualified captures retain an independent original per-query Torch oracle.
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_native, family_ops as ops
+from providerone.cuda.sm70 import attention_native, family_ops as ops
 from test_sm70_attention_native import inputs, query_reference, reference
 
 

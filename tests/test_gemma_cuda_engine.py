@@ -7,7 +7,7 @@ from itertools import pairwise
 from types import SimpleNamespace
 
 import pytest
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine, _accepted, _prefill_end, _prompt_ids
+from providerone.families.gemma4.cuda.engine import Gemma4Engine, _accepted, _prefill_end, _prompt_ids
 
 
 @pytest.mark.parametrize("prompt", [[], [True], [1.0], [-1], [16], "1"])
@@ -40,7 +40,7 @@ def _effective_cpu(logits, sampling):
     """Fixture probability boundary; shared sampler extraction has its own CUDA/numerical controls."""
     import numpy as np
 
-    from tensorfold.engine.rejection import proposal_row
+    from providerone.engine.rejection import proposal_row
 
     return [proposal_row(row.float().numpy(), np.arange(row.numel()), sampling) for row in logits]
 
@@ -48,7 +48,7 @@ def _effective_cpu(logits, sampling):
 def _engine(monkeypatch, *, with_head=True):
     torch = pytest.importorskip("torch")
     import numpy as np
-    from tensorfold.engine.exact_sampling import choose
+    from providerone.engine.exact_sampling import choose
 
     class State:
         def __init__(self):
@@ -80,7 +80,7 @@ def _engine(monkeypatch, *, with_head=True):
             self.tokens, self.prompt_rows = [], []
             self.high_water, self.poisoned = 0, False
 
-    from tensorfold.families.gemma4.cuda.state import State as CacheState
+    from providerone.families.gemma4.cuda.state import State as CacheState
     for name in ('cache_group_bytes', 'cache_export_rows', 'cache_import_rows', 'cache_finish_restore'):
         setattr(State, name, getattr(CacheState, name))
 
@@ -137,7 +137,7 @@ def _engine(monkeypatch, *, with_head=True):
         def restore(self, snap):
             self.taps = list(snap)
 
-    from tensorfold.families.gemma4.cuda.dflash import DraftState as CacheDraft
+    from providerone.families.gemma4.cuda.dflash import DraftState as CacheDraft
     for name in ('cache_group_bytes', 'cache_export_rows', 'cache_import_rows'):
         setattr(Draft, name, getattr(CacheDraft, name))
 
@@ -170,7 +170,7 @@ def _engine(monkeypatch, *, with_head=True):
             if len(proposals) > 2:
                 proposals[2] = (proposals[2] + 1) % 19
             def packet(row, count, sampling, first_position, history=None):
-                from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+                from providerone.engine.rejection import ChainPacket, ProbabilityRow
                 # An intentionally unaware deterministic proposal is valid q: target rejection corrects it.
                 tokens = tuple(proposals[:count])
                 return ChainPacket(tokens, tuple(ProbabilityRow([t], [1.0]) for t in tokens), first_position)
@@ -208,11 +208,11 @@ def _engine(monkeypatch, *, with_head=True):
         engine._draft.values = [torch.empty((400, 1, 1), dtype=torch.bfloat16)]
     engine._run_lock, engine._closed_lock = threading.Lock(), threading.Lock()
     engine._stream = SimpleNamespace(synchronize=lambda: None)
-    from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+    from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
     engine._prefix_archive = GemmaPrefixArchive(engine, 1 << 20)
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
-    monkeypatch.setattr("tensorfold.cuda.sampling.sample_rows", sample)
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", _effective_cpu)
+    monkeypatch.setattr("providerone.cuda.sampling.sample_rows", sample)
+    monkeypatch.setattr("providerone.cuda.sampling.effective_rows", _effective_cpu)
     # Delivery math oracle follows the real frontend-deferral route. Each
     # logical test request owns/cancels its own intent; no response postpass
     # can hide a decode/rollback bug. Dedicated integration controls test raw
@@ -247,7 +247,7 @@ def _assert_prompt_path(engine, prompt):
 ])
 def test_prefill_progress_includes_cached_tokens(monkeypatch, with_head, cached, total, processed):
     engine = _engine(monkeypatch, with_head=with_head)
-    monkeypatch.setattr("tensorfold.families.gemma4.cuda.engine.PREFILL_ROWS", 4)
+    monkeypatch.setattr("providerone.families.gemma4.cuda.engine.PREFILL_ROWS", 4)
     prompt = [3] * total
     if cached:
         engine._prefill(prompt[:cached], None, None, time.perf_counter())
@@ -272,10 +272,10 @@ def test_prefill_progress_includes_cached_tokens(monkeypatch, with_head, cached,
 
 @pytest.mark.parametrize("with_head", [False, True])
 def test_cached_prefill_progress_cancellation_keeps_the_published_prefix(monkeypatch, with_head):
-    from tensorfold.server.cancellation import RequestCancelled
+    from providerone.server.cancellation import RequestCancelled
 
     engine = _engine(monkeypatch, with_head=with_head)
-    monkeypatch.setattr("tensorfold.families.gemma4.cuda.engine.PREFILL_ROWS", 4)
+    monkeypatch.setattr("providerone.families.gemma4.cuda.engine.PREFILL_ROWS", 4)
     prefix, prompt = [3] * 5, [3] * 15
     engine._prefill(prefix, None, None, time.perf_counter())
     reports = []
@@ -313,7 +313,7 @@ def test_companion_prompt_role_covers_tiny_turn_suffix_and_cached_extension(monk
 @pytest.mark.parametrize("sampled", [False, True])
 def test_dflash_rejections_and_prompt_resume_keep_request_contract(monkeypatch, sampled):
     engine = _engine(monkeypatch)
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     sampling = Sampling(seed=912, temperature=.7, top_k=7, top_p=.9) if sampled else None
 
     def run(prompt, draft):
@@ -348,14 +348,14 @@ def test_exact_drafter_preserves_greedy_and_accepts_sampled_target_law(monkeypat
     """A drafter equal to the target proposes its argmax at anchor + 1 + j, penalized as the target's verify rows
     are. Greedy keeps serial output; sampled equal-q/p proposals all accept under their actual target law."""
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda import speculative
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.penalties import Penalties
+    from providerone.cuda import speculative
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.penalties import Penalties
     engine = _engine(monkeypatch)
     monkeypatch.undo()                      # the real CUDA sampler's host rule, on CPU scores
     monkeypatch.setattr(torch.cuda, "stream", lambda stream: nullcontext())
-    monkeypatch.setattr("tensorfold.cuda.sampling.validate_rows", lambda logits, positions, sampling: None)
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", _effective_cpu)
+    monkeypatch.setattr("providerone.cuda.sampling.validate_rows", lambda logits, positions, sampling: None)
+    monkeypatch.setattr("providerone.cuda.sampling.effective_rows", _effective_cpu)
     sampling = Sampling(seed=4321, **policy) if policy is not None else None
     penalties = Penalties(presence=0.8, frequency=0.4, repetition=1.2) if penalized else None
 
@@ -411,8 +411,8 @@ def test_exact_drafter_preserves_greedy_and_accepts_sampled_target_law(monkeypat
 @pytest.mark.parametrize("sampled", [False, True])
 def test_penalized_rows_keep_target_contract_with_unaware_drafts(monkeypatch, sampled):
     """Proposals that ignore the penalties are still verified against penalized rows (each by its path)."""
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.penalties import Penalties
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.penalties import Penalties
     engine = _engine(monkeypatch)
     sampling = Sampling(seed=5, temperature=.8, top_k=9, top_p=.95) if sampled else None
 
@@ -493,7 +493,7 @@ def test_constraint_masks_accepted_chain_without_mutating_cached_logits(monkeypa
     engine.generate(prompt, 1, None, lambda tokens: None)
     before = engine._prefill(prompt, None, None, time.perf_counter())[1].clone()
     output = []
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     sampling = Sampling(seed=5, temperature=.7, top_k=7, top_p=.9) if sampled else None
     engine.generate(prompt, 11, sampling, lambda tokens: output.extend(tokens), constraint=Constraint(), stop_eos=False)
     assert output == [6] * 11
@@ -504,7 +504,7 @@ def test_constraint_masks_accepted_chain_without_mutating_cached_logits(monkeypa
 def test_arbitrary_interior_next_turn_lcp_equals_fresh_prefill(monkeypatch, sampled):
     """A chat next turn re-renders the previous reply without the generation prompt's suffix: the shared prefix
     ends at the last turn marker, where a checkpoint resumes; replies equal a cold engine's."""
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     sampling = Sampling(seed=5, temperature=.7, top_k=7, top_p=.9) if sampled else None
     turn = 11
     first = [3, 1, 4, turn, 1, 5, 9]            # ... <|turn> model <generation suffix>
@@ -532,8 +532,8 @@ def test_arbitrary_interior_next_turn_lcp_equals_fresh_prefill(monkeypatch, samp
 @pytest.mark.parametrize("budget", [2, 3, 8, 9, 17, 35])
 @pytest.mark.parametrize("penalized", [False, True])
 def test_sampled_logical_packets_keep_prefix_across_reply_budgets_and_cache(monkeypatch, budget, penalized):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.penalties import Penalties
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.penalties import Penalties
 
     engine = _engine(monkeypatch)
     sampling = Sampling(seed=173, temperature=.8, top_k=0, top_p=.91, min_p=.01)
@@ -564,8 +564,8 @@ def test_sampled_logical_packets_keep_prefix_across_reply_budgets_and_cache(monk
 @pytest.mark.parametrize("sampled_eos", [False, True])
 def test_sampled_terminal_eos_or_residual_stays_pending_outside_committed_taps(monkeypatch, sampled_eos):
     torch = pytest.importorskip("torch")
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.rejection import ChainPacket, ProbabilityRow
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.rejection import ChainPacket, ProbabilityRow
 
     engine = _engine(monkeypatch)
     engine.eos = (6,)
@@ -591,7 +591,7 @@ def test_sampled_terminal_eos_or_residual_stays_pending_outside_committed_taps(m
 
 
 def test_sampled_probability_failure_never_publishes_speculative_context(monkeypatch):
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     engine = _engine(monkeypatch)
     policy = Sampling(seed=271, temperature=.7, top_k=7)
@@ -601,11 +601,11 @@ def test_sampled_probability_failure_never_publishes_speculative_context(monkeyp
     def failed(_logits, _sampling):
         raise ValueError("invalid effective probability row")
 
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", failed)
+    monkeypatch.setattr("providerone.cuda.sampling.effective_rows", failed)
     with pytest.raises(ValueError, match="invalid effective probability"):
         engine.generate(prompt, 17, policy, lambda t: output.extend(t), stop_eos=False)
     assert len(output) == 1 and engine._owner is None and engine.prefix_cache_identity(prompt).position == len(prompt)
-    monkeypatch.setattr("tensorfold.cuda.sampling.effective_rows", _effective_cpu)
+    monkeypatch.setattr("providerone.cuda.sampling.effective_rows", _effective_cpu)
     resumed, fresh = [], []
     engine.generate(prompt, 17, policy, lambda t: resumed.extend(t), stop_eos=False)
     other = _engine(monkeypatch)
@@ -641,8 +641,8 @@ def test_graph_runner_serves_decode_rounds_and_prefill_stays_eager(monkeypatch, 
 def test_graph_startup_prepares_the_smallest_grid_even_when_the_context_caps_it(context, smallest):
     pytest.importorskip("torch")
     pytest.importorskip("triton")
-    from tensorfold.families.gemma4.cuda.graphs import Graphs
-    from tensorfold.families.gemma4.cuda.state import GLOBAL_CHUNK
+    from providerone.families.gemma4.cuda.graphs import Graphs
+    from providerone.families.gemma4.cuda.state import GLOBAL_CHUNK
 
     state = SimpleNamespace(context=context, position=0)
     state.rollback = lambda position: setattr(state, "position", position)
@@ -713,9 +713,9 @@ def _native_metadata_cache(monkeypatch):
     import json
     from pathlib import Path
     import torch
-    from tensorfold.families.gemma4.cuda.state import State, capacity_bytes, PREFILL_ROWS
-    from tensorfold.families.gemma4.cuda.weights import Config
-    from tensorfold.families.gemma4.cuda.dflash import DraftState
+    from providerone.families.gemma4.cuda.state import State, capacity_bytes, PREFILL_ROWS
+    from providerone.families.gemma4.cuda.weights import Config
+    from providerone.families.gemma4.cuda.dflash import DraftState
     cfg = Config.from_dict(json.loads((Path(__file__).parent / 'fixtures/gemma26b_modelopt_metadata.json').read_text())['raw'])
     engine = _engine(monkeypatch)
     engine.context_window = 262144
@@ -735,7 +735,7 @@ def _native_metadata_cache(monkeypatch):
             return torch.empty((1, cfg.vocab), dtype=torch.bfloat16, device='meta')
     engine.target = Target()
     engine._append_head = lambda draft, result, ids, **kwargs: setattr(draft, 'length', draft.length + len(ids))
-    from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+    from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
     engine._prefix_archive = GemmaPrefixArchive(engine, budget)
     return engine
 
@@ -773,7 +773,7 @@ def test_native_40k_conversation_survives_short_interleaving_when_byte_budget_al
 
 
 def test_cancelled_prefill_preserves_prior_backing_and_only_committed_input_rows(monkeypatch):
-    from tensorfold.server.cancellation import RequestCancelled
+    from providerone.server.cancellation import RequestCancelled
     engine = _engine(monkeypatch)
     old = [1, 2]
     engine.generate(old, 1, None, lambda tokens: None)
@@ -798,11 +798,11 @@ def test_positive_archive_credit_must_fund_core_index_before_runtime(tmp_path, m
 
 @pytest.mark.parametrize("with_head", [False, True])
 def test_teacher_forcing_scores_every_prompt_and_forced_row_with_or_without_drafts(monkeypatch, with_head):
-    """/v1/tensorfold/score on one GPU: the forced reply is emitted, prompt row p - 1 scores prompt[p], reply row
+    """/v1/providerone/score on one GPU: the forced reply is emitted, prompt row p - 1 scores prompt[p], reply row
     scores its forced token (drafted or serial, the same values), and a non-reuse request computes its prompt cold."""
     torch = pytest.importorskip("torch")
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.engine.probabilities import TeacherForcing
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.engine.probabilities import TeacherForcing
 
     engine = _engine(monkeypatch, with_head=with_head)
     prompt, forced = [3, 1, 4, 1, 5, 9, 2, 6], [5, 3, 5, 8, 9, 7, 9, 3, 2, 3, 8, 4]

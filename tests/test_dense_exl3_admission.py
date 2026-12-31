@@ -17,9 +17,9 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-CAPACITY = ROOT / "src/tensorfold/cuda/capacity.py"
-LOADER = ROOT / "src/tensorfold/families/qwen3_5/cuda/exl3_load.py"
-FORMAT = ROOT / "src/tensorfold/cuda/exl3/format.py"
+CAPACITY = ROOT / "src/providerone/cuda/capacity.py"
+LOADER = ROOT / "src/providerone/families/qwen3_5/cuda/exl3_load.py"
+FORMAT = ROOT / "src/providerone/cuda/exl3/format.py"
 
 
 def functions(path, names, namespace=None):
@@ -104,7 +104,7 @@ class DenseAdmissionContract(unittest.TestCase):
     def admit(self, callback=None, *, unified=False, host_free=1 << 30):
         c = self.capacity
         build = SimpleNamespace(refuse_old_gpu=lambda floor: None)
-        cuda = ModuleType("tensorfold.cuda")
+        cuda = ModuleType("providerone.cuda")
         cuda.build = build
         c.floor = lambda model_dir: 120
         c.config = lambda model_dir: {"max_position_embeddings": 256}
@@ -113,7 +113,7 @@ class DenseAdmissionContract(unittest.TestCase):
         c.available_bytes = lambda torch, **kwargs: 1024
         c.page_room = lambda torch: None
         c.estimate_weights = lambda *args, **kwargs: c.Weights(100, 50, 0)
-        with patch.dict(sys.modules, {"tensorfold.cuda": cuda}):
+        with patch.dict(sys.modules, {"providerone.cuda": cuda}):
             return c.admit(Path("metadata-only"), 128, True, object(), c.Geometry(lambda slots: slots, 0),
                            lambda name, info: (1, 0), weight_estimator=callback)
 
@@ -256,7 +256,7 @@ class DenseAdmissionContract(unittest.TestCase):
             self.assertGreaterEqual(got["GPU_staging"], max(0, width - 4) * 10064 + 40000)
 
     def test_engine_estimator_selection_is_discrete_exl3_text_only(self):
-        engine = ROOT / "src/tensorfold/families/qwen3_5/cuda/engine.py"
+        engine = ROOT / "src/providerone/families/qwen3_5/cuda/engine.py"
         cls = next(n for n in ast.parse(engine.read_text()).body if isinstance(n, ast.ClassDef) and n.name == "Qwen27Engine")
         init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == "__init__")
         branch = next(n for n in init.body if isinstance(n, ast.If) and isinstance(n.test, ast.Name)

@@ -9,8 +9,8 @@ torch = pytest.importorskip('torch')
 pytest.importorskip('triton')
 
 from test_gemma_cuda_dflash import make_fixture, taps_for  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.gemma4.cuda.dflash import DFlash  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.gemma4.cuda.dflash import DFlash  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='native CUDA graph qualification')
 

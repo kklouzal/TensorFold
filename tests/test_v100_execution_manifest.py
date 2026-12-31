@@ -12,8 +12,8 @@ PACKETS = Path(__file__).resolve().parents[1] / "deploy/v100/execution-profiles"
 
 @pytest.mark.parametrize("lanes,count", [(24, 171), (32, 227)])
 def test_tracked_packet_is_the_rule_catalogue_and_loads_as_preparation(lanes, count):
-    from tensorfold.families.qwen4_exp.cuda.exact_graph_policy import DEMAND_POLICY, parse_policy
-    from tensorfold.families.qwen4_exp.cuda.owner_preparation import parse_preparation
+    from providerone.families.qwen4_exp.cuda.exact_graph_policy import DEMAND_POLICY, parse_policy
+    from providerone.families.qwen4_exp.cuda.owner_preparation import parse_preparation
 
     packet = json.loads((PACKETS / f"sc117-tp8etp4-mtp4-p{lanes}.preparation.json").read_text(encoding="utf-8"))
     assert parse_preparation(packet) is not None

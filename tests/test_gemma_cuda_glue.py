@@ -10,8 +10,8 @@ if not torch.cuda.is_available():
 
 import torch.nn.functional as F  # noqa: E402
 
-from tensorfold.families.gemma4.cuda import glue  # noqa: E402
-from tensorfold.families.gemma4.cuda.forward import ct_rms_norm, rms_norm  # noqa: E402
+from providerone.families.gemma4.cuda import glue  # noqa: E402
+from providerone.families.gemma4.cuda.forward import ct_rms_norm, rms_norm  # noqa: E402
 
 DEV = torch.device("cuda", 0)
 EPS = 1e-6
@@ -78,7 +78,7 @@ def ordered_slots_reference(y, picks, weights):
 
 @pytest.mark.parametrize('rows', [1, 2, 3, 4, 5])
 def test_legacy_combine_keeps_independent_ordered_bf16_rounding_words(rows):
-    from tensorfold.families.gemma4.cuda.nvfp4_experts import _combine
+    from providerone.families.gemma4.cuda.nvfp4_experts import _combine
     import triton
 
     dims, slots = 2816, 8

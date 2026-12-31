@@ -4,8 +4,8 @@ import json
 
 import pytest
 
-from tensorfold.server import request_body
-from tensorfold.server.request_body import LONG_URL, loads
+from providerone.server import request_body
+from providerone.server.request_body import LONG_URL, loads
 
 LONG = "data:image/png;base64," + "iVBORw0KGgo+/=" * (LONG_URL // 14 + 1)
 OTHER = LONG[:-3] + "ABC"

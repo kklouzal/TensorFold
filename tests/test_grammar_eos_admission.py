@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tensorfold.server.errors import RequestError
+from providerone.server.errors import RequestError
 from tests.test_cuda_admission import http_server, post
 from tests.test_strict_tools import ScriptEngine, _app, tool
 from tests.test_strict_tools import grammars as grammars

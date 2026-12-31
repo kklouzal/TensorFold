@@ -21,7 +21,7 @@ else:
     import gemma_shared_prefix_qualify as core
     import openai_protocol as protocol
 
-SCHEMA = 'tensorfold.gemma-native-capacity-input-v1'
+SCHEMA = 'providerone.gemma-native-capacity-input-v1'
 CONTEXT, PROMPT, OUTPUT, TAIL = 262144, 262128, 16, 4096
 MODEL_REVISION = '90c8601b1a439497bc15d8fba9e52990b45ea0cb'
 TOKENIZER_SHA = '9d0e1c859267d7cded7ad6c23bbb72a838536716fa4c37a3f5671b7918f59de4'
@@ -117,7 +117,7 @@ def boundary_ids(client, spec):
 
 
 def validate_native(result, *, temperature, ignore_eos, previous=None):
-    stats, ids = result['tensorfold'], result['tensorfold'].get('token_ids')
+    stats, ids = result['providerone'], result['providerone'].get('token_ids')
     core.require(type(ids) is list and all(type(token) is int and 0 <= token < 262144 for token in ids),
                  'actual bounded native output IDs required')
     core.require(result['prompt'] == PROMPT and result['output'] == len(ids)
@@ -160,7 +160,7 @@ def run(client, spec, stage='all', *, rows=None):
                 actual = validate_native(result, temperature=temperature, ignore_eos=ignore_eos, previous=previous)
                 previous = actual
                 row = {'name': name, 'sampling': {key: body[key] for key in ('temperature', 'seed', 'ignore_eos')},
-                       'ids_sha256': digest(actual), 'usage': result['usage'], 'server': result['tensorfold'],
+                       'ids_sha256': digest(actual), 'usage': result['usage'], 'server': result['providerone'],
                        'ordinary_eos_proven': not ignore_eos and result['finish'] == 'stop'}
                 row['settlement'] = settle(client, name)
                 rows.append(row)
@@ -179,7 +179,7 @@ def main(argv=None):
     args = parser.parse_args(argv)
     spec = load_inputs(args.inputs, args.inputs_sha256)
     out = core.Evidence(args.out)
-    result = {'schema': 'tensorfold.gemma-native-capacity-result-v1', 'passed': False,
+    result = {'schema': 'providerone.gemma-native-capacity-result-v1', 'passed': False,
         'input_sha256': args.inputs_sha256, 'historical_oracle_sources': HISTORICAL,
         'arm': args.arm, 'stage': args.stage, 'endpoint': args.base_url, 'cases': [],
         'tool_sha256': hashlib.sha256(core.read_bound(Path(__file__), core.CAP)).hexdigest(),

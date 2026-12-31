@@ -6,9 +6,9 @@ import weakref
 import pytest
 
 torch = pytest.importorskip('torch')
-from tensorfold.cuda.nvfp4.format import LinearMetadata  # noqa: E402
-from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8Linear, Fp8BlockLinear  # noqa: E402
-from tensorfold.families.gemma4.cuda.dense_packed import PackedProjection, PackedProjectionSpec  # noqa: E402
+from providerone.cuda.nvfp4.format import LinearMetadata  # noqa: E402
+from providerone.cuda.nvfp4.linear import Fp4Linear, Fp8Linear, Fp8BlockLinear  # noqa: E402
+from providerone.families.gemma4.cuda.dense_packed import PackedProjection, PackedProjectionSpec  # noqa: E402
 
 
 def spec(kind='nvfp4', activation=True, reciprocal=False):
@@ -185,7 +185,7 @@ def test_failed_registration_releases_owned_partial_buffer_aliases(fake_cuda, mo
 def test_loading_preserves_stored_codes_and_global_conventions(monkeypatch, reciprocal, activation):
     descriptor, headers, _ = spec(activation=activation, reciprocal=reciprocal)
     payload = {}
-    from tensorfold.families.gemma4.cuda.dense_packed import DTYPES
+    from providerone.families.gemma4.cuda.dense_packed import DTYPES
     for suffix, (dtype, shape) in headers.items():
         payload[suffix] = torch.ones(shape, dtype=torch.float32).to(DTYPES[dtype])
     payload['weight_global_scale' if reciprocal else 'weight_scale_2'].fill_(2)
@@ -212,7 +212,7 @@ def test_loading_preserves_stored_codes_and_global_conventions(monkeypatch, reci
 
 def test_loading_invalid_payload_refuses_before_kernel_or_pack(monkeypatch):
     descriptor, headers, _ = spec()
-    from tensorfold.families.gemma4.cuda.dense_packed import DTYPES
+    from providerone.families.gemma4.cuda.dense_packed import DTYPES
     payload = {suffix: torch.ones(shape, dtype=torch.float32).to(DTYPES[dtype])
                for suffix, (dtype, shape) in headers.items()}
     monkeypatch.setattr(Fp4Linear, 'from_checkpoint', lambda *_: pytest.fail('invalid payload reached kernel pack'))
@@ -234,7 +234,7 @@ def test_prepared_fp8_globals_are_validated_at_public_constructor(fake_cuda, fie
 
 def test_native_architecture_validation_does_not_strip_or_admit_quantized_storage():
     import copy
-    from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig
+    from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig
     from test_gemma4_e4b import e4b_config
     raw = e4b_config()
     raw['quantization_config'] = {'quant_method': 'modelopt', 'quant_algo': 'NVFP4'}

@@ -58,7 +58,7 @@ def _exact(a, b):
     (1, 2, 256, 512, 1024, 2, False, False),
 ])
 def test_linear_attention_matches_explicit_position_scan(rows, heads, dim, slots, base, window, noncausal, half):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(20261115)
     q = (torch.randn(rows * heads, dim, device="cuda") * 0.2).half()
@@ -83,7 +83,7 @@ def test_linear_attention_matches_explicit_position_scan(rows, heads, dim, slots
 
 @pytest.mark.parametrize("rows,dim", [(1, 256), (5, 128), (16, 512)])
 def test_ring_attention_keeps_visible_key_at_unrelated_physical_index(rows, dim):
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
 
     torch.manual_seed(20261116)
     heads, slots, base, window = 2, 2048, 2, 2

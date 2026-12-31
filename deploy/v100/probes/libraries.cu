@@ -1,4 +1,4 @@
-// Source-built library/header/SM70 contract. No TensorFold performance claim.
+// Source-built library/header/SM70 contract. No ProviderOne performance claim.
 #include "cuda_probe_resources.cuh"
 #include <cublas_v2.h>
 #include <cublasLt.h>

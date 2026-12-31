@@ -5,7 +5,7 @@ import pytest
 
 @pytest.fixture(name="cpu_effective_rows")
 def effective_rows_on_cpu(monkeypatch):
-    from tensorfold.cuda import sampling
+    from providerone.cuda import sampling
 
     def cpu_metadata(logits, positions, policy):
         assert not logits.is_cuda and logits.ndim == 2 and logits.shape[0] == len(positions)

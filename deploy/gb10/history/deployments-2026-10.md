@@ -40,7 +40,7 @@ the interrupted whole run remains incomplete. Long-context capacity and two-GPU
 execution remain separate. This does not
 replace the recorded deployed service or inherit the older profile's capacity assumptions.
 
-New builds from the maintained `python-0.6` integration use TensorFold **0.6.6**.
+New builds from the maintained `python-0.6` integration use ProviderOne **0.6.6**.
 The Harness checks both the installed package version and module version,
 validates its preparation interfaces, and binds the CUDA HTTP factory and its
 server export together. Native authentication also covers `/v1/tokenize`.
@@ -109,7 +109,7 @@ retained stopped as `qwen38-flash-next-tf-rollback-rq6-20261014`. See
 
 The service now runs source `fd0205a0eb7959ebd71cfa83da56c53c4a17d09e` in ARM64
 image `sha256:da53a063ac505851a60457b9bfdf03fff59c448e30c2c062189649a83042148d`
-(`tensorfold-gb10-fork:local`), container `86d986371bdc…`, cut over at
+(`providerone-gb10-fork:local`), container `86d986371bdc…`, cut over at
 2026-10-14T00:53:11Z. It adds the decode and prompt-pass stages that the
 [2026-10-13 GB10 A/B](../../../docs/records/optimization-validation.md) kept: one-launch
 and multi-CTA sparse-attention select, static round tables with captured CUDA
@@ -117,7 +117,7 @@ graphs, one host wait a step, late n-gram reads, programmatic dependent launch
 and the RotorQuant 6 prompt-pass gather. Its kernel sources equal the A/B
 image's. Only the image and a new kernel-cache bind
 (`cache-python-0.6-perf-20261013`) changed; that release used the then-default
-512 MiB `TENSORFOLD_MULTI_GRAPH_MIB` and `TENSORFOLD_MEMORY_RESERVE_GIB=6`. Startup
+512 MiB `PROVIDERONE_MULTI_GRAPH_MIB` and `PROVIDERONE_MEMORY_RESERVE_GIB=6`. Startup
 reported 96.76 GiB within the 112.31 GiB budget, 31.0 GiB for stream caches,
 14.22 GiB for one stream at the full 1,048,576 window, and 61 verify and 30 MTP
 step graphs in 504 MiB. A same-configuration test container and then the
@@ -136,7 +136,7 @@ audit cache directory). See
 
 The service now runs source `cadcae5ce7e729cc4e6eadae44552f9b02dd1985` in ARM64
 image `sha256:ca62f8944734e5526b099a4cd1801d58a043af372e32196a01f747276f136e74`
-(`tensorfold-gb10-fork:local`), container `3a8d027f2753…`. It adds the audit
+(`providerone-gb10-fork:local`), container `3a8d027f2753…`. It adds the audit
 waves (reply correctness, fp32 logits, prefix-cache retention and kept points,
 keepalive/cancel) and, by owner decision, stores keys and values as
 `rotorquant6-norm` instead of `rotorquant8-norm`, with a new kernel-cache bind.
@@ -157,10 +157,10 @@ memory as well.
 
 The service now runs source `9acb28c395683a7b2fddc70904942396f902c7ca` in ARM64
 image `sha256:55a38d8985529e21370a6fd2acd4b7f8c88106661c01b7224f41e671d502d71f`
-(`tensorfold-gb10-fork:local`), container
+(`providerone-gb10-fork:local`), container
 `d58000d027c802b00cca345b24022cf0e7eb40ff2bde7e56ed0305a9c7146847`. It changes
 only the Harness launcher: `/v1/tokenize` replies now carry the discovery
-metadata ([API](../../../docs/api.md)). The installed TensorFold package, entrypoint scripts,
+metadata ([API](../../../docs/api.md)). The installed ProviderOne package, entrypoint scripts,
 dependencies, Compose arguments, environment, binds and limits are unchanged.
 Live tokenization returned the fingerprint of the served template and its
 reasoning efforts, with tokens identical to the previous service; a complete
@@ -173,7 +173,7 @@ thinking-off maintenance against it. See
 
 ## Python integration deployment, 2026-10-12
 
-The service ran **TensorFold 0.6.6**, source
+The service ran **ProviderOne 0.6.6**, source
 `2edfaa515d85ca48a57365552f38a97a17123c3c`, in qualified ARM64 image
 `sha256:8e1fe707502d99e8565af2900bd862847141a9da30779b208c239cbb21ee44be`.
 Later qualification-only documentation does not substitute a different image.
@@ -204,7 +204,7 @@ Compose ownership. Its immutable image is
 `sha256:5b6627ba69d9cd7107016b55e37503a356e108a1ef5ec91bf6ce7740b478efec`.
 Stop and verify retirement of the active service before starting that rollback
 on the same port. Manage the service through this maintained Python
-checkout's Compose file; the default `tensorfold-gb10-fork:local` tag now points
+checkout's Compose file; the default `providerone-gb10-fork:local` tag now points
 to the bridge image above. Keep both image IDs and cache directories.
 See [the deployment receipt](receipts/deployment-python-20261012.json) for exact identities,
 settings, successful checks and coverage limits.
@@ -222,7 +222,7 @@ vision/video, thinking and resource limits were preserved. Its last image was
 the qualified Python deployment above. This configuration was introduced by
 three Compose argument changes on 2026-10-10; the Python image replacement on
 2026-10-12 retains those values. The existing Compose project name
-`tensorfold-gb10-yarn2` is retained to preserve service ownership.
+`providerone-gb10-yarn2` is retained to preserve service ownership.
 
 Startup identifies the two effective KV formats and **1.1386294** rotary
 amplitude. The runtime reports **17.47 GiB** for one complete full-window growing
@@ -262,14 +262,14 @@ resident-memory figure. The selected built artifacts are:
 | Application wheel SHA256 | `4ea0280726172616432a20f770ffd4fdbd98be7ceadf1d1915267ae2ebbae391` |
 
 All **465 packaged source files** were audited. The selected image is tagged
-`tensorfold-gb10-fork:local`; the immutable image ID above identifies the tested
+`providerone-gb10-fork:local`; the immutable image ID above identifies the tested
 build rather than a later documentation commit or rebuild.
 The maintained [deployment receipt](receipts/deployment-20261010.json) records the exact
 configuration, measurements, completed checks and evidence identities.
 
 That earlier plain Compose deployment preserved **four slots**, **524,288 configured
 prompt-plus-reply tokens**, **YaRN-2**, INT8 K/V, MTP-4/confidence 0.5,
-`TENSORFOLD_MTP_COPY=1`, SSD n-gram reads, vision/video, thinking and the existing
+`PROVIDERONE_MTP_COPY=1`, SSD n-gram reads, vision/video, thinking and the existing
 sampler defaults. The memory and swap limits remain **114 GiB** with no extra
 swap budget. The CPU set `5-9,15-19` retains the ten fast cores. Selected changes
 are **2,048 prefill rows** and **20 compiler jobs**; a job limit does not prove
@@ -373,7 +373,7 @@ CPython 3.15.2 port status (2026-11-17): the AMD64 inputs come from a native
 3.15.2 resolver report, and the AMD64 `verification` and `runtime` targets built
 natively on a non-GB10 x86 host, passing every Dockerfile gate (selection,
 interpreter and add-on checks, owned pyyaml/xgrammar builds, seal, full audits,
-`pip check`, the installed TensorFold/xgrammar import). In-image CPU tests,
+`pip check`, the installed ProviderOne/xgrammar import). In-image CPU tests,
 native-provider proof and any GPU execution (Blackwell sm_121 included) are
 unrun. The ARM64 inputs were generated natively
 on GB10 (`476fbeea`) and re-locked on 2026-12-01 ([ARM64 refresh](foundation-refresh-20261201.md));
@@ -411,7 +411,7 @@ eight explicit skips in the separate baked batch. The earlier qualified-fixture 
 establish a new ARM64/GB10 run.
 
 In those earlier images, cuDNN used the complete hash-pinned wheel provider. Build-time aliases in
-`/opt/tensorfold-cudnn` cover its major, minor and full-version SONAME lookups;
+`/opt/providerone-cudnn` cover its major, minor and full-version SONAME lookups;
 that directory leads the library search path. The NGC inference base has a
 reduced cuDNN library set, so ordinary wheel-directory precedence can mix
 providers and omit the precompiled Conv3d engine needed by the vision tower.
@@ -429,7 +429,7 @@ separate from the earlier images' `cache-python-0.6-perf-20261013`,
 `cache-python-0.6-audit-20261013`, `cache-python-0.6-2edfaa51` and `cache` binds.
 Retain those old directories for their recorded rollback images. Refreshed
 managed images derive cache identity from the sealed foundation and installed
-TensorFold wheel; do not force them into these old override paths. Use a new
+ProviderOne wheel; do not force them into these old override paths. Use a new
 `KERNEL_CACHE` directory for each subsequent image replacement; matching ABI or module names alone do not
 establish native artifact compatibility. These deployment overrides do not
 change the generic image defaults or authorize sharing native caches with AMD64.
@@ -476,7 +476,7 @@ needs validation; the warnings are retained rather than suppressed.
 
 ### Cutover of 2026-10-10 and the retained rollback containers
 
-That Compose project is named `tensorfold-gb10-yarn2`, separating the
+That Compose project is named `providerone-gb10-yarn2`, separating the
 retained native fork container from the managed service. After its controlled
 cutover, the service was managed from this repository with
 `docker compose -f deploy/gb10/compose.yaml up -d`, or restarted with

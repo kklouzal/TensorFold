@@ -86,7 +86,7 @@ def test_reference_tampering_is_rejected(references, mutation):
     elif mutation == 'result':
         path = target / 'result.json'
         value = json.loads(path.read_text())
-        value['tensorfold']['token_ids'][0] = 999
+        value['providerone']['token_ids'][0] = 999
     elif mutation == 'budget':
         path = target / 'request.json'
         value = json.loads(path.read_text())
@@ -173,13 +173,13 @@ class Client:
             return dict(intentionally_incomplete=True)
         value = response(body['max_tokens'])
         if self.kv_dtype != 'int8':
-            value['tensorfold']['cached'] = 0
+            value['providerone']['cached'] = 0
         if self.mutation == 'cold-leak':
-            value['tensorfold']['cached'] = 1
+            value['providerone']['cached'] = 1
         if self.mutation == 'mismatch' and label == 'seeded-code-s19-serial':
-            value['tensorfold']['token_ids'][0] = 999
+            value['providerone']['token_ids'][0] = 999
         if self.mutation == 'recovery' and label == 'prefix-recovery-reuse':
-            value['tensorfold']['cached'] = 0
+            value['providerone']['cached'] = 0
         return value
 
 

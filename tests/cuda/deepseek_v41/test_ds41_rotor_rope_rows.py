@@ -1,4 +1,4 @@
-"""Native H64 attention chains at prompt rows (tensorfold.cuda.sm70.ds41_rotor_rope, rotor_rope from PROMPT_ROWS)
+"""Native H64 attention chains at prompt rows (providerone.cuda.sm70.ds41_rotor_rope, rotor_rope from PROMPT_ROWS)
 against the Triton one-group kernels they replace there, bit for bit, plus exhaustive checks of the two places where
 the native QDQ is not an operation-for-operation restatement (ds41_rotor_rope.cuh):
 
@@ -20,13 +20,13 @@ import sys
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import rotor_rope
-from tensorfold.families.deepseek_v4.cuda.kernels.fp8_software import (
+from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+from providerone.families.deepseek_v4.cuda.kernels.fp8_software import (
     fp8_e4m3fn_bits_to_fp32_bitcast,
     fp32_to_fp8_e4m3fn_bits,
 )
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import _ceil_power_two, rope_table
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, jit, tl
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import _ceil_power_two, rope_table
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET, jit, tl
 
 GPU = not INTERPRET and torch.cuda.is_available() and torch.cuda.get_device_capability() == (7, 0)
 pytestmark = pytest.mark.skipif(not GPU, reason="SM70 CUDA required (native kernels)")
@@ -51,7 +51,7 @@ def _triton(kind, x, positions, table, valid, status, layer):
 
 
 def _native(kind, x, positions, table, valid, status, layer, *, scalar=False):
-    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
+    from providerone.cuda.sm70 import ds41_rotor_rope as native
 
     out = torch.empty(x.shape, dtype=torch.float16, device=x.device)
     return native.rows(x, rotor_rope.rope_cs(positions, table), valid, out, status, output=kind == "output",
@@ -69,7 +69,7 @@ def _values(rows, heads, seed, top=2.5):
 
 
 def _basis(x):
-    """The forward H64 basis (tf_rq4::rotate_component<11>) in FP32 on [..., 512]."""
+    """The forward H64 basis (p1_rq4::rotate_component<11>) in FP32 on [..., 512]."""
     shape = x.shape
     x = x.reshape(*shape[:-1], 4, 128)
     for low in (1, 4, 16):
@@ -240,10 +240,10 @@ def _oracle():
 
     from torch.utils.cpp_extension import load_inline
 
-    from tensorfold.cuda.sm70 import ds41_rotor_rope as native
+    from providerone.cuda.sm70 import ds41_rotor_rope as native
 
     here = Path(native.__file__).parent
-    return load_inline("tf_ds41_rotor_rope_qdq_check", cpp_sources="void e4m3(torch::Tensor, int64_t);\n"
+    return load_inline("p1_ds41_rotor_rope_qdq_check", cpp_sources="void e4m3(torch::Tensor, int64_t);\n"
                        "void qdq(torch::Tensor, torch::Tensor, torch::Tensor, torch::Tensor);",
                        cuda_sources=_ORACLE, functions=["e4m3", "qdq"], extra_include_paths=[str(here)],
                        extra_cuda_cflags=[*native.CUDA_FLAGS, "-gencode=arch=compute_70,code=sm_70"])

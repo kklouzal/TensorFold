@@ -6,7 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import retention_resources as resources
+from providerone.families.qwen4_exp.cuda import retention_resources as resources
 from tests.test_finite_backend_resources import owners
 from tests.test_cuda_retention_resources import selected_tokenizer
 
@@ -101,11 +101,11 @@ def test_monitor_shell_source_counts_cover_owned_static_fields_and_indexer_cells
     import ast
     import inspect
     import textwrap
-    from tensorfold.server import stats, runtime
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-    from tensorfold.families.qwen4_exp.cuda.execution_observations import ExecutionObservations, _COUNTERS
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.server import stats, runtime
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.families.qwen4_exp.cuda.execution_observations import ExecutionObservations, _COUNTERS
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.state import State
 
     def fields(fn):
         tree = ast.parse(textwrap.dedent(inspect.getsource(fn)))
@@ -117,7 +117,7 @@ def test_monitor_shell_source_counts_cover_owned_static_fields_and_indexer_cells
         AdaptiveController._record, ExecutionObservations.record, MultiDecoder.usage, MultiDecoder.history_record))
     assert 2 * fixed + 2 * len(_COUNTERS) <= 1024
     assert 2 * fields(State.history_record) + 8 <= 256  # Includes maximum 8 holder ranks.
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
     record = ast.parse(textwrap.dedent(inspect.getsource(compact_indexer.CompactIndexer.record)))
     per_layer = sum(1 if isinstance(node, ast.ListComp) else 2 for node in ast.walk(record)
                     if isinstance(node, (ast.ListComp, ast.DictComp)))
@@ -133,7 +133,7 @@ def finalized(selected, scheduler, limit, *, connections=2, segments=None):
 
 
 def test_actual_http_receipt_pays_completed_handler_after_logical_owner_ends(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     selected, scheduler, limit, _ = owners()
     admitted = []
     monkeypatch.setattr(capacity, "admit_host_commitment", lambda total, **kw: admitted.append((total, kw)) or {})
@@ -153,7 +153,7 @@ def test_actual_http_receipt_pays_completed_handler_after_logical_owner_ends(mon
 
 
 def test_zero_generation_owner_is_not_a_ready_http_profile(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     selected, scheduler, limit, _ = owners()
     scheduler.max_waiting_input_bytes = 1
     monkeypatch.setattr(capacity, "admit_host_commitment", lambda *_a, **_kw: pytest.fail("zero owner reached admission"))
@@ -172,14 +172,14 @@ def test_c27_recorded_geometry_pays_all_small_replies_and_monitor_together(monke
     No weights, GPU State allocations or model requests are created.
     """
     import hashlib
-    from tensorfold.cuda import capacity
-    from tensorfold.cuda.scheduler import Scheduler
-    from tensorfold.server.request_limits import RequestLimit
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.cuda import capacity
+    from providerone.cuda.scheduler import Scheduler
+    from providerone.server.request_limits import RequestLimit
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
     from tests.test_cuda_retention_resources import catalog
     from tests.test_retention_resources import resource_decoder
-    from tensorfold.server.segments import SegmentEncoder, LIMIT
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.server.segments import SegmentEncoder, LIMIT
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
     from pathlib import Path
     from copy import deepcopy
 

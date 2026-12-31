@@ -4,8 +4,8 @@ import copy
 import pytest
 import torch
 
-from tensorfold.cuda.nvfp4.embedding import Row64Embedding, Row64Spec, packed_offsets
-from tensorfold.cuda.nvfp4.linear import _fragment_order
+from providerone.cuda.nvfp4.embedding import Row64Embedding, Row64Spec, packed_offsets
+from providerone.cuda.nvfp4.linear import _fragment_order
 
 
 def table(n=137, k=128, chunk=3):
@@ -65,6 +65,8 @@ def test_manifest_roundtrip_strict_distinct_format_and_roles():
         spec = Row64Spec(role, 262144, 10752)
         assert Row64Spec.from_manifest(spec.to_manifest()) == spec
     good = Row64Spec("token_embedding", 3, 64).to_manifest()
+    former = {**good, "format": good["format"].replace("providerone", "tensorfold")}      # an export from before 2026-12-31
+    assert Row64Spec.from_manifest(former) == Row64Spec("token_embedding", 3, 64)
     for key, bad in [("format", "fp8block"), ("scale_block", [128, 128]),
                      ("scale_block", [True, 64]), ("rows", True), ("width", 65),
                      ("role", "lm_head"), ("lookup_dtype", "float32")]:
@@ -140,7 +142,7 @@ def test_inference_mode_loading_retains_real_versioned_authority():
 
 def test_constructor_failure_clears_owned_packed_aliases_without_stripping_frames(monkeypatch):
     import weakref
-    from tensorfold.cuda.nvfp4.linear import Fp8BlockLinear
+    from providerone.cuda.nvfp4.linear import Fp8BlockLinear
     original = Fp8BlockLinear.from_rows.__func__
     references = []
 

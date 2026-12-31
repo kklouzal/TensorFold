@@ -10,8 +10,8 @@ from types import ModuleType, SimpleNamespace
 import unittest
 from unittest.mock import patch
 
-from tensorfold.cuda import rank_protocol as protocol
-from tensorfold.engine.grammar import KINDS
+from providerone.cuda import rank_protocol as protocol
+from providerone.engine.grammar import KINDS
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -26,13 +26,13 @@ def actual_function(path, name, namespace, *, owner=None):
 
 class RankProtocolTests(unittest.TestCase):
     def setUp(self):
-        sampling = ModuleType("tensorfold.engine.exact_sampling")
+        sampling = ModuleType("providerone.engine.exact_sampling")
         sampling.Sampling = lambda *values: tuple(values)
         self.addCleanup(patch.stopall)
         patch.dict(sys.modules, {sampling.__name__: sampling}).start()
-        self.request = actual_function("src/tensorfold/families/nemotron_h/cuda/app.py", "_request",
+        self.request = actual_function("src/providerone/families/nemotron_h/cuda/app.py", "_request",
                                        {"ints": protocol.ints, "grammar": protocol.grammar, "finite": protocol.finite})
-        self.unpack = actual_function("src/tensorfold/families/nemotron_h/cuda/app.py", "_unpack",
+        self.unpack = actual_function("src/providerone/families/nemotron_h/cuda/app.py", "_unpack",
                                       {"request_json": protocol.request_json, "_request": self.request,
                                        "MAX_GRAMMAR_ITEMS": protocol.MAX_GRAMMAR_ITEMS})
         self.body = {"prompt": [1, 2], "max_tokens": 5, "draft": True, "cached": 0, "stop_eos": True,
@@ -77,7 +77,7 @@ class RankProtocolTests(unittest.TestCase):
                     protocol.request_json(raw, counts={"prompt": 2})
 
     def test_sender_validates_before_store_publication(self):
-        share = actual_function("src/tensorfold/families/nemotron_h/cuda/app.py", "_share",
+        share = actual_function("src/providerone/families/nemotron_h/cuda/app.py", "_share",
                                 {"packed_grammar": lambda *args: [], "_request": self.request,
                                  "bounded_json": protocol.bounded_json},
                                 owner="NemotronEngine")
@@ -103,7 +103,7 @@ class RankProtocolTests(unittest.TestCase):
                                   zeros=lambda shape, **kw: (_ for _ in ()).throw(AssertionError("payload allocated")))
         def gather(send, got):
             got.values[0] = 100
-        share = actual_function("src/tensorfold/families/glm5_next/cuda/engine.py", "_share", {"ints": protocol.ints}, owner="GlmEngine")
+        share = actual_function("src/providerone/families/glm5_next/cuda/engine.py", "_share", {"ints": protocol.ints}, owner="GlmEngine")
         for world in (2, 4):
             with self.subTest(world=world):
                 allocations.clear()
@@ -119,7 +119,7 @@ class RankProtocolTests(unittest.TestCase):
                 self.assertEqual(allocations, [])
 
     def test_glm_sampling_refused_before_follower_wakeup_or_mutation(self):
-        generate = actual_function("src/tensorfold/families/glm5_next/cuda/engine.py", "_generate",
+        generate = actual_function("src/providerone/families/glm5_next/cuda/engine.py", "_generate",
                                    {"ints": protocol.ints, "finite": protocol.finite,
                                     "encode_policy": lambda spec: [0, 0, 0, 0],
                                     "_f64_ints": lambda value: list(struct.unpack("<2i", struct.pack("<d", float(value)))),

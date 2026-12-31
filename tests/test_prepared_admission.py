@@ -7,8 +7,8 @@ import weakref
 
 import pytest
 
-from tensorfold.server.errors import CapacityError
-from tensorfold.server.request_limits import RequestLimit, require_finite_endpoint_limits
+from providerone.server.errors import CapacityError
+from providerone.server.request_limits import RequestLimit, require_finite_endpoint_limits
 
 
 def test_prepared_owner_is_adopted_without_double_count_and_keeps_queued_work():
@@ -103,7 +103,7 @@ def test_missing_finalizer_bookkeeping_cannot_pin_an_unreachable_preparation():
 
 @pytest.mark.parametrize("pending,connections", [(None, 2), (2, None), (None, None)])
 def test_finite_endpoint_policy_rejects_missing_limits_before_socket_creation(monkeypatch, pending, connections):
-    from tensorfold.server.http import Server
+    from providerone.server.http import Server
 
     sockets = []
     monkeypatch.setattr(ThreadingHTTPServer, "__init__", lambda *args, **kwargs: sockets.append("bound"))
@@ -116,7 +116,7 @@ def test_finite_endpoint_policy_rejects_missing_limits_before_socket_creation(mo
 
 
 def test_structural_cli_requires_explicit_finite_limits_before_metadata_access(tmp_path):
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
 
     family = SimpleNamespace(package=SimpleNamespace(), model_type="qwen4_exp")
     args = SimpleNamespace(serving_profile_root=tmp_path, max_pending_requests=None, max_http_connections=2)

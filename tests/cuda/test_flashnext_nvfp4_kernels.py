@@ -11,7 +11,7 @@ import pytest
 torch = pytest.importorskip("torch")
 triton = pytest.importorskip("triton")
 
-from tensorfold.families.qwen4_exp.cuda import bf16, nvfp4, nvfp4_moe  # noqa: E402
+from providerone.families.qwen4_exp.cuda import bf16, nvfp4, nvfp4_moe  # noqa: E402
 
 
 def moe4_from_experts(gate: list, up: list, down: list, shared: tuple):
@@ -48,7 +48,7 @@ def test_ple_embed_bf16_places_the_rows_and_sums_them(heads: int, dh: int) -> No
     """A bf16 table's rows reach the embedding as they ship: row r * heads + h lands in OUT's h-th slice of row
     r and every group of 32 carries its sum -- the 4-bit kernel's contract without the unpacking."""
 
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda import glue
 
     torch.manual_seed(2)
     dev, rows = "cuda", 5
@@ -130,8 +130,8 @@ def test_moe4_step_runs_each_row_through_its_expert_and_the_shared_one():
 
     from types import SimpleNamespace
 
-    from tensorfold.cuda import moe as moe_mod
-    from tensorfold.cuda.nvfp4 import experts as nvx
+    from providerone.cuda import moe as moe_mod
+    from providerone.cuda.nvfp4 import experts as nvx
 
     torch.manual_seed(5)
     dev = "cuda"
@@ -172,8 +172,8 @@ def test_moe4_step_runs_each_row_through_its_expert_and_the_shared_one():
 def test_each_kernel_groups_a_prompt_in_its_own_item():
     """A prompt plan's items hold its kernel's pairs (MLX grouped 64, NVFP4 16), inside ``max_items`` for that item."""
 
-    from tensorfold.cuda import experts as grouped
-    from tensorfold.cuda.nvfp4 import experts as nvx
+    from providerone.cuda import experts as grouped
+    from providerone.cuda.nvfp4 import experts as nvx
 
     rows, top_k, experts = 400, 10, 128
     g = torch.Generator().manual_seed(3)
@@ -194,8 +194,8 @@ def test_moe4_prompt_rows_take_the_nvfp4_item_and_keep_their_bits(monkeypatch):
 
     from types import SimpleNamespace
 
-    from tensorfold.cuda import moe as moe_mod
-    from tensorfold.cuda.nvfp4 import experts as nvx
+    from providerone.cuda import moe as moe_mod
+    from providerone.cuda.nvfp4 import experts as nvx
 
     torch.manual_seed(7)
     dev, e, d, ni, rows = "cuda", 3, 256, 128, 200

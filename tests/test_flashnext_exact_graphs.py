@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import exact_graphs
+from providerone.families.qwen4_exp.cuda import exact_graphs
 
 
 def owner(*, slots=2, depth=4, rows=10, mtp=True, policy=None):
@@ -23,7 +23,7 @@ def owner(*, slots=2, depth=4, rows=10, mtp=True, policy=None):
 @pytest.mark.parametrize('field,value', [('sm70', False), ('gguf', False), ('owned', False),
     ('adaptive', False), ('tp', 4), ('etp', 2), ('indexer_history', 'ram')])
 def test_partition_and_history_legacy_disables_exempt_only_the_exact_native_owner(field, value):
-    from tensorfold.families.qwen4_exp.cuda.engine import _owned_graph_request
+    from providerone.families.qwen4_exp.cuda.engine import _owned_graph_request
     request = dict(sm70=True, gguf=True, owned=True, adaptive=True, tp=8, etp=4, indexer_history='gpu')
     assert _owned_graph_request(**request) is True
     request[field] = value
@@ -72,7 +72,7 @@ def test_exact_key_rejects_foreign_or_padded_state():
 
 
 def test_live_miss_validates_current_coordinate_frame_and_never_captures(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     graph, (state, _) = owner()
     observed = []
@@ -86,7 +86,7 @@ def test_live_miss_validates_current_coordinate_frame_and_never_captures(monkeyp
 
 
 def test_replay_keeps_live_owner_handoff_between_gpu_pieces(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, history_owner
+    from providerone.families.qwen4_exp.cuda import compact_indexer, history_owner
 
     graph, (state, _) = owner()
     order = []
@@ -122,7 +122,7 @@ def test_replay_keeps_live_owner_handoff_between_gpu_pieces(monkeypatch):
 
 
 def test_unique_capture_requires_actual_adopted_native_experts_and_gpu_history():
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs, owned_experts
+    from providerone.families.qwen4_exp.cuda import multi_graphs, owned_experts
 
     plan = object()
     bank = SimpleNamespace(_owned_expert_plan=plan, implementation=owned_experts.POLICY, capturable=False)
@@ -175,7 +175,7 @@ def test_buffer_only_graph_survives_state_invalidation_and_retires_at_owner_clos
                                              (False, True, True), (True, True, False)])
 def test_only_exact_capture_handoff_omits_repeated_host_state_entry(monkeypatch, role, split, exact, entry):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, forward, mtp
+    from providerone.families.qwen4_exp.cuda import compact_indexer, forward, mtp
 
     events = []
     class GPUProgramBoundary(Exception):
@@ -199,7 +199,7 @@ def test_only_exact_capture_handoff_omits_repeated_host_state_entry(monkeypatch,
 
 
 def test_exact_replay_revalidates_current_frame_before_any_state_entry_or_gpu_piece(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     graph, (state, _) = owner()
     segments = [(state, 0, 1)]
@@ -217,7 +217,7 @@ def test_exact_replay_revalidates_current_frame_before_any_state_entry_or_gpu_pi
 
 
 def test_capture_handoff_lifetime_resets_after_piece_failure(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
 
     graph, (state, _) = owner()
     graph.dec.w.device = 'cuda:0'
@@ -259,7 +259,7 @@ def test_capture_handoff_lifetime_resets_after_piece_failure(monkeypatch):
 @pytest.mark.parametrize('budget,allowed,write_failure,physical_delta', [(1024, True, False, 128), (127, False, False, 128), (127, False, True, 128), (1024, True, False, -128)])
 def test_startup_capture_preserves_per_key_allocation_receipt_before_fatal_budget_refusal(monkeypatch, budget, allowed, write_failure, physical_delta, piece_diagnostic):
     import json
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
 
     graph, (state, _) = owner()
     graph.preparing = True
@@ -307,7 +307,7 @@ def test_startup_capture_preserves_per_key_allocation_receipt_before_fatal_budge
         return
     if graph.piece_diagnostic:
         piece = json.loads(receipts.pop(0)[1])
-        assert piece['schema'] == 'tensorfold.exact-graph-piece-v1'
+        assert piece['schema'] == 'providerone.exact-graph-piece-v1'
         assert piece['terminating_insert'] == {'kind': 'gdn_chain', 'layer': 3, 'rows': 1}
         assert piece['accounting']['physical_delta_bytes'] == -64
         assert piece['diagnostic_only'] is True and piece['P3_valid'] is False
@@ -329,7 +329,7 @@ def test_startup_capture_preserves_per_key_allocation_receipt_before_fatal_budge
 def test_private_reset_retires_real_unresolved_compact_staging_without_weakening_append_guard(monkeypatch):
     import torch
     from test_compact_indexer import cache, begin
-    from tensorfold.families.qwen4_exp.cuda.compact_indexer import Staging
+    from providerone.families.qwen4_exp.cuda.compact_indexer import Staging
 
     graph, (state, _) = owner()
     graph.dec.w.device = 'cuda:0'
@@ -356,7 +356,7 @@ def test_private_reset_retires_real_unresolved_compact_staging_without_weakening
 @pytest.mark.parametrize('role', ['verify', 'mtp'])
 def test_reset_restages_fresh_coordinates_and_preserves_owned_mtp_hidden_input(monkeypatch, role):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     graph, (state, _) = owner()
     graph.dec.w.device = 'cuda:0'
@@ -417,7 +417,7 @@ def test_private_reset_never_runs_for_serving_or_failed_status(monkeypatch):
 
 
 def test_native_gdn_replay_uses_prepared_frame_without_upload_and_poison_stale_registration(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, input_preparation
+    from providerone.families.qwen4_exp.cuda import compact_indexer, input_preparation
 
     graph, (state, _) = owner()
     graph.native_gdn_capture = True
@@ -452,8 +452,8 @@ def test_native_gdn_replay_uses_prepared_frame_without_upload_and_poison_stale_r
 
 def test_prevalidated_gdn_capture_submits_existing_kernel_without_a_state_handoff(monkeypatch):
     from tests.test_sm70_gdn_batch import fixture
-    from tensorfold.cuda.sm70 import gdn_native
-    from tensorfold.families.qwen4_exp.cuda import forward
+    from providerone.cuda.sm70 import gdn_native
+    from providerone.families.qwen4_exp.cuda import forward
 
     static, source, states, actor = fixture(monkeypatch, width=5)
     table = static.native_frame([(states[0], 0, 5)], source, allow_single=True)
@@ -480,16 +480,16 @@ def test_prevalidated_gdn_capture_submits_existing_kernel_without_a_state_handof
 
 @pytest.mark.parametrize('value', ['false', 'true', '2', '1\n'])
 def test_piece_diagnostic_rejects_invalid_environment_before_capture(monkeypatch, value):
-    monkeypatch.setenv('TENSORFOLD_EXACT_GRAPH_PIECE_DIAGNOSTIC', value)
+    monkeypatch.setenv('PROVIDERONE_EXACT_GRAPH_PIECE_DIAGNOSTIC', value)
     with pytest.raises(ValueError, match='must be 0 or 1'):
         owner()
 
 
 def test_piece_diagnostic_is_explicit_and_startup_only(monkeypatch):
-    monkeypatch.delenv('TENSORFOLD_EXACT_GRAPH_PIECE_DIAGNOSTIC', raising=False)
+    monkeypatch.delenv('PROVIDERONE_EXACT_GRAPH_PIECE_DIAGNOSTIC', raising=False)
     graph, _ = owner()
     assert graph.piece_diagnostic is False
-    monkeypatch.setenv('TENSORFOLD_EXACT_GRAPH_PIECE_DIAGNOSTIC', '1')
+    monkeypatch.setenv('PROVIDERONE_EXACT_GRAPH_PIECE_DIAGNOSTIC', '1')
     graph, _ = owner()
     assert graph.piece_diagnostic is True
 
@@ -665,7 +665,7 @@ def test_pad_rows_selects_the_smallest_captured_key_within_full_width():
 
 
 def test_padded_counts_fill_windows_in_order_up_to_full_width():
-    from tensorfold.families.qwen4_exp.cuda.multi import _padded_counts
+    from providerone.families.qwen4_exp.cuda.multi import _padded_counts
 
     assert _padded_counts([2, 3, 2], 9, 5) == [4, 3, 2]
     assert _padded_counts([2, 5, 2], 12, 5) == [5, 5, 2]
@@ -677,7 +677,7 @@ def test_padded_counts_fill_windows_in_order_up_to_full_width():
 
 @pytest.mark.parametrize("ready", [True, False])
 def test_round_ready_role_captures_each_key_once_and_serves_unfit_frames_eagerly(monkeypatch, ready):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer, history_owner
+    from providerone.families.qwen4_exp.cuda import compact_indexer, history_owner
 
     graph, (state, _) = owner()
     graph.dec.w.cfg = SimpleNamespace(index_ratio=4)

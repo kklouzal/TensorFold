@@ -1,7 +1,7 @@
 # CPython 3.15.2 runtime (V100)
 
 CPython 3.15.2 is the project's only supported runtime. This page explains why the V100 image needs patches and source builds for it, what
-changed in TensorFold, and what the change of runtime measured. To build the image, use the [source foundation](source-foundation.md).
+changed in ProviderOne, and what the change of runtime measured. To build the image, use the [source foundation](source-foundation.md).
 
 ## Runtime and dependencies
 
@@ -41,7 +41,7 @@ Why each workaround exists:
   (re-derived from its sources and installed files); other versions and
   free-threaded builds are refused.
 - CPython 3.14 replaced the compiled C recursion counter (10000) with C-stack
-  checks. `tensorfold.json_nesting.loads` keeps the 3.12-era refusal of JSON
+  checks. `providerone.json_nesting.loads` keeps the 3.12-era refusal of JSON
   nested deeper than 10000 at HTTP and TP-frame boundaries, and
   `json_wire_bound` refuses integers beyond the 4300-digit limit before any
   lease. With these, 3.15 host-payload projections equal 3.12's except

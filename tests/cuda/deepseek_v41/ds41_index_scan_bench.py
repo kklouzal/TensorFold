@@ -18,8 +18,8 @@ import statistics
 import torch
 
 from ds41_index_scan_torch import former_select
-from tensorfold.cuda.sm70 import ds41_index_scan
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from providerone.cuda.sm70 import ds41_index_scan
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops as ops
 
 HEADS, BLOCKS, BLOCK = 32, 2048, 8
 ARMS = "former", "packing", "scores", "blocks"

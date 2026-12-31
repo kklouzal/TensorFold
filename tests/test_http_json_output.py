@@ -5,9 +5,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server import json_output, responses, stats
-from tensorfold.server.http import Server
+from providerone.cuda.http import make_handler as cuda_handler
+from providerone.server import json_output, responses, stats
+from providerone.server.http import Server
 
 
 def _app(*, certified=True):
@@ -195,7 +195,7 @@ def test_stats_serializer_uses_same_owner(endpoint, monkeypatch):
 
 
 def test_authentication_refusal_uses_same_owner(endpoint, monkeypatch):
-    from tensorfold.server import auth_http
+    from providerone.server import auth_http
 
     app, server, handler = endpoint
     app.auth = SimpleNamespace(enabled=True, metrics_open=False, match_identity=lambda headers: (None, None))
@@ -282,8 +282,8 @@ def test_poisoned_app_cannot_reopen_a_handler():
 
 
 def test_actual_cuda_app_poison_publishes_abort_and_notifies_once(monkeypatch):
-    from tensorfold.cuda import cohort
-    from tensorfold.cuda.server import App
+    from providerone.cuda import cohort
+    from providerone.cuda.server import App
 
     app = App.__new__(App)
     app.engine = SimpleNamespace(_abort_comm=False, retention_catalog=SimpleNamespace(

@@ -10,7 +10,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen3_5_moe.cuda import mtp
+from providerone.families.qwen3_5_moe.cuda import mtp
 
 
 def _model(tmp_path, *, declared=False):
@@ -29,8 +29,8 @@ def _model(tmp_path, *, declared=False):
                                                     (None, True, 4.0), (8.0, True, 8.0)])
 def test_the_affine_engine_admits_loads_and_logs_the_yarn_window(tmp_path, monkeypatch, capsys,
                                                               factor, declared, expected):
-    from tensorfold.cuda import capacity, chat_template, kv_arena, markers
-    from tensorfold.families.qwen3_5_moe.cuda import engine, weights
+    from providerone.cuda import capacity, chat_template, kv_arena, markers
+    from providerone.families.qwen3_5_moe.cuda import engine, weights
 
     _model(tmp_path, declared=declared)
     admissions, loads, stages = [], [], []
@@ -58,7 +58,7 @@ def test_the_affine_engine_admits_loads_and_logs_the_yarn_window(tmp_path, monke
 
 @pytest.mark.parametrize("factor", [True, False, 0.0, 0.5, -1.0, float("nan"), float("inf")])
 def test_bad_affine_yarn_factor_is_refused_before_cuda_preparation(tmp_path, monkeypatch, factor):
-    from tensorfold.families.qwen3_5_moe.cuda.engine import Qwen36Engine
+    from providerone.families.qwen3_5_moe.cuda.engine import Qwen36Engine
 
     _model(tmp_path)
     monkeypatch.setattr(torch.cuda, "set_device", lambda *a, **k: pytest.fail("CUDA prepared"))
@@ -67,7 +67,7 @@ def test_bad_affine_yarn_factor_is_refused_before_cuda_preparation(tmp_path, mon
 
 
 def test_an_override_cannot_silently_reduce_a_declared_checkpoint_position_limit(tmp_path, monkeypatch):
-    from tensorfold.families.qwen3_5_moe.cuda.engine import Qwen36Engine
+    from providerone.families.qwen3_5_moe.cuda.engine import Qwen36Engine
 
     _model(tmp_path, declared=True)
     monkeypatch.setattr(torch.cuda, "set_device", lambda *a, **k: pytest.fail("CUDA prepared"))

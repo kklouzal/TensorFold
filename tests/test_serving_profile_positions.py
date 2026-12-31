@@ -8,10 +8,10 @@ from types import MappingProxyType
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.serving_profiles import PATH_OPTIONS, prepare
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
-from tensorfold.families.qwen4_exp.position_profile import resolve_position_profile
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.serving_profiles import PATH_OPTIONS, prepare
+from providerone.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.position_profile import resolve_position_profile
 from test_serving_profile_manifest import load, profile_files
 from tools.prepare_serving_profile import create
 
@@ -283,8 +283,8 @@ def test_expanded_row_allowance_is_independent_of_declared_thw_axis_limits(tmp_p
 
 
 def test_real_numerical_preparation_precedes_artifact_hashing_and_profile_issuance(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp import position_profile
-    from tensorfold.families.qwen4_exp.cuda import serving_profiles
+    from providerone.families.qwen4_exp import position_profile
+    from providerone.families.qwen4_exp.cuda import serving_profiles
 
     root, _, _ = profile_files(tmp_path)
     events = []
@@ -309,8 +309,8 @@ def test_real_numerical_preparation_precedes_artifact_hashing_and_profile_issuan
 
 
 def test_real_prepared_position_receipts_reach_pending_and_effective_worker_profiles(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import serving_runtime
-    from tensorfold.server import runtime
+    from providerone.families.qwen4_exp.cuda import serving_runtime
+    from providerone.server import runtime
     from test_serving_profile_transitions import pipeline, wait_until
 
     for name in ("native", "extended"):
@@ -463,7 +463,7 @@ def test_actual_tool_cli_uses_explicit_deployment_flags_without_serializing_them
 
 
 def test_explicit_legacy_resolution_is_not_repeated_but_later_source_checks_remain(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import serving_profiles
+    from providerone.families.qwen4_exp.cuda import serving_profiles
 
     root, path, _ = profile_files(tmp_path)
     original = serving_profiles.resolve_profile_positions
@@ -490,7 +490,7 @@ def test_explicit_legacy_resolution_is_not_repeated_but_later_source_checks_rema
 
 @pytest.mark.parametrize("depth", [0, 1, 2, 3])
 def test_legacy_dflash_receipt_uses_actual_fixed_compute_footprint(tmp_path, depth):
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
     root, path, raw = profile_files(tmp_path, kv_heads=1)
     draft = root / "draft"

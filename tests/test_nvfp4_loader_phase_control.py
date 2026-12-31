@@ -12,7 +12,7 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
-SOURCE = Path(__file__).resolve().parents[1] / "src/tensorfold/families/qwen3_5/cuda/nvfp4_load.py"
+SOURCE = Path(__file__).resolve().parents[1] / "src/providerone/families/qwen3_5/cuda/nvfp4_load.py"
 
 
 class Value:
@@ -71,8 +71,8 @@ def fixture():
         read_config=lambda path: {},
         FULL_LINE="opaque full mode",
         skipped=lambda name: False,
-        __name__="tensorfold.families.qwen3_5.cuda.nvfp4_load",
-        __package__="tensorfold.families.qwen3_5.cuda",
+        __name__="providerone.families.qwen3_5.cuda.nvfp4_load",
+        __package__="providerone.families.qwen3_5.cuda",
         maths=lambda: ({"nvfp4": False, "fp8": False}, "opaque mode"),
         SUFFIXES=("weight",),
         Plain=lambda value: SimpleNamespace(value=value),
@@ -132,7 +132,7 @@ def fixture():
             if state.get("close_failure") is not None:
                 raise state["close_failure"]
 
-    weights = ModuleType("tensorfold.families.qwen3_5.cuda.weights")
+    weights = ModuleType("providerone.families.qwen3_5.cuda.weights")
     weights.__dict__.update(
         GDN=lambda **kw: None,
         Attention=lambda **kw: SimpleNamespace(**kw),
@@ -144,12 +144,12 @@ def fixture():
         _rotary_frequencies=namespace["_rotary_frequencies"],
         _validate_fp8_prefill=namespace["_validate_fp8_prefill"],
     )
-    capacity = ModuleType("tensorfold.cuda.capacity")
+    capacity = ModuleType("providerone.cuda.capacity")
     capacity.headers = lambda path: {name: {"dtype": "BF16", "shape": [1, 1]} for name in names}
-    nv = ModuleType("tensorfold.cuda.nvfp4")
+    nv = ModuleType("providerone.cuda.nvfp4")
     nv.format = SimpleNamespace(LinearMetadata=lambda block: SimpleNamespace(
         validate=lambda name, parts, **kwargs: ("bf16", None)))
-    linear = ModuleType("tensorfold.cuda.nvfp4.linear")
+    linear = ModuleType("providerone.cuda.nvfp4.linear")
     linear.__dict__.update(Fp4Linear=object, Fp8Linear=object, Staging=lambda: None)
     modules = {m.__name__: m for m in (weights, capacity, nv, linear)}
     return namespace["load_nvfp4"], events, state, modules
@@ -222,8 +222,8 @@ if __name__ == "__main__":
 
 class MetadataSelection(unittest.TestCase):
     def test_declared_weight_only_and_native_policies_survive_the_actual_loader(self):
-        from tensorfold.checkpoint_quantization import LinearQuantization, effective_config
-        from tensorfold.cuda import precision
+        from providerone.checkpoint_quantization import LinearQuantization, effective_config
+        from providerone.cuda import precision
 
         path = SOURCE.parents[3] / "cuda/nvfp4/format.py"
         selected = {"scheme", "LinearMetadata", "calibration"}
@@ -237,7 +237,7 @@ class MetadataSelection(unittest.TestCase):
             for mode in (precision.CHECKPOINT, precision.FULL):
                 with self.subTest(algorithm=algorithm, mode=mode):
                     load, _, _, modules = fixture()
-                    headers = modules["tensorfold.cuda.capacity"].headers(Path("opaque"))
+                    headers = modules["providerone.cuda.capacity"].headers(Path("opaque"))
                     native = []
                     for name in list(headers):
                         if not ("_proj.weight" in name or name == "lm_head.weight"):
@@ -248,28 +248,28 @@ class MetadataSelection(unittest.TestCase):
                                                     ("weight_scale_2", "F32", []),
                                                     ("input_scale", "F32", [])):
                             headers[base + "." + field] = {"dtype": dtype, "shape": shape}
-                    modules["tensorfold.cuda.capacity"].headers = lambda path, headers=headers: headers
+                    modules["providerone.cuda.capacity"].headers = lambda path, headers=headers: headers
                     native_checks = []
                     def admit(act, weight_scale, native_checks=native_checks, **kwargs):
                         native_checks.append(act)
                         return act
-                    modules["tensorfold.cuda.nvfp4"].format = SimpleNamespace(
+                    modules["providerone.cuda.nvfp4"].format = SimpleNamespace(
                         **{n: api[n] for n in ("LinearMetadata", "calibration")}, native_calibration=admit)
                     def packed(*args, native=native, **kwargs):
                         native.append(kwargs["act"])
                         return SimpleNamespace()
-                    modules["tensorfold.cuda.nvfp4.linear"].Fp4Linear = SimpleNamespace(from_checkpoint=packed)
+                    modules["providerone.cuda.nvfp4.linear"].Fp4Linear = SimpleNamespace(from_checkpoint=packed)
                     config = effective_config({"quantization_config": {"quant_method": "modelopt",
                                                "quant_algo": algorithm}}, None, where="fixture")
                     load.__globals__.update(read_config=lambda path, config=config: config,
                         SUFFIXES=("weight", "weight_scale", "weight_scale_2", "input_scale"),
                         maths=lambda: ({"nvfp4": True, "fp8": True}, "hardware capable"))
                     overrides = []
-                    original_read = modules["tensorfold.families.qwen3_5.cuda.weights"].Config.read
+                    original_read = modules["providerone.families.qwen3_5.cuda.weights"].Config.read
                     def read(path, overrides=overrides, original_read=original_read, **kwargs):
                         overrides.append(kwargs)
                         return original_read(path)
-                    modules["tensorfold.families.qwen3_5.cuda.weights"].Config.read = read
+                    modules["providerone.families.qwen3_5.cuda.weights"].Config.read = read
                     with patch.dict(sys.modules, modules), precision.using(mode), contextlib.redirect_stdout(io.StringIO()):
                         result = load(Path("opaque"), eos_token_ids=(7, 9))
                     expected = 1.0 if algorithm == "NVFP4" and mode == precision.CHECKPOINT else None
@@ -284,8 +284,8 @@ class MetadataSelection(unittest.TestCase):
         """ModelOpt FP8_PER_CHANNEL_PER_TOKEN projections (0.46.0's static activation record) through the actual
         loader: per-token rows only under checkpoint math, the startup line naming them; --prefill-fp8 refused before
         any payload read."""
-        from tensorfold.checkpoint_quantization import LinearQuantization, effective_config
-        from tensorfold.cuda import precision
+        from providerone.checkpoint_quantization import LinearQuantization, effective_config
+        from providerone.cuda import precision
 
         path = SOURCE.parents[3] / "cuda/nvfp4/format.py"
         nodes = [n for n in ast.parse(path.read_text()).body
@@ -302,15 +302,15 @@ class MetadataSelection(unittest.TestCase):
         for mode, fp8_prompts in ((precision.CHECKPOINT, False), (precision.FULL, False), (precision.CHECKPOINT, True)):
             with self.subTest(mode=mode, fp8_prompts=fp8_prompts):
                 load, events, _, modules = fixture()
-                headers = modules["tensorfold.cuda.capacity"].headers(Path("opaque"))
+                headers = modules["providerone.cuda.capacity"].headers(Path("opaque"))
                 for name in list(headers):
                     if "_proj.weight" in name or name == "lm_head.weight":
                         headers[name] = {"dtype": "F8_E4M3", "shape": [8, 64]}
                         headers[name[:-7] + ".weight_scale"] = {"dtype": "F32", "shape": [8]}
-                modules["tensorfold.cuda.capacity"].headers = lambda path, headers=headers: headers
-                modules["tensorfold.cuda.nvfp4"].format = SimpleNamespace(LinearMetadata=api["LinearMetadata"])
+                modules["providerone.cuda.capacity"].headers = lambda path, headers=headers: headers
+                modules["providerone.cuda.nvfp4"].format = SimpleNamespace(LinearMetadata=api["LinearMetadata"])
                 built = []
-                modules["tensorfold.cuda.nvfp4.linear"].Fp8Linear = SimpleNamespace(
+                modules["providerone.cuda.nvfp4.linear"].Fp8Linear = SimpleNamespace(
                     from_checkpoint=lambda weight, scale, built=built, **kw: built.append(kw) or SimpleNamespace())
                 own = mode == precision.CHECKPOINT
                 load.__globals__.update(read_config=lambda path, config=config: config,

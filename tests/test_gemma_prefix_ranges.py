@@ -5,9 +5,9 @@ import pytest
 import torch
 
 from gemma_cuda_target_metadata_test import tiny_config
-from tensorfold.families.gemma4.cuda.state import State
-from tensorfold.families.gemma4.cuda.weights import Config
-from tensorfold.families.gemma4.cuda.dflash import DraftState
+from providerone.families.gemma4.cuda.state import State
+from providerone.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.dflash import DraftState
 
 
 def target(mode="none"):

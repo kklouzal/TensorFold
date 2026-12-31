@@ -9,7 +9,7 @@ pytestmark = pytest.mark.torch
 
 @pytest.mark.parametrize("prefill", [False, True])
 def test_attention_forward_selects_normalization_geometry_by_phase(monkeypatch, prefill):
-    from tensorfold.families.qwen4_exp.cuda import forward as module
+    from providerone.families.qwen4_exp.cuda import forward as module
 
     rows, heads, kv, dim, ih, iw = 6, 3, 1, 256, 4, 128
     cfg = SimpleNamespace(heads=heads, kv_heads=kv, head_dim=dim, index_heads=ih, index_dim=iw,
@@ -41,7 +41,7 @@ def test_attention_forward_selects_normalization_geometry_by_phase(monkeypatch, 
 
 @pytest.mark.parametrize("independent", [False, True])
 def test_half_glue_forwards_explicit_geometry_to_reference_provider(monkeypatch, independent):
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda import glue
 
     calls = []
     marker = object()

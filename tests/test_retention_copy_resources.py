@@ -7,9 +7,9 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("tokenizers")
 
-from tensorfold.families.qwen4_exp.cuda import multi
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+from providerone.families.qwen4_exp.cuda import multi
+from providerone.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_resources import (
     HostBaseline, continuation_payload_bytes, finalize_retention_resources,
 )
 from tests.test_retention_resources import tokenizer
@@ -43,9 +43,9 @@ def test_copy_projection_requires_an_actual_boolean(invalid):
 def test_actual_prepared_policy_and_validated_catalog_binding_freeze_copy_resources(
         materialized, monkeypatch, configured, dflash, expected):
     if configured is None:
-        monkeypatch.delenv("TENSORFOLD_MTP_COPY", raising=False)
+        monkeypatch.delenv("PROVIDERONE_MTP_COPY", raising=False)
     else:
-        monkeypatch.setenv("TENSORFOLD_MTP_COPY", configured)
+        monkeypatch.setenv("PROVIDERONE_MTP_COPY", configured)
     weights = NS(comm=None, meta={"rank": 0}, cfg=NS(eos=(), vocab=248320), layers=[],
                  dflash2=object() if dflash else None)
     decoder = multi.MultiDecoder.__new__(multi.MultiDecoder)
@@ -66,10 +66,10 @@ def test_actual_prepared_policy_and_validated_catalog_binding_freeze_copy_resour
         assert isinstance(catalog._cohort.multi, weakref.ProxyTypes)
         catalog.host_resources = HostBaseline(0, 0)
         admissions = []
-        monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment",
+        monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment",
             lambda total, **_kwargs: admissions.append(total) or {"release_qualified": False})
         # Environment changes after preparation cannot change actual policy.
-        monkeypatch.setenv("TENSORFOLD_MTP_COPY", "0" if expected else "1")
+        monkeypatch.setenv("PROVIDERONE_MTP_COPY", "0" if expected else "1")
         options = dict(tokenizer=tokenizer(), max_pending_requests=2,
                        max_waiting_input_bytes=4096, max_http_connections=2)
         receipt = finalize_retention_resources(catalog, **options)
@@ -90,7 +90,7 @@ def test_finalization_refuses_an_unbound_decoder_before_host_admission(materiali
                                      prefix_limit=0, recovery_versions=0)
     try:
         catalog.host_resources = HostBaseline(0, 0)
-        monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment",
+        monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment",
                             lambda *_args, **_kwargs: pytest.fail("unbound decoder reached host admission"))
         with pytest.raises(ValueError, match="actual bound decoder"):
             finalize_retention_resources(catalog, tokenizer=tokenizer(), max_pending_requests=2,

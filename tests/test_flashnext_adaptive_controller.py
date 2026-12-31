@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 
 def controller(slots=40, rows=32, proposals=3):
@@ -135,8 +135,8 @@ def test_empty_step_retains_the_ready_profile_and_reports_work_categories_separa
 @pytest.mark.parametrize("provisional", [0, 1])
 def test_zero_proposal_steps_absorb_mtp_conditioning_without_sampling(monkeypatch, provisional):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import multi
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
     decoder = object.__new__(multi.MultiDecoder)
     decoder.controller = controller(slots=1, rows=4)
@@ -181,8 +181,8 @@ def test_zero_proposal_steps_absorb_mtp_conditioning_without_sampling(monkeypatc
 @pytest.fixture
 def decoder_round(monkeypatch):
     import torch
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import multi
 
     decoder = object.__new__(multi.MultiDecoder)
     decoder.controller = controller(slots=5, rows=6, proposals=2)
@@ -243,7 +243,7 @@ def test_decoder_round_executes_only_the_bounded_fair_microbatch(decoder_round):
 
 
 def test_useful_output_metrics_exclude_failed_grammar_publication(decoder_round):
-    from tensorfold.engine.grammar import GrammarError
+    from providerone.engine.grammar import GrammarError
 
     decoder, _ = decoder_round
 
@@ -260,7 +260,7 @@ def test_useful_output_metrics_exclude_failed_grammar_publication(decoder_round)
 
 @pytest.mark.parametrize("count", [0, 1, 3])
 def test_logical_stop_precedes_cache_commit_even_inside_an_all_accepted_block(decoder_round, monkeypatch, count):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     decoder, _ = decoder_round
     monkeypatch.setattr(multi, "launch_streams", lambda *args: [[20, 30, 40], [20, 30, 40]])
@@ -307,8 +307,8 @@ def test_standalone_prefill_metrics_include_first_outputs_once(decoder_round, mo
 
 @pytest.mark.parametrize("failure_at", ["preparation", "postforward", "mixed-preparation"])
 def test_bound_input_failures_cannot_be_localized_as_independent_request_errors(decoder_round, monkeypatch, failure_at):
-    from tensorfold.cuda import cohort
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.cuda import cohort
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
 
     decoder, _executed = decoder_round
     stream = decoder.streams[0]
@@ -348,7 +348,7 @@ def test_bound_input_failures_cannot_be_localized_as_independent_request_errors(
 
 
 def test_graph_padding_that_exceeds_the_execution_arena_declines_before_staging():
-    from tensorfold.families.qwen4_exp.cuda.bound_graphs import BoundStateGraphs
+    from providerone.families.qwen4_exp.cuda.bound_graphs import BoundStateGraphs
 
     graph = object.__new__(BoundStateGraphs)
     graph.closed = False
@@ -360,7 +360,7 @@ def test_graph_padding_that_exceeds_the_execution_arena_declines_before_staging(
 
 def profile_packet(control):
     """Synthetic bound proofs test selection; they are not hardware evidence."""
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import IDENTITY_DIGESTS
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import IDENTITY_DIGESTS
 
     identity = {name: "a" * 64 for name in IDENTITY_DIGESTS}
     identity.update(context_tokens=262144, resident_sessions=control.slots, history_layout="unique", method="mtp")
@@ -374,13 +374,13 @@ def profile_packet(control):
     for index, role in enumerate(("correctness", "resources", "performance"), 1):
         digest = str(index) * 64
         refs[role] = digest
-        evidence[digest] = {"schema": "tensorfold.execution-profile-evidence", "version": 1,
+        evidence[digest] = {"schema": "providerone.execution-profile-evidence", "version": 1,
                             "kind": role, "identity": identity, "qualification": "live", "verdict": "passed",
                             "workload": region, "execution": execution,
-                            "proof": {"protocol": "tensorfold.execution-profile-" + role + "-v1",
+                            "proof": {"protocol": "providerone.execution-profile-" + role + "-v1",
                                       "record_sha256": "f" * 64,
                                       "artifacts": [{"path": role + ".json", "size": 1, "sha256": "f" * 64}]}}
-    table = {"schema": "tensorfold.execution-profiles", "version": 1, "identity": identity,
+    table = {"schema": "providerone.execution-profiles", "version": 1, "identity": identity,
              "profiles": [{"id": "bound-synthetic-control", "workload": region,
                            "execution": execution, "evidence": refs}]}
     return identity, evidence, table, work
@@ -559,9 +559,9 @@ def test_request_lifecycle_keeps_enabled_zero_proposal_mtp_warm_only_until_retir
         decoder_round, monkeypatch, enabled):
     """Run serving orchestration; token-recording operators replace GPU math only."""
     import torch
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import multi
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
 
     decoder, _ = decoder_round
     decoder.controller = controller(slots=1, rows=3, proposals=2)
@@ -589,7 +589,7 @@ def test_request_lifecycle_keeps_enabled_zero_proposal_mtp_warm_only_until_retir
         history_slot = slot_generation = 0
         capacity = 64  # the decoder's physical cache rows
         compact_indexer = None
-        from tensorfold.families.qwen4_exp.kv_formats import get_pair
+        from providerone.families.qwen4_exp.kv_formats import get_pair
         kv_pair = get_pair("fp16")
         image_positions = None
         reset_calls = 0
@@ -728,7 +728,7 @@ def test_verifier_histogram_precedes_text_stop_and_useful_output_is_not_fabricat
 
 
 def test_partial_forward_remains_unknown_and_preserves_original_failure(decoder_round, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     decoder, _ = decoder_round
     primary = KeyboardInterrupt("controlled partial submission")
@@ -745,8 +745,8 @@ def test_partial_forward_remains_unknown_and_preserves_original_failure(decoder_
 
 
 def test_partial_prefill_interrupt_is_visible_without_counting_unsubmitted_rows(decoder_round, monkeypatch):
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import multi
 
     decoder, _ = decoder_round
     stream = Stream([11, 12], 3)

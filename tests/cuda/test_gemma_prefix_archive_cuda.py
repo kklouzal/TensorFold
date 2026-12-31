@@ -16,12 +16,12 @@ import torch
 
 from gemma_cuda_target_metadata_test import tiny_config
 from test_gemma_prefix_ranges import fill_target
-from tensorfold.families.gemma4.cuda.dflash import DraftState
-from tensorfold.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
-from tensorfold.families.gemma4.cuda.state import (
+from providerone.families.gemma4.cuda.dflash import DraftState
+from providerone.families.gemma4.cuda.prefix_archive import GemmaPrefixArchive
+from providerone.families.gemma4.cuda.state import (
     State, capacity_bytes, companion_rings, derived_capacity_bytes,
 )
-from tensorfold.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.weights import Config
 
 ARRAY_ENVELOPE_BYTES = 192 << 20
 ARCHIVE_BYTES = 8 << 20
@@ -64,7 +64,7 @@ def gpu(record_property):
     initialized = torch.cuda.is_initialized()
     assert torch.cuda.is_available(), 'requires the released actual GB10 CUDA phase'
     assert torch.cuda.get_device_capability(0) == (12, 1), 'requires actual SM121'
-    installed = Path(distribution('tensorfold').locate_file('tensorfold')).resolve()
+    installed = Path(distribution('providerone').locate_file('providerone')).resolve()
     for cls in (State, DraftState, GemmaPrefixArchive):
         assert Path(inspect.getfile(cls)).resolve().is_relative_to(installed), 'source overlay is forbidden'
     device = torch.device('cuda:0')

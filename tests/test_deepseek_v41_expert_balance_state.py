@@ -5,10 +5,10 @@ from threading import Event
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import expert_balance_state
-from tensorfold.families.deepseek_v4.cuda.expert_balance import HALF_LIFE_PERIODS, PERIODS
-from tensorfold.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState, open_startup_history
-from tensorfold.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
+from providerone.families.deepseek_v4.cuda import expert_balance_state
+from providerone.families.deepseek_v4.cuda.expert_balance import HALF_LIFE_PERIODS, PERIODS
+from providerone.families.deepseek_v4.cuda.expert_balance_state import ExpertBalanceState, open_startup_history
+from providerone.families.deepseek_v4.cuda.expert_transfer import plan_expert_transfers
 
 
 def imbalance_summary(periods, placement, groups=2):

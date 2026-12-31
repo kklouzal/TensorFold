@@ -4,7 +4,7 @@ import signal
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from tensorfold.cuda.http import serve
+from providerone.cuda.http import serve
 
 
 class Opaque(BaseException):
@@ -72,8 +72,8 @@ def certified_app():
 
 
 def test_default_serve_passes_the_actual_admitted_connection_cap(monkeypatch):
-    from tensorfold.cuda import http
-    from tensorfold.server.http import Server
+    from providerone.cuda import http
+    from providerone.server.http import Server
 
     seen = []
     class ObservedServer(Server):
@@ -88,8 +88,8 @@ def test_default_serve_passes_the_actual_admitted_connection_cap(monkeypatch):
 
 
 def test_supplied_certified_server_uses_same_app_and_may_have_lower_cap(monkeypatch):
-    from tensorfold.cuda import http
-    from tensorfold.server.http import Server
+    from providerone.cuda import http
+    from providerone.server.http import Server
 
     app = certified_app()
     owned = Server(("127.0.0.1", 0), http.make_handler(app), max_connections=1)
@@ -101,8 +101,8 @@ def test_supplied_certified_server_uses_same_app_and_may_have_lower_cap(monkeypa
 
 
 def test_supplied_other_app_or_unrelated_handler_is_refused_before_serving(monkeypatch):
-    from tensorfold.cuda import http
-    from tensorfold.server.http import Server
+    from providerone.cuda import http
+    from providerone.server.http import Server
     import pytest
 
     app = certified_app()
@@ -117,8 +117,8 @@ def test_supplied_other_app_or_unrelated_handler_is_refused_before_serving(monke
 
 
 def test_supplied_server_rechecks_cap_before_serving(monkeypatch):
-    from tensorfold.cuda import http
-    from tensorfold.server.http import Server
+    from providerone.cuda import http
+    from providerone.server.http import Server
     import pytest
 
     app = certified_app()

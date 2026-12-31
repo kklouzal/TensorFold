@@ -8,7 +8,7 @@ import math
 
 import pytest
 
-from tensorfold.families import qwen3_5
+from providerone.families import qwen3_5
 
 TEXT = {"model_type": "qwen3_5_text", "hidden_size": 5120, "num_attention_heads": 24, "num_key_value_heads": 4,
         "head_dim": 256, "num_hidden_layers": 64, "full_attention_interval": 4, "max_position_embeddings": 262144,
@@ -52,7 +52,7 @@ def test_declared_yarn_is_read_from_the_checkpoint(tmp_path):
 def test_cuda_yarn_option_reaches_qwen_dense(tmp_path):
     from types import SimpleNamespace
 
-    from tensorfold import serve_options
+    from providerone import serve_options
 
     family = SimpleNamespace(title=qwen3_5.TITLE, package=qwen3_5, model_type="qwen3_5")
     args = SimpleNamespace(yarn_factor=4.0)
@@ -76,7 +76,7 @@ def test_both_rope_fields_must_declare_the_same_yarn(tmp_path):
 
 
 def test_qwen36_cuda_reads_yarn_like_the_dense_family():
-    from tensorfold.families import qwen3_5_moe
+    from providerone.families import qwen3_5_moe
 
     yarn = dict(TEXT["rope_parameters"], rope_type="yarn", factor=4.0, original_max_position_embeddings=262144)
     raw = {"model_type": "qwen3_5_moe", "text_config": dict(TEXT, rope_parameters=yarn)}
@@ -86,9 +86,9 @@ def test_qwen36_cuda_reads_yarn_like_the_dense_family():
 
 @pytest.mark.parametrize("quantized", [True, False])
 def test_qwen36_cuda_engines_receive_the_yarn_factor(tmp_path, monkeypatch, quantized):
-    import tensorfold.cuda.nvfp4.format as fmt
-    from tensorfold.families import qwen3_5_moe
-    from tensorfold.families.qwen3_5_moe.cuda import engine, nvfp4_engine
+    import providerone.cuda.nvfp4.format as fmt
+    from providerone.families import qwen3_5_moe
+    from providerone.families.qwen3_5_moe.cuda import engine, nvfp4_engine
 
     got = []
     monkeypatch.setattr(fmt, "is_quantized", lambda path: quantized)
@@ -101,7 +101,7 @@ def test_qwen36_cuda_engines_receive_the_yarn_factor(tmp_path, monkeypatch, quan
 
 @pytest.mark.parametrize("layout", ["set-without-theta", "no-set"])
 def test_yarn_keeps_a_legacy_text_level_theta(tmp_path, layout):
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     text = json.loads(json.dumps(TEXT))
     parameters = text.pop("rope_parameters")
@@ -124,7 +124,7 @@ def test_yarn_keeps_a_legacy_text_level_theta(tmp_path, layout):
 def _serve(tmp_path, monkeypatch, text, *tail, resolve=None, package=qwen3_5):
     from types import SimpleNamespace
 
-    from tensorfold import cli, families, hub
+    from providerone import cli, families, hub
 
     model = _model(tmp_path, text)
     # The Qwen3.6 family also checks its adopted checkpoint format before serving.
@@ -145,7 +145,7 @@ def _serve(tmp_path, monkeypatch, text, *tail, resolve=None, package=qwen3_5):
 @pytest.mark.parametrize("tail,window", [((), 262144), (("--yarn-factor", "4"), 1048576)])
 @pytest.mark.parametrize("moe", [False, True])
 def test_cuda_serve_admits_the_yarn_window_and_no_more(tmp_path, monkeypatch, tail, window, moe):
-    from tensorfold.families import qwen3_5_moe
+    from providerone.families import qwen3_5_moe
 
     package = qwen3_5_moe if moe else qwen3_5
     assert _serve(tmp_path, monkeypatch, TEXT, "--backend", "cuda", *tail, package=package) == (0, ["resolve", window])
@@ -154,7 +154,7 @@ def test_cuda_serve_admits_the_yarn_window_and_no_more(tmp_path, monkeypatch, ta
 
 
 def test_qwen36_cuda_serve_reads_declared_yarn_and_refuses_an_override_below_the_declared_limit(tmp_path, monkeypatch):
-    from tensorfold.families import qwen3_5_moe
+    from providerone.families import qwen3_5_moe
 
     text = dict(TEXT, max_position_embeddings=1048576, rope_parameters=dict(
         TEXT["rope_parameters"], rope_type="yarn", factor=4.0, original_max_position_embeddings=262144))

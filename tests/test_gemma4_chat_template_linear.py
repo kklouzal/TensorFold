@@ -1,6 +1,6 @@
 """The linear scan stops for the Gemma 4 templates render byte-identical text (no GPU, no weights).
 
-``tensorfold.cuda.chat_template.compiled_source`` stops the two forward scans of Google's 4d7ae498 template and its
+``providerone.cuda.chat_template.compiled_source`` stops the two forward scans of Google's 4d7ae498 template and its
 Harness derivatives at their first match. Differential oracle: the same sources compiled unchanged, over a generated
 corpus of conversation shapes (system/developer, text parts, images, reasoning fields, inline thought markup, tool
 calls with string/mapping/malformed/missing arguments, OpenAI tool runs of any length including trailing and orphan
@@ -121,7 +121,7 @@ def _outcome(render):
 
 @pytest.fixture(scope="module")
 def pairs(tmp_path_factory):
-    from tensorfold.cuda import chat_template as module
+    from providerone.cuda import chat_template as module
 
     model_dir = tmp_path_factory.mktemp("model")
     (model_dir / "tokenizer_config.json").write_text(json.dumps({"bos_token": "<bos>", "eos_token": "<eos>"}))
@@ -142,8 +142,8 @@ def pairs(tmp_path_factory):
 
 @pytest.mark.parametrize("name", TEMPLATES)
 def test_every_deployed_gemma_template_takes_the_linear_scans(name):
-    from tensorfold.chat_metadata import TemplateSource
-    from tensorfold.cuda.chat_template import LINEAR_SCAN_SOURCES, compiled_source
+    from providerone.chat_metadata import TemplateSource
+    from providerone.cuda.chat_template import LINEAR_SCAN_SOURCES, compiled_source
 
     source = TemplateSource("override", (ROOT / "deploy" / "gb10" / name).read_text(), "file")
     assert source.sha256 in LINEAR_SCAN_SOURCES
@@ -174,8 +174,8 @@ def test_server_render_is_byte_identical_over_generated_conversations(pairs, nam
 def test_plain_jinja_render_is_byte_identical_over_unnormalized_messages(name):
     from jinja2.sandbox import ImmutableSandboxedEnvironment
 
-    from tensorfold.chat_metadata import TemplateSource
-    from tensorfold.cuda.chat_template import compiled_source
+    from providerone.chat_metadata import TemplateSource
+    from providerone.cuda.chat_template import compiled_source
 
     env = ImmutableSandboxedEnvironment(trim_blocks=True, lstrip_blocks=True, extensions=["jinja2.ext.loopcontrols"])
     env.filters["tojson"] = lambda value, **kwargs: json.dumps(value)

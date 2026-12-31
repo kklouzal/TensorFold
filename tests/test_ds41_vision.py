@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import vision as V
+from providerone.families.deepseek_v4.cuda import vision as V
 
 # (width, height) -> (n_vit_h, n_vit_w, n_llm_h, n_llm_w, tokens): upstream image_processor's plan on the friend's
 # seven numerics images (ds41/vision-ref/numerics-cpu-20261031.log, plan_equal true against upstream)
@@ -31,7 +31,7 @@ def test_plan_bounds_extreme_aspects(size):
 
 
 def test_warmup_grid_covers_the_maximum_admitted_patch_count():
-    from tensorfold.vision.images import ImageLimits
+    from providerone.vision.images import ImageLimits
 
     side = ImageLimits().max_dimension
     widthwise = V.plan_image_grid(side, 1)
@@ -94,7 +94,7 @@ def test_bias_file(tmp_path):
 
 def test_preprocess_pads_grey_and_patchifies():
     pytest.importorskip("PIL")
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     w, h = 700, 500
     rgb = np.zeros((h, w, 3), np.uint8)
@@ -114,7 +114,7 @@ def test_preprocess_pads_grey_and_patchifies():
 
 def _known(images):
     """``iter_known_images``' pairs of images decoded for this request, each from its own source."""
-    from tensorfold.vision.images import ImageSource, KnownImage
+    from providerone.vision.images import ImageSource, KnownImage
 
     for i, image in enumerate(images):
         yield ImageSource(f"data:{i}"), KnownImage(image, 1, 1, 1)
@@ -122,7 +122,7 @@ def _known(images):
 
 def test_prepare_expands_five_images_at_the_exact_context_budget():
     pytest.importorskip("PIL")
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
@@ -137,7 +137,7 @@ def test_prepare_expands_five_images_at_the_exact_context_budget():
 
 def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(monkeypatch):
     pytest.importorskip("PIL")
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     frontend = V.Frontend(context_window=1 << 20)
     prompt = [5, *([V.IMAGE_TOKEN_ID] * 5), 8]
@@ -175,7 +175,7 @@ def test_large_vision_prompt_retains_smaller_inputs_and_preserves_patch_pixels(m
 
 
 def test_shared_window_counts_expanded_media_text_and_reply_together(tmp_path):
-    from tensorfold.server.errors import ContextLengthError
+    from providerone.server.errors import ContextLengthError
     from tests.test_vision_server import cuda_app, image_messages
 
     frontend = V.Frontend(context_window=1 << 20)
@@ -246,8 +246,8 @@ def _decoder(streams=0, block_ms=40.0):
     from collections import deque
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, PromptTurns
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, PromptTurns
     d = object.__new__(Decoder)
     d.e = _Engine(block_ms)
     d.streams = {i: SimpleNamespace(background=False, done=False) for i in range(streams)}
@@ -288,7 +288,7 @@ def test_decoder_encodes_frames_in_groups_and_feeds_each_chunk_its_rows():
     d.e.image_features = None
     assert d._encode(s, 16, 18) and d.e.image_features is None   # a text-only chunk stages nothing
     # streams decoding: groups of floor(gap target / per-block estimate) blocks
-    from tensorfold.cuda.geometry import group_target
+    from providerone.cuda.geometry import group_target
     d = _decoder(streams=3)
     s.encoded, s.encoding = {}, None
     encode(d, 0, 17)
@@ -344,7 +344,7 @@ def test_failed_vision_cancel_preserves_requests_for_drop():
 def test_engine_reuses_a_retired_tower_handle(monkeypatch):
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda import engine
 
     e = object.__new__(engine.DS41Engine)
     e.tower_states, e.tower_spans = {0: object()}, {1: object()}
@@ -462,7 +462,7 @@ def test_tp8_tower_equals_the_whole_tower(monkeypatch):
 
 
 def test_serve_admits_vision_for_deepseek_v41():
-    from tensorfold.vision.config import validate_vision_config
+    from providerone.vision.config import validate_vision_config
     raw = {"model_type": "deepseek_v41", "image_token_id": V.IMAGE_TOKEN_ID,
            "vision_config": dict(V._VISION_CONFIG, rope_theta=10000)}
     assert validate_vision_config(raw, "deepseek_v41") is raw["vision_config"]
@@ -476,7 +476,7 @@ def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
     from io import BytesIO
 
     from PIL import Image
-    from tensorfold.vision.images import ImageInputError, _decode
+    from providerone.vision.images import ImageInputError, _decode
 
     limits = replace(V.Frontend.image_limits, max_dimension=64, max_pixels=2048, max_source_pixels=8192)
     data = BytesIO()
@@ -493,7 +493,7 @@ def test_deepseek_ingest_resizes_and_charges_the_retained_pixels(format):
 
 
 def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the_tail():
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     frontend = V.Frontend(context_window=1 << 20)
     frontend.template = SimpleNamespace(encode=lambda _tokenizer, _prompt, segments, compact: array(
@@ -519,7 +519,7 @@ def test_deepseek_stream_admits_by_expanded_tokens_and_stops_before_decoding_the
 def test_placeholder_expansion_and_prefix_ids_match_their_per_token_definitions():
     """Each placeholder becomes its frame's span and each span position its digest word ``j % 8``, whatever the
     placement (first, adjacent, last) or the id container."""
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     def expected(prompt, frames, vocab):
         tokens, keys, it = [], [], iter(frames)
@@ -556,10 +556,10 @@ def test_image_prompts_are_keyed_and_hashed_off_the_scheduler_thread_with_the_sa
     import random
     import threading
 
-    from tensorfold.families.deepseek_v4.cuda import engine
-    from tensorfold.families.deepseek_v4.cuda.prefix import PrefixOwner, chunk_end
-    from tensorfold.families.gemma4.sm70 import prefix_host
-    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    from providerone.families.deepseek_v4.cuda import engine
+    from providerone.families.deepseek_v4.cuda.prefix import PrefixOwner, chunk_end
+    from providerone.families.gemma4.sm70 import prefix_host
+    from providerone.families.qwen4_exp.cuda import prefix_index
     from tests.test_deepseek_v41_prefix import A, T, U, _Head, _host_owner
 
     monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)      # the ranks' copies

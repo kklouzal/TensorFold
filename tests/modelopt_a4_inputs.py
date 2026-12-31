@@ -82,8 +82,8 @@ def quant_reference(x, direct_scale):
 
 def individual_reference(reader, x, picks, *, prefill):
     """Separate linear pack/matmul for each original expert and routed pair."""
-    from tensorfold.cuda.nvfp4 import checkpoint
-    from tensorfold.cuda.nvfp4.linear import Fp4Linear
+    from providerone.cuda.nvfp4 import checkpoint
+    from providerone.cuda.nvfp4.linear import Fp4Linear
 
     linears = []
     for expert in range(reader.cfg.experts):

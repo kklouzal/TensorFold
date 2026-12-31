@@ -11,7 +11,7 @@ Subcommands:
   run      SESSIONS sessions, each a system context of about --context-chars characters cut from the corpus, one
            tool (read_section) and TURNS turns, started --stagger-s apart. A reply that calls the tool gets the next
            corpus section as its result (600-2000 characters); a reply without a call gets a short nudge. Streams
-           every turn and records send, first and last arrival, usage, the server's per-request ``tensorfold``
+           every turn and records send, first and last arrival, usage, the server's per-request ``providerone``
            object and /stats before and after. Standard library.
   summary  One line per result file.
   compare  Candidate/reference ratios of the summary metrics. Refuses runs that are not the same workload: both must
@@ -23,7 +23,7 @@ tokens - 1) / (last delta - first delta). Turn 0 of each session is a cold fill 
 metrics: warm_decode_tps = sum(completion - 1) / sum(decode seconds) over warm turns with a positive decode interval
 (a turn whose output arrived in one piece has none and counts in neither sum); warm_turn_s = the summed wall time of
 every warm turn; turn_decode_p10/p50 are percentiles of warm per-turn rates. Fallback counts come from the server's
-per-request draft trace when it reports one (TENSORFOLD_DS41_DRAFT_TRACE=1).
+per-request draft trace when it reports one (PROVIDERONE_DS41_DRAFT_TRACE=1).
 """
 
 import argparse
@@ -43,7 +43,7 @@ else:
     import openai_protocol as protocol
     from benchmark_output import write_json
 
-SCHEMA = "tensorfold.agent-replay"
+SCHEMA = "providerone.agent-replay"
 SCHEMA_VERSION = 1
 SECTION = 4000                     # corpus characters reserved per tool result
 TOOL = {"type": "function", "function": {

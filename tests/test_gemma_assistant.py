@@ -10,9 +10,9 @@ import torch
 from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM, Gemma4TextConfig
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextScaledWordEmbedding
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.gemma4.assistant_metadata import AssistantConfig, checked_headers
-from tensorfold.families.gemma4.cuda.assistant import Gemma4AssistantHead, _Chains
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.gemma4.assistant_metadata import AssistantConfig, checked_headers
+from providerone.families.gemma4.cuda.assistant import Gemma4AssistantHead, _Chains
 
 # Original metadata/header DATA at google/gemma-4-E4B-it-assistant@8d0031ea.
 FIXTURES = Path(__file__).parent / 'fixtures'
@@ -23,7 +23,7 @@ def metadata():
 
 
 def test_checkpoint_geometry_and_accounting(tmp_path, monkeypatch):
-    import tensorfold.cuda.capacity as capacity
+    import providerone.cuda.capacity as capacity
 
     (tmp_path / 'config.json').write_text(json.dumps(metadata()))
     monkeypatch.setattr(capacity, 'headers', lambda directory: json.loads(
@@ -97,7 +97,7 @@ def tiny(query_heads=2, kv_heads=1):
 @pytest.mark.parametrize('sampled',[False,True])
 @torch.inference_mode()
 def test_native_oracle_fixed_anchor_scaled_embedding_frozen_kv_and_actual_delta_q(sampled, monkeypatch):
-    import tensorfold.cuda.sampling as sampling_module
+    import providerone.cuda.sampling as sampling_module
 
     def cpu_argmax(logits, positions, policy):
         # Only the sampler's CUDA transport boundary is substituted; native
@@ -177,7 +177,7 @@ def test_packet_policy_and_proposal_boundaries():
 def test_constructor_rejects_bad_indexing_or_incomplete_native_load(tmp_path, monkeypatch, problem):
     import safetensors
     import transformers
-    from tensorfold.families.gemma4.cuda import assistant as implementation
+    from providerone.families.gemma4.cuda import assistant as implementation
 
     cfg = AssistantConfig()
     monkeypatch.setattr(implementation,'checked_headers',lambda directory:(cfg,{}))
@@ -219,7 +219,7 @@ def test_constructor_rejects_bad_indexing_or_incomplete_native_load(tmp_path, mo
 
 @torch.inference_mode()
 def test_deterministic_context_tail_omits_only_unreachable_descendants(monkeypatch):
-    import tensorfold.cuda.sampling as sampling_module
+    import providerone.cuda.sampling as sampling_module
     monkeypatch.setattr(sampling_module,'sample_rows',lambda logits,positions,policy:[int(logits.argmax())])
     head,held = tiny()
     state = head.make_state()

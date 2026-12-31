@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda import expert_pin as pin
+from providerone.cuda import expert_pin as pin
 
 
 class Native:

@@ -27,7 +27,7 @@ def launcher(tmp_path, monkeypatch):
     state = tmp_path / "state.json"
     state.write_text(json.dumps({"toolchain": {"header_version": 13040, "cuda_home": str(compat.parent)},
                                  "native_files": [str(real)]}))
-    monkeypatch.setenv("TF_FOUNDATION_STATE", str(state))
+    monkeypatch.setenv("P1_FOUNDATION_STATE", str(state))
     monkeypatch.setenv("LD_LIBRARY_PATH", str(compat) + ":/existing/libs")
     monkeypatch.setenv("LD_PRELOAD", "/unrelated/preload")
     monkeypatch.setenv("_CUDA_COMPAT_STATUS", "stale marker")
@@ -49,7 +49,7 @@ def test_native_provider_is_freshly_probed_without_fc(launcher, monkeypatch):
 
     monkeypatch.setattr(module.subprocess, "run", run)
     env = module.prepare_environment()
-    assert json.loads(env["TF_CUDA_DRIVER_PROOF"])["mode"] == "native"
+    assert json.loads(env["P1_CUDA_DRIVER_PROOF"])["mode"] == "native"
     assert env["LD_LIBRARY_PATH"] == "/existing/libs"
     assert "_CUDA_COMPAT_STATUS" not in env
     assert env["LD_PRELOAD"] == "/unrelated/preload"
@@ -72,7 +72,7 @@ def test_native_refusal_selects_only_sealed_compat_provider(launcher, monkeypatc
 
     monkeypatch.setattr(module.subprocess, "run", run)
     env = module.prepare_environment()
-    assert json.loads(env["TF_CUDA_DRIVER_PROOF"])["mode"] == "forward-compatible"
+    assert json.loads(env["P1_CUDA_DRIVER_PROOF"])["mode"] == "forward-compatible"
     assert env["LD_LIBRARY_PATH"] == str(compat) + ":/existing/libs"
     assert calls[1][0][-3] == str(compat / "libcuda.so.1")
     assert calls[1][1]["env"]["LD_PRELOAD"] == ""
@@ -118,14 +118,14 @@ def test_invalid_probe_results_refuse(launcher, monkeypatch, version, devices):
 
 def test_missing_sealed_state_refuses(launcher, monkeypatch):
     module, _ = launcher
-    monkeypatch.delenv("TF_FOUNDATION_STATE")
+    monkeypatch.delenv("P1_FOUNDATION_STATE")
     with pytest.raises(RuntimeError, match="sealed foundation state"):
         module.prepare_environment()
 
 
 def test_vendor_entrypoint_precedes_final_provider_proof(launcher, monkeypatch):
     module, _ = launcher
-    env = {"TF_FOUNDATION_STATE": "/sealed/state", "LD_LIBRARY_PATH": "/selected/compat"}
+    env = {"P1_FOUNDATION_STATE": "/sealed/state", "LD_LIBRARY_PATH": "/selected/compat"}
     monkeypatch.setattr(module, "prepare_environment", env.copy)
     monkeypatch.setattr(module.subprocess, "run", lambda args, **_: subprocess.CompletedProcess(args, 0, '{"CC":"/selected/cc"}', ""))
     monkeypatch.setattr(module.sys, "argv", ["launcher", "python3", "serve.py", "--help"])
@@ -165,4 +165,4 @@ def test_implicit_fc_mapping_is_reprobed_with_explicit_sealed_provider(launcher,
     env = module.prepare_environment()
     assert len(calls) == 2
     assert calls[1][-3] == str(compat / "libcuda.so.1")
-    assert json.loads(env["TF_CUDA_DRIVER_PROOF"])["mode"] == "forward-compatible"
+    assert json.loads(env["P1_CUDA_DRIVER_PROOF"])["mode"] == "forward-compatible"

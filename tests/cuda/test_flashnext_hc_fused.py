@@ -9,7 +9,7 @@ if torch.cuda.get_device_capability() != (12, 1):
     pytest.skip("the guarded HC layout targets GB10", allow_module_level=True)
 pytest.importorskip("triton.experimental.gluon")
 
-from tensorfold.families.qwen4_exp.cuda import glue, hc_fused
+from providerone.families.qwen4_exp.cuda import glue, hc_fused
 
 
 @pytest.mark.parametrize("mode", [0, 1, 2, 3, 4])
@@ -48,7 +48,7 @@ def test_write_norm_matches_release_and_prompt_chunks(mode, rows, dims):
 @pytest.mark.parametrize("unequal", [False, True])
 def test_first_use_checks_real_bytes_and_falls_back_on_a_forced_difference(monkeypatch, capsys, unequal):
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda import forward, hc_check, qmm
+    from providerone.families.qwen4_exp.cuda import forward, hc_check, qmm
 
     if torch.cuda.get_device_capability() != (12, 1):
         pytest.skip("the guarded fusion targets GB10")

@@ -9,9 +9,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import prefix as ds_prefix
-from tensorfold.families.gemma4.sm70 import prefix_host
-from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
+from providerone.families.deepseek_v4.cuda import prefix as ds_prefix
+from providerone.families.gemma4.sm70 import prefix_host
+from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
 
 class _Index:

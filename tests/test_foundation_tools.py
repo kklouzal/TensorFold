@@ -13,7 +13,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import foundation_tools as tools
+from providerone.cuda import foundation_tools as tools
 
 ROOT = Path(__file__).resolve().parents[1]
 pytestmark = pytest.mark.skipif(os.name != "posix", reason="foundation fixtures require POSIX shell, signals and FIFOs")
@@ -30,8 +30,8 @@ def compiler_environment(**values):
     # Synthetic compiler contracts deliberately run outside the real image's
     # managed Python .pth activation. Never pass its publication into fixtures.
     inherited = {key: value for key, value in os.environ.items()
-                 if not key.startswith(("TF_FOUNDATION_", "PYTHON"))
-                 and key not in ("TF_NCCL_LIB", "TF_CUDA_DRIVER_PROOF", "COMPILER_STATUS", "COMPILER_SIGNAL")}
+                 if not key.startswith(("P1_FOUNDATION_", "PYTHON"))
+                 and key not in ("P1_NCCL_LIB", "P1_CUDA_DRIVER_PROOF", "COMPILER_STATUS", "COMPILER_SIGNAL")}
     return {**inherited, **values}
 
 
@@ -56,8 +56,8 @@ def foundation(tmp_path):
     (home / "extras/CUPTI/lib64/libcupti.so").write_bytes(b"owned CUPTI")
     script = (ROOT / "deploy/gb10/foundation_compiler.py").read_text()
     wrappers = tmp_path / "compiler aliases"
-    cc_alias = executable(wrappers / "tensorfold-cc", script)
-    cxx_alias = executable(wrappers / "tensorfold-cxx", script)
+    cc_alias = executable(wrappers / "providerone-cc", script)
+    cxx_alias = executable(wrappers / "providerone-cxx", script)
     shutil.copyfile(tools.__file__, wrappers / "foundation_tools.py")
     compiler = executable(tmp_path / "compiler", "#!" + sys.executable + " -S\n"
                           "import json,os,sys\n"
@@ -92,9 +92,9 @@ def test_complete_environment_and_cache_identity(foundation, tmp_path):
 
 
 def test_compiler_children_receive_only_their_synthetic_publication(foundation, monkeypatch):
-    ambient = {"TF_FOUNDATION_STATE": "/actual/state.json", "TF_FOUNDATION_RUNTIME_PHASE": "cpu",
-               tools.CONTRACT_ENV: "/actual/toolchain.json", "TF_NCCL_LIB": "/actual/libnccl.so",
-               "TF_CUDA_DRIVER_PROOF": "/actual/driver-proof", "PYTHONPATH": "/actual/python",
+    ambient = {"P1_FOUNDATION_STATE": "/actual/state.json", "P1_FOUNDATION_RUNTIME_PHASE": "cpu",
+               tools.CONTRACT_ENV: "/actual/toolchain.json", "P1_NCCL_LIB": "/actual/libnccl.so",
+               "P1_CUDA_DRIVER_PROOF": "/actual/driver-proof", "PYTHONPATH": "/actual/python",
                "PYTHONHOME": "/actual/home", "COMPILER_STATUS": "78", "COMPILER_SIGNAL": "15"}
     for key, value in ambient.items():
         monkeypatch.setenv(key, value)

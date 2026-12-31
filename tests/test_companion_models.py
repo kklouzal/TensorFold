@@ -11,13 +11,13 @@ transformers = pytest.importorskip("transformers")
 if not hasattr(transformers, "EmbeddingGemma2Config"):
     pytest.skip("this Transformers has no EmbeddingGemma 2", allow_module_level=True)
 
-from tensorfold.companions import arith, fused
-from tensorfold.companions.arith import HeadSplit
-from tensorfold.companions.embedding_gemma2 import EmbeddingGemma2
-from tensorfold.companions.packed import Batch, Packing
-from tensorfold.companions.qwen3_reranker import Qwen3Reranker
-from tensorfold.companions.recorded import Recorded
-from tensorfold.companions.worker import EMBED, IMAGE as PICTURE, RERANK, Companions
+from providerone.companions import arith, fused
+from providerone.companions.arith import HeadSplit
+from providerone.companions.embedding_gemma2 import EmbeddingGemma2
+from providerone.companions.packed import Batch, Packing
+from providerone.companions.qwen3_reranker import Qwen3Reranker
+from providerone.companions.recorded import Recorded
+from providerone.companions.worker import EMBED, IMAGE as PICTURE, RERANK, Companions
 
 IMAGE, AUDIO = 90, 91
 

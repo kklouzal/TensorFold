@@ -11,10 +11,10 @@ import pytest
 import torch
 from test_ds41_query import basis, fp4, off, roped, status, table
 
-from tensorfold.cuda.sm70 import ds41_compress
-from tensorfold.cuda.sm70 import ds41_dense as dense
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_state
+from providerone.cuda.sm70 import ds41_compress
+from providerone.cuda.sm70 import ds41_dense as dense
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels import mu_state
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 required")
@@ -23,7 +23,7 @@ EPS, PAGE, LAYER, SLOTS, KEPT = 1e-6, 64, 3, 6, 8
 
 def decoded(packed):
     """The pages' rows' values before the basis' inverse, FP64 [rows, 512]."""
-    from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
+    from providerone.families.qwen4_exp.cuda.rotorquant_ref import CENTROIDS_4
 
     centers = torch.tensor(CENTROIDS_4, dtype=torch.float32, device="cuda").double()
     codes = torch.stack((packed[:, :256] & 15, packed[:, :256] >> 4), 2).flatten(1).long()
@@ -33,7 +33,7 @@ def decoded(packed):
 
 def layer(ratio, seed=0, scratch=None):
     """(CompressRows, its weights) of random projections."""
-    from tensorfold.cuda.sm70.ds41_gate import fp16_shift
+    from providerone.cuda.sm70.ds41_gate import fp16_shift
 
     g = torch.Generator(device="cuda").manual_seed(seed)
     normal = lambda n, k, scale: scale * torch.randn(n, k, generator=g, device="cuda")
@@ -83,10 +83,10 @@ def cache(f, ratio):
 
 def separate(w, f, rope, pages, latch):
     """The launches of Target._compress and Target.attention; returns ratio 2's values and scores."""
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as native
-    from tensorfold.families.deepseek_v4.cuda.kernels.norm import rms_norm
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import rotorquant_q4_native as native
+    from providerone.families.deepseek_v4.cuda.kernels.norm import rms_norm
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     values = scores = None
     if w.ratio == 1:

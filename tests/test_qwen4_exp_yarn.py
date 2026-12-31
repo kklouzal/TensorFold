@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.rope import RopeParameters
+from providerone.families.qwen4_exp.rope import RopeParameters
 
 
 def config(**parameters):
@@ -117,7 +117,7 @@ def test_cuda_config_uses_the_canonical_policy_for_legacy_scaling(tmp_path):
     pytest.importorskip("torch")
     pytest.importorskip("triton")
     from test_flashnext_eos import TEXT
-    from tensorfold.families.qwen4_exp.cuda.weight_types import Config
+    from providerone.families.qwen4_exp.cuda.weight_types import Config
 
     raw = yarn()
     raw["text_config"] = {**TEXT, **raw["text_config"], "eos_token_id": 5}
@@ -173,7 +173,7 @@ def _checkpoint(path):
 
 
 def _admission(path, monkeypatch, requested, explicit, *, budget=1024**3, limit=524288):
-    from tensorfold.cuda import build, capacity
+    from providerone.cuda import build, capacity
 
     _checkpoint(path)
     monkeypatch.setattr(build, "refuse_old_gpu", lambda *a: None)
@@ -208,8 +208,8 @@ def test_default_yarn_context_fits_memory_without_claiming_the_full_window(tmp_p
 
 
 def test_cli_refuses_yarn_on_unsupported_family_before_load():
-    from tensorfold import cli
-    from tensorfold.serve_options import check
+    from providerone import cli
+    from providerone.serve_options import check
 
     args = cli.build_parser().parse_args(["serve", "placeholder", "--yarn-factor", "2"])
     family = SimpleNamespace(package=SimpleNamespace())
@@ -218,8 +218,8 @@ def test_cli_refuses_yarn_on_unsupported_family_before_load():
 
 
 def test_cli_validates_yarn_before_weight_resolution(tmp_path, monkeypatch):
-    from tensorfold import cli, families, hub
-    from tensorfold.families import qwen4_exp
+    from providerone import cli, families, hub
+    from providerone.families import qwen4_exp
 
     (tmp_path / "config.json").write_text(json.dumps(config()))
     family = SimpleNamespace(package=qwen4_exp, title=qwen4_exp.TITLE, model_type="qwen4_exp")
@@ -235,8 +235,8 @@ def test_cli_validates_yarn_before_weight_resolution(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("use_flag", [False, True])
 def test_cli_passes_the_extended_context_and_override_to_cuda(tmp_path, monkeypatch, use_flag):
-    from tensorfold import cli, families, hub
-    from tensorfold.families import qwen4_exp
+    from providerone import cli, families, hub
+    from providerone.families import qwen4_exp
 
     (tmp_path / "config.json").write_text(json.dumps(config() if use_flag else yarn()))
     package = SimpleNamespace(rope_parameters=qwen4_exp.rope_parameters, cuda_engine=lambda *a, **k: None)

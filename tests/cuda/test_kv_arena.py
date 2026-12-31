@@ -10,10 +10,10 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import kv_arena  # noqa: E402
-from tensorfold.cuda.memory_gate import torch_live  # noqa: E402
-from tensorfold.families.qwen3_5.cuda import forward, multi  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import clone_state  # noqa: E402
+from providerone.cuda import kv_arena  # noqa: E402
+from providerone.cuda.memory_gate import torch_live  # noqa: E402
+from providerone.families.qwen3_5.cuda import forward, multi  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import clone_state  # noqa: E402
 
 DEV = torch.device("cuda", torch.cuda.current_device())
 ROW = (4, 256)                                  # the 27B's attention row: 4 KV heads x 256, bf16 (2 KiB)
@@ -187,7 +187,7 @@ def test_the_room_is_charged_with_the_bytes_a_grow_maps():
 def test_the_live_room_keeps_retirements_allocated_until_the_driver_releases_them(monkeypatch):
     _settle()
     limit = torch.cuda.memory_allocated() + kv_arena.mapped_bytes() + (512 << 20)
-    monkeypatch.setattr("tensorfold.cuda.memory_gate.cuda_limit_bytes", lambda: limit)
+    monkeypatch.setattr("providerone.cuda.memory_gate.cuda_limit_bytes", lambda: limit)
     live = torch_live(torch, lambda runtime: 1 << 50)                 # plenty of free memory: the limit decides
     start = live()
     a = kv_arena.Arena(200_000, ROW, torch.bfloat16, DEV)

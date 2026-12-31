@@ -8,7 +8,7 @@ import struct
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as rq
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as rq
 from rotorquant_math import f32, phi
 
 

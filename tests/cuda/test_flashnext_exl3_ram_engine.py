@@ -17,13 +17,13 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.cuda import exl3, forward as forward_module, weights  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
-from tensorfold.families.qwen4_exp.kv_formats import FORMATS  # noqa: E402
-from tensorfold.families.qwen4_exp import ram_experts  # noqa: E402
-from tensorfold.families.qwen4_exp.rope import RopeParameters  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import exl3, forward as forward_module, weights  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine  # noqa: E402
+from providerone.families.qwen4_exp.kv_formats import FORMATS  # noqa: E402
+from providerone.families.qwen4_exp import ram_experts  # noqa: E402
+from providerone.families.qwen4_exp.rope import RopeParameters  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
 
 RQC = next(item.name for item in FORMATS if item.codec >= 3)
 # Pairwise compositions cover every cell count, cache format and RoPE policy.
@@ -90,7 +90,7 @@ def owned_device_storage_bytes(owner):
             pending.extend(value.values())
         elif isinstance(value,(tuple,list)):
             pending.extend(value)
-        elif type(value).__module__.startswith("tensorfold") and hasattr(value,"__dict__"):
+        elif type(value).__module__.startswith("providerone") and hasattr(value,"__dict__"):
             pending.extend(vars(value).values())
     return sum(storages.values())
 
@@ -176,7 +176,7 @@ def test_file_loader_prefill_serial_mtp_prefix_growth_and_reset_match_resident(c
 
 @pytest.mark.parametrize("cells",[1,2,3])
 def test_cold_loader_authority_original_bytes_types_device_accounting_and_peak(checkpoint,cells,monkeypatch,record_property):
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack
+    from providerone.families.qwen4_exp.cuda.exl3_pack import Pack
     directory,receipt = checkpoint
     plan = ram_experts.layout(directory,budget(directory,cells),mtp=True)
     original_read = Pack.read
@@ -330,9 +330,9 @@ def test_public_engine_admission_scheduler_prefix_and_pool_match_resident(checkp
 
 
 def test_failed_real_file_read_closes_cache_and_preserves_primary_exception(checkpoint,monkeypatch):
-    from tensorfold.cuda.exl3 import host_experts
+    from providerone.cuda.exl3 import host_experts
     Exl3HostExpertCache = host_experts.Exl3HostExpertCache
-    from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack
+    from providerone.families.qwen4_exp.cuda.exl3_pack import Pack
     directory,_ = checkpoint
     original_read,original_close = Pack.read,Exl3HostExpertCache.close
     file,begin,end,_,_ = Pack(directory).entry("model.language_model.layers.1.mlp.experts.0.gate_proj.trellis")

@@ -5,7 +5,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import dense_backends as dense
+from providerone.cuda.sm70 import dense_backends as dense
 
 
 @pytest.fixture

@@ -3,8 +3,8 @@ import json
 
 import pytest
 
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.token_metadata import resolve_eos, resolve_token_roles
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.token_metadata import resolve_eos, resolve_token_roles
 
 
 def write(directory, name, value):

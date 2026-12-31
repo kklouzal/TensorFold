@@ -7,7 +7,7 @@ Every command beside this file imports it. Standard library only.
   Workload   prompts of a chosen length, cut from the corpus at a place fixed by their name
   Checks     the PASS / FAIL lines of a command
 
-A server that wants an API key gets the first one of TENSORFOLD_API_KEY (keys separated by commas), as a bearer token.
+A server that wants an API key gets the first one of PROVIDERONE_API_KEY (keys separated by commas), as a bearer token.
 
 Exit codes of every command: 0 every check passed (or a measurement or comparison was made), 1 a check failed,
 2 the command could not do its work (usage, server, corpus or result file).
@@ -65,7 +65,7 @@ class Server:
 
     @staticmethod
     def _headers() -> dict:
-        keys = [key.strip() for key in os.environ.get("TENSORFOLD_API_KEY", "").split(",") if key.strip()]
+        keys = [key.strip() for key in os.environ.get("PROVIDERONE_API_KEY", "").split(",") if key.strip()]
         return {"Content-Type": "application/json", **({"Authorization": f"Bearer {keys[0]}"} if keys else {})}
 
     def connection(self, timeout: float) -> http.client.HTTPConnection:
@@ -182,7 +182,7 @@ class Reply:
     """One streamed chat request on its own thread.
 
     ``times``: when each piece of reply text arrived. ``progress``: (time, prompt tokens done) after each prompt
-    chunk. ``usage`` and ``timing``: the last event's usage and the server's own ``tensorfold`` record. ``error``: why
+    chunk. ``usage`` and ``timing``: the last event's usage and the server's own ``providerone`` record. ``error``: why
     it failed. ``ended`` is None while it runs. The reply is exactly ``max_tokens`` long (ignore_eos) unless that is 1.
     ``mode`` "greedy" sends temperature 0; "sampled" sends a seed made from ``name``."""
 
@@ -216,7 +216,7 @@ class Reply:
                 if event.get("prompt_progress"):
                     self.progress.append((now, event["prompt_progress"]["processed"]))
                 if event.get("usage"):
-                    self.usage, self.timing = event["usage"], event.get("tensorfold") or {}
+                    self.usage, self.timing = event["usage"], event.get("providerone") or {}
         except Exception as error:          # noqa: BLE001 - kept for the caller; a cancelled request ends here too
             if not self.cancelled:
                 self.error = repr(error)

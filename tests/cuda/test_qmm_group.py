@@ -11,8 +11,8 @@ if not torch.cuda.is_available():
 if torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("grouped launches run on sm_12x (GB10, RTX 50, RTX PRO 6000) only", allow_module_level=True)
 
-from tensorfold.cuda.kernels import qmm  # noqa: E402
-from tensorfold.families.qwen3_5.cuda import qmm as triton_qmm  # noqa: E402
+from providerone.cuda.kernels import qmm  # noqa: E402
+from providerone.families.qwen3_5.cuda import qmm as triton_qmm  # noqa: E402
 
 ROWS = [1, 2, 7, 8, 9, 16, 17, 33, 64, 65, 100, 128, 129]
 TILES = list(range(13))                              # 0 picks by rows and chip; 6 and 7 are the swapped 8-row tiles
@@ -21,7 +21,7 @@ GROUPS = {"gdn": [(10240, 5120), (6144, 5120), (48, 5120), (48, 5120)],      # K
           "mlp": [(17408, 5120), (17408, 5120)],                             # 1, 1
           "out": [(5120, 6144)], "down": [(5120, 17408)],                    # 4; 4
           "drafter_attention": [(4096, 5120), (1024, 5120), (1024, 5120)], "drafter_o": [(5120, 4096)]}
-MODEL = Path(os.environ.get("TF_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
+MODEL = Path(os.environ.get("P1_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
 
 
 def _weights(n: int, k: int, seed: int):
@@ -76,9 +76,9 @@ def test_rows_past_the_tile_and_strided_rows():
         assert all(torch.equal(a, b) for a, b in zip(got, want)), f32
 
 
-@pytest.mark.skipif(not MODEL.exists(), reason=f"needs the 27B checkpoint at {MODEL} (set TF_QWEN27_MODEL)")
+@pytest.mark.skipif(not MODEL.exists(), reason=f"needs the 27B checkpoint at {MODEL} (set P1_QWEN27_MODEL)")
 def test_real_27b_projections_keep_their_bits():
-    from tensorfold.families.qwen3_5.cuda.weights import _Tensors
+    from providerone.families.qwen3_5.cuda.weights import _Tensors
 
     t = _Tensors(MODEL, "cuda")
     prefix = "language_model." if any(name.startswith("language_model.") for name in t) else ""

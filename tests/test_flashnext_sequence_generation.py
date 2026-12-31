@@ -7,8 +7,8 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill_begin
-from tensorfold.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill_begin
+from providerone.families.qwen4_exp.cuda.state import State
 
 
 def generation_state(value=0):

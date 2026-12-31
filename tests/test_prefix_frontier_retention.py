@@ -1,7 +1,7 @@
 """Byte-funded retention contracts; payload sentinels never allocate GPU storage."""
 import pytest
 from collections import deque
-from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, retention_config_charge, validate_prefix_budget
+from providerone.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, retention_config_charge, validate_prefix_budget
 
 WINDOWS = {'full': None, 'window': 2}
 

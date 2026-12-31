@@ -4,10 +4,10 @@ Always: the unquantized fp16 matmul against an fp64 reference and its row invari
 and through the K-split partials), and the n-gram row decoder against a reference of ExLlamaV3's row codec
 (``ngram_codec.dequant_rows``) on random packed rows at every width.
 
-With ``TENSORFOLD_EXL3_FLASHNEXT=<an EXL3 Flash Next checkpoint>`` also: the pack's centred norms detected as
+With ``PROVIDERONE_EXL3_FLASHNEXT=<an EXL3 Flash Next checkpoint>`` also: the pack's centred norms detected as
 gamma - 1, n-gram rows bit-equal to ExLlamaV3's own ``ngram_dequant`` (needs ``exllamav3`` importable), a real
 layer's routed experts (every width the layer mixes) against an fp64 reference from ``format.dequantize``, and a
-model cut to ``TENSORFOLD_EXL3_FLASHNEXT_LAYERS`` layers (default 4, plus the head and the MTP head): forward
+model cut to ``PROVIDERONE_EXL3_FLASHNEXT_LAYERS`` layers (default 4, plus the head and the MTP head): forward
 windows give one-row steps' logits bit for bit, and MTP-drafted decoding emits serial decoding's tokens.
 """
 
@@ -22,13 +22,13 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.cuda import exl3, exl3_mm, exl3_pack
+from providerone.families.qwen4_exp.cuda import exl3, exl3_mm, exl3_pack
 
 DEV = "cuda"
-MODEL = os.environ.get("TENSORFOLD_EXL3_FLASHNEXT", "")
-LAYERS = int(os.environ.get("TENSORFOLD_EXL3_FLASHNEXT_LAYERS", "4"))
+MODEL = os.environ.get("PROVIDERONE_EXL3_FLASHNEXT", "")
+LAYERS = int(os.environ.get("PROVIDERONE_EXL3_FLASHNEXT_LAYERS", "4"))
 needs_model = pytest.mark.skipif(not MODEL or not Path(MODEL).is_dir(),
-                                 reason="set TENSORFOLD_EXL3_FLASHNEXT to an EXL3 Flash Next checkpoint")
+                                 reason="set PROVIDERONE_EXL3_FLASHNEXT to an EXL3 Flash Next checkpoint")
 WINDOWS = (1, 2, 3, 16, 17, 64, 128)
 
 
@@ -113,8 +113,8 @@ def test_pack_norms_are_centred_and_rows_equal_exllamav3():
 
 @needs_model
 def test_real_routed_experts_match_fp64_and_are_row_invariant():
-    from tensorfold.cuda.exl3 import format as fmt
-    from tensorfold.cuda.exl3.experts import Scratch, routed
+    from providerone.cuda.exl3 import format as fmt
+    from providerone.cuda.exl3.experts import Scratch, routed
 
     pk = exl3_pack.Pack(MODEL)
     name = "model.language_model.layers.5.mlp"
@@ -150,7 +150,7 @@ def test_real_routed_experts_match_fp64_and_are_row_invariant():
 
 @pytest.fixture(scope="module")
 def cut_model():
-    from tensorfold.families.qwen4_exp.cuda import weights as W
+    from providerone.families.qwen4_exp.cuda import weights as W
 
     real = W.Config.read
 
@@ -172,8 +172,8 @@ def cut_model():
 
 @needs_model
 def test_cut_model_windows_equal_one_row_steps(cut_model):
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine
-    from tensorfold.families.qwen4_exp.cuda.forward import commit, forward
+    from providerone.families.qwen4_exp.cuda.decode import Engine
+    from providerone.families.qwen4_exp.cuda.forward import commit, forward
 
     w = cut_model
     e = Engine(w, capacity=512, max_rows=max(WINDOWS), prefill_rows=128, graphs=False)
@@ -201,8 +201,8 @@ def test_cut_model_windows_equal_one_row_steps(cut_model):
 @needs_model
 @pytest.mark.parametrize("graphs", [False, True])
 def test_cut_model_mtp_drafts_emit_serial_tokens(cut_model, graphs):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
 
     w = cut_model
     assert w.mtp is not None
@@ -218,7 +218,7 @@ def test_cut_model_mtp_drafts_emit_serial_tokens(cut_model, graphs):
 def test_cut_model_prompts_ignore_chunking_and_resume_as_fresh(cut_model):
     """The EXL3 prompt path: state and first token do not depend on chunk size; a kept prompt end resumes as fresh."""
 
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
 
     w = cut_model
     prompt = [int(t) for t in np.random.default_rng(5).integers(0, w.cfg.vocab, size=150)]
@@ -265,11 +265,11 @@ def test_cut_model_strict_tool_calls_on_the_real_vocabulary(cut_model, required)
 
     from tokenizers import Tokenizer
 
-    from tensorfold.cuda.chat_template import ChatTemplate
-    from tensorfold.engine import grammar
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
-    from tensorfold.server.strict_tools import Plan
+    from providerone.cuda.chat_template import ChatTemplate
+    from providerone.engine import grammar
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode
+    from providerone.server.strict_tools import Plan
 
     w = cut_model
     tok = Tokenizer.from_file(str(Path(MODEL) / "tokenizer.json"))

@@ -4,7 +4,7 @@ import json
 import numpy as np
 import pytest
 
-from tensorfold.vision.exl3_convert import convert, convert_tensors
+from providerone.vision.exl3_convert import convert, convert_tensors
 
 
 def _group(rng, prefix, bits=6):
@@ -16,7 +16,7 @@ def _group(rng, prefix, bits=6):
 
 
 def test_converter_preserves_represented_linears_and_qkv_order():
-    from tensorfold.cuda.exl3 import format as fmt
+    from providerone.cuda.exl3 import format as fmt
 
     rng = np.random.default_rng(31)
     source = {}
@@ -63,14 +63,14 @@ def test_converter_is_hashed_reusable_and_never_overwrites_source(tmp_path):
 
 def test_external_tower_is_read_without_language_payloads_and_counted_once(tmp_path, monkeypatch):
     from test_vision_cuda import _checkpoint
-    from tensorfold.cuda.capacity import Geometry
-    from tensorfold.vision.qwen_cuda import checkpoint_vision, capacity_geometry, weight_transform
+    from providerone.cuda.capacity import Geometry
+    from providerone.vision.qwen_cuda import checkpoint_vision, capacity_geometry, weight_transform
 
     _, size = _checkpoint(tmp_path)
     tower = tmp_path / "external.safetensors"
     (tmp_path / "model.safetensors").rename(tower)
     (tmp_path / "model.safetensors.index.json").write_text(json.dumps({"weight_map": {"language.weight": "absent"}}))
-    monkeypatch.setenv("TENSORFOLD_VISION_WEIGHTS", str(tower))
+    monkeypatch.setenv("PROVIDERONE_VISION_WEIGHTS", str(tower))
     assert checkpoint_vision(tmp_path)[1] == size
     base = lambda text: Geometry(lambda slots: 100 + slots, 2)
     assert capacity_geometry(base, tmp_path, True, 0, 50)({}).bytes_at(10) == 160 + size

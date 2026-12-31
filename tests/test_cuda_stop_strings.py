@@ -9,9 +9,9 @@ pytest.importorskip("jinja2")
 
 from tokenizers import Tokenizer, decoders, models, pre_tokenizers
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.families.glm5_next.cuda.app import GlmApp, ThinkingOffTemplate
 from tests.test_cuda_admission import http_server, post
 from cuda_http_fixtures import events
 from tests.cuda_http_fixtures import CALL, TOOLS
@@ -121,7 +121,7 @@ def reply(port, chat, stream, **fields):
         content = message.get("content") or "" if chat else choice["text"]
         calls = [c["function"]["arguments"] for c in message.get("tool_calls") or []]
         return (content, message.get("reasoning_content") or "", choice["finish_reason"],
-                payload["usage"]["completion_tokens"], payload["tensorfold"]["token_sha"], calls)
+                payload["usage"]["completion_tokens"], payload["providerone"]["token_sha"], calls)
     chunks = events(text)
     assert all("error" not in c for c in chunks) and text.count("data: [DONE]") == 1
     spoken = [c for c in chunks if c["choices"]]      # this request asks for include_usage, so one chunk has none
@@ -135,7 +135,7 @@ def reply(port, chat, stream, **fields):
             calls[t["index"]] = calls.get(t["index"], "") + t["function"]["arguments"]
     end = spoken[-1]
     return (shown, reasoning, end["choices"][0]["finish_reason"], usage["completion_tokens"],
-            end["tensorfold"]["token_sha"], [calls[i] for i in sorted(calls)])
+            end["providerone"]["token_sha"], [calls[i] for i in sorted(calls)])
 
 
 def delivered_through(engine_call) -> int:
@@ -242,7 +242,7 @@ def test_return_token_ids_ends_at_the_token_that_completes_the_stop(tmp_path, st
             status, text = post(port, body(True, stream, stop="STOP", draft=draft, return_token_ids=True), True)
             assert status == 200, text
             spoken = [c for c in events(text) if c["choices"]] if stream else [json.loads(text)]
-            block = spoken[-1]["tensorfold"]
+            block = spoken[-1]["providerone"]
             got.append((block["token_ids"], block["token_sha"]))
     assert got == [(reply_ids[:through], server.token_sha(reply_ids[:through]))] * 2
 
@@ -343,7 +343,7 @@ def test_stop_scan_reads_only_the_tail_that_can_hold_a_new_match():
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("chat", [False, True])
 def test_model_zero_byte_rows_preserve_stop_context_and_precommit_continuation(tmp_path, monkeypatch, stream, chat):
-    from tensorfold.token_metadata import bind_token_roles
+    from providerone.token_metadata import bind_token_roles
 
     tok = Tokenizer.from_str(TOK.to_str())
     tok.add_special_tokens(["<control>"])

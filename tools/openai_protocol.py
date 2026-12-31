@@ -153,11 +153,11 @@ def sse_objects(response, *, limits=None):
 
 def chunk_fields(chunk):
     """Validate nested fields before callers read any text, usage, or identity."""
-    usage, runtime = chunk.get('usage'), chunk.get('tensorfold')
+    usage, runtime = chunk.get('usage'), chunk.get('providerone')
     if usage is not None and type(usage) is not dict:
         raise ValueError('OpenAI usage must be an object or null')
     if runtime is not None and type(runtime) is not dict:
-        raise ValueError('TensorFold runtime must be an object or null')
+        raise ValueError('ProviderOne runtime must be an object or null')
     if runtime and runtime.get('token_sha') is not None and type(runtime['token_sha']) is not str:
         raise ValueError('token hash must be text or null')
     choices = chunk.get('choices', [])

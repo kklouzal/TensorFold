@@ -168,7 +168,7 @@ def test_fresh_acquire_initializes_receipts_and_captures_inputs_without_manual_s
         "commit": commit, "repository": str(path),
         "source_inventory_sha256": hashlib.sha256(SOURCE.canonical(inventory) + b"\n").hexdigest()}}}))
     environment = os.environ.copy()
-    environment.update(TF_SOURCE_STATE=str(state), TF_PROJECT_ROOT=str(project),
+    environment.update(P1_SOURCE_STATE=str(state), P1_PROJECT_ROOT=str(project),
                        PATH=str(Path(sys.executable).parent) + os.pathsep + environment.get("PATH", ""))
     result = subprocess.run(["bash", str(ROOT / "deploy/v100/source_build.sh"), "acquire"],
                             env=environment, capture_output=True, text=True, timeout=20)
@@ -379,11 +379,11 @@ def test_finalize_uses_real_cmake_graph_and_lint_before_deterministic_commit(own
                    check=True, capture_output=True)
     subprocess.run(["cmake", "--build", str(root / "build"), "--parallel", "1"], check=True, capture_output=True)
     lint = tmp_path / "spin"
-    lint.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$TF_TEST_LINT_LOG"\nexit "$TF_TEST_LINT_EXIT"\n')
+    lint.write_text('#!/bin/sh\nprintf "%s\\n" "$@" > "$P1_TEST_LINT_LOG"\nexit "$P1_TEST_LINT_EXIT"\n')
     lint.chmod(0o755)
     log = tmp_path / "lint-arguments.txt"
-    monkeypatch.setenv("TF_TEST_LINT_LOG", str(log))
-    monkeypatch.setenv("TF_TEST_LINT_EXIT", str(lint_exit))
+    monkeypatch.setenv("P1_TEST_LINT_LOG", str(log))
+    monkeypatch.setenv("P1_TEST_LINT_EXIT", str(lint_exit))
     receipts = tmp_path / "receipts"
     pins = {"sources": {"pytorch": source}}
     if lint_exit:

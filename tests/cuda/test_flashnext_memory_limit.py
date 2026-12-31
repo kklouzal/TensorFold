@@ -14,10 +14,10 @@ import sys
 import pytest
 import torch
 
-from tensorfold.cuda.capacity import LIMIT_ENV, cuda_limit_bytes
-from tensorfold.cuda.memory_gate import NoRoom
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.multi import FIRST, STEP, MultiDecoder, _tensors
+from providerone.cuda.capacity import LIMIT_ENV, cuda_limit_bytes
+from providerone.cuda.memory_gate import NoRoom
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.multi import FIRST, STEP, MultiDecoder, _tensors
 from test_flashnext_forward import _model
 
 

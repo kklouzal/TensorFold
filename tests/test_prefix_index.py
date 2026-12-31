@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda import prefix as ds41
-from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
-from tensorfold.families.qwen4_exp.cuda import prefix_host as qwen_host
-from tensorfold.families.qwen4_exp.cuda import prefix_index, prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_index import BLOCK, PrefixIndex, checked_halflife
+from providerone.families.deepseek_v4.cuda import prefix as ds41
+from providerone.families.gemma4.sm70 import prefix_host as gemma_host
+from providerone.families.qwen4_exp.cuda import prefix_host as qwen_host
+from providerone.families.qwen4_exp.cuda import prefix_index, prefixes
+from providerone.families.qwen4_exp.cuda.prefix_index import BLOCK, PrefixIndex, checked_halflife
 
 _UNSCOPED = prefixes._UNSCOPED
 
@@ -387,7 +387,7 @@ def test_fork_into_victim_never_evicts_its_source_and_a_busy_source_still_forks(
 
 
 def test_fork_into_victim_takes_pinned_chains_last():
-    from tensorfold.families.qwen4_exp.cuda.prefix_pins import Pins
+    from providerone.families.qwen4_exp.cuda.prefix_pins import Pins
     owner = Owner(slots=3, keep=64)
     owner.e, owner._chain_bytes = SimpleNamespace(budget=10**12), lambda st: 0
     owner.prefix_pins = Pins(ttl=30.0, slots=4, fraction=1.0, clock=owner.clock)
@@ -568,8 +568,8 @@ def test_a_hash_built_before_admission_serves_the_same_keys_and_hits_without_has
 def test_ds41_prepare_prompt_builds_the_hash_and_message_points_the_admission_would():
     import numpy as np
 
-    from tensorfold.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
-    from tensorfold.families.deepseek_v4.vendor import encoding_dsv41 as native
+    from providerone.families.deepseek_v4.prompts_v41 import message_points, rerendered_header
+    from providerone.families.deepseek_v4.vendor import encoding_dsv41 as native
 
     names = {native.USER_SP_TOKEN: 3, native.SYSTEM_SP_TOKEN: 4, native.LATEST_REMINDER_SP_TOKEN: 5,
              native.ASSISTANT_SP_TOKEN: 6, native.thinking_start_token: 7, native.thinking_end_token: 8,
@@ -595,7 +595,7 @@ def test_a_released_prompt_list_is_not_retained_and_its_chain_still_serves_prefi
     so no garbage collection walks a finished request's prompt list; prefix keys stay bit-identical to hashing."""
     import gc
 
-    from tensorfold.families.qwen4_exp.cuda.prefix_index import PromptHash, compact, key_of
+    from providerone.families.qwen4_exp.cuda.prefix_index import PromptHash, compact, key_of
 
     rng = random.Random(5)
     first, prompt = ([rng.randrange(1, 129_280) for _ in range(n)] for n in (3 * BLOCK + 9, 9 * BLOCK + 17))

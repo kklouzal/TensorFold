@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import prefill_dense_simt as simt, foundation_headers, provider
+from providerone.cuda.sm70 import prefill_dense_simt as simt, foundation_headers, provider
 from tests.test_sm70_prefill_dense import Native
 
 
@@ -60,7 +60,7 @@ def test_failed_configure_retains_bound_operands_and_authentic_cleanup(factory):
     with pytest.raises(RuntimeError) as found:
         simt.prepare(*args)
     assert found.value is primary and primary.__cause__ is cleanup
-    owner = primary._tensorfold_prefill_dense_owner
+    owner = primary._providerone_prefill_dense_owner
     assert all(a is b for a, b in zip(owner._binding, args))
     assert calls == ['configure', 'close']
 
@@ -75,6 +75,6 @@ def test_wrong_sdk_receipt_refuses_before_provider_or_compilation(monkeypatch):
 
 
 def test_both_owned_headers_are_installed_package_resources():
-    root = importlib.resources.files('tensorfold.cuda.sm70')
+    root = importlib.resources.files('providerone.cuda.sm70')
     for name in ('prefill_dense_contracts.cuh', 'prefill_dense_simt.cuh'):
         assert root.joinpath(name).is_file()

@@ -13,8 +13,8 @@ from pathlib import Path
 
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import nvfp4
-from tensorfold.families.qwen4_exp.cuda.ngram import NGram
+from providerone.families.qwen4_exp.cuda import nvfp4
+from providerone.families.qwen4_exp.cuda.ngram import NGram
 
 DTYPE_NAMES = {torch.bfloat16: "BF16", torch.float32: "F32", torch.uint8: "U8", torch.int32: "I32", torch.uint32: "U32",
                torch.float8_e4m3fn: "F8_E4M3", torch.int64: "I64"}

@@ -47,7 +47,7 @@ def short_waits(monkeypatch):
     for module in (client, decode_sweep, fill_grid, prompt_rows, prompt_turns, sessions):
         monkeypatch.setattr(module, "time", clock)
     monkeypatch.setattr(client, "START_S", 10)
-    monkeypatch.delenv("TENSORFOLD_API_KEY", raising=False)
+    monkeypatch.delenv("PROVIDERONE_API_KEY", raising=False)
 
 
 @pytest.fixture
@@ -200,7 +200,7 @@ def test_tool_calls_measures_and_pairs_the_failures(corpus, tmp_path, capsys):
 
 
 def test_tool_calls_conversations_are_well_formed():
-    from tensorfold.families.deepseek_v4.prompts_v41 import render
+    from providerone.families.deepseek_v4.prompts_v41 import render
 
     for name, (kind, _) in tool_calls.CASES.items():
         tools, made = tool_calls.SETTINGS[kind][0], tool_calls.messages(name, lambda part, tokens: f"[{part} {tokens}]")
@@ -480,13 +480,14 @@ def test_the_patch_applies_to_its_commit_and_compiles(tmp_path):
         pytest.skip("git is not installed")
     paths = [line[6:] for line in PATCH.read_text(encoding="utf-8").splitlines() if line.startswith("+++ b/")]
     assert len(paths) == 4
+    if subprocess.run([git, "-C", str(ROOT), "cat-file", "-e", PATCH_BASE], check=False, capture_output=True).returncode:
+        pytest.skip(f"commit {PATCH_BASE} is not in this checkout")
     (tmp_path / "tree").mkdir()
     for path in paths:
         shown = subprocess.run([git, "-C", str(ROOT), "show", f"{PATCH_BASE}:{path}"], check=False, capture_output=True)
         if shown.returncode and path.endswith("/ab.py"):
             continue                                        # the patch adds this one
-        if shown.returncode:
-            pytest.skip(f"commit {PATCH_BASE} is not in this checkout")
+        assert shown.returncode == 0, shown.stderr
         (tmp_path / "tree" / path).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / "tree" / path).write_bytes(shown.stdout)
     # Outside a repository ``git apply`` works on plain files.
@@ -513,10 +514,10 @@ def test_a_server_that_cannot_be_used_is_not_a_failed_check(capsys):
 def test_the_first_api_key_of_the_environment_is_sent(monkeypatch):
     with StubServer("wants_a_key") as stub:
         assert smoke.main(["--url", stub.url]) == 2
-        monkeypatch.setenv("TENSORFOLD_API_KEY", " , first,second")
+        monkeypatch.setenv("PROVIDERONE_API_KEY", " , first,second")
         assert smoke.main(["--url", stub.url]) == 0
         assert prompt_features.main(["--url", stub.url]) == 0       # one of its requests is streamed
-        monkeypatch.setenv("TENSORFOLD_API_KEY", "second,first")
+        monkeypatch.setenv("PROVIDERONE_API_KEY", "second,first")
         assert smoke.main(["--url", stub.url]) == 2
 
 

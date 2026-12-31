@@ -3,7 +3,7 @@
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 projection stacks")
 

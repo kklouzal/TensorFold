@@ -7,9 +7,9 @@ import math
 import numpy as np
 import pytest
 
-from tensorfold.engine.exact_sampling import Sampling, choose, choose_rows
-from tensorfold.server.errors import RequestError
-from tensorfold.server.request_options import parse_numbers
+from providerone.engine.exact_sampling import Sampling, choose, choose_rows
+from providerone.server.errors import RequestError
+from providerone.server.request_options import parse_numbers
 
 
 def _rows(seed, rows=6, width=48):
@@ -93,7 +93,7 @@ def test_the_cuda_server_takes_min_p_and_refuses_a_bad_one(tmp_path):
 
 def test_two_ranks_read_the_sampling_rank_zero_sent():
     pytest.importorskip("triton")                            # the 27B's CUDA modules
-    from tensorfold.families.qwen3_5.cuda.decode_tp import SAMPLING_WORDS, pack_sampling, unpack_sampling
+    from providerone.families.qwen3_5.cuda.decode_tp import SAMPLING_WORDS, pack_sampling, unpack_sampling
 
     for s in (Sampling(2**63 - 5, 0.7, 20, 0.95, 0.05), Sampling(7, 1.0, 0, 1.0), None):
         words = pack_sampling(s)

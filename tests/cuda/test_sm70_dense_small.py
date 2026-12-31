@@ -15,7 +15,7 @@ row/column or a nondeterministic reduction, not a tolerance miss.
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import dense_small
+from providerone.cuda.sm70 import dense_small
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="needs an SM70 GPU")
 

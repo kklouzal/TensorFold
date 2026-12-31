@@ -5,8 +5,8 @@ from __future__ import annotations
 import sys
 from types import SimpleNamespace
 
-from tensorfold.families.glm5_next.cuda.engine import GlmEngine
-from tensorfold.cuda.engine_lifetime import EngineLifetime
+from providerone.families.glm5_next.cuda.engine import GlmEngine
+from providerone.cuda.engine_lifetime import EngineLifetime
 
 
 class _Drafter:
@@ -36,8 +36,8 @@ def _engine(monkeypatch, cells, logits):
 
     decode = SimpleNamespace(row_bytes=lambda e, s: s.need, save_rows=save_rows,
                              snapshot_bytes=lambda s: s.states + (s.nbytes if s.rows is not None else 0))
-    monkeypatch.setitem(sys.modules, "tensorfold.families.glm5_next.cuda.decode", decode)
-    monkeypatch.setitem(sys.modules, "tensorfold.families.glm5_next.cuda.score",
+    monkeypatch.setitem(sys.modules, "providerone.families.glm5_next.cuda.decode", decode)
+    monkeypatch.setitem(sys.modules, "providerone.families.glm5_next.cuda.score",
                         SimpleNamespace(prompt_logits=prompt_logits))
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(empty_cache=lambda: None)))
     engine = GlmEngine.__new__(GlmEngine)

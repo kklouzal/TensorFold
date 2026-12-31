@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
 
 def peer(policy):
@@ -41,7 +41,7 @@ def test_fifo_roundtrip_keeps_none_carry_and_prompt_role():
 
 @pytest.mark.parametrize("carry", [{}, {"prefill_s": 1.0}, [], 0, False, ""])
 def test_fifo_sender_rejects_every_non_none_carry_before_grammar_preparation(monkeypatch, carry):
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
     sender, stream = peer("fifo"), fifo_stream()
     stream.carry = carry
     monkeypatch.setattr(grammar, "pack", lambda _constraint: pytest.fail("prepared invalid FIFO child"))
@@ -52,7 +52,7 @@ def test_fifo_sender_rejects_every_non_none_carry_before_grammar_preparation(mon
 
 @pytest.mark.parametrize("carry", [{}, {"prefill_s": 1.0}, [], 0, False, ""])
 def test_fifo_receiver_rejects_non_none_carry_before_grammar_or_stream_publication(monkeypatch, carry):
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
     receiver = peer("fifo")
     body = peer("fifo")._pack(fifo_stream())
     body.update(carry=carry, grammar={"untrusted": "not compiled"})
@@ -74,7 +74,7 @@ def test_legacy_continuation_statistics_remain_supported(carry):
 def test_fifo_schema_capability_requires_actual_geometry_and_preserves_legacy():
     value = peer("fifo")
     assert value.fifo_retained_child_schema() == {
-        "schema": "tensorfold.tp-fifo-retained-children", "version": 2, "context": 128, "vocab": 1024}
+        "schema": "providerone.tp-fifo-retained-children", "version": 2, "context": 128, "vocab": 1024}
     value.decoder.logical_context = None
     with pytest.raises(ValueError, match="actual logical context"):
         value.fifo_retained_child_schema()
@@ -86,7 +86,7 @@ def test_fifo_schema_capability_requires_actual_geometry_and_preserves_legacy():
 @pytest.mark.parametrize("receiving", [False, True], ids=["source", "received"])
 def test_fifo_token_children_reject_opaque_invalid_or_overwindow_values_before_grammar(
         monkeypatch, role, invalid, receiving):
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
     owner, stream = peer("fifo"), fifo_stream()
     if receiving:
         body = owner._pack(stream)
@@ -111,7 +111,7 @@ def test_fifo_token_children_reject_opaque_invalid_or_overwindow_values_before_g
     ("sampling", [1, 1.0, 0, 1.0]),
 ])
 def test_fifo_received_scalar_roles_cannot_retain_opaque_json_trees(monkeypatch, field, value):
-    from tensorfold.engine import grammar
+    from providerone.engine import grammar
     owner = peer("fifo")
     body = owner._pack(fifo_stream())
     body.update({field: value, "grammar": {"untrusted": "not compiled"}})

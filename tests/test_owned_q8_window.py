@@ -4,10 +4,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import history_owner as history
-from tensorfold.families.qwen4_exp.cuda import owner_preparation as preparation
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import history_owner as history
+from providerone.families.qwen4_exp.cuda import owner_preparation as preparation
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 FAMILY = 'sm70-paged-owner-rn-ex2-p2051-v1'
 
@@ -211,7 +211,7 @@ def test_grid_selector_requires_window_flag_and_preserves_leaf_loop_identity():
 def test_grid_capability_is_checked_before_residency(monkeypatch):
     from contextlib import nullcontext
 
-    from tensorfold.cuda.sm70 import family_native
+    from providerone.cuda.sm70 import family_native
     monkeypatch.setattr(torch.cuda, 'get_device_capability', lambda d: (7, 0))
     monkeypatch.setattr(torch.cuda, 'device', lambda d: nullcontext())
     monkeypatch.setattr(family_native, 'extension', lambda: NS(

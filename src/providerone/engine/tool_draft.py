@@ -1,0 +1,356 @@
+"""Draft schema-determined tool-call structure, accepting tokens only when they match the target's own choice."""
+
+from __future__ import annotations
+
+import re
+from typing import Any, Sequence
+
+from providerone.markup_lex import markup_regions, xml_parameter_value_end
+from providerone.tool_parameters import decode_parameter, parameter_schemas, typed_parameter
+
+_OPEN = "<tool_call>"
+_END = "\x00end"  # placeholder: after a closed call the draft is the end-of-turn token
+_SINGLE_LINE = re.compile(r"path|file|dir|name|pattern|glob|url|query|id|mode|lang|cwd|limit|offset",
+                          re.IGNORECASE)
+
+
+def tool_schema(tools: Sequence[dict[str, Any]] | None) -> dict[str, list[str]]:
+    """Tool name -> its parameter names, required ones first, in schema order."""
+
+    out: dict[str, list[str]] = {}
+    for tool in tools or []:
+        spec: dict[str, Any] = tool["function"] if isinstance(tool.get("function"), dict) else tool
+        name = str(spec.get("name") or "")
+        if not name:
+            continue
+        params: dict[str, Any] = spec.get("parameters") or spec.get("input_schema") or {}
+        props = list((params.get("properties") or {}).keys())
+        required = [p for p in (params.get("required") or []) if p in props]
+        out[name] = required + [p for p in props if p not in required]
+    return out
+
+
+def _unique_completion(partial: str, options: Sequence[str]) -> str | None:
+    matches = [o for o in options if o.startswith(partial)]
+    if len(matches) == 1:
+        return matches[0][len(partial):]
+    return None
+
+
+class ToolCallProposer:
+    """Structure drafts for tool calls, copy-span drafts for everything else."""
+
+    name = "tool-call"
+
+    def __init__(self, tokenizer: Any, tools: Sequence[dict[str, Any]] | None, prompt_len: int,
+                 fallback: Any = None) -> None:
+        self.tokenizer = tokenizer
+        self.schema = tool_schema(tools)
+        self.prompt_len = int(prompt_len)
+        self.fallback = fallback
+        end = getattr(tokenizer, "convert_tokens_to_ids", None)
+        end_id = end("<|im_end|>") if callable(end) else None
+        self.end_ids = [int(end_id)] if isinstance(end_id, int) and end_id >= 0 else []
+        self.end_text = bool(self.end_ids)
+        self._decoded_upto = 0
+        self._text = ""
+        # Only text from the last tool-call opening and whether any non-whitespace text exists are needed.
+        open_id = end("<tool_call>") if callable(end) else None
+        self._open_id = int(open_id) if isinstance(open_id, int) and open_id >= 0 else None
+        self._last_open: int | None = None      # emitted index of the last <tool_call> token
+        self._seen_text = False                 # any non-whitespace output yet
+        self._last_structural = False
+        self.structural_proposals = 0
+        self.structural_tokens = 0
+        self.structural_accepted = 0
+
+    def _output(self, context: Sequence[int]) -> str:
+        """Return text from the last tool-call opening, or blank/non-call text sufficient to preserve ``structure`` decisions."""
+
+        n = len(context) - self.prompt_len
+        if n == self._decoded_upto:
+            return self._text
+        if self._open_id is None or n < self._decoded_upto:
+            emitted = context[self.prompt_len:]
+            self._text = self.tokenizer.decode([int(t) for t in emitted])
+            self._decoded_upto = n
+            return self._text
+        new = [int(t) for t in context[self.prompt_len + self._decoded_upto:self.prompt_len + n]]
+        for i, token in enumerate(new):
+            if token == self._open_id:
+                self._last_open = self._decoded_upto + i
+        if not self._seen_text and new and self.tokenizer.decode(new).strip():
+            self._seen_text = True
+        self._decoded_upto = n
+        if self._last_open is None:
+            self._text = " ." if self._seen_text else ""
+        else:
+            self._text = self.tokenizer.decode(
+                [int(t) for t in context[self.prompt_len + self._last_open:self.prompt_len + n]])
+        return self._text
+
+    def _encode(self, text: str) -> list[int]:
+        return [int(t) for t in self.tokenizer.encode(text, add_special_tokens=False)]
+
+    def structure(self, text: str) -> str | None:
+        """The text that must follow ``text`` inside a tool call, if it is determined."""
+
+        if not text.strip():
+            return f"{_OPEN}\n<function=" if self.schema else None
+        start = text.rfind(_OPEN)
+        if start < 0:
+            return None
+        call = text[start:]
+        if call.rstrip("\n").endswith("</tool_call>") and call.count("</tool_call>") == 1:
+            return _END if self.end_text else None
+        if "</tool_call>" in call:
+            return None
+        if call.endswith("</function>"):
+            return "\n</tool_call>"
+        func = re.search(r"<function=([^>\n]*)(>?)", call)
+        if func is None:
+            return "\n<function=" if call.strip() == _OPEN else None
+        name, closed = func.group(1), bool(func.group(2))
+        params = self.schema.get(name) if closed else None
+        if not closed:
+            rest = _unique_completion(name, list(self.schema))
+            if rest is None:
+                return None
+            first = self.schema[name + rest]
+            return rest + ">\n" + (self._header(first[0]) if first else "</function>\n</tool_call>")
+        if params is None:
+            return None
+        used = re.findall(r"<parameter=([^>\n]+)>", call)
+        remaining = [p for p in params if p not in used]
+        tail = call[func.end():]
+        if not tail.strip():
+            return "\n" + (self._header(remaining[0]) if remaining else "</function>\n</tool_call>")
+        opened = re.search(r"<parameter=([^>\n]*)(>?)$", call)
+        if opened and not opened.group(2):
+            rest = _unique_completion(opened.group(1), remaining)
+            return None if rest is None else rest + ">\n"
+        if call.endswith("</parameter>"):
+            return "\n" + (self._header(remaining[0]) if remaining else "</function>\n</tool_call>")
+        last = re.search(r"<parameter=([^>\n]+)>\n([\s\S]*)$", call)
+        if last and last.group(2).endswith("\n") and "</parameter>" not in last.group(2):
+            value = last.group(2)
+            if _SINGLE_LINE.search(last.group(1)) and value.count("\n") == 1 and value.strip():
+                # a one-line value has ended: close it and open the next part
+                return "</parameter>\n" + (self._header(remaining[0]) if remaining
+                                             else "</function>\n</tool_call>")
+        return None
+
+    @staticmethod
+    def _header(param: str) -> str:
+        # Draft the whole header because a tokenizer may combine '=path' into one token.
+        return f"<parameter={param}>\n"
+
+    @property
+    def last_match(self) -> int:
+        """Use the known structure's certain match count, or the fallback copy's own count."""
+
+        return 1 << 30 if self._last_structural else int(getattr(self.fallback, "last_match", 0) or 0)
+
+    def propose(self, context: Sequence[int], max_draft: int) -> list[int]:
+        self._last_structural = False
+        if max_draft <= 0:
+            return []
+        text = self._output(context)
+        follow = self.structure(text)
+        if follow:
+            draft = (self.end_ids if follow == _END else self._encode(follow))[:max_draft]
+            if draft:
+                self._last_structural = True
+                self.structural_proposals += 1
+                self.structural_tokens += len(draft)
+                return draft
+        if self.fallback is None:
+            return []
+        return self.fallback.propose(context, max_draft)
+
+    def observe(self, proposed: int, accepted: int) -> None:
+        if self._last_structural:
+            self.structural_accepted += int(accepted)
+            return
+        observe = getattr(self.fallback, "observe", None)
+        if callable(observe):
+            observe(proposed, accepted)
+
+    def telemetry(self) -> dict[str, Any]:
+        base = self.fallback.telemetry() if hasattr(self.fallback, "telemetry") else {}
+        return {**base, "structural_proposals": self.structural_proposals,
+                "structural_tokens": self.structural_tokens,
+                "structural_accepted": self.structural_accepted}
+
+
+
+
+class ToolCallStreamer:
+    """Stream XML tool calls as JSON deltas matching the final parser, buffering typed values and possible closing tags while dropping only framing newlines."""
+
+    _TAIL = "</parameter>"
+
+    def __init__(self, tools: Sequence[dict[str, Any]] | None) -> None:
+        self.schemas = parameter_schemas(tools)
+        self.current_schema = {}
+        self.typed = False
+        self.value_buffer = ""
+        self.known = {name.lower(): name for name in tool_schema(tools)}
+        self.pos = 0
+        self.state = "outside"
+        self.index = -1
+        self.args_open = False
+        self.lead = False       # the framing newline after <parameter=NAME> has not arrived yet
+        self.held = ""
+        self.streamed = False
+        self._completed = 0
+        self._envelope_start = 0
+
+    @property
+    def complete(self) -> bool:
+        """Every emitted offered head has an actual closing envelope."""
+        return self._completed == self.index + 1
+
+    def _args(self, fragment: str) -> dict[str, Any]:
+        return {"tool_calls": [{"index": self.index, "function": {"arguments": fragment}}]}
+
+    @staticmethod
+    def _esc(text: str) -> str:
+        import json
+
+        return json.dumps(text, ensure_ascii=False)[1:-1]
+
+    def feed(self, text: str, *, finished: bool = False) -> list[dict[str, Any]]:
+        import uuid
+
+        out: list[dict[str, Any]] = []
+        while self.state != "abort":
+            rest = text[self.pos:]
+            if self.state == "outside":
+                region = next((region for region in markup_regions(text, finished=finished) if region.kind == 'call'
+                               and region.opener.lower() == _OPEN and region.start >= self.pos), None)
+                if region is None:
+                    break
+                self._envelope_start = region.start
+                self.pos = region.payload_start
+                self.state = "call"
+            elif self.state == "call":
+                doubled = re.match(r"\s*<tool_call>", rest)
+                if doubled is not None:              # a doubled opener, which the end parser also collapses
+                    self.pos += doubled.end()
+                    continue
+                m = re.match(r"\s*<function=([^>\n]+)>\n?", rest)
+                if m is None:
+                    if len(rest) > 256 or (rest.strip() and not rest.strip().startswith("<")):
+                        self.state = "abort"  # not a call we can follow: the end parser decides
+                    break
+                name = self.known.get(m.group(1).strip().lower())
+                if name is None:
+                    self.state = "abort"
+                    break
+                self.current_schema = self.schemas.get(name.lower(), {})
+                self.index += 1
+                self.streamed = True
+                out.append({"tool_calls": [{"index": self.index, "id": f"call_{uuid.uuid4().hex[:24]}",
+                                            "type": "function",
+                                            "function": {"name": name, "arguments": ""}}]})
+                self.args_open = False
+                self.pos += m.end()
+                self.state = "function"
+            elif self.state == "function":
+                m = re.match(r"\s*<parameter=([^>\n]+)>\n?", rest)
+                if m is not None:
+                    self.value_schema = self.current_schema.get(m.group(1).strip(), {})
+                    self.typed = typed_parameter(self.value_schema)
+                    self.value_buffer = ""
+                    out.append(self._args(("," if self.args_open else "{")
+                                          + self._esc_key(m.group(1).strip()) + (':' if self.typed else ':"')))
+                    self.args_open = True
+                    self.pos += m.end()
+                    self.value_start = self.pos
+                    self.state = "value"
+                    self.lead = not m.group(0).endswith("\n")
+                    self.held = ""
+                    continue
+                m = re.match(r"\s*</function>", rest)
+                if m is not None:
+                    out.append(self._args("}" if self.args_open else "{}"))
+                    self.pos += m.end()
+                    self.state = "closing"
+                    continue
+                break
+            elif self.state == "value":
+                absolute_end = xml_parameter_value_end(text, self.value_start, finished=finished)
+                end = absolute_end - self.pos if absolute_end >= 0 else -1
+                first = self.value_start
+                while first < len(text) and text[first].isspace():
+                    first += 1
+                if end < 0 and first < len(text) and text[first] in "{[\"'":
+                    # A delimiter-looking suffix may still belong to a future
+                    # completed quoted value. Keep its bytes until resolved or
+                    # normal finality, never commit then retract an argument.
+                    break
+                chunk = rest[:end] if end >= 0 else rest[:max(0, len(rest) - len(self._TAIL))]
+                self.pos += len(chunk)
+                piece = self.held + chunk
+                if self.lead and piece:
+                    piece = piece[1:] if piece.startswith("\n") else piece
+                    self.lead = False
+                if end >= 0:
+                    keep = piece[:-1] if piece.endswith("\n") else piece   # the framing newline
+                    self.held = ""
+                else:
+                    keep = piece.rstrip()   # its last newline may be the framing one
+                    self.held = piece[len(keep):]
+                if self.typed:
+                    self.value_buffer += keep
+                elif keep:
+                    out.append(self._args(self._esc(keep)))
+                if end < 0:
+                    break
+                if self.typed:
+                    import json
+                    out.append(self._args(json.dumps(decode_parameter(self.value_buffer, self.value_schema), ensure_ascii=False)))
+                else:
+                    out.append(self._args('"'))
+                self.pos += len(self._TAIL)
+                self.state = "function"
+            elif self.state == "closing":
+                m = re.match(r"\s*</tool_call>", rest)
+                if m is None:
+                    if re.match(r"\s*<function=", rest):   # another function in the same envelope: its own call
+                        self.state = "call"
+                        continue
+                    break
+                self.pos += m.end()
+                self._completed = self.index + 1
+                self.state = "outside"
+        if finished and self.state == "closing":
+            # A normal EOS may use the SAME approved missing-envelope repair
+            # as the final decoder. Arguments are already closed at this state;
+            # do not replay or rewrite emitted deltas or repair an open value.
+            from providerone.server.tools import normalize_qwen_tool_markup
+
+            fragment = text[self._envelope_start:]
+            original = markup_regions(fragment, finished=True)
+            if len(original) == 1 and original[0].kind == 'call' and not original[0].complete:
+                repaired = normalize_qwen_tool_markup(fragment, finished=True)
+                frames = markup_regions(repaired, finished=True)
+                residue, cursor = [], 0
+                for frame in frames:
+                    residue.append(repaired[cursor:frame.start])
+                    cursor = frame.end
+                residue.append(repaired[cursor:])
+                if frames and all(frame.kind == 'call' and frame.complete for frame in frames) and not ''.join(residue).strip():
+                    self._completed = self.index + 1
+                    self.pos = len(text)
+                    self.state = "outside"
+        return out
+
+    def _esc_key(self, key: str) -> str:
+        import json
+
+        return json.dumps(key, ensure_ascii=False)
+
+
+__all__ = ["ToolCallProposer", "ToolCallStreamer", "tool_schema"]

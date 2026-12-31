@@ -3,7 +3,7 @@ import pytest
 import torch
 from types import SimpleNamespace
 
-from tensorfold.cuda.sm70 import gdn_value8
+from providerone.cuda.sm70 import gdn_value8
 
 
 @pytest.mark.parametrize("rows,preload", [(0, 0), (1, 1), (5, 5), (32, 0), (120, 0), (65535, 0)])

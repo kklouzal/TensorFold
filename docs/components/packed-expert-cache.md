@@ -4,15 +4,15 @@ A faster restart for Flash Next with [experts in system RAM](../recipes/ram-expe
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/cuda/packed_experts.py` |
+| Code | `src/providerone/cuda/packed_experts.py` |
 | Used | optional, off by default. Only for the MLX 4-bit checkpoint (groups of 32) with `--vram-experts` |
 | A change must keep | that a file is used only if source bytes, layout and checksum match |
 
 Enable it in a writable, persistent directory outside the read-only model mount:
 
 ```bash
-export TENSORFOLD_PACKED_EXPERT_CACHE=/cache/packed-experts
-export TENSORFOLD_PACKED_EXPERT_CACHE_BYTES=85899345920  # 80 GiB
+export PROVIDERONE_PACKED_EXPERT_CACHE=/cache/packed-experts
+export PROVIDERONE_PACKED_EXPERT_CACHE_BYTES=85899345920  # 80 GiB
 ```
 
 Both variables are required; the size is a plain number of bytes. Set the byte budget from

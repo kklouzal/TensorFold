@@ -197,7 +197,7 @@ def runtime(monkeypatch, tmp_path, *, fault=None):
     modules = {name: NS() for name in tool.SOURCES}
     modules[tool.proposal.SOURCES[0]], modules[tool.proposal.SOURCES[1]] = speculative, sampling
     modules[tool.proposal.SOURCES[2]] = NS(Gemma4Engine=Engine)
-    modules["tensorfold.families.gemma4.cuda.head"] = NS(_RowsHead=Head,
+    modules["providerone.families.gemma4.cuda.head"] = NS(_RowsHead=Head,
         prepare_head=lambda incumbent, *, reuse_rows: Head(incumbent, reuse_rows))
     def with_app(argv, port, work):
         assert port == 8899

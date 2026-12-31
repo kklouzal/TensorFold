@@ -8,8 +8,8 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
 
 class Body(dict):
@@ -152,7 +152,7 @@ def caller(monkeypatch, *, batch, failure=None):
         text = Encoded("encoded-command")
         oracle.text = weakref.ref(text)
         return text
-    monkeypatch.setattr("tensorfold.cuda.rank_protocol.bounded_json", encode)
+    monkeypatch.setattr("providerone.cuda.rank_protocol.bounded_json", encode)
     store = Store(oracle, batch=batch, failure=failure)
     decoder = TensorParallelDecoder.__new__(TensorParallelDecoder)
     decoder.comm = NS(rank=0, world=3, store=store)

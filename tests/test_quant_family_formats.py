@@ -7,8 +7,8 @@ import sys
 
 import pytest
 
-from tensorfold import families
-from tensorfold.families import nemotron_h, qwen3_5, qwen4_exp
+from providerone import families
+from providerone.families import nemotron_h, qwen3_5, qwen4_exp
 
 
 @pytest.fixture(autouse=True)

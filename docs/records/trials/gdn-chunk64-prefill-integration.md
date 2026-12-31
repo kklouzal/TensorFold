@@ -33,7 +33,7 @@ sequence in `cuda/sm70/gdn.cu::chain_body` and
 - Preserve ordered FP32 four-tap convolution and the current Half SiLU result,
   existing epsilon inside L2 sum and grouped Hq-to-HV mapping.
 - Compute unscaled FP32 normalized q/k, then round to Half for this component.
-  Let the core apply D^-0.5 exactly once. Current TF scales q in FP32 before its
+  Let the core apply D^-0.5 exactly once. Current P1 scales q in FP32 before its
   scalar readout, so this remains an explicitly different numerical mode; do
   not unscale a Half/scaled intermediate and call it the original producer.
 - Store Half v with the incumbent convolution/SiLU rounding.
@@ -41,7 +41,7 @@ sequence in `cuda/sm70/gdn.cu::chain_body` and
   stored A_neg or explicit HF `-exp(A_log)` according to the existing typed
   weight contract. Do not derive it from saved exp gates or rename A_neg as
   A_log. Preserve the current softplus threshold and FP32 operation order.
-- Initially retain current TF `Half(sigmoid(b))` rounding, widened to FP32
+- Initially retain current P1 `Half(sigmoid(b))` rounding, widened to FP32
   storage for the core. FP32 storage does not require recomputing beta in a
   different precision. Upstream's unrounded FP32 beta is a separate potential
   numerical variation; it must not enter implicitly.

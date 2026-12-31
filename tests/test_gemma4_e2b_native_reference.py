@@ -3,8 +3,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402 - optional runtime admitted above
 
 
 def target(policy, model=None):
@@ -56,8 +56,8 @@ def test_reference_rejects_target_adapter_forward_and_closed_owner():
 
 def test_public_whole_hf_golden_is_native_when_prompt_fusion_enabled(monkeypatch):
     from transformers import Gemma4ForCausalLM, Gemma4TextConfig
-    from tensorfold.families.gemma4.cuda import e2b_attention, forward
-    from tensorfold.families.gemma4.cuda.e2b_norm import install_row_norms
+    from providerone.families.gemma4.cuda import e2b_attention, forward
+    from providerone.families.gemma4.cuda.e2b_norm import install_row_norms
     cfg = Gemma4TextConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=2,
                           num_attention_heads=2, num_key_value_heads=1, head_dim=4,
                           global_head_dim=8, num_kv_shared_layers=0, sliding_window=8,
@@ -89,7 +89,7 @@ def test_candidate_flag_requires_boolean(value):
 
 @pytest.mark.parametrize("value", [1, None, "true"])
 def test_engine_rejects_invalid_flag_before_gpu(monkeypatch, tmp_path, value):
-    from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
+    from providerone.families.gemma4.cuda.e2b_engine import E2BEngine
     monkeypatch.setattr(torch.cuda, "set_device", lambda _: pytest.fail("GPU touched before option validation"))
     with pytest.raises(ValueError, match="boolean"):
         E2BEngine(tmp_path, fuse_prompt_norms=value)

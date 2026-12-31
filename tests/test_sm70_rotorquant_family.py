@@ -5,8 +5,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+from providerone.cuda.sm70 import family_ops as ops
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
 
 def fixture(kb=4, vb=4, *, kf=None, vf=None, rows=3, live=2, capacity=9, position=2):

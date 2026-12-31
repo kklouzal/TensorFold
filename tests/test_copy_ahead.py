@@ -7,7 +7,7 @@ import pytest
 
 np = pytest.importorskip("numpy")
 
-from tensorfold.cuda.copy_ahead import CopySource
+from providerone.cuda.copy_ahead import CopySource
 
 
 def direct(tokens, match, count):

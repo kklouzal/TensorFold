@@ -7,7 +7,7 @@ import pytest
 from tests.test_cuda_admission import http_server, post
 from tests.test_cuda_request_policy import app_for
 from tests.cuda_http_fixtures import events
-from tensorfold.server.tools import parse_tool_calls_from_content
+from providerone.server.tools import parse_tool_calls_from_content
 
 TOOLS = [{"type": "function", "function": {"name": "get_weather", "parameters": {
     "type": "object", "properties": {"location": {"type": "string"}}}}}]

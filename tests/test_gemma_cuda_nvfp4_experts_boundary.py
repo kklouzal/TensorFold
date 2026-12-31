@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import pytest
 
-ROOT = Path(__file__).resolve().parents[1] / 'src/tensorfold'
+ROOT = Path(__file__).resolve().parents[1] / 'src/providerone'
 
 
 def _definitions(path, names, namespace):

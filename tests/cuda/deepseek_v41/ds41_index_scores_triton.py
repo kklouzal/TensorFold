@@ -1,13 +1,13 @@
 """Test reference: the Triton kernels that ``cuda/sm70/ds41_index_scores`` replaced (2026-12-21), verbatim from
-TensorFold b652c57a: ``index_shard._shard_scores`` with its launch sizing, and ``mu_reindex._rx_scores`` as
+ProviderOne b652c57a: ``index_shard._shard_scores`` with its launch sizing, and ``mu_reindex._rx_scores`` as
 ``candidate_scores(fill=True)`` launched it. ``shard`` / ``candidates`` have ``ds41_index_scores``' signatures.
 
 They are the baseline of ``ds41_index_scores_bench`` and, under TRITON_INTERPRET=1 (``v41_interpreter.install``), stand
 in for the extension, which only runs on SM70: the interpreter tests then cover everything around the scores.
 """
 
-from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _e2m1_bits
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import fma_dot, jit, multiprocessors, tl, triton
+from providerone.families.deepseek_v4.cuda.kernels.attention_ops import _e2m1_bits
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import fma_dot, jit, multiprocessors, tl, triton
 
 WORLD, BN, HEADS = 8, 64, 32
 
@@ -27,7 +27,7 @@ def _shard_scores(q, w, cache, block_table, positions, valid_tokens, token_req, 
     A valid row without a request (token_req < 0: padding under the Step contract) reads no keys, but the
     selection ranks its (position + 1) // RATIO slots like any valid row's (it reads ``valid`` and ``positions``,
     not token_req): those slots are set to -inf (the dead-slot value of ``mu_reindex.candidate_scores``) in a
-    loop of their own, so no slot the selection reads is left unwritten. TensorFold's Step builders give every
+    loop of their own, so no slot the selection reads is left unwritten. ProviderOne's Step builders give every
     row a request (decode-graph padding rows are position 0 of the scratch slot: no slot to rank), so the fill
     loop runs no iteration in serving."""
     t, part = tl.program_id(0), tl.program_id(1)
@@ -125,7 +125,7 @@ def _rx_scores(
     * CB + j % CB. Per key block: local_mu_packed._pk_index_scores' arithmetic
     verbatim (unscaled E2M1 FP16 keys, one dot per 32-group, FP32 power-of-two
     scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store).
-    TensorFold: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
+    ProviderOne: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
     in w), so the all-gathered per-rank head groups are read in place; FILL stores -inf at every slot the
     scores do not cover (dead slots and dead rows) instead of leaving it unset. One program per BN slots; a
     tile without a covered slot skips the dots (2026-12-05; the covered slots' arithmetic is unchanged)."""
@@ -214,6 +214,6 @@ def candidates(q, w, cache, table, positions, valid, token_req, cand, out, *, ra
 
 def install():
     """Put these kernels in the extension's place (the CPU interpreter)."""
-    from tensorfold.cuda.sm70 import ds41_index_scores
+    from providerone.cuda.sm70 import ds41_index_scores
 
     ds41_index_scores.shard, ds41_index_scores.candidates = shard, candidates

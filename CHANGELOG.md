@@ -1,11 +1,20 @@
-# What's new in TensorFold
+# What's new in ProviderOne
 
-`tensorfold update` prints the sections below that are newer than the version you had. Each release's page on
-GitHub has the full notes and the measurements behind them.
+`providerone update` prints the sections below that are newer than the version you had. Each release's page on
+GitHub has the full notes and the measurements behind them. [TensorFold](https://github.com/ashhart/TensorFold), the project this one
+began from, published the releases up to 0.6.6: their issue and pull request numbers are numbers there.
 
 ## Unreleased
 
 Newest first within each part.
+
+### The project
+
+- **The project is called ProviderOne.** It was TensorFold until 2026-12-31 and is now an independent project; the [NOTICE](NOTICE) says where it
+  came from. The command, the Python package and the metrics are `providerone`, settings start with `PROVIDERONE_` or `P1_`, and replies carry
+  their statistics in a `providerone` object. **An installation needs its settings and clients changed:**
+  [the names, old and new](docs/reference.md#names-before-2026-12-31). A server does not start while a setting under the old name is still set.
+  With pip, remove the old package first: `python -m pip uninstall tensorfold`.
 
 ### DeepSeek-V4.1
 
@@ -30,8 +39,8 @@ Newest first within each part.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: a round with tested drafts chooses its rows step by step, and can record what other drafters would keep.** Each
   step reads only the drafts already in the round, so replies follow the target at every number of streams, as before. Sampled replies are
-  0.55% faster (standard error 0.18) on average at 2, 3, 5, 7 and 8 streams, where a round has a choice. `TENSORFOLD_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
-  `TENSORFOLD_DS41_DRAFT_DETAIL=1` also counts what copied text would have given.
+  0.55% faster (standard error 0.18) on average at 2, 3, 5, 7 and 8 streams, where a round has a choice. `PROVIDERONE_DS41_DRAFT_RECORD=8` (off by default) records what other drafter temperatures would have kept, and
+  `PROVIDERONE_DS41_DRAFT_DETAIL=1` also counts what copied text would have given.
   [Rejection sampling](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1: starting and finishing a turn holds up the other streams for less time.** Image prompts are keyed and
   hashed before they are queued, as text prompts are, and a large host prefix cache is searched by hash instead of entry by
@@ -69,8 +78,8 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: sampled replies are about 3% faster; a seed gives another reply than before.** The drafts of a round are
   verified together by rejection sampling (block verification). Every token still follows the model's distribution, but a sampled
   reply is no longer the undrafted one of its seed, and a cold prompt and its cached repeat differ. Greedy replies and rounds are
-  as before. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
-  `TENSORFOLD_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
+  as before. `PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION=0` brings the old rule back.
+  `PROVIDERONE_DS41_DRAFT_DETAIL=1` counts kept drafts by depth in `/stats`.
   [Rejection sampling of drafts](docs/recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts)
 - **DeepSeek-V4.1 on V100: the sliding window's keys and values are stored at 8 bits.** With
   `--kv-dtype rotorquant-iso64-norm4-h64` the last 128 rows of each layer were rounded to 4 bits like the long-term cache;
@@ -158,8 +167,8 @@ Newest first within each part.
   in place of one depth per stream count; for 1-3, 5 and 7 streams the device picks the row count each round. In rounds
   of up to four streams, a reply that repeats earlier text of its own request drafts on from it, up to 15 tokens (31 since 2026-12-31).
   On eight V100s decode is 6-12% faster at 6 and 8 streams in steady state, and replayed coding-agent turns run 6-9%
-  faster at 2 and 4 (medians). `TENSORFOLD_DS41_EXPERIMENT_DRAFT_ROWS` and
-  `TENSORFOLD_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
+  faster at 2 and 4 (medians). `PROVIDERONE_DS41_EXPERIMENT_DRAFT_ROWS` and
+  `PROVIDERONE_DS41_EXPERIMENT_COPY_DEPTH` override the built-in table; `PROVIDERONE_DS41_EXPERIMENT_DRAFT_DEPTHS` is gone.
   `--parallel` below the table's widths works with DSpark (it was refused below 12). A reply's pages now hold a whole
   verify frame past its last token, so its last tokens draft too (before: the last 6 decoded one by one when prompt and
   reply limit filled their pages exactly).
@@ -247,7 +256,7 @@ Newest first within each part.
   GPUs no longer idle while it decides and stages (part of DeepSeek V4.1's 7-8% decode gain); the leading rank checks
   every such round against its own decision and stops the server rather than serve a different reply. While a prompt
   fills long and two or more requests are admitted, drafting requests decode serially, leaving the prompt more of the
-  decode gap (`TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the width; `/stats` `dflash`
+  decode gap (`PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH`, 1-32, overrides the width; `/stats` `dflash`
   reports it and `bypass_rounds`). The DFlash-versus-serial choice at six or more requests now compares each round's
   own GPU time rather than host time that included a prompt group queued ahead of it. P2H (8x V100 TP8,
   `--parallel 32`, image of c72119be against c7a029e8, 10-cell greedy matrix C1/8/16/24/32 x 4K/16K, 512 tokens,
@@ -260,7 +269,7 @@ Newest first within each part.
   the process's first forward.** With streams decoding, a chunk's layer groups were cut from the latest chunk's
   per-row cost scaled by the rows; after a short resumed suffix (whose time is mostly fixed per layer) a full chunk
   looked several times its cost. The groups now come from a small and a large measured chunk (the startup warm-up
-  first; `tensorfold.cuda.geometry.UnitCosts`, moved there from DeepSeek V4.1 unchanged), and a tail of at most 16
+  first; `providerone.cuda.geometry.UnitCosts`, moved there from DeepSeek V4.1 unchanged), and a tail of at most 16
   rows is always one group. Live on 8x V100 (TP8, 2 streams decoding, against image 05cfd715): after a burst of
   29-118-row prompts the next 1,024-row chunk ran in 2 groups instead of 5; time to first token and prefill were equal
   or better (32K prompt: 7.58 s against 7.84 s), decode gap p99 at most 150 ms, replies identical. That run also
@@ -322,7 +331,7 @@ Newest first within each part.
   before its 12-cell matrix validation finished; draft graphs for 12 widths use part of the KV pool.
 - **DeepSeek V4.1 KV pool +5.4% at ETP4, +2.8% at ETP2: the prompt reserve is set per ETP degree (ETP4 1,824 MiB,
   ETP2 1,984 MiB, ETP1 2,208 MiB).** The worst case's largest transient was the private teacher-forced score
-  (`TENSORFOLD_PRIVATE_SCORE`); it now scores 2,048 rows at a time with bitwise-identical results. The worst case at
+  (`PROVIDERONE_PRIVATE_SCORE`); it now scores 2,048 rows at a time with bitwise-identical results. The worst case at
   the new reserves left at least 996 / 1,032 / 1,016 MiB free on every GPU. KV pages: ETP4 144,127 (was 136,725),
   ETP2 158,776 (was 154,458), ETP1 unchanged. Serving outputs are identical.
 - **DeepSeek V4.1 KV pool +1.1-1.4%: the prompt reserve is 2,208 MiB per GPU (was 2.25 GiB).** Prompt Engram rows
@@ -348,13 +357,13 @@ Newest first within each part.
 - **DeepSeek V4.1 DSpark drafting defaults are the deployed settings.** `--draft-method dspark` (the stream-count
   schedule, `--mtp-drafts 5` or omitted) now drafts through eight concurrent requests by default at every ETP
   degree: depths `5,3,3,3,2,3,3,3`, ordinary rounds from 9 admitted requests, and from 2 while a prompt fills long.
-  Production no longer needs `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS`, `..._DRAFT_BYPASS_WIDTH` or
+  Production no longer needs `PROVIDERONE_DS41_EXPERIMENT_DRAFT_DEPTHS`, `..._DRAFT_BYPASS_WIDTH` or
   `..._DRAFT_FILL_BYPASS_WIDTH`. Each one is now an optional override of its own value, read once at startup. Setting
   them to those values behaves exactly as the defaults do. Rank 0's startup line prints the effective depths and
   widths. `--dspark-fixed-depth` keeps its former bucket (table `5,4,3,2,1`) and runs without a bypass width.
   Superseded by the rows by confidence above. See [the recipe](docs/recipes/deepseek-v41-v100.md#experimental-dspark-at-native-context).
 - **CUDA small all-gathers no longer hang forever on a missing peer.** A small-gather or row all-reduce wait
-  (`TF_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
+  (`P1_SMALL_GATHER_BYTES`; DeepSeek V4.1 enables it by default) that sees nothing from a peer for an hour prints
   which rank it awaited and fails the device context (as a device assert), so the cohort fails instead of hanging.
   Arrived data never reaches the check.
 - **DeepSeek V4.1 `/stats` capacity fields say what they measure.** `kv.memory.startup_spare_bytes` is now read
@@ -429,7 +438,7 @@ Newest first within each part.
 
 ### Gemma 4
 
-- **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-tensorfold-20261218.jinja`, for both lanes**
+- **Gemma 4: a new chat template, `deploy/gb10/gemma4-chat-template-providerone-20261218.jinja`, for both lanes**
   (live-checked on 8x V100; not yet run on GB10). Tool declarations now spell out what Google's renderer wrote as an
   empty type: `$ref`/`$defs`, `allOf`, `anyOf`/`oneOf` (a null member becomes `nullable`), JSON type lists, `const`,
   enums of any type, `default`, `format`, `pattern`, numeric and length bounds, and free-form object values (no more
@@ -463,7 +472,7 @@ Newest first within each part.
   round over eight or more requests verifies at most 2 rows per request (one draft); narrower rounds keep
   `--draft-rows` (DeepSeek V4.1's per-width drafting depth). A 1-rep screen at `--parallel 32` found 2 rows 4-8%
   faster at 16K from C8 to C32 and 10% slower at C1, 4 rows slower from C8 up.
-  `TENSORFOLD_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` (the rows of a batch bucket of 1, 2, ... requests, the last
+  `PROVIDERONE_GEMMA_EXPERIMENT_DRAFT_ROWS="r1,r2,..."` (the rows of a batch bucket of 1, 2, ... requests, the last
   for every wider one, each 2 to `--draft-rows`) overrides the table; the startup log prints it, and `/stats` `dflash`
   `accepted_by_active` lists hold each width's own rows. G9D (2026-12-09, 8x V100 TP8, `--parallel 32`, image of
   fd854fca, the table against 3 rows at every width, 10-cell greedy matrix, 2+2 sessions A B B A): aggregate
@@ -549,14 +558,14 @@ Newest first within each part.
   now refuse it naming the limit (one definition, compiled into the kernel's guard: the Gemma 4 SM70 extension
   rebuilds once). CPU-tested; the V100 reruns are pending.
 
-- **GLM-5.3-Flash always attends on the latent cache; `TF_GLM_LATENT` is gone.** The per-head key and value path
-  (`TF_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
+- **GLM-5.3-Flash always attends on the latent cache; `P1_GLM_LATENT` is gone.** The per-head key and value path
+  (`P1_GLM_LATENT=0`, kept for A/B against 0.3.6) is removed with its kernels; the setting is no longer read, and
   the latent path, the default since it shipped, is unchanged. The engine no longer loads the unused per-head
   `kv_b` copies or allocates their key buffers.
 - **Flash Next on eight V100s keeps evicted prompt points in host RAM by default** (`--prefix-host-bytes`, 64 GiB
   across the ranks, at most a quarter of MemAvailable; `0` disables), restored bit-identically on a later hit.
 - **`--prefill-rows N`** sets the prompt-piece rows of Flash Next on CUDA (256-16,384, overrides
-  `TENSORFOLD_PREFILL_ROWS`; default 1,024 on V100) and the prompt-chunk rows of Gemma 4 `--tp 8` (a multiple of 256
+  `PROVIDERONE_PREFILL_ROWS`; default 1,024 on V100) and the prompt-chunk rows of Gemma 4 `--tp 8` (a multiple of 256
   up to 4,096, default 1,024).
 
 ### All servers and the API
@@ -581,7 +590,7 @@ Newest first within each part.
   unbroken text, in chunks cut at content-defined anchors, so a loop without newlines repeats whole chunks with its
   own period) and, once it repeats itself inside a 1,024-line window (one line 5 times, two lines 4 times or three
   lines 3 times: a looped block of up to 510 lines closes at its third copy), closes the thought exactly as a thinking
-  budget does, so the reply goes on to its answer. A reply it cut carries `tensorfold.thinking_loop` (`closed`,
+  budget does, so the reply goes on to its answer. A reply it cut carries `providerone.thinking_loop` (`closed`,
   `rule`, `at`); the server logs one line per close; `/stats` `thinking_loop_guard` and Prometheus
   `thinking_loop_guard_enabled` and `thinking_loop_closes_total{rule}` count them. For Gemma 4 26B-A4B, which can loop
   in its thought for 100K tokens or more; thresholds calibrated offline on recorded Gemma 4 roleplay thoughts only (no
@@ -615,7 +624,7 @@ Newest first within each part.
 - **Chat templates render faster.** Every template literal used to be rebuilt as a trusted origin string on each
   evaluation; each is now built once per compiled template. Gemma 4's -20261208-t4 template renders 25 agent tools in
   6.7 ms instead of 9.4 ms (a 62-message tool session: 15.0 instead of 20.0 ms); all templates benefit.
-- **The CUDA reply's `tensorfold` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
+- **The CUDA reply's `providerone` block decomposes time to first token** (`stats_version` 3): `admit_s` (prefix
   lookup and cache restores, now outside `queue_s`), `deliver_s`, and on DeepSeek V4.1 `fill_wait_s`,
   `prefill_wall_s`, `first_token_s` and `prefill_device_s` (GPU time of the prompt's chunks). `decode_s`, and so
   `decode_tps` and the `done` line's `tok/s`, now start after the first token is taken. The `done` line logs the
@@ -631,10 +640,10 @@ Newest first within each part.
 
 - **Sampled requests without `seed` draw a fresh random seed,** as with OpenAI's API, so retries sample
   independently. A request that sends `seed` is unchanged and reproducible. Prompt-derived seeds and
-  `TENSORFOLD_SEED_SALT` are gone ([request fields](docs/api.md#request-fields)).
-- **TensorFold serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
+  `PROVIDERONE_SEED_SALT` are gone ([request fields](docs/api.md#request-fields)).
+- **ProviderOne serves on Linux with NVIDIA CUDA.** This removes the Apple Silicon inference engine, its memory planner,
   and per-user LaunchAgent management. CUDA still reads supported MLX-formatted checkpoints, and
-  `tensorfold tui --url` still monitors remote endpoints.
+  `providerone tui --url` still monitors remote endpoints.
 - **Replies wait about 160 ms (was 175 ms) while another request's prompt fills** on every lane that splits prompt
   passes into layer groups (DeepSeek V4.1, Gemma 4 `--tp 8`, Flash Next tensor-parallel). There is still no setting.
 - **CPython 3.15.2.** The Linux runtime requires Python 3.15.
@@ -657,9 +666,9 @@ Newest first within each part.
   prompts filled, beside the cohort output rate. `tools/agent_replay.py` compare refuses runs with errors or unequal
   workloads, and the quality compare adds a cluster-robust interval. See
   [benchmarking](docs/benchmarking.md#metrics).
-- **Removed never-adopted experiments.** `TF_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
-  batches, off by default) and the private Flash Next V100 switches `TENSORFOLD_PRIVATE_SM70_MOE_PARTIAL` and
-  `TENSORFOLD_PRIVATE_SM70_EMPTY_PREFIX` are gone. Flash Next's `/v1/runtime` drops the history-degree migration
+- **Removed never-adopted experiments.** `P1_GEMMA_WIDE_ROWS` (Gemma 4 `--tp 8` tensor-core decode for wide
+  batches, off by default) and the private Flash Next V100 switches `PROVIDERONE_PRIVATE_SM70_MOE_PARTIAL` and
+  `PROVIDERONE_PRIVATE_SM70_EMPTY_PREFIX` are gone. Flash Next's `/v1/runtime` drops the history-degree migration
   fields (`migration`, `applied_migration`, `deferred_migration`; per slot `pending_attention_degree`,
   `migration_blocked_reason`, `migration_bytes`) and the capacity ledger's `migration_overlap_limit`, which never
   changed in serving; an `attention_degree` update is refused as an unknown setting.
@@ -688,7 +697,7 @@ Newest first within each part.
 - **Nemotron verify windows on M5 Macs read each routed expert once from two rows** (eight before). One stream decodes
   1-3% faster at three to five lanes, with the same tokens.
 - **API keys on both servers:** `--api-key` (repeatable), `--api-key-file` (one key, or `label: key`, a line; reread on
-  `SIGHUP`) or `TENSORFOLD_API_KEY`. Requests send `Authorization: Bearer` or `x-api-key`. `/health` stays open;
+  `SIGHUP`) or `PROVIDERONE_API_KEY`. Requests send `Authorization: Bearer` or `x-api-key`. `/health` stays open;
   `/metrics` needs a key unless `--metrics-open`.
 - **Thinking stays the chat template's default, and the server says so:** one startup line names `--no-thinking`, and
   a reply that reaches `max_tokens` before it leaves its think block (empty `content`, all `reasoning_content`) gets a
@@ -703,7 +712,7 @@ Newest first within each part.
   Thanks to @BHCC2025, @jschmied, @plotarmordev and @jayleaton.
 - **Startup memory on Macs:** prompt chunks are probed smallest first, and a larger probe runs only when its worst
   case fits the memory budget (#271). Thanks to @boxabirds for the report.
-- **`tensorfold plan`** prints the model and context budget before any weights load (#281), and both `/metrics`
+- **`providerone plan`** prints the model and context budget before any weights load (#281), and both `/metrics`
   routes report the process memory footprint (#277). Thanks to @akol1.
 - Flash Next on CUDA builds its extensions before loading weights (#202) and gathers prompt n-gram rows before
   waiting on earlier copies (#201). Thanks to @mcclanahanaman.
@@ -729,16 +738,16 @@ Newest first within each part.
   machine), prose and code writing gain 1.6-3.3%, and drafted replies still equal one-token decoding.
 - **Anthropic Messages API.** `/v1/messages` and `count_tokens` on the Mac and CUDA servers, with streaming, tools,
   thinking and cache usage (#223, closes #168). Thanks to @kky42.
-- **Control Room.** `tensorfold service` runs a model as a launchd service, and `tensorfold tui` shows its decode and
+- **Control Room.** `providerone service` runs a model as a launchd service, and `providerone tui` shows its decode and
   prefill speed and its connections live.
-- **Flash Next on Macs before M5:** `TF_FLASH_DENSE=matrix` runs every dense projection on the matrix units, and the
+- **Flash Next on Macs before M5:** `P1_FLASH_DENSE=matrix` runs every dense projection on the matrix units, and the
   fused DeltaNet stack uses the matrix kernel by default (#149). Thanks to @gilby.
 - **Vision:** `--vision-offload` keeps the CUDA image tower in host RAM between images (#187, closes #185); image
   parts are accepted inside tool results (#235); `--vision-image-tokens` lets many images share a larger budget
   (#239); Flash Next on CUDA takes video (#240). Thanks to @barelyworkingcode and @MiaAI-Lab.
 - **CUDA:** `/v1/decisions` on Flash Next scores labels from the prompt's last logits, the questions filling in one
-  pass (#232); `TENSORFOLD_PREFILL_ROWS` sets the prompt piece rows (#238); NVFP4 and FP8 prompt rows add a tile's K
-  slices in one block, with the same bits (#242); `TENSORFOLD_MEMORY_RESERVE_GIB` moves the memory floor the startup
+  pass (#232); `PROVIDERONE_PREFILL_ROWS` sets the prompt piece rows (#238); NVFP4 and FP8 prompt rows add a tile's K
+  slices in one block, with the same bits (#242); `PROVIDERONE_MEMORY_RESERVE_GIB` moves the memory floor the startup
   keeps free, by default a tenth of the pool and at least 4 GiB as before (#165); Flash Next's chain kernel takes
   5-17% less time at 2 to 8 rows, with the same bits. Thanks to @Mirrdhyn, @MiaAI-Lab, @jschmied and @eleqtrizit.
 - **Server:** chunked request bodies are decoded before JSON parsing (#244); `/tokenize` and `/detokenize` carry
@@ -816,7 +825,7 @@ Newest first within each part.
   M5 Ultra the 27B with DFlash2 on an oQ4e checkpoint went from 33 to 131-160 tok/s. Before M5, a lone stream's copy
   windows widen to 128 rows (an M3 Ultra edit ran 190 -> 233 tok/s), and Flash Next's concurrent rounds use the matrix
   units. GLM-5.3's DFlash2 reads only its sliding window: 8% faster at 52k, and 3.8 GiB lighter a rank on two Sparks.
-- **Operations.** Prometheus `/metrics` on both servers, `TENSORFOLD_MEMORY_RESERVE_GIB` for the CUDA startup
+- **Operations.** Prometheus `/metrics` on both servers, `PROVIDERONE_MEMORY_RESERVE_GIB` for the CUDA startup
   reserve, `--checkpoint-slots` for the 27B's concurrent decoder on CUDA, and an idle GLM rank no longer spins.
 - **Apache-2.0.** TensorFold is licensed under the Apache License 2.0 from this release, which adds an explicit patent
   grant from contributors. Releases up to 0.5.0 stay MIT, and code written before 0.6.0 keeps its MIT notice in
@@ -892,18 +901,18 @@ Newest first within each part.
     windows of 3-16 rows cost 3-4% less with the same bits.
 - **Flash Next's 2-8-bit and mixed checkpoints on Macs.** oQ4, oQ4e and oQ5e, and MLX 6- and 8-bit checkpoints,
   load and serve, each module in its checkpoint's own format. Before, a mixed checkpoint with a 4-bit base passed
-  `tensorfold info` and then failed to load. 4-bit weights in groups of 32 keep their kernels. Other widths run new
+  `providerone info` and then failed to load. 4-bit weights in groups of 32 keep their kernels. Other widths run new
   kernels whose rows keep their bits at any row count, so drafted replies still equal `"draft": false`.
 - **GLM-5.3 oQ4 loads as downloaded.** Its config lists 46 `mlp_layer_types` for 45 layers (the MTP layer too), and
-  transformers refused it, so the tokenizer didn't load. TensorFold now reads it as is.
-- **A live line under `tensorfold serve` on Macs.** In a terminal, one line under the log shows open connections and
-  decode and prefill tok/s, redrawn in place. Log files see nothing new, and `TENSORFOLD_NO_LIVE=1` turns it off.
+  transformers refused it, so the tokenizer didn't load. ProviderOne now reads it as is.
+- **A live line under `providerone serve` on Macs.** In a terminal, one line under the log shows open connections and
+  decode and prefill tok/s, redrawn in place. Log files see nothing new, and `PROVIDERONE_NO_LIVE=1` turns it off.
 - **MLX 0.32.3 (#88).**
-  - TensorFold runs on MLX 0.32.2 and 0.32.3, and a fresh install gets 0.32.3. Output is the same bit for bit on
+  - ProviderOne runs on MLX 0.32.2 and 0.32.3, and a fresh install gets 0.32.3. Output is the same bit for bit on
     both.
   - SSD expert streaming builds its extension with the nanobind each MLX was built with (the `ssd` extra brings it).
   - A prompt kernel that doesn't build prints a warning naming the MLX version and the fix, and
-    `TF_REQUIRE_KERNELS=1` stops at startup instead.
+    `P1_REQUIRE_KERNELS=1` stops at startup instead.
 - **DeepSeek-V4-Flash draft heads on Hugging Face.** `Vontra/DeepSeek-V4-Flash-DSpark-MLX` (the default once pulled)
   and `Vontra/DeepSeek-V4-Flash-MTP-MLX`, converted from DeepSeek's MIT releases. A head is a folder holding
   `model.safetensors` and a `config.json` that names it.
@@ -937,7 +946,7 @@ Newest first within each part.
   ones. On an M3 Ultra it decodes 1.7-3.1x and reads prompts 1.8-2.0x as fast as mlx-lm PR #1797's server. Thanks to
   @jeffpeng3 (#14).
 - **NVFP4 checkpoints on CUDA, as published.** Flash Next's NVFP4 exports (local-inference-lab's and RadixArk's)
-  and NVIDIA's Qwen3.8-27B NVFP4 load through `tensorfold serve` and stay exact: drafted replies equal `"draft": false`
+  and NVIDIA's Qwen3.8-27B NVFP4 load through `providerone serve` and stay exact: drafted replies equal `"draft": false`
   ones, resumed prompts equal fresh ones, and 84 of 84 concurrent streams equal their solo runs. The experts read
   their routing on the GPU, so CUDA graphs replay any routing. On one Spark, Flash Next NVFP4 decodes 1.13-1.52x vLLM
   on the same checkpoint. Two ranks, `--ple-on-ssd` and images on NVFP4 checkpoints stop at startup with a message
@@ -1003,7 +1012,7 @@ Newest first within each part.
   to disk, up to N GiB, and reads it back when the conversation returns. On a 48 GB budget a 35k-token
   conversation came back in 0.27 s on an M5 Max instead of 75 s, with the same reply. Off by default;
   `--checkpoint-slots` sets how many conversations stay in memory. Thanks to @gilby (#68, #55).
-- **Memory:** `TENSORFOLD_MEMORY_LIMIT_GB` raises the budget above the default share, and Flash Next's memory check
+- **Memory:** `PROVIDERONE_MEMORY_LIMIT_GB` raises the budget above the default share, and Flash Next's memory check
   counts its host-mapped n-gram tables, so it starts on a 128 GB Mac. Thanks to @Chedrian07 (#49, #50).
 - **CUDA server fixes from @nood-co1:** an abandoned request stops within a round (#57), keys and values stay within
   the admitted window (#58), and a failed admission no longer stops the scheduler (#59).
@@ -1027,7 +1036,7 @@ Newest first within each part.
 - **Bigger models on smaller Macs.** `--ple-on-ssd` reads Flash Next's n-gram tables from disk, so a 128 GB Mac holds
   it (#16). `--ssd-experts GIB` streams routed experts from the checkpoint into a GPU pool of that size, so Flash Next
   fits a 64 GB Mac and GLM a 128 GB one. Replies are the resident model's tokens; decode runs at 0.31-0.39x resident
-  speed for Flash Next and 0.13-0.17x for GLM (measured on an M3 Ultra; `pip install "tensorfold[ssd]"` first) (#17).
+  speed for Flash Next and 0.13-0.17x for GLM (measured on an M3 Ultra; `pip install "providerone[ssd]"` first) (#17).
 - **EXL3 checkpoints on CUDA (experimental):** Qwen3.8-27B and Flash Next packs from turboderp, exact on the lanes.
   Decode runs 1.6-3.6x vLLM with MTP; prompt processing is about half the MLX checkpoints' speed for now, and the
   fix is next. Thanks to @vcruz305 (#42).
@@ -1037,7 +1046,7 @@ Newest first within each part.
   failed (#53). A reply that isn't a tool call comes back as content, not an HTTP 500 (#51). The server hands MLX's
   freed buffers back when it goes idle (@kingjamez, #44).
 - **MLX 0.32.2 or newer** is required on Macs.
-- **What's new after an update:** `tensorfold update` prints these notes when it finishes.
+- **What's new after an update:** `providerone update` prints these notes when it finishes.
 - **Known:** replies to prompts longer than one prompt chunk can differ between machines with different memory,
   because the chunk size follows the memory budget. Within one server, drafted replies always equal serial ones and
   resumed prompts equal fresh ones.
@@ -1084,20 +1093,20 @@ Newest first within each part.
 
 ## 0.3.2 (26 Sep 2026)
 
-- `tensorfold update` installs the newest release.
+- `providerone update` installs the newest release.
 - GLM-5.3-Flash reads Brandon M. Music's EXL3/TR3 weights (re-hosted by Mia-AiLab) on two DGX Sparks (experimental).
 
 ## 0.3.1 (26 Sep 2026)
 
-- `tensorfold info` shows how a checkpoint stores its weights and which backends read them. `serve` and `pull` refuse
+- `providerone info` shows how a checkpoint stores its weights and which backends read them. `serve` and `pull` refuse
   checkpoints no engine reads yet, before anything downloads.
 
 ## 0.3.0 (26 Sep 2026)
 
-- NVIDIA GPUs: `tensorfold serve` picks CUDA on Linux and runs on one GPU or two (one rank per DGX Spark).
+- NVIDIA GPUs: `providerone serve` picks CUDA on Linux and runs on one GPU or two (one rank per DGX Spark).
 - A new family, GLM-5.3-Flash, on two Sparks.
 
 ## 0.2.0 (25 Sep 2026)
 
-- A rewrite: `tensorfold serve`, `pull`, `models` and `info` for Nemotron 3.5 Lightning, Qwen3.8-27B and Qwen3.8
+- A rewrite: `providerone serve`, `pull`, `models` and `info` for Nemotron 3.5 Lightning, Qwen3.8-27B and Qwen3.8
   Flash Next on Apple Silicon, with drafts that never change the output.

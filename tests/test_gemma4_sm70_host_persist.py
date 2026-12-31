@@ -39,7 +39,7 @@ class _Drafter:
     and one full-attention layer's linear cache per slot."""
 
     def __init__(self, slots, bits=8):
-        from tensorfold.families.gemma4.sm70.target import ring_restore, ring_snapshot
+        from providerone.families.gemma4.sm70.target import ring_restore, ring_snapshot
         self.bits, self.window, self.d, self.ring, self.slots = bits, 6, 8, 16, slots
         self.ring_k = torch.zeros((2, slots, self.ring, self.d), dtype=torch.float16)
         self.ring_v = torch.zeros_like(self.ring_k)
@@ -71,9 +71,9 @@ class _Drafter:
 def _engine(tmp_path, *, kv_format="rotorquant8-norm", prompt_rows=256, drafter_bits=8, slots=6, votes=None,
             persist=True, rank=0, max_bytes=None):
     """One rank of the Gemma engine over CPU tensors, the image directory opened and restored as at startup."""
-    from tensorfold.cuda.host_arena import HostArena
-    from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine
-    from tensorfold.families.gemma4.sm70.target import Pool
+    from providerone.cuda.host_arena import HostArena
+    from providerone.families.gemma4.sm70.engine import Gemma4SM70Engine
+    from providerone.families.gemma4.sm70.target import Pool
 
     model, drafter = _model_files(tmp_path)
     c = SimpleNamespace(head_dim=4, window=8, global_head_dim=128)
@@ -113,8 +113,8 @@ class _Owner:
     """Rank 0's prefix owner and host tier over the engine (the Decoder's prefix surface)."""
 
     def __new__(cls, e):
-        from tensorfold.families.gemma4.sm70.prefix import PrefixOwner
-        from tensorfold.families.gemma4.sm70.prefix_host import HostTier
+        from providerone.families.gemma4.sm70.prefix import PrefixOwner
+        from providerone.families.gemma4.sm70.prefix_host import HostTier
 
         class Owner(PrefixOwner):
             pass
@@ -163,7 +163,7 @@ def _conversation(e, o, prompt, seed, *, reply=()):
 def _image(tmp_path, base=0, **options):
     """Three conversations (one already in the host tier, two still in VRAM, one with a reply end) persisted.
     Returns the engine, its owner and each conversation's rows as written (by its first token id)."""
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda import prefixes
 
     e = _engine(tmp_path, **options)
     o = _Owner(e)
@@ -184,7 +184,7 @@ def _listing(root):
 
 def _restore(tmp_path, monkeypatch, **options):
     """A fresh engine and owner restoring the directory's image at startup (exact ends' logits stay on the CPU)."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
     monkeypatch.setattr(prefix_host.HostTier, "_snap", staticmethod(
         lambda meta, sid: {"sid": sid, "pos": meta["pos"], "mtp_len": meta["pos"]}))
     e = _engine(tmp_path, **options)
@@ -267,7 +267,7 @@ def test_a_stale_identity_rejects_and_removes_the_image(tmp_path, monkeypatch, c
         os.utime(path, ns=(1, 1))
     capsys.readouterr()
     if change == "no_drafter":
-        from tensorfold.families.gemma4.sm70.engine import Gemma4SM70Engine
+        from providerone.families.gemma4.sm70.engine import Gemma4SM70Engine
         real = Gemma4SM70Engine._kv_identity
         monkeypatch.setattr(Gemma4SM70Engine, "_kv_identity",
                             lambda self, model, drafter: dict(real(self, model, drafter), drafter=None))
@@ -372,7 +372,7 @@ def test_another_rank_refusing_discards_everywhere(tmp_path, monkeypatch):
 
 
 def test_an_image_larger_than_the_slab_is_rejected(tmp_path, monkeypatch):
-    from tensorfold.cuda.host_arena import HostArena
+    from providerone.cuda.host_arena import HostArena
     _image(tmp_path)
     real = HostArena.of
     monkeypatch.setattr(HostArena, "of", classmethod(lambda cls, t: real(t[:2 * MIB])))
@@ -381,7 +381,7 @@ def test_an_image_larger_than_the_slab_is_rejected(tmp_path, monkeypatch):
 
 
 def test_a_rank_write_failure_publishes_nothing(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda import prefixes
     e = _engine(tmp_path)
     e.votes = [[[0]]]                                     # another rank's write fails
     o = _Owner(e)
@@ -401,7 +401,7 @@ def test_the_size_bound_keeps_the_most_valuable_entries(tmp_path):
 # ------------------------------------------------------------------------------------------------- crashes, lock
 def _persist_and_hang(tmp_path, started):
     """Child process: persist an image whose payload write never finishes (killed there)."""
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     real = kv_persist._pwrite
 
@@ -466,7 +466,7 @@ def test_a_lock_released_by_a_dead_server_is_taken_again(tmp_path):
 
 # ------------------------------------------------------------------------------------------------- engine surface
 def test_identity_names_what_the_stored_bytes_depend_on(tmp_path):
-    from tensorfold.families.gemma4.sm70 import target as target_module
+    from providerone.families.gemma4.sm70 import target as target_module
     e = _engine(tmp_path, persist=False)
     model, drafter = tmp_path / "model", tmp_path / "drafter"
     identity = e._kv_identity(model, drafter)
@@ -494,7 +494,7 @@ def test_before_close_persists_only_an_idle_decoder_and_fences_its_last_batch(tm
 
 
 def test_idle_and_fence_idle_collect_a_retired_stream_s_batch(monkeypatch):
-    from tensorfold.families.gemma4.sm70.engine import Decoder
+    from providerone.families.gemma4.sm70.engine import Decoder
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(part=None)
     d.streams, d.filling, d.split, d.inflight, d.finishing, d.timed = {}, [], None, [("batch",)], None, []
@@ -513,8 +513,8 @@ def test_idle_and_fence_idle_collect_a_retired_stream_s_batch(monkeypatch):
 def test_the_options_take_gemma_and_deepseek_tp8_only(tmp_path):
     import argparse
 
-    from tensorfold import serve_options
-    from tensorfold.families import deepseek_v4, gemma4
+    from providerone import serve_options
+    from providerone.families import deepseek_v4, gemma4
 
     for package in (gemma4, deepseek_v4):
         family = SimpleNamespace(model_type="x", package=package)

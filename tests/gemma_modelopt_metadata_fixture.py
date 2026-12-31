@@ -1,8 +1,8 @@
 """Tiny CPU-only ModelOpt expert/native-header fixture; no checkpoint payloads."""
 
-from tensorfold.checkpoint_quantization import effective_config
-from tensorfold.families.gemma4.cuda.weights import Config
-from tensorfold.families.gemma4.cuda.nvfp4_weights import ct_tensor_contract
+from providerone.checkpoint_quantization import effective_config
+from providerone.families.gemma4.cuda.weights import Config
+from providerone.families.gemma4.cuda.nvfp4_weights import ct_tensor_contract
 
 
 def fixture():

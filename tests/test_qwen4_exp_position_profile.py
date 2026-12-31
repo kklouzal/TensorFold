@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.position_profile import (
+from providerone.families.qwen4_exp.position_profile import (
     DFLASH_ALGORITHM, MAX_EPOCH, NATIVE_ALGORITHM, YARN_ALGORITHM, resolve_position_profile,
     bind_position_profile, position_for, position_vector_bytes, prepare_position_vectors, mtp_source_parameters,
 )
@@ -192,7 +192,7 @@ def test_source_mutation_and_explicit_geometry_conflicts_change_identity_or_refu
 
 
 def test_rotary_amplitude_preserves_nonrotary_score_contribution(tmp_path):
-    from tensorfold.cuda.sm70.family_ops import rotary
+    from providerone.cuda.sm70.family_ops import rotary
 
     target = put(tmp_path / "target", config())
     p = resolve_position_profile(target.parent, requested_context=524288, yarn_factor=2)
@@ -257,7 +257,7 @@ def test_dflash_unrepresentable_fp32_frequency_source_refuses_before_binding(tmp
 
 def test_gguf_source_header_closure_and_external_position_conflict_are_explicit(tmp_path):
     from gguf_fixture import tiny_model
-    from tensorfold.families.qwen4_exp.gguf import metadata_config
+    from providerone.families.qwen4_exp.gguf import metadata_config
 
     source = tiny_model(tmp_path / "tiny.gguf")
     p = resolve_position_profile(source, requested_context=512, yarn_factor=2)
@@ -273,7 +273,7 @@ def test_gguf_source_header_closure_and_external_position_conflict_are_explicit(
 
 @pytest.mark.parametrize("factor", [2, 4])
 def test_large_live_thw_coordinates_use_fp32_phases_and_preserve_tail(tmp_path, factor):
-    from tensorfold.cuda.sm70.family_ops import rotary
+    from providerone.cuda.sm70.family_ops import rotary
 
     target = put(tmp_path / "target", config())
     p = resolve_position_profile(target.parent, requested_context=262144 * factor, yarn_factor=factor)
@@ -411,7 +411,7 @@ def test_legacy_mtp_undeclared_positions_use_explicit_target_source_native_defau
 
 
 def test_public_mtp_source_defaults_never_inherit_target_runtime_scaling():
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     reference = RopeParameters.from_config(config(), 2)
     actual = mtp_source_parameters({"head_dim": 256, "hidden_size": 2560, "num_attention_heads": 24}, reference)
@@ -427,7 +427,7 @@ def test_public_mtp_source_defaults_never_inherit_target_runtime_scaling():
 
 @pytest.mark.parametrize("world,heads", [(8, 2), (1, 2), (8, 1), (4, 2), (8.0, 2), (8, 2.0)])
 def test_shared_layout_predicate_matches_actual_history_constructor(world, heads):
-    from tensorfold.families.qwen4_exp.cuda.history_placement import HistoryPlacement
+    from providerone.families.qwen4_exp.cuda.history_placement import HistoryPlacement
 
     supported = HistoryPlacement.supports(world, heads)
     if supported:

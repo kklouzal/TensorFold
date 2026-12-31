@@ -28,7 +28,7 @@ import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-from tensorfold.cuda import kv_persist
+from providerone.cuda import kv_persist
 
 MAX_WORLD = 64              # ranks an image may name (DeepSeek-V4.1 serves --tp 8)
 TABLE_LIMIT = 1 << 30       # bytes of one rank table or meta.json read
@@ -123,9 +123,9 @@ def _compare_payloads(where: Path, world: int, tables0, spans, block: int) -> No
 def convert(root) -> str:
     """Convert ``root``'s newest image; returns what was done (one line). Raises ValueError on a directory another
     process holds, or an image that is not a consistent format-2 per-rank DeepSeek-V4.1 image."""
-    from tensorfold.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
-    from tensorfold.families.deepseek_v4.cuda.prefix import extent_bytes
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES as block
+    from providerone.families.deepseek_v4.cuda.kernels.kv_pack import I_ROW
+    from providerone.families.deepseek_v4.cuda.prefix import extent_bytes
+    from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES as block
 
     root = kv_persist.open_root(root)
     lock = kv_persist._lock(root)

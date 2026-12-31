@@ -10,12 +10,12 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
 
 
 def test_w576_experimental_math_flag_is_independent_of_packet_format():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_DRAFT_ROWS, F_LAST, F_SCORE, F_W576_FP32
-    from tensorfold.families.deepseek_v4.cuda.graphs import Shape
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine, F_AHEAD, F_COMPACT, F_DRAFT_ROWS, F_LAST, F_SCORE, F_W576_FP32
+    from providerone.families.deepseek_v4.cuda.graphs import Shape
 
     engine = object.__new__(DS41Engine)
     engine.target = SimpleNamespace(device=torch.device("cpu"), rotor_cache=object(), expert_usage=object(),
@@ -57,7 +57,7 @@ def test_w576_experimental_math_flag_is_independent_of_packet_format():
 def test_one_row_scored_chunk_never_replays_a_decode_graph():
     """A scored chunk's logits_rows are its rows' next tokens: a one-row last chunk scored against token 0 matches
     the decode-graph row pattern [0] but must run eagerly (the graph returns no prompt scores)."""
-    from tensorfold.families.deepseek_v4.cuda.engine import F_LAST, F_SCORE, DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import F_LAST, F_SCORE, DS41Engine
 
     class Eager(Exception):
         pass
@@ -80,7 +80,7 @@ def test_one_row_scored_chunk_never_replays_a_decode_graph():
 # ----------------------------------------------------------------------------------------------- schedule
 
 def test_unit_costs_interpolate_inside_and_bound_outside_the_anchors():
-    from tensorfold.cuda.geometry import UnitCosts
+    from providerone.cuda.geometry import UnitCosts
     c = UnitCosts(256, [10.0, 20.0])
     assert c.predict(512) == [20.0, 40.0]               # one anchor: proportional above it (an overestimate)
     assert c.predict(64) == [10.0, 20.0]                # and its own time below it (a unit never gets dearer)
@@ -109,7 +109,7 @@ def test_small_chunks_never_set_the_cost_of_a_large_one():
     """Short chat turns (14..57 rows) cost the fixed launch time per unit, flat within noise; their two anchors' slope
     put a 4096-row chunk near their own cost, so it ran in one group (a 1.4 s stall) while streams decoded. The
     estimate beyond the largest measured chunk is now that chunk's time per row, and the warm-up stays an anchor."""
-    from tensorfold.cuda.geometry import UnitCosts
+    from providerone.cuda.geometry import UnitCosts
     warm = [2.2] * 80                                    # 256 rows
     c = UnitCosts(256, warm)
     for rows, ms in ((18, 1.26), (14, 1.25), (35, 1.27), (31, 1.24), (44, 1.24), (57, 1.21)):
@@ -122,7 +122,7 @@ def test_small_chunks_never_set_the_cost_of_a_large_one():
 
 
 def test_round_costs_bounds_for_unmeasured_buckets():
-    from tensorfold.families.deepseek_v4.cuda.schedule import DEFAULT_ROUND_MS, RoundCosts
+    from providerone.families.deepseek_v4.cuda.schedule import DEFAULT_ROUND_MS, RoundCosts
     r = RoundCosts()
     assert r.estimate(8) == DEFAULT_ROUND_MS
     r.add(16, 66.0)
@@ -139,8 +139,8 @@ def test_round_costs_bounds_for_unmeasured_buckets():
 # ----------------------------------------------------------------------------------------------- unit pauses
 
 def _fake_target(monkeypatch, layers=5, engram=(2,)):
-    from tensorfold.families.deepseek_v4.cuda import target as T
-    from tensorfold.families.deepseek_v4.cuda.kernels import mhc, mhc_fused
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import mhc, mhc_fused
     log = []
 
     def hc_mixes(hidden, fn, scale, base):
@@ -244,8 +244,8 @@ class _Event:
 
 
 def _decoder(units=8, streams=1):
-    from tensorfold.families.deepseek_v4.cuda.engine import Decoder
-    from tensorfold.families.deepseek_v4.cuda.schedule import ChunkCosts, PromptTurns, RoundCosts
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
+    from providerone.families.deepseek_v4.cuda.schedule import ChunkCosts, PromptTurns, RoundCosts
     d = object.__new__(Decoder)
     d.e = SimpleNamespace(units=units, graphs=SimpleNamespace(sizes=(1, 2, 4, 8, 16, 24, 32)),
                           free_device_bytes=lambda: 1 << 30)
@@ -300,7 +300,7 @@ def test_bucket():
 
 @pytest.mark.parametrize("tokens", [57, 64, 576, 577, 1024, 1031, 4100, 8192])
 def test_shards_cover_every_row_once_and_none_is_empty(tokens):
-    from tensorfold.families.deepseek_v4.cuda.target import Shard
+    from providerone.families.deepseek_v4.cuda.target import Shard
     shards = [Shard.of(tokens, r, 8) for r in range(8)]
     assert all(s.rows >= 1 and s.size == shards[0].size for s in shards)
     covered = [i for s in shards for i in range(s.first, s.first + s.rows)]
@@ -311,10 +311,10 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
 
 def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
     """The raw rows that the ranks exchange take the restore chunk at the scratch's head, the decoded rows what is behind it."""
-    from tensorfold.cuda.sm70.ds41_dense import RESTORE_BYTES
-    from tensorfold.families.deepseek_v4.cuda.engine import MAX_TOKENS
-    from tensorfold.families.deepseek_v4.cuda.engram import HEADS, ROW_BYTES, ROW_VALUES, shared_bytes
-    from tensorfold.families.deepseek_v4.cuda.target import scratch_bytes
+    from providerone.cuda.sm70.ds41_dense import RESTORE_BYTES
+    from providerone.families.deepseek_v4.cuda.engine import MAX_TOKENS
+    from providerone.families.deepseek_v4.cuda.engram import HEADS, ROW_BYTES, ROW_VALUES, shared_bytes
+    from providerone.families.deepseek_v4.cuda.target import scratch_bytes
     assert shared_bytes(MAX_TOKENS, 8) == MAX_TOKENS * HEADS * ROW_BYTES <= RESTORE_BYTES
     assert scratch_bytes(MAX_TOKENS) == RESTORE_BYTES + MAX_TOKENS * HEADS * ROW_VALUES * 2 == 136 << 20
     assert shared_bytes(9, 8) == 16 * HEADS * ROW_BYTES         # equal parts of whole tokens
@@ -323,8 +323,8 @@ def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
 @pytest.mark.parametrize("prompt", [False, True])
 def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch, prompt):
     """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
-    from tensorfold.families.deepseek_v4.cuda import target as T
-    from tensorfold.families.deepseek_v4.cuda.kernels import engram as kengram
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import engram as kengram
     tokens, h = 64, 4
     shard = T.Shard.of(tokens, 3, 8)
     seen = {}
@@ -378,10 +378,10 @@ class _Timeline:
 
 def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
     """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
-    from tensorfold.cuda import tp_rows
-    from tensorfold.families.deepseek_v4.cuda import engine as E
-    from tensorfold.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, ChunkCosts, PromptTurns, RoundCosts
-    from tensorfold.families.deepseek_v4.cuda.target import unit_rows
+    from providerone.cuda import tp_rows
+    from providerone.families.deepseek_v4.cuda import engine as E
+    from providerone.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, ChunkCosts, PromptTurns, RoundCosts
+    from providerone.families.deepseek_v4.cuda.target import unit_rows
     clock = _Timeline()
 
     class Event:
@@ -511,7 +511,7 @@ def _serve(d, streams):
 
 
 def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engine as E
+    from providerone.families.deepseek_v4.cuda import engine as E
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0)
     step = d.e.step
@@ -647,10 +647,10 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from tensorfold.cuda.sm70 import (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
                                       ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41)
-    from tensorfold.families.deepseek_v4.cuda import engine as E
-    from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops
+    from providerone.families.deepseek_v4.cuda import engine as E
+    from providerone.families.deepseek_v4.cuda.kernels import attention_ops
     for module in (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
                    ds41_route, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
@@ -659,7 +659,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e = object.__new__(E.DS41Engine)
     e.rank, e.tower, e.companions, e.geometry, e.layer_marks = 0, None, None, SimpleNamespace(bos=0), None
     e.target = SimpleNamespace(device="cuda")
-    from tensorfold.families.deepseek_v4.cuda.startup import Timeline
+    from providerone.families.deepseek_v4.cuda.startup import Timeline
     e.timeline = Timeline(0)                # the startup phase clock _warm reports into (ds41-start)
     prompts = []
 
@@ -687,7 +687,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
 def test_generate_takes_only_in_vocabulary_python_int_ids_and_hands_submit_one_tuple():
     import numpy as np
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     submitted = []
     engine = object.__new__(DS41Engine)
@@ -717,7 +717,7 @@ def _chunks_whole(ran, units=8):
 def test_a_short_prompt_passes_a_long_one_inside_its_chunk(monkeypatch):
     """A prompt that arrives beside a long one waits for the groups launched (at most ``GROUPS_AHEAD``), not for the
     long prompt's chunk, and the chunk set aside goes on where it paused."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD
+    from providerone.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 170.0 * rows / 8192 / 8, units=64)
     d.costs.add([8192] * 64, [170.0 / 8] * 64)
@@ -743,7 +743,7 @@ def test_a_short_prompt_passes_a_long_one_inside_its_chunk(monkeypatch):
 def test_a_steady_stream_of_short_prompts_never_holds_up_a_long_one(monkeypatch, background):
     """Short prompts that keep arriving take at most ``PASS_RATIO`` times the prompt time of the long one of their
     class, and a long background prompt keeps ``BACKGROUND_SHARE`` beside foreground ones."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import BACKGROUND_SHARE, PASS_RATIO
+    from providerone.families.deepseek_v4.cuda.schedule import BACKGROUND_SHARE, PASS_RATIO
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: max(1.0, 100.0 * rows / 8192), units=16)
     d.costs.add([8192] * 16, [100.0] * 16)
@@ -766,7 +766,7 @@ def test_a_steady_stream_of_short_prompts_never_holds_up_a_long_one(monkeypatch,
 @pytest.mark.parametrize("longs", (2, 5, 9))
 def test_a_short_prompt_never_waits_for_what_many_long_ones_are_owed(monkeypatch, longs):
     """However many long prompts fill, a short one gets PASS_RATIO / (1 + PASS_RATIO) of the device as it arrives."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD, PASS_RATIO
+    from providerone.families.deepseek_v4.cuda.schedule import GROUP_MS, GROUPS_AHEAD, PASS_RATIO
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: max(1.0, 20.0 * rows / 8192), units=80)
     d.costs.add([8192] * 80, [20.0] * 80)
@@ -822,7 +822,7 @@ def _decoding(d, clock, count, background=False):
 def test_a_long_background_prompt_leaves_a_foreground_reply_its_speed(monkeypatch):
     """Beside a decoding foreground stream a background prompt gets its saved allowance, then a tenth of the time;
     beside a background stream, or once the reply ends, it runs as any other."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import BACKGROUND_BURST_MS
+    from providerone.families.deepseek_v4.cuda.schedule import BACKGROUND_BURST_MS
 
     d, clock = _timeline_decoder(monkeypatch, lambda rows: 20.0 * rows / 8192, round_ms=20.0, units=64)
     reply = _decoding(d, clock, 200)
@@ -865,7 +865,7 @@ def test_a_short_background_prompt_never_waits_for_a_foreground_reply(monkeypatc
 
 
 def test_the_last_paused_place_is_a_foreground_prompts(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.schedule import PAUSED_MAX, PromptTurns
+    from providerone.families.deepseek_v4.cuda.schedule import PAUSED_MAX, PromptTurns
 
     turns = PromptTurns(clock=lambda: 0.0)
     prompt = lambda sid, n, background: SimpleNamespace(       # noqa: E731
@@ -881,7 +881,7 @@ def test_the_last_paused_place_is_a_foreground_prompts(monkeypatch):
 def test_the_accounts_stay_bounded_and_hold_their_shares():
     """Overspending a share is paid back, and background groups beside foreground prompts alone cost nothing of the
     allowance beside foreground streams."""
-    from tensorfold.families.deepseek_v4.cuda.schedule import (BACKGROUND_BURST_MS, BACKGROUND_SHARE, GROUP_MS,
+    from providerone.families.deepseek_v4.cuda.schedule import (BACKGROUND_BURST_MS, BACKGROUND_SHARE, GROUP_MS,
                                                                PASS_RATIO, PromptTurns)
 
     now = 0.0
@@ -936,7 +936,7 @@ def test_cancelling_one_of_two_paused_prompts_leaves_the_other(monkeypatch):
 
 @pytest.mark.parametrize("context,rows", ((1 << 20, 8192), (6000, 3000)))
 def test_startup_runs_full_prompt_chunks_once_every_graph_is_recorded(monkeypatch, context, rows):
-    from tensorfold.families.deepseek_v4.cuda import engine as E
+    from providerone.families.deepseek_v4.cuda import engine as E
 
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
     e, log = object.__new__(E.DS41Engine), []

@@ -6,8 +6,8 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.sm70 import paged_attention as operator
-from tensorfold.cuda.sm70 import paged_attention_descriptor as descriptor
+from providerone.cuda.sm70 import paged_attention as operator
+from providerone.cuda.sm70 import paged_attention_descriptor as descriptor
 
 
 @pytest.mark.parametrize("rows", [0, 1, 32, 96, 128, 257])
@@ -74,8 +74,8 @@ def test_provisional_or_unsupported_formats_cannot_enter_pv_or_value_merge(monke
 
 
 def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monkeypatch):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import provider, source_cache, attention_backends
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import provider, source_cache, attention_backends
 
     staged = []
     built = []
@@ -108,7 +108,7 @@ def test_native_source_closure_reuses_the_owned_codec_decoder_and_pins_sm70(monk
     )
     declared = b"".join(path.name.encode() + b"\0" + path.read_bytes() for path in [*sources, *headers])
     expected = hashlib.sha256(b"verified-pinned-foundation" + declared).hexdigest()[:20]
-    assert built[0][0][0] == f"tf_sm70_paged_attention_{expected}"
+    assert built[0][0][0] == f"p1_sm70_paged_attention_{expected}"
     assert built[0][1]["need"] == (7, 0)
     assert built[0][1]["extra_cuda_cflags"] == list(operator.RN_CUDA_FLAGS)
 
@@ -122,8 +122,8 @@ def test_maintained_native_descriptor_header_matches_its_single_source():
 @pytest.mark.parametrize("bad_module", [NS(), NS(descriptor_abi=1, descriptor_words=16,
                                                  descriptor_schema_id="stale-field-order")])
 def test_incompatible_compiled_descriptor_schema_is_rejected_before_use(monkeypatch, bad_module):
-    from tensorfold.cuda import build
-    from tensorfold.cuda.sm70 import provider, source_cache
+    from providerone.cuda import build
+    from providerone.cuda.sm70 import provider, source_cache
 
     monkeypatch.setattr(provider, "_native", lambda: NS(__name__="verified-pinned-foundation"))
     monkeypatch.setattr(source_cache, "stage_sources", lambda sources, **kwargs: [str(path) for path in sources])

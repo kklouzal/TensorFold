@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import owner_preparation as prep
-from tensorfold.families.qwen4_exp.cuda import padded_linears as p
+from providerone.families.qwen4_exp.cuda import owner_preparation as prep
+from providerone.families.qwen4_exp.cuda import padded_linears as p
 from tests.test_sm70_padded_linears import local_config, metadata
 
 
@@ -111,8 +111,8 @@ def test_explicit_prepared_policy_is_numerical_and_cannot_hide_competing_dense_o
 
 
 def test_real_concat_adapter_passes_original_full_parts_to_each_prepared_panel(monkeypatch):
-    from tensorfold.cuda.sm70 import gguf_ops
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
+    from providerone.cuda.sm70 import gguf_ops
+    from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFConcat, GGUFDense
     b, fields = buffers()
     matrix = GGUFConcat((GGUFDense(torch.zeros((1536, 320), dtype=torch.float16)),
                          GGUFDense(torch.zeros((1024, 320), dtype=torch.float16))))

@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 
-from tensorfold.engine.exact_sampling import Sampling
+from providerone.engine.exact_sampling import Sampling
 from test_gemma_cuda_engine import _engine
 
 

@@ -1,6 +1,6 @@
 # Testing methodology
 
-This is the authoritative guide for testing a change to this fork. It applies to every contributor and every agent.
+This is the authoritative guide for testing a change to ProviderOne. It applies to every contributor and every agent.
 It says which tests a change needs, how each one is run and judged, and which mistakes have already been made.
 The governing policy is in [`AGENTS.md`](../AGENTS.md); the way from an idea to a merged change is in
 [CONTRIBUTING.md](../CONTRIBUTING.md); building, releasing and rolling back is in
@@ -79,7 +79,7 @@ They run in the serving image without a GPU, against your working tree (the host
 # once per working tree: the package's small C module, as built for this image. Tests that open a real model file need it, on
 # the CPU and on the GPUs. Git ignores it.
 docker run --rm --entrypoint sh "$IMAGE" -c \
-  'cd /opt/venv/lib/python*/site-packages && tar -cf - tensorfold/_fd_owner.abi3-*.so' | tar -xf - -C src
+  'cd /opt/venv/lib/python*/site-packages && tar -cf - providerone/_fd_owner.abi3-*.so' | tar -xf - -C src
 
 docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
   -e PYTHONDONTWRITEBYTECODE=1 -e PYTHONPATH=/src/src -e CUDA_VISIBLE_DEVICES= \
@@ -104,7 +104,7 @@ docker run --rm --network none --cpus 2 -v "$PWD":/src:ro -w /src \
 
 ```bash
 docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PWD":/src:ro -w /src \
-  -v "$MODELS:$MODELS:ro" -e TENSORFOLD_DS41_MODEL="$MODEL_DIR" -v "$KERNELS:$KERNELS" -e TORCH_EXTENSIONS_DIR="$KERNELS/ext" -e TRITON_CACHE_DIR="$KERNELS/triton" \
+  -v "$MODELS:$MODELS:ro" -e PROVIDERONE_DS41_MODEL="$MODEL_DIR" -v "$KERNELS:$KERNELS" -e TORCH_EXTENSIONS_DIR="$KERNELS/ext" -e TRITON_CACHE_DIR="$KERNELS/triton" \
   -e PYTHONDONTWRITEBYTECODE=1 \
   -e PYTHONPATH=/src/src:/src:/src/tests:/src/tests/cuda/deepseek_v41:/src/tests/cuda \
   --entrypoint /opt/venv/bin/python "$IMAGE" -m pytest -q -p no:cacheprovider --tb=short tests/cuda/deepseek_v41/test_FILE.py
@@ -119,11 +119,11 @@ docker run --rm --gpus '"device=0"' --shm-size 1g --ulimit memlock=-1:-1 -v "$PW
 
 | Variable | Points to |
 | --- | --- |
-| `TENSORFOLD_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
-| `TENSORFOLD_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
-| `TENSORFOLD_DS41_DSPARK_GGUF`, `TENSORFOLD_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
-| `TF_DS41_GGUF`, `TF_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
-| `TENSORFOLD_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
+| `PROVIDERONE_DS41_MODEL` | the served model directory (`config.json`, `tokenizer.json`) |
+| `PROVIDERONE_DS41_DSPARK_ROOT` | the drafter: its GGUF file or a bundle directory |
+| `PROVIDERONE_DS41_DSPARK_GGUF`, `PROVIDERONE_DS41_DSPARK_OFFICIAL` | the drafter's GGUF file and the directory of its official safetensors release (CPU test of the converter) |
+| `P1_DS41_GGUF`, `P1_GGML_COMMON_H` | the first file of the DeepSeek-V4.1 GGUF, and llama.cpp's `ggml/src/ggml-common.h` |
+| `PROVIDERONE_DS41_OFFICIAL` | DeepSeek's own checkpoint directory with `inference/model.py` |
 
 A kernel test compares with a reference that does not share the kernel's code:
 
@@ -212,7 +212,9 @@ python tools/quality_eval/forced_decode.py compare "$OUT/old.npz" "$OUT/new.npz"
 ```
 
 The model code comes from the image. The mounted folder gives every image the same tool and texts: images up to `9fcee292` do not have
-the tool, and no image has the rebuilt texts. This `docker` command was tested up to the start of the eight ranks, not yet on GPUs.
+the tool, and no image has the rebuilt texts. An image built before 2026-12-31 holds the package under its
+former name, `tensorfold`. For it, mount the folder of commit `4771ff9a` instead (`git worktree add ../before 4771ff9a`, and copy the rebuilt `corpus-*` files
+into its `tools/quality_eval`); the two result files compare as usual. Use the served checks of that worktree against such a server too. This `docker` command was tested up to the start of the eight ranks, not yet on GPUs.
 
 | Comparison | Passes when | Otherwise |
 | --- | --- | --- |
@@ -243,7 +245,7 @@ prompt lengths are covered. When a prompt kernel, the chunking or the rows of a 
 - `forced_decode.py rows`: each document's prompt is processed twice or three times in one engine, in different slots, once with every row
   in every layer and once as the server does it. Both are then forced through the same text. With `--split` both sides use the
   same chunks, so that only the rows differ.
-- `quality_eval.py score` against a running server with `TENSORFOLD_PRIVATE_SCORE=1`: scores 221,430 prompt tokens of
+- `quality_eval.py score` against a running server with `PROVIDERONE_PRIVATE_SCORE=1`: scores 221,430 prompt tokens of
   corpus v2. Limit: upper end below +0.002, as above. Scored prompts run every row in every layer, so this tool **cannot see**
   errors of the prompt-row shortcut.
 - Short prompts are their own path. The most sensitive test in the last releases was 2,880 prompts of 41 to 64 tokens:
@@ -255,7 +257,7 @@ prompt lengths are covered. When a prompt kernel, the chunking or the rows of a 
 vLLM use it. Its verdicts use the margin **M = 0.005 nats per token**.
 
 ```bash
-# once per corpus version and tokenizer (needs transformers + tensorfold: serving image)
+# once per corpus version and tokenizer (needs transformers + providerone: serving image)
 python tools/quality_eval/quality_eval.py tokenize --corpus tools/quality_eval/corpus-v1.json \
   --tokenizer MODEL_DIR [--chat-template SERVED_TEMPLATE | --deepseek-v41] --out corpus-v1.MODEL.tokens.json
 python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out A.json --label REF --repeat 2
@@ -263,7 +265,7 @@ python3 tools/quality_eval/quality_eval.py score --tokens TOKENS.json --out B.js
 python3 tools/quality_eval/quality_eval.py compare A.json B.json --out quality.json
 ```
 
-The server must run with `TENSORFOLD_PRIVATE_SCORE=1` (`POST /v1/tensorfold/score`); `--backend vllm` scores a vLLM reference
+The server must run with `PROVIDERONE_PRIVATE_SCORE=1` (`POST /v1/providerone/score`); `--backend vllm` scores a vLLM reference
 through `prompt_logprobs`. Prompt tokens are scored by prompt rows, the continuation by decode rows. On DeepSeek-V4.1 `score`
 decodes one row per round, so it does not cover rounds of 6 to 40 rows: use `forced_decode.py`. `--serial-decode` turns
 speculative verification off; both runs need the same mode.
@@ -494,7 +496,7 @@ Profiles tell you where time goes. They are never evidence that a change is fast
 
 ## Appendix: other lanes on the V100 host
 
-- **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `TF_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
+- **Gemma 4 26B-A4B** (TP8/ETP4, DFlash, `P1_SMALL_GATHER_BYTES=262144`): [launch](recipes/gemma-4.md#eight-v100s-tp8etp4). Quality with
   `quality_eval.py` and corpus v2, M = 0.005. Historical matrix results used `--context 66048`.
 - **SC117** (Qwen3.8 Flash Next IQ3_S with the shared Q8_0 MTP drafter): [candidate launch](../deploy/v100/history/sc117-qualification-2026-10.md#candidate-launch),
   [recipe](recipes/qwen3.8-flash-next.md#cuda), [phase matrix](records/trials/sc117-benchmark-trials.md#v100-one-session-phase-matrix). MTP depth 4 was best or

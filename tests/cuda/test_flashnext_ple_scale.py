@@ -5,8 +5,8 @@ from fractions import Fraction
 import pytest
 import torch
 
-from tensorfold.cuda.kernels.qmm import group_sums
-from tensorfold.families.qwen4_exp.cuda import glue
+from providerone.cuda.kernels.qmm import group_sums
+from providerone.families.qwen4_exp.cuda import glue
 
 
 def _exact_group_sums(values):
@@ -57,7 +57,7 @@ def test_forward_scale_equals_bf16_rows_scaled_before_staging(tmp_path):
     import numpy as np
     from test_flashnext_forward import _bf16_table, _cfg, _model, _ple, _Rand
 
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
 
     config = _cfg(ple=True)
     table = _bf16_table(tmp_path / "table.safetensors", config.ngram().rows, config.ngram().dims)

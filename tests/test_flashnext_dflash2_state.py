@@ -6,11 +6,11 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
-from tensorfold.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan
-from tensorfold.families.qwen4_exp.cuda.service_memory import future_service
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.dflash2_runtime import DFlash2Runtime
+from providerone.families.qwen4_exp.cuda.dflash2_weights import DFlash2Plan
+from providerone.families.qwen4_exp.cuda.service_memory import future_service
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
 from test_dspark_taps_forward import cpu_weights
 from test_flashnext_dflash2 import make_weights, small_config
@@ -18,8 +18,8 @@ from test_flashnext_dflash2 import make_weights, small_config
 
 @pytest.mark.parametrize("change", ["theta", "rotary", "native", "window", "selected", "coordinate", "missing"])
 def test_bound_dflash_role_refuses_incompatible_source_or_selected_envelope_before_weights(tmp_path, monkeypatch, change):
-    from tensorfold.families.qwen4_exp.cuda import dflash2_runtime
-    from tensorfold.families.qwen4_exp.position_profile import DFlashPositionRole
+    from providerone.families.qwen4_exp.cuda import dflash2_runtime
+    from providerone.families.qwen4_exp.position_profile import DFlashPositionRole
     from test_flashnext_dflash2 import target
 
     config, _ = make_weights(tmp_path)
@@ -37,8 +37,8 @@ def test_bound_dflash_role_refuses_incompatible_source_or_selected_envelope_befo
 
 
 def test_dflash_full_block_obeys_selected_scalar_envelope_without_target_yarn(tmp_path, monkeypatch):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.qwen4_exp.position_profile import DFlashPositionRole
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.qwen4_exp.position_profile import DFlashPositionRole
     from test_flashnext_dflash2 import target
 
     config, _ = make_weights(tmp_path)
@@ -127,7 +127,7 @@ def assert_window_equal(a, b):
 
 
 def test_partial_real_multi_constructor_keeps_windows_until_fenced_retirement(family, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     weights, runtime = family
     original, acquired = multi.State, []
@@ -143,7 +143,7 @@ def test_partial_real_multi_constructor_keeps_windows_until_fenced_retirement(fa
     monkeypatch.setattr(multi, "State", acquire)
     # The regular CPU fixture runs the actual Buffer constructors. HC native
     # plan preparation has a separate supported-target gate.
-    monkeypatch.setattr("tensorfold.families.qwen4_exp.cuda.hc_plans.enroll", lambda *a, **kw: None)
+    monkeypatch.setattr("providerone.families.qwen4_exp.cuda.hc_plans.enroll", lambda *a, **kw: None)
     with pytest.raises(RuntimeError) as caught:
         multi.MultiDecoder(weights, slots=2, capacity=32, depth=3, prefill_rows=8, kv_dtype="fp16")
     assert caught.value is failure and len(acquired) == 2
@@ -183,7 +183,7 @@ def test_serving_resource_plan_matches_actual_owned_ring_and_feature_extents(fam
 
 
 def test_real_prefill_coordinator_batches_conditioning_before_snapshots(family, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     weights, runtime = family
     states = [State(weights, 32, 4, "fp16", limit=64, slot=index) for index in range(2)]
@@ -283,7 +283,7 @@ def test_mixed_capture_touches_only_enabled_rows_and_target_results_stay_equal(f
 
 
 def test_reconstruction_materialization_failure_retains_actual_pending_lease_until_fence(family, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     weights, runtime = family
     state = State(weights, 32, 4, "fp16", limit=64)
@@ -653,7 +653,7 @@ def test_dflash_finish_omits_unused_candidate_collective_and_ordinary_finish_ret
 def test_new_sequence_retires_native_and_draft_readers_before_generation_publication(monkeypatch):
     import weakref
     from types import SimpleNamespace
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     events = []
     target = object.__new__(State)

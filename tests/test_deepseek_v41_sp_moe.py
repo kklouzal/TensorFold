@@ -23,9 +23,9 @@ def _local_bank(ids, weights, first, count):
 
 
 def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False, tokens=1025):
-    from tensorfold.cuda.sm70 import ds41_lattice_moe, onecat_ds41
-    from tensorfold.families.deepseek_v4.cuda import target, vision
-    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc, router
+    from providerone.cuda.sm70 import ds41_lattice_moe, onecat_ds41
+    from providerone.families.deepseek_v4.cuda import target, vision
+    from providerone.families.deepseek_v4.cuda.kernels import band, mhc, router
 
     experts, width = 384, 4
     geometry = SimpleNamespace(top_k=6, routed_scale=1.5)
@@ -138,9 +138,9 @@ def test_retained_sp_reuses_padded_fp32_send_only_for_moved_text_layers(monkeypa
     (False, 0, False), (False, 1, False), (True, None, False), (True, 0, True), (True, 1, True),
 ])
 def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch, moved, round_tag, fused):
-    from tensorfold.cuda.sm70 import onecat_ds41
-    from tensorfold.families.deepseek_v4.cuda import target
-    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+    from providerone.cuda.sm70 import onecat_ds41
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.kernels import band, mhc
 
     row = torch.ones(1, 4, dtype=torch.float16)
     tag = None if round_tag is None else torch.tensor([round_tag])
@@ -183,9 +183,9 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream:
     forked before the router, joined before the pair sum (sum_half_pair, here add_halves then the sum), which still
     takes (routed, shared) in that order."""
-    from tensorfold.cuda.sm70 import onecat_ds41
-    from tensorfold.families.deepseek_v4.cuda import target
-    from tensorfold.families.deepseek_v4.cuda.kernels import band, mhc
+    from providerone.cuda.sm70 import onecat_ds41
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.kernels import band, mhc
 
     events, where = [], ["main"]
 
@@ -242,10 +242,10 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
 def run_native(rank, world, master, port):
     import os
 
-    from tensorfold.cuda import small_gather
-    from tensorfold.cuda.cohort import notify_failure
-    from tensorfold.cuda.comm import open_comm
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.cuda import small_gather
+    from providerone.cuda.cohort import notify_failure
+    from providerone.cuda.comm import open_comm
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
 
     assert world == 8 and torch.cuda.get_device_capability() == (7, 0)
     torch.cuda.set_device(0)

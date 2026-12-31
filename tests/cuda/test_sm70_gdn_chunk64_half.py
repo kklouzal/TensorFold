@@ -6,7 +6,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gdn_chunk64_half as half
+from providerone.cuda.sm70 import gdn_chunk64_half as half
 from tools.v100_gdn_chunk64_trial import errors, half_epilogue_reference, half_frontend_reference
 
 pytestmark = pytest.mark.skipif(

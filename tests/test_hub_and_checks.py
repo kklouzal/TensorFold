@@ -7,8 +7,8 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold import families, hub
-from tensorfold.cli import _drafter, _generation_config, _model_context, build_parser, main
+from providerone import families, hub
+from providerone.cli import _drafter, _generation_config, _model_context, build_parser, main
 
 COMMIT = "0123456789abcdef0123456789abcdef01234567"
 
@@ -39,7 +39,7 @@ def test_cached_repos_resolve_and_missing_ones_say_how_to_pull(tmp_path):
     snapshot = fake_repo(tmp_path, "owner/model", {"config.json": "{}"})
     assert hub.resolve("owner/model", download=False, cache_dir=tmp_path) == snapshot
     assert hub.cached("owner/other", cache_dir=tmp_path) is None
-    with pytest.raises(FileNotFoundError, match="tensorfold pull owner/other"):
+    with pytest.raises(FileNotFoundError, match="providerone pull owner/other"):
         hub.resolve("owner/other", download=False, cache_dir=tmp_path)
 
 
@@ -176,7 +176,7 @@ def write_checkpoint(folder: Path, bits: int, group: int, mtp: bool) -> Path:
 
 
 def test_flash_next_reads_affine_widths_and_notes_a_missing_mtp_head(tmp_path, capsys):
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
     good = write_checkpoint(tmp_path / "good", 4, 32, mtp=True)
     qwen4_exp.check(good)
@@ -189,7 +189,7 @@ def test_flash_next_reads_affine_widths_and_notes_a_missing_mtp_head(tmp_path, c
 
 
 def test_flash_next_reads_the_nvfp4_checkpoint_and_refuses_other_fp4_blocks(tmp_path):
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
     # a ModelOpt NVFP4 export (RadixArk's): the CUDA engine reads its experts in blocks of 16
     nvfp4 = {"model_type": "qwen4_exp",
@@ -280,7 +280,7 @@ def test_info_reads_a_local_config(tmp_path, capsys):
 
 
 def test_serve_finishes_a_config_only_cache_before_loading(tmp_path, monkeypatch, capfd):
-    from tensorfold.families import qwen4_exp
+    from providerone.families import qwen4_exp
 
     snapshot = write_checkpoint(tmp_path / "flash", 4, 32, mtp=True)
     index = snapshot / "model.safetensors.index.json"

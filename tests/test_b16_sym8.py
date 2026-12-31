@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda import b16_sym8 as sym
+from providerone.cuda import b16_sym8 as sym
 
 
 def bf16(words, width=32):

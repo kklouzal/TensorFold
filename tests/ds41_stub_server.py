@@ -224,7 +224,7 @@ class StubServer:
             record = {"prefill_wall_s": fill_s, "prefill_device_s": fill_s / 2, "ttft_s": fill_s,
                       "token_sha": hashlib.sha256(json.dumps(message).encode()).hexdigest()}
             ending = {"usage": {"prompt_tokens": total, "completion_tokens": size,
-                                "prompt_tokens_details": {"cached_tokens": cached}}, "tensorfold": record}
+                                "prompt_tokens_details": {"cached_tokens": cached}}, "providerone": record}
             if body.get("stream"):
                 self.stream(http, body, message, finish, size, total, cached, fill_s, ending)
             else:

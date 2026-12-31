@@ -14,13 +14,13 @@ import pytest
 np = pytest.importorskip("numpy")
 torch = pytest.importorskip("torch")
 
-from tensorfold.companions import SHARE, CompanionConfig, prepare, worker
-from tensorfold.companions.frontend import Cancelled, Frontend, json_vectors
-from tensorfold.companions.packed import Batch, Packing
-from tensorfold.companions.prepare import Media, Sequence
-from tensorfold.companions.worker import AHEAD, AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.errors import CapacityError, ContextLengthError, ModelNotFound, RequestError, error_body
+from providerone.companions import SHARE, CompanionConfig, prepare, worker
+from providerone.companions.frontend import Cancelled, Frontend, json_vectors
+from providerone.companions.packed import Batch, Packing
+from providerone.companions.prepare import Media, Sequence
+from providerone.companions.worker import AHEAD, AUDIO, BEGIN, EMBED, FINISH, IMAGE, RERANK, RUN, Companions, Cost, Work
+from providerone.cuda.scheduler import Scheduler
+from providerone.server.errors import CapacityError, ContextLengthError, ModelNotFound, RequestError, error_body
 
 WAIT = 10
 
@@ -228,7 +228,7 @@ def test_a_search_behind_a_list_of_documents_is_in_the_next_pass():
 
 def test_small_requests_overtake_a_long_pass_in_every_other_slice(monkeypatch):
     clock = SimpleNamespace(now=100.0)
-    monkeypatch.setattr("tensorfold.companions.worker.time.perf_counter", lambda: clock.now)
+    monkeypatch.setattr("providerone.companions.worker.time.perf_counter", lambda: clock.now)
     own = companions()
     own.costs[EMBED] = own.costs[RERANK] = Cost([(1, 1.0), (600, 3.0)])           # six layers
     recorded(own, EMBED, {16: (16, 1, 1, 4.0)})
@@ -307,7 +307,7 @@ def test_beside_replies_a_slice_is_short_and_the_main_model_gets_its_share(monke
 
 
 def test_deepseeks_startup_gets_the_companions(monkeypatch, tmp_path):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     got, wanted = {}, object()
     signature = inspect.signature(DS41Engine._initialize)
@@ -318,7 +318,7 @@ def test_deepseeks_startup_gets_the_companions(monkeypatch, tmp_path):
 
 
 def test_a_filling_prompt_leaves_room_for_the_next_slice():
-    from tensorfold.families.gemma4.sm70.engine import Decoder as Gemma4Decoder
+    from providerone.families.gemma4.sm70.engine import Decoder as Gemma4Decoder
     from tests.test_deepseek_v41_sched import _decoder, _prompt
 
     work = Work(companions())
@@ -394,10 +394,10 @@ def test_the_warm_up_images_fit_the_encoder():
 def engine_run(name):
     """An engine's control header and its dispatch of one frame, on a rank that has only companions."""
     if name == "deepseek":
-        from tensorfold.families.deepseek_v4.cuda import engine
+        from providerone.families.deepseek_v4.cuda import engine
         cls, code = engine.DS41Engine, engine.OP_COMPANION
     else:
-        from tensorfold.families.gemma4.sm70 import engine
+        from providerone.families.gemma4.sm70 import engine
         cls, code = engine.Gemma4SM70Engine, engine.OP_COMPANION
     head = engine._HEAD
 
@@ -811,7 +811,7 @@ def test_a_client_that_left_is_not_waited_for(frontend, monkeypatch):
 
 def test_the_http_routes_and_the_model_list(frontend):
     pytest.importorskip("jinja2")
-    from tensorfold.server.http import models_reply
+    from providerone.server.http import models_reply
     from tests.http_fakes import post
 
     app = SimpleNamespace(companions=frontend, model_ids=("main",), served="main", api_key=None, auth=None)
@@ -844,8 +844,8 @@ def checkpoint(root, kind):
 
 
 def options(tmp_path, *flags, tp="8", companions=(8,)):
-    from tensorfold import cli
-    from tensorfold.serve_options import companion_config
+    from providerone import cli
+    from providerone.serve_options import companion_config
 
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--name", "main", "--tp", tp, *map(str, flags)])
     family = SimpleNamespace(package=SimpleNamespace(CUDA_COMPANIONS=companions), title="Some model")
@@ -869,8 +869,8 @@ def test_the_options_make_one_checked_configuration(tmp_path):
 
 
 def test_a_flag_without_a_directory_downloads_the_measured_model_once(tmp_path, monkeypatch):
-    from tensorfold import hub
-    from tensorfold.companions import MODELS
+    from providerone import hub
+    from providerone.companions import MODELS
 
     asked = []
 

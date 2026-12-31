@@ -65,7 +65,7 @@ class Protocol(unittest.TestCase):
                 protocol.Limits(response_bytes=value)
 
     def test_nested_schema_invalids_error_objects_duplicate_keys_and_nonfinite(self):
-        for value in [{'usage': []}, {'tensorfold': []}, {'tensorfold': {'token_sha': 7}}, {'choices': None},
+        for value in [{'usage': []}, {'providerone': []}, {'providerone': {'token_sha': 7}}, {'choices': None},
                       {'choices': [None]}, {'choices': [{'delta': []}]}, {'choices': [{'text': 1}]},
                       {'choices': [{'delta': {'content': False}}]}]:
             with self.subTest(value=value), self.assertRaises(ValueError):

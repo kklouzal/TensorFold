@@ -6,10 +6,10 @@ from array import array
 
 import pytest
 
-from tensorfold.families.deepseek_v4 import serving_v41
-from tensorfold.families.deepseek_v4.prompts_v41 import render
-from tensorfold.families.deepseek_v4.vendor import encoding_dsv41 as native
-from tensorfold.server.errors import RequestError
+from providerone.families.deepseek_v4 import serving_v41
+from providerone.families.deepseek_v4.prompts_v41 import render
+from providerone.families.deepseek_v4.vendor import encoding_dsv41 as native
+from providerone.server.errors import RequestError
 
 CONTROLS = [native.SYSTEM_SP_TOKEN, native.USER_SP_TOKEN, native.ASSISTANT_SP_TOKEN, native.LATEST_REMINDER_SP_TOKEN,
             native.thinking_start_token, native.thinking_end_token, *native.DS_TASK_SP_TOKENS.values(),
@@ -89,8 +89,8 @@ class Structured(Scripted):
 
 
 def app_for(model_dir, reply="", step=1, **options):
-    from tensorfold.cuda.server import App
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.token_metadata import load_tokenizer
 
     return App(Scripted(load_tokenizer(model_dir), reply, step), model_dir, "ds41", **options)
 
@@ -101,11 +101,11 @@ def prompt_text(app, body):
 
 
 def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
-    from tensorfold.families.deepseek_v4.serving_v41 import V41ChatTemplate
+    from providerone.families.deepseek_v4.serving_v41 import V41ChatTemplate
 
     app = app_for(model_dir, default_thinking=True)            # the CLI's default (--thinking)
     assert isinstance(app.template, V41ChatTemplate)
-    assert app.template.provenance()["source"].startswith("TensorFold DeepSeek-V4.1 prompt")
+    assert app.template.provenance()["source"].startswith("ProviderOne DeepSeek-V4.1 prompt")
     chat = [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Hi"}]
     line = "Reasoning Effort: {} (range 1-100, the higher the value, the more thorough the reasoning)\n\n"
     head = native.bos_token + native.SYSTEM_SP_TOKEN
@@ -130,7 +130,7 @@ def test_the_server_renders_v41_prompts_with_deepseeks_encoder(model_dir):
 
 
 def test_construction_warms_the_literal_codec_and_capabilities_before_any_request(model_dir, monkeypatch):
-    from tensorfold.server import prompt_literals
+    from providerone.server import prompt_literals
 
     app = app_for(model_dir)
     assert "_tokenizer_capabilities" in app.__dict__
@@ -143,9 +143,9 @@ def test_construction_warms_the_literal_codec_and_capabilities_before_any_reques
 
 def test_construction_prepares_the_grammar_compiler_and_json_object_grammar(model_dir, monkeypatch):
     pytest.importorskip("xgrammar")
-    from tensorfold.cuda.server import App
-    from tensorfold.engine import grammar
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.engine import grammar
+    from providerone.token_metadata import load_tokenizer
 
     app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
     built = app.grammars
@@ -162,7 +162,7 @@ def _splitting(model_dir):
     added token (``SegmentEncoder.qualifies``)."""
     from tokenizers import normalizers, processors
 
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.token_metadata import load_tokenizer
 
     tok = load_tokenizer(model_dir)
     tok.normalizer = normalizers.Sequence([])
@@ -175,9 +175,9 @@ def test_native_segment_cache_preserves_tokens_and_request_origin(model_dir):
     from copy import deepcopy
     from importlib.metadata import version
     from tokenizers import AddedToken
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText, trusted
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText, trusted
+    from providerone.token_metadata import load_tokenizer
 
     path = str(_splitting(model_dir) / "tokenizer.json")
     tok = load_tokenizer(model_dir)
@@ -232,8 +232,8 @@ def test_native_cuda_tokenize_exposes_exact_count_and_deepseek_render_metadata(m
     from http.client import HTTPConnection
     from threading import Thread
 
-    from tensorfold.cuda.http import make_handler
-    from tensorfold.server.http import Server
+    from providerone.cuda.http import make_handler
+    from providerone.server.http import Server
 
     app = app_for(model_dir, default_thinking=True, aliases=("alias",))
     body = {"model": "alias", "messages": [{"role": "user", "content": "Paris weather?"}],
@@ -276,7 +276,7 @@ def test_native_cuda_tokenize_exposes_exact_count_and_deepseek_render_metadata(m
 
 
 def test_v41_sampling_defaults_apply_to_plain_tools_and_raw_requests(model_dir):
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     app = app_for(model_dir)
     body = {"messages": [{"role": "user", "content": "Paris weather?"}], "seed": 7}
@@ -295,8 +295,8 @@ def test_v41_sampling_defaults_apply_to_plain_tools_and_raw_requests(model_dir):
 
 
 def test_v41_sampling_preserves_checkpoint_launch_and_request_priority(model_dir):
-    from tensorfold.cli import _sampling_defaults, build_parser
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.cli import _sampling_defaults, build_parser
+    from providerone.engine.exact_sampling import Sampling
 
     body = {"messages": [{"role": "user", "content": "Paris weather?"}], "tools": TOOLS, "seed": 7}
 
@@ -370,8 +370,8 @@ def test_tools_tool_history_and_late_system_render_as_the_encoder_does(model_dir
 def test_a_requested_reply_format_is_shown_to_the_model_and_measured(model_dir):
     """The prompt states ``response_format`` as DeepSeek's encoder does; extensions that only constrain do not."""
     pytest.importorskip("xgrammar")
-    from tensorfold.cuda.server import App
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.token_metadata import load_tokenizer
 
     app = App(Structured(load_tokenizer(model_dir), '{"code": "ok"}'), model_dir, "ds41")
     schema = {"type": "object", "properties": {"code": {"type": "string", "enum": ["ok", "duplicate"]}},
@@ -396,10 +396,10 @@ def test_a_requested_reply_format_is_shown_to_the_model_and_measured(model_dir):
 def test_messages_and_responses_requests_show_the_model_their_format_and_instructions(model_dir):
     """Both APIs reach the prompt a chat request does: the format on the first system message, instructions in turn."""
     pytest.importorskip("xgrammar")
-    from tensorfold.cuda.server import App
-    from tensorfold.server import anthropic_translate, responses_translate
-    from tensorfold.server.responses import Store
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.server import anthropic_translate, responses_translate
+    from providerone.server.responses import Store
+    from providerone.token_metadata import load_tokenizer
 
     app = App(Structured(load_tokenizer(model_dir)), model_dir, "ds41")
     schema = {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"], "additionalProperties": False}
@@ -434,7 +434,7 @@ def test_leading_instructions_stay_separate_turns_after_the_tools(model_dir):
 
 
 def test_images_and_template_overrides_are_refused(model_dir):
-    from tensorfold.families.deepseek_v4 import cuda_chat_template
+    from providerone.families.deepseek_v4 import cuda_chat_template
 
     app = app_for(model_dir)
     with pytest.raises(RequestError):
@@ -496,8 +496,8 @@ def test_replies_split_reasoning_content_and_calls_streamed_or_not(model_dir, st
 
 
 def test_a_served_reply_is_recalled_by_the_digest_its_prepare_carried(model_dir):
-    from tensorfold.families.deepseek_v4.serving_v41 import ReasoningMemory
-    from tensorfold.server.messages import normalize_messages
+    from providerone.families.deepseek_v4.serving_v41 import ReasoningMemory
+    from providerone.server.messages import normalize_messages
 
     app = app_for(model_dir, "need the weather</think>Checking.\n\n" + BLOCK, default_thinking=True)
     body = {"messages": [{"role": "system", "content": "Be brief."}, {"role": "user", "content": "Weather?"}],
@@ -514,7 +514,7 @@ def test_a_served_reply_is_recalled_by_the_digest_its_prepare_carried(model_dir)
 
 
 def test_a_chat_reuses_its_tokenize_prompt_only_for_the_identical_render(model_dir):
-    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from providerone.cuda.prompt_reuse import PromptReuse
 
     app = app_for(model_dir, "need the weather</think>Checking.\n\n" + BLOCK, default_thinking=True)
     fresh = app_for(model_dir, default_thinking=True)
@@ -624,8 +624,8 @@ def test_generated_dsml_controls_survive_unmatched_prose(model_dir, thinking, pr
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_plain_token_spelling_cannot_become_thinking_or_dsml_control(model_dir, stream):
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     app = app_for(model_dir, step=1, default_thinking=True)
     literal = 'The text says </think>, and this is literal:\n\n' + BLOCK
@@ -678,7 +678,7 @@ def test_explicit_namespaces_keep_offered_identity_and_replay(model_dir, explici
 
 
 def test_strict_tool_plan_compiles_and_reads_qualified_invocations():
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import Plan
+    from providerone.families.deepseek_v4.strict_tools_v41 import Plan
 
     tool = {"type": "function", "namespace": {"name": "files"}, "function": {"name": "read", "strict": True,
             "parameters": {"type": "object", "additionalProperties": False}}}
@@ -694,8 +694,8 @@ def test_strict_tool_plan_compiles_and_reads_qualified_invocations():
 
 
 def test_plain_dsml_spelling_is_visible_and_never_calls_tools(model_dir):
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     app = app_for(model_dir, step=1)
     literal = "Here is the notation.\n\n" + BLOCK
@@ -710,8 +710,8 @@ def test_plain_dsml_spelling_is_visible_and_never_calls_tools(model_dir):
 
 
 def test_ordinary_spelling_of_dsml_closer_cannot_complete_a_call(model_dir):
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     app = app_for(model_dir, step=1)
     head = app.tok.encode(BLOCK[:-len(serving_v41.CLOSER)], add_special_tokens=False).ids
@@ -728,8 +728,8 @@ def test_ordinary_spelling_of_dsml_closer_cannot_complete_a_call(model_dir):
 @pytest.mark.parametrize("stream", [False, True])
 @pytest.mark.parametrize("index", [1, 2, 3, 6])
 def test_dsml_inner_delimiters_require_generated_tokens(model_dir, stream, index):
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     app = app_for(model_dir, step=1)
     marker = native.dsml_token
@@ -751,8 +751,8 @@ def test_dsml_inner_delimiters_require_generated_tokens(model_dir, stream, index
 
 @pytest.mark.parametrize("stream", [False, True])
 def test_plain_inner_delimiter_spellings_remain_exact_argument_data(model_dir, stream):
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     value = "Literal </｜DSML｜ parameter> and <｜DSML｜ invoke> examples."
     app = app_for(model_dir, step=1)
@@ -775,8 +775,8 @@ def test_plain_inner_delimiter_spellings_remain_exact_argument_data(model_dir, s
 @pytest.mark.parametrize("value", [BLOCK, "Docs:\n```\n" + BLOCK + "\n", "</｜DSML｜ calls>", 'an "open <｜DSML｜ calls> quote'])
 def test_a_value_spelling_a_whole_block_does_not_end_the_call(model_dir, stream, value):
     """A call that writes DSML documentation: its value's tags are ordinary tokens, its own are generated."""
-    from tensorfold.server.prompt_literals import RenderedPrompt
-    from tensorfold.server.prompt_origin import OriginText
+    from providerone.server.prompt_literals import RenderedPrompt
+    from providerone.server.prompt_origin import OriginText
 
     app = app_for(model_dir, step=1)
     prefix, suffix = BLOCK.split('Paris "<b>"')
@@ -917,7 +917,7 @@ def test_a_quoted_start_of_a_block_after_a_call_leaves_the_reply_complete(model_
 
 def test_a_quoted_mention_or_open_example_is_read_without_scanning_the_reply_after_it(monkeypatch):
     """``_call_end`` reads character by character: over long reasoning it would cost every streamed round."""
-    monkeypatch.setattr("tensorfold.markup_lex._call_end", lambda *args, **kwargs: pytest.fail("scanned"))
+    monkeypatch.setattr("providerone.markup_lex._call_end", lambda *args, **kwargs: pytest.fail("scanned"))
     for quoted in ("`<｜DSML｜ calls>`", f"`{OPENED}`"):
         text = f"The tag {quoted} opens one. " + "More words. " * 20
         positions = tuple(m.start() for m in re.finditer(re.escape(native.dsml_token), text))
@@ -1004,7 +1004,7 @@ def test_a_placeholder_name_is_not_a_call(name):
 @pytest.mark.parametrize("stream", [False, True])
 def test_a_tool_the_request_forbids_stays_text(model_dir, capsys, stream):
     """Responses ``allowed_tools``: the client has the tool it leaves out, so a call could run it."""
-    from tensorfold.server.responses_translate import translate
+    from providerone.server.responses_translate import translate
 
     tools = [{"type": "function", "name": name, "parameters": {"type": "object"}} for name in ("look", "Delete_all")]
     chat = translate({"input": "Look.", "tools": tools, "stream": stream, "max_output_tokens": 4096, "tool_choice": {
@@ -1062,7 +1062,7 @@ def test_strict_dsml_grammar_keeps_parameter_types_and_call_choice():
     from xgrammar import Grammar
     from xgrammar.testing import _is_grammar_accept_string
 
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import Plan
+    from providerone.families.deepseek_v4.strict_tools_v41 import Plan
 
     def accepts(plan, text):
         return _is_grammar_accept_string(Grammar.from_structural_tag(plan.spec.text), text)
@@ -1088,7 +1088,7 @@ def test_strict_dsml_reader_preserves_json_source_and_holds_a_partial_block():
     from xgrammar import Grammar
     from xgrammar.testing import _is_grammar_accept_string
 
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import Plan
+    from providerone.families.deepseek_v4.strict_tools_v41 import Plan
 
     tools = strict_tools()
     loose = tools[1]["function"]["name"]
@@ -1210,7 +1210,7 @@ def test_a_required_call_without_strict_tools_follows_the_native_grammar(model_d
 def test_a_required_call_that_repeats_a_parameter_keeps_its_last_value(model_dir, stream):
     """The grammar of a tool without ``strict`` cannot forbid it, and the finished reply was lost as a server error."""
     pytest.importorskip("xgrammar")
-    from tensorfold.families.deepseek_v4.strict_tools_v41 import INVOKE, INVOKE_END, PARAM, PARAM_END, Plan
+    from providerone.families.deepseek_v4.strict_tools_v41 import INVOKE, INVOKE_END, PARAM, PARAM_END, Plan
     from tests.test_cuda_admission import http_server, post
     from tests.test_strict_tools import _reply
 
@@ -1236,9 +1236,9 @@ def test_image_parts_expand_through_the_vision_frontend(model_dir, monkeypatch):
     from PIL import Image
     from tokenizers import AddedToken, Tokenizer
 
-    from tensorfold.cuda.server import App
-    from tensorfold.families.deepseek_v4.cuda import vision as V
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.families.deepseek_v4.cuda import vision as V
+    from providerone.token_metadata import load_tokenizer
 
     tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
     tok.add_tokens([AddedToken(native.IMAGE_PLACEHOLDER, special=False)])
@@ -1308,9 +1308,9 @@ def _image_conversation():
 def _vision_app(model_dir, monkeypatch, *, real):
     from tokenizers import AddedToken, Tokenizer
 
-    from tensorfold.cuda.server import App
-    from tensorfold.families.deepseek_v4.cuda import vision as V
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.families.deepseek_v4.cuda import vision as V
+    from providerone.token_metadata import load_tokenizer
 
     if not real:
         tok = Tokenizer.from_file(str(model_dir / "tokenizer.json"))
@@ -1328,7 +1328,7 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     expanded) as encoding the rendered prompt whole, from a cold and a warm cache; a count gives the same ids
     without resizing or patchifying its images."""
     pytest.importorskip("PIL")
-    from tensorfold.vision.images import ImageCache
+    from providerone.vision.images import ImageCache
 
     if real:
         from tests.test_ds41_reasoning_replay import MODEL
@@ -1362,7 +1362,7 @@ def test_image_prompts_encode_as_the_apps_text_prompts_do(model_dir, monkeypatch
     assert list(whole.prompt).count(image_id) == sum(frame.tokens for frame in whole.vision.frames)
     import numpy as np
 
-    from tensorfold.vision.images import ImageInput
+    from providerone.vision.images import ImageInput
 
     assert isinstance(whole.vision.frames[2].pixels, np.ndarray)     # the large image: resized and patchified
     assert all(isinstance(frame.pixels, ImageInput) for frame in counted.vision.frames)
@@ -1380,7 +1380,7 @@ def test_a_conversations_images_are_prepared_once(model_dir, monkeypatch):
     pytest.importorskip("PIL")
     import numpy as np
 
-    from tensorfold.vision import images
+    from providerone.vision import images
 
     app, V = _vision_app(model_dir, monkeypatch, real=False)
     decoded, resized = [], []
@@ -1436,7 +1436,7 @@ def test_a_growing_conversations_prompts_are_those_of_a_whole_render(model_dir, 
     import random
     from copy import deepcopy
 
-    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from providerone.cuda.prompt_reuse import PromptReuse
 
     if real:
         from tests.test_ds41_reasoning_replay import MODEL
@@ -1539,8 +1539,8 @@ def test_the_server_counts_returned_replies_in_other_ids_and_invented_calls(mode
 def test_the_kept_tuples_are_bounded(monkeypatch):
     from array import array
 
-    from tensorfold.cuda import prompt_reuse
-    from tensorfold.cuda.prompt_reuse import Key, PromptReuse, Start
+    from providerone.cuda import prompt_reuse
+    from providerone.cuda.prompt_reuse import Key, PromptReuse, Start
 
     def keep(store, name, size, tupled=True):
         ids = array("i", range(size))
@@ -1564,7 +1564,7 @@ def test_the_kept_tuples_are_bounded(monkeypatch):
 def test_a_growing_conversation_with_images_too(model_dir, monkeypatch, real):
     """As above with images in user messages and tool results: the same ids, spans and frames."""
     pytest.importorskip("PIL")
-    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from providerone.cuda.prompt_reuse import PromptReuse
 
     if real:
         from tests.test_ds41_reasoning_replay import MODEL
@@ -1601,7 +1601,7 @@ def test_a_growing_conversation_with_images_too(model_dir, monkeypatch, real):
 
 
 def test_a_changed_recall_or_a_refusal_goes_through_the_whole_render(model_dir):
-    from tensorfold.cuda.prompt_reuse import PromptReuse
+    from providerone.cuda.prompt_reuse import PromptReuse
 
     app, fresh = (app_for(one, default_thinking=True) for one in [_splitting(model_dir)] * 2)
     if app.segments is None:
@@ -1629,8 +1629,8 @@ def test_a_changed_recall_or_a_refusal_goes_through_the_whole_render(model_dir):
 
 def test_what_a_reply_and_what_follows_it_do_not_tell_takes_the_whole_render(model_dir):
     """The order of results after a reply without calls, a string no render encodes, and the budget of request values."""
-    from tensorfold.cuda.prompt_reuse import PromptReuse
-    from tensorfold.server.request_body import loads
+    from providerone.cuda.prompt_reuse import PromptReuse
+    from providerone.server.request_body import loads
 
     app, fresh = (app_for(one, default_thinking=True) for one in [_splitting(model_dir)] * 2)
     if app.segments is None:
@@ -1741,8 +1741,8 @@ def test_each_image_stays_in_its_own_tool_result_whatever_order_the_results_come
 
 
 def test_image_frontend_refuses_a_tokenizer_with_another_placeholder_id(model_dir):
-    from tensorfold.families.deepseek_v4.cuda import vision as V
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.families.deepseek_v4.cuda import vision as V
+    from providerone.token_metadata import load_tokenizer
 
     frontend = V.Frontend(context_window=4096)
     with pytest.raises(RuntimeError, match="no bound prompt encoder"):
@@ -1821,8 +1821,8 @@ def test_stop_strings_searched_in_new_text_match_whole_searches():
     partial stop that turns out not to be one, and the earliest of several stops, as whole searches give."""
     import random
 
-    from tensorfold.cuda.reply_text import StopStrings
-    from tensorfold.server.stopping import visible_before_stop
+    from providerone.cuda.reply_text import StopStrings
+    from providerone.server.stopping import visible_before_stop
 
     for seed in range(30):
         rng = random.Random(seed)
@@ -1840,8 +1840,8 @@ def test_stop_strings_searched_in_new_text_match_whole_searches():
 def test_streamed_tool_replies_are_the_same_with_incremental_reads(model_dir, monkeypatch, stop, step):
     """A long thinking reply with DSML calls streams the same deltas, content and calls whether its rounds are
     read incrementally or whole (``Frames`` and ``StopStrings`` stand-ins that read every round whole)."""
-    from tensorfold.cuda.reply_text import StopStrings
-    from tensorfold.server.stopping import visible_before_stop
+    from providerone.cuda.reply_text import StopStrings
+    from providerone.server.stopping import visible_before_stop
 
     long_block = BLOCK.replace("/tmp/a b.txt", "/tmp/" + 'x"y`z ' * 400)
     reply = "check " * 50 + "</think>Checking.\n\n" + long_block + "\n\nand \"<b>\" `c`\n\n" + BLOCK
@@ -1873,7 +1873,7 @@ def test_an_image_prompt_reaches_such_an_engine_uncopied_with_its_compact_ids(mo
     pytest.importorskip("PIL")
     from array import array
 
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     app, _ = _vision_app(model_dir, monkeypatch, real=False)
     seen = []
@@ -1896,8 +1896,8 @@ def test_an_image_prompt_reaches_such_an_engine_uncopied_with_its_compact_ids(mo
 def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_ids(model_dir):
     import gc
 
-    from tensorfold.cuda.server import App
-    from tensorfold.token_metadata import load_tokenizer
+    from providerone.cuda.server import App
+    from providerone.token_metadata import load_tokenizer
 
     engine = Compact(load_tokenizer(model_dir), "Sure.")
     app, plain = App(engine, model_dir, "ds41", default_thinking=True), app_for(model_dir, default_thinking=True)
@@ -1927,8 +1927,8 @@ def test_chat_prompts_reach_an_engine_taking_prompt_ids_compact_with_the_same_id
 def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
     """With a second blank or a Chinese name the end was text of the value: the reply ran to its token limit without a call."""
     pytest.importorskip("xgrammar")
-    from tensorfold.engine.grammar import matcher
-    from tensorfold.families.deepseek_v4 import strict_tools_v41
+    from providerone.engine.grammar import matcher
+    from providerone.families.deepseek_v4 import strict_tools_v41
 
     app = app_for(model_dir)
     grammars, plan = app._grammars(), strict_tools_v41.Plan(TOOLS[:1], required=True, parallel=False)
@@ -1947,8 +1947,8 @@ def test_a_misspelled_parameter_end_is_no_text_of_a_required_call(model_dir):
 def test_a_closing_mark_stays_text_of_an_ordinary_tool_beside_a_strict_one(model_dir):
     """Only a forced call gives up the mark in its values; elsewhere the value was cut at it, with HTTP 200."""
     pytest.importorskip("xgrammar")
-    from tensorfold.engine.grammar import matcher
-    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+    from providerone.engine.grammar import matcher
+    from providerone.families.deepseek_v4 import strict_tools_v41 as v41
 
     app = app_for(model_dir)
     strict = {"type": "function", "function": {"name": "st", "strict": True, "parameters": {
@@ -1965,7 +1965,7 @@ def test_a_closing_mark_stays_text_of_an_ordinary_tool_beside_a_strict_one(model
 @pytest.mark.parametrize("value", ['" string="true">x {} y', '" string="false">"x {} y"'])
 def test_a_block_end_inside_a_value_does_not_end_the_reading(value):
     """The reader starts at the first block end it sees. There the real end can be cut anywhere: that is no error yet."""
-    from tensorfold.families.deepseek_v4 import strict_tools_v41 as v41
+    from providerone.families.deepseek_v4 import strict_tools_v41 as v41
 
     plan = v41.Plan(TOOLS[:1], required=False, parallel=False)
     call = (f'{v41.OPEN}\n{v41.INVOKE}weather">\n{v41.PARAM}city{value.format(v41.CLOSE)}{v41.PARAM_END}\n'

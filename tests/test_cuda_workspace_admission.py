@@ -4,7 +4,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.cuda import build, capacity
+from providerone.cuda import build, capacity
 
 
 @pytest.fixture

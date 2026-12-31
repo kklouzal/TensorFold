@@ -4,8 +4,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_native, rotorquant_q4_native as codec
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as reference
+from providerone.cuda.sm70 import family_native, rotorquant_q4_native as codec
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as reference
 
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
@@ -83,7 +83,7 @@ def test_q4_fusion_preserves_raw_preparation_boundaries_and_codec_stages(dim, ro
     variant = "signed-iso64-norm" if kcodec == 5 else "signed-iso128"
     expected_query = (reference.rotate_ref(raw[0], variant).half() if kb == 4 else raw[0])
     if kb == 8:
-        from tensorfold.cuda.sm70.family_ops import h32
+        from providerone.cuda.sm70.family_ops import h32
         expected_query = h32(expected_query).half()
     torch.testing.assert_close(case.query, expected_query, rtol=0, atol=0)
     torch.testing.assert_close(case.iq, raw[3], rtol=0, atol=0)
@@ -97,7 +97,7 @@ def test_q4_fusion_preserves_raw_preparation_boundaries_and_codec_stages(dim, ro
             torch.testing.assert_close(actual, codes, rtol=0, atol=0)
             torch.testing.assert_close(scales, rms, rtol=0, atol=0)
         elif bits == 8:
-            from tensorfold.cuda.sm70.family_ops import quantize_int8
+            from providerone.cuda.sm70.family_ops import quantize_int8
             codes, rms = quantize_int8(original[3:3 + rows])
             torch.testing.assert_close(actual[3:3 + rows], codes, rtol=0, atol=0)
             torch.testing.assert_close(scales[3:3 + rows], rms, rtol=0, atol=0)

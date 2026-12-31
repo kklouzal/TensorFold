@@ -34,8 +34,8 @@ else:
             raise
         from tools import v100_owned_model_contract as model_contract
 
-SCHEMA = 'tensorfold.v100-native-contract.v1'
-CHILD_EVIDENCE_ENV = 'TENSORFOLD_NATIVE_CONTRACT_CHILD_EVIDENCE'
+SCHEMA = 'providerone.v100-native-contract.v1'
+CHILD_EVIDENCE_ENV = 'PROVIDERONE_NATIVE_CONTRACT_CHILD_EVIDENCE'
 CONTEXT_FATAL = ('illegal memory access', 'device-side assert triggered', 'unspecified launch failure')
 OUTPUTS = ('installed-SDK-source-origin.json', 'collection-identities.json', 'first-failure.json',
            'named-suite.xml', 'sampled-allocation-process-cgroup.json', 'actual-native-ELF.json',
@@ -134,10 +134,10 @@ def validate_spec(spec):
             or not all(_positive(value) for value in diagnostics.values()) or diagnostics['sample_limit'] > 4096):
         raise ValueError('explicit positive diagnostic bounds and at most 4096 samples are required')
     prefixes = spec['required_native_elf_prefixes']
-    if (type(prefixes) is not list or any(type(p) is not str or not p.startswith('tf_')
+    if (type(prefixes) is not list or any(type(p) is not str or not p.startswith('p1_')
             or not all(c.isascii() and (c.isalnum() or c == '_') for c in p) for p in prefixes)
             or len(set(prefixes)) != len(prefixes)):
-        raise ValueError('required parent ELF prefixes must name distinct owned tf_ modules')
+        raise ValueError('required parent ELF prefixes must name distinct owned p1_ modules')
     if 'verification_launcher' in spec:
         _verification_contract(spec['verification_launcher'])
     if model:
@@ -380,17 +380,17 @@ class Guard:
 
 
 def _load_runtime():
-    import tensorfold
-    import tensorfold._fd_owner as fd
+    import providerone
+    import providerone._fd_owner as fd
     import torch
     import pytest
-    return types.SimpleNamespace(app=tensorfold, fd=fd, torch=torch, pytest=pytest)
+    return types.SimpleNamespace(app=providerone, fd=fd, torch=torch, pytest=pytest)
 
 
 def _installed_origins(root):
     origins = {}
     for name, module in tuple(sys.modules.items()):
-        if name == 'tensorfold' or name.startswith('tensorfold.'):
+        if name == 'providerone' or name.startswith('providerone.'):
             path = module.__dict__.get('__file__') if isinstance(module, types.ModuleType) else None
             if path is not None:
                 resolved = Path(path).resolve()
@@ -451,7 +451,7 @@ def _native_map_rows(text, provider_paths=(), *, limits=None):
         if limits is not None and len(path) > limits['path_characters']:
             raise ValueError('model observer path budget exceeded')
         name = Path(path).name
-        if not ('x' in permissions and ((name.startswith('tf_') and name.endswith('.so')) or path in provider_paths)):
+        if not ('x' in permissions and ((name.startswith('p1_') and name.endswith('.so')) or path in provider_paths)):
             continue
         if deleted or not Path(path).is_absolute():
             raise ValueError('mapped native ELF has no stable ordinary pathname')
@@ -661,7 +661,7 @@ def observe_native_elfs(required, *, provider_paths=(), limits=None):
     """
     if limits is not None and limits != model_contract.MODEL_OBSERVER_LIMITS:
         raise ValueError('unknown model observer resource contract')
-    if (type(required) is not list or any(type(prefix) is not str or not prefix.startswith('tf_')
+    if (type(required) is not list or any(type(prefix) is not str or not prefix.startswith('p1_')
             or not all(c.isascii() and (c.isalnum() or c == '_') for c in prefix) for prefix in required)
             or len(set(required)) != len(required)):
         raise ValueError('distinct owned native prefixes required')
@@ -727,7 +727,7 @@ def observe_native_elfs(required, *, provider_paths=(), limits=None):
     if limits is not None and len(sys.modules) > limits['modules']:
         raise ValueError('model observer module snapshot budget exceeded')
     for name, module in tuple(sys.modules.items()):
-        if name.startswith('tf_') and isinstance(module, types.ModuleType):
+        if name.startswith('p1_') and isinstance(module, types.ModuleType):
             if limits is not None and len(name) > limits['path_characters']:
                 raise ValueError('model observer module name budget exceeded')
             value = module.__dict__.get('__file__')
@@ -738,7 +738,7 @@ def observe_native_elfs(required, *, provider_paths=(), limits=None):
                     raise ValueError('model observer registry budget exceeded')
                 registry[name] = value
     missing = [prefix for prefix in required if not any(row['name'].startswith(prefix) for row in mapped)]
-    return {'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+    return {'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
             'PID': os.getpid(), 'access_precondition': access, 'mount_namespace': namespace,
             'mapped_elfs': mapped, 'python_registry': registry, 'missing_required_prefixes': missing,
             'missing_required_provider_paths': [path for path in provider_paths if not any(row['path'] == path for row in mapped)],
@@ -843,7 +843,7 @@ def _verification_receipt(spec, runtime, root, initial):
     if current != process or any(name in os.environ for name in
             ('PYTHONPATH', 'PYTHONHOME', 'PYTHONSTARTUP', 'PYTHONINSPECT', 'LD_PRELOAD', 'LD_AUDIT', 'LD_LIBRARY_PATH')):
         raise RuntimeError('qualification access/environment changed during provider admission')
-    return {'schema': 'tensorfold.verification-launcher-preflight-v1', 'mode': contract['mode'],
+    return {'schema': 'providerone.verification-launcher-preflight-v1', 'mode': contract['mode'],
         'image_id': spec['image_id'], 'source_commit': spec['source_commit'], 'verification_launcher': contract,
         'PID': os.getpid(), **current, 'launcher': launch, 'python': python, 'providers': providers,
         'loader_environment': {'LD_LIBRARY_PATH': None},
@@ -992,7 +992,7 @@ def run(spec, source, evidence, *, runtime_loader=_load_runtime, helpers_loader=
             errors.append(error)  # No retry; preserve receipt and original primary.
     result = None
     try:
-        result = {'schema': 'tensorfold.native-contract-result-v1', 'mode': spec['mode'], 'pytest_exit': code, 'JUnit': suite,
+        result = {'schema': 'providerone.native-contract-result-v1', 'mode': spec['mode'], 'pytest_exit': code, 'JUnit': suite,
                   'primary_error': None if primary is None else _error('execution', primary),
                   'post_errors': [_error('post-check', error) for error in errors], 'diagnostic_errors': diagnostic_errors,
                   'context_fatal': bool(guard is not None and guard.context_fatal),
@@ -1020,10 +1020,10 @@ def run(spec, source, evidence, *, runtime_loader=_load_runtime, helpers_loader=
 
 
 def _load_model_runtime():
-    import tensorfold
-    import tensorfold._fd_owner as fd
+    import providerone
+    import providerone._fd_owner as fd
     import torch
-    return types.SimpleNamespace(app=tensorfold, fd=fd, torch=torch)
+    return types.SimpleNamespace(app=providerone, fd=fd, torch=torch)
 
 
 def _parent_cuda_flag(runtime):
@@ -1114,7 +1114,7 @@ def _held_model_assets(assets, deadline, content):
 
 
 def _prepare_model_frontend(operation):
-    from tensorfold.families.qwen4_exp.gguf_assets import prepare
+    from providerone.families.qwen4_exp.gguf_assets import prepare
     return prepare(operation['model_entrypoint'])
 
 
@@ -1172,7 +1172,7 @@ def _accept_teacher_result(root, spec, source, *, teacher_binding=None):
     if (authority.get('mode') != teacher_binding['mode']
             or authority.get('reference_sha256') != teacher_binding['reference_sha256']
             or teacher_binding['mode'] == 'replay' and tuple(authority.get('teacher_ids', [])) != teacher_binding['teacher_ids']
-            or authority.get('schema') != 'tensorfold.owned-teacher-authority-v1'
+            or authority.get('schema') != 'providerone.owned-teacher-authority-v1'
             or authority.get('launch_exit') != 0 or authority.get('cohort_complete') is not True
             or authority.get('rank_receipts') != [{**row, 'file': row['file'].removeprefix('teacher/')} for row in result['rank_receipts']]
             or authority.get('startup_receipts') != [{**row, 'file': row['file'].removeprefix('teacher/')} for row in result['startup_receipts']]):
@@ -1183,7 +1183,7 @@ def _accept_teacher_result(root, spec, source, *, teacher_binding=None):
             or type(client.get('token_ids')) is not list or any(type(value) is not int for value in client['token_ids'])
             or client.get('mode') != teacher_binding['mode']
             or client.get('schema') != (contract.CLIENT_REPORT_SCHEMA if numa_teacher else
-                                        'tensorfold.owned-teacher-client-report-v1') or client.get('complete') is not True
+                                        'providerone.owned-teacher-client-report-v1') or client.get('complete') is not True
             or client.get('post_attempts') != 1 or client.get('client_protocol_passed') is not True
             or client.get('quality_acceptance') is not False or client.get('P3_valid') is not False
             or client.get('teacher_plan_sha256') != result['teacher_plan_sha256']
@@ -1210,7 +1210,7 @@ def _accept_model_native_records(root, result, spec, source, *, role):
         startup = _bound_model_json(root / result['startup_receipts'][rank]['file'])
         pids.add(record.get('PID'))
         access = record.get('access_precondition')
-        if (record.get('schema') != 'tensorfold.native-elf-observation-v3'
+        if (record.get('schema') != 'providerone.native-elf-observation-v3'
                 or record.get('identity_method') != 'kernel-vma-backed-fd-v1'
                 or record.get('rank') != rank or record.get('tag') != role + '-closed'
                 or type(record.get('PID')) is not int or record['PID'] <= 1
@@ -1222,7 +1222,7 @@ def _accept_model_native_records(root, result, spec, source, *, role):
                     **observer}
                 or record.get('operation_limits') != contract.MODEL_OBSERVER_LIMITS
                 or record.get('missing_required_prefixes') != [] or not record.get('mapped_elfs')
-                or not any(row.get('name', '').startswith('tf_gguf_') for row in record['mapped_elfs'])
+                or not any(row.get('name', '').startswith('p1_gguf_') for row in record['mapped_elfs'])
                 or not isinstance(record.get('observer'), dict)
                 or any(record['observer'].get(key) != observer[key] for key in ('bytes', 'sha256'))
                 or access != {'uids': [1000]*4, 'gids': [1000]*4, 'NoNewPrivs': '0',
@@ -1263,7 +1263,7 @@ def _accept_benchmark_result(root, spec, source, *, binding, plan):
     client = _bound_model_json(root / result['client_report']['file'])
     matrix = _bound_model_json(root / result['matrix_report']['file'])
     instance = rank0.get('benchmark_server_instance_id')
-    if (client.get('schema') != 'tensorfold.owned-benchmark-client-report-v1'
+    if (client.get('schema') != 'providerone.owned-benchmark-client-report-v1'
             or any(client.get(key) is not True for key in ('complete', 'client_protocol_passed', 'matrix_passed', 'observed_trace'))
             or client.get('benchmark_plan_sha256') != result['benchmark_plan_sha256']
             or client.get('benchmark_client_sha256') != result['benchmark_client_sha256']
@@ -1273,7 +1273,7 @@ def _accept_benchmark_result(root, spec, source, *, binding, plan):
             or client.get('matrix_tool_sha256') != spec['source_files']['tools/bench_concurrent.py']['sha256']
             or client.get('quality_acceptance') is not False or client.get('P3_valid') is not False):
         raise RuntimeError('benchmark client protocol/identity/diagnostic scope differs')
-    if (matrix.get('schema') != 'tensorfold.phase-matrix-result-v1' or matrix.get('passed') is not True
+    if (matrix.get('schema') != 'providerone.phase-matrix-result-v1' or matrix.get('passed') is not True
             or matrix.get('unrun_cohorts') != [] or matrix.get('plan') != plan
             or matrix.get('instance_id') != instance or type(matrix.get('cohorts')) is not list
             or len(matrix['cohorts']) != len(plan['cohorts'])):
@@ -1286,7 +1286,7 @@ def _accept_benchmark_result(root, spec, source, *, binding, plan):
         startup = _bound_model_json(root / result['startup_receipts'][rank]['file'])
         closed = _bound_model_json(root / result['rank_receipts'][rank]['file'])
         resources, headroom = startup.get('benchmark_resources'), startup.get('benchmark_headroom')
-        if (closed.get('schema') != 'tensorfold.owned-benchmark-rank-result-v1'
+        if (closed.get('schema') != 'providerone.owned-benchmark-rank-result-v1'
                 or type(closed.get('rank')) is not int or closed['rank'] != rank
                 or type(closed.get('world')) is not int or closed['world'] != 8
                 or closed.get('closed') is not True or closed.get('finished') is not True or closed.get('failed') is not False
@@ -1397,7 +1397,7 @@ def _run_model(spec, source, evidence, *, runtime_loader=None, helpers_loader=_h
     checks = (lambda: check_tests(source, source_files), lambda: _admit_runtime(spec, runtime),
               lambda: _installed_origins(Path(spec['app_root']).resolve()), lambda: _parent_cuda_flag(runtime))
     post_indices = iter((0, 1, 2, 3))
-    content = {'schema': 'tensorfold.owned-model-content-binding-v1', 'completed': False,
+    content = {'schema': 'providerone.owned-model-content-binding-v1', 'completed': False,
                'assets': [], 'scope': 'One parent descriptor hash pass, held through children; not a claim about child loader descriptors.'}
     deadline = time.monotonic() + (7800 - 90)
     try:
@@ -1483,7 +1483,7 @@ def _run_model(spec, source, evidence, *, runtime_loader=None, helpers_loader=_h
                 if spec['mode'] == model_contract.WINDOW_TEACHER_MODE and (
                         type(teacher_binding) is not dict or teacher_binding.get('mode') != 'forced-window'):
                     raise ValueError('target-window operation must retain its explicit forced-window binding')
-            if os.environ.get('TF_GGUF_ASSETS_DIR') != '/frontend':
+            if os.environ.get('P1_GGUF_ASSETS_DIR') != '/frontend':
                 raise ValueError('model operation requires separate readonly prepared frontend')
             prepared = _prepare_model_frontend(operation)
             if Path(prepared) != Path(operation['frontend_root']):

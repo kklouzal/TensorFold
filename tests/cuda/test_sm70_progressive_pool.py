@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import family_ops as ops
+from providerone.cuda.sm70 import family_ops as ops
 from tests.test_sm70_progressive_pool import _legacy_pool
 
 

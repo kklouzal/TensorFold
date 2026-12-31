@@ -8,7 +8,7 @@ import pytest
 
 
 def factory_function():
-    import tensorfold.families.qwen4_exp as family
+    import providerone.families.qwen4_exp as family
     return family.cuda_engine
 
 
@@ -20,9 +20,9 @@ def factory_function():
 def test_external_drafter_uses_its_declared_architecture_before_engine_allocation(
     tmp_path, monkeypatch, architecture, expected, disabled
 ):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda path: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda path: Path("target.gguf"))

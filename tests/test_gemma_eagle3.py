@@ -19,8 +19,8 @@ from transformers import DynamicCache, LlamaConfig
 from transformers.masking_utils import create_sliding_window_causal_mask
 from transformers.models.llama.modeling_llama import LlamaDecoderLayer, LlamaRMSNorm
 
-from tensorfold.families.gemma4.cuda.eagle3 import Eagle3Model, EagleChains, EagleState, Gemma4Eagle3Head
-from tensorfold.families.gemma4.eagle3_metadata import Eagle3Config
+from providerone.families.gemma4.cuda.eagle3 import Eagle3Model, EagleChains, EagleState, Gemma4Eagle3Head
+from providerone.families.gemma4.eagle3_metadata import Eagle3Config
 
 
 class PrimaryFirstLayer(LlamaDecoderLayer):
@@ -192,7 +192,7 @@ def test_meta_loading_keeps_actual_checkpoint_state_names_without_initialization
 
 
 def test_restore_allocation_failure_keeps_original_state_and_poison():
-    from tensorfold.families.gemma4.cuda.eagle3 import EagleSnapshot
+    from providerone.families.gemma4.cuda.eagle3 import EagleSnapshot
     h = head()
     state = h.make_state()
     h.append(state, torch.randn(3, 48, dtype=torch.bfloat16), token_ids=[1, 2, 3])
@@ -220,8 +220,8 @@ def test_proposal_context_reserves_anchor_row_and_returns_admissible_prefix():
 
 def test_checkpoint_headers_reject_before_tensor_loading(monkeypatch):
     import json
-    from tensorfold.cuda import capacity
-    from tensorfold.families.gemma4 import eagle3_metadata as metadata
+    from providerone.cuda import capacity
+    from providerone.families.gemma4 import eagle3_metadata as metadata
     raw = json.loads((Path(__file__).parent / 'fixtures/gemma_eagle3_config.json').read_text())
     cfg = Eagle3Config.from_dict(raw)
     found = {key: dict(shape=list(shape), dtype='I64' if key == 'd2t' else 'BOOL' if key == 't2d' else 'BF16')
@@ -240,7 +240,7 @@ def test_checkpoint_headers_reject_before_tensor_loading(monkeypatch):
 @pytest.mark.parametrize('failure', ['mapping', 'upload'])
 def test_constructor_boundary_failure_precedes_upload_or_preserves_native_error(monkeypatch, failure):
     import safetensors.torch
-    from tensorfold.families.gemma4.cuda import eagle3
+    from providerone.families.gemma4.cuda import eagle3
     weights = model().state_dict()
     cfg = SimpleNamespace(hidden=16, vocab=40, width=32, heads=2, kv_heads=1, head_dim=8,
         max_position=131072, window=8, eps=1e-6, theta=10000., draft_vocab=10,
@@ -270,7 +270,7 @@ def test_constructor_boundary_failure_precedes_upload_or_preserves_native_error(
 def test_constructor_failure_drops_owned_mapping_and_module_aliases_without_stripping_frames(monkeypatch):
     import weakref
     import safetensors.torch
-    from tensorfold.families.gemma4.cuda import eagle3
+    from providerone.families.gemma4.cuda import eagle3
     source = model()
     cfg = SimpleNamespace(hidden=16, vocab=40, width=32, heads=2, kv_heads=1, head_dim=8,
         max_position=131072, window=8, eps=1e-6, theta=10000., draft_vocab=10,

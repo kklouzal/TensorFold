@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda import e2b_engine  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e2b_metadata import e2b_config  # noqa: E402 - optional runtime admitted above
 from test_gemma4_e4b import e4b_config  # noqa: E402 - optional runtime admitted above
 
@@ -32,8 +32,8 @@ def test_e2b_nondefault_rows_rejected_before_gpu(tmp_path, monkeypatch, rows):
 
 @pytest.mark.parametrize("rows", [512, 1024, 2048])
 def test_e4b_constructor_forwards_only_nondefault_admission_option(tmp_path, monkeypatch, rows):
-    import tensorfold.cuda.chat_template as template
-    import tensorfold.token_metadata as tokens
+    import providerone.cuda.chat_template as template
+    import providerone.token_metadata as tokens
     (tmp_path/"config.json").write_text(json.dumps(e4b_config()))
     seen = []
     stop = RuntimeError("stop before target allocation")
@@ -119,7 +119,7 @@ def test_same_configuration_cold_exact_warm_extension_and_new_turn_cache_law(row
 
 @pytest.mark.parametrize("rows", [512, 1024, 2048])
 def test_cancellation_publishes_no_partial_prefix_and_next_request_recovers(rows):
-    from tensorfold.server.cancellation import RequestCancelled
+    from providerone.server.cancellation import RequestCancelled
     engine, calls = actor(rows)
     prompt = [2]*(rows*2+3)
     with pytest.raises(RequestCancelled):
@@ -132,7 +132,7 @@ def test_cancellation_publishes_no_partial_prefix_and_next_request_recovers(rows
 @pytest.mark.parametrize("static", [False, True])
 @pytest.mark.parametrize("media", [False, True])
 def test_chunk_size_charges_recording_attention_and_activation_geometry(monkeypatch, tmp_path, static, media):
-    import tensorfold.cuda.capacity as capacity
+    import providerone.cuda.capacity as capacity
     cfg = E2BConfig.from_dict(e4b_config())
     captured = []
     monkeypatch.setattr(capacity, "headers", lambda _: {"fake": {"shape": [1], "dtype": "BF16"}})
@@ -158,7 +158,7 @@ def test_chunk_size_charges_recording_attention_and_activation_geometry(monkeypa
 @torch.inference_mode()
 def test_public_hf_cold_and_cached_extension_logits_and_donor_kv_are_exact(rows):
     from transformers import Gemma4ForCausalLM, Gemma4TextConfig
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BState
+    from providerone.families.gemma4.cuda.e2b_target import E2BState
     torch.manual_seed(31)
     cfg = Gemma4TextConfig(hidden_size=16, intermediate_size=32, num_hidden_layers=4,
                           num_attention_heads=8, num_key_value_heads=2, head_dim=4, global_head_dim=8,

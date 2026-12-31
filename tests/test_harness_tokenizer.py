@@ -20,16 +20,16 @@ pytest.importorskip("jinja2")
 
 from tokenizers import Tokenizer, models, pre_tokenizers
 
-from tensorfold.cuda.server import App
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.errors import CapacityError, RequestError
-from tensorfold.vision.images import ImageLimits
+from providerone.cuda.server import App
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.errors import CapacityError, RequestError
+from providerone.vision.images import ImageLimits
 
 
 @pytest.fixture(scope="module")
 def bridge():
-    path = Path(__file__).resolve().parents[1] / "deploy" / "gb10" / "tensorfold_harness.py"
-    spec = importlib.util.spec_from_file_location("test_tensorfold_harness", path)
+    path = Path(__file__).resolve().parents[1] / "deploy" / "gb10" / "providerone_harness.py"
+    spec = importlib.util.spec_from_file_location("test_providerone_harness", path)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
@@ -318,7 +318,7 @@ def test_metadata_identifies_the_active_template_and_canonical_efforts(bridge, t
     assert all(route["thinking_control"] for route in evidence["routes"])
     assert provenance == {
         "server_version": "0.6.6", "bridge_version": bridge.BRIDGE_VERSION,
-        "server_type": "tensorfold.cuda.server.App",
+        "server_type": "providerone.cuda.server.App",
         "engine_type": f"{NoGenerationEngine.__module__}.NoGenerationEngine",
         "tokenizer_type": f"{Tokenizer.__module__}.{Tokenizer.__qualname__}",
         "server_prepare_sha256": code_sha256(App._prepare),
@@ -349,7 +349,7 @@ def test_default_effort_is_omitted_when_unset_or_not_named_by_the_template(bridg
     (("low", "high", "max"), {"medium": "high", "minimal": "low"}),     # GLM-5.3: xhigh renders unnamed
 ])
 def test_effort_aliases_are_what_coercion_renders(bridge, tmp_path, levels, aliases):
-    from tensorfold.server.request_options import coerce_effort
+    from providerone.server.request_options import coerce_effort
 
     template = TEMPLATE + "".join(f"{{% if reasoning_effort == '{level}' %}} {level}{{% endif %}}" for level in levels)
     capabilities, _, _ = bridge.capability_metadata(served_app(tmp_path, template))
@@ -373,7 +373,7 @@ def test_separate_template_file_takes_precedence_and_exact_source_is_hashed(brid
 def test_linear_scan_template_reports_its_source_file_fingerprint(bridge, tmp_path, name):
     # The server compiles the pinned GB10 templates with render-equivalent scan stops (compiled_source); the bridge
     # must still recognize that compilation as the file's and report the file's own SHA-256, the identity Harness pins.
-    from tensorfold.cuda.chat_template import LINEAR_SCAN_SOURCES
+    from providerone.cuda.chat_template import LINEAR_SCAN_SOURCES
     source = (Path(__file__).resolve().parents[1] / "deploy" / "gb10" / name).read_text(encoding="utf-8")
     assert sha256(source) in LINEAR_SCAN_SOURCES
     app = served_app(tmp_path, "different {{ messages }}", separate_template=source)
@@ -561,20 +561,20 @@ def test_harness_factory_accepts_positive_launch_defaults(bridge, app):
 
 
 def test_launcher_pin_matches_owned_package_source(bridge):
-    import tensorfold
-    assert bridge.TENSORFOLD_VERSION == tensorfold.__version__ == '0.6.6'
+    import providerone
+    assert bridge.PROVIDERONE_VERSION == providerone.__version__ == '0.6.6'
 
 
 @pytest.fixture
 def matching_install(bridge):
-    import tensorfold
+    import providerone
     from importlib import metadata
     try:
-        installed = metadata.version('tensorfold')
+        installed = metadata.version('providerone')
     except metadata.PackageNotFoundError:
-        pytest.skip('launcher qualification needs an installed owned TensorFold distribution')
-    if installed != bridge.TENSORFOLD_VERSION or tensorfold.__version__ != bridge.TENSORFOLD_VERSION:
-        pytest.skip('launcher qualification needs matching installed/module TensorFold 0.6.6')
+        pytest.skip('launcher qualification needs an installed owned ProviderOne distribution')
+    if installed != bridge.PROVIDERONE_VERSION or providerone.__version__ != bridge.PROVIDERONE_VERSION:
+        pytest.skip('launcher qualification needs matching installed/module ProviderOne 0.6.6')
     return installed
 
 
@@ -582,16 +582,16 @@ def matching_install(bridge):
                                                               ('0.6.7', '0.6.7')])
 def test_launcher_refuses_inexact_versions_before_cli_loading(bridge, monkeypatch, capsys,
                                                               module_version, installed_version):
-    import tensorfold
+    import providerone
     from importlib import metadata
-    from tensorfold import cli
+    from providerone import cli
     calls = []
-    monkeypatch.setattr(tensorfold, '__version__', module_version)
+    monkeypatch.setattr(providerone, '__version__', module_version)
     monkeypatch.setattr(metadata, 'version', lambda name: installed_version)
     monkeypatch.setattr(cli, 'main', lambda args: calls.append(args))
     assert bridge.main(['serve', 'controlled-model', '--backend', 'cuda', '--thinking-budget', '0']) == 2
     assert calls == []
-    assert 'requires owned TensorFold 0.6.6' in capsys.readouterr().err
+    assert 'requires owned ProviderOne 0.6.6' in capsys.readouterr().err
 
 
 def test_launcher_refuses_missing_installed_distribution(bridge, monkeypatch, capsys):
@@ -600,14 +600,14 @@ def test_launcher_refuses_missing_installed_distribution(bridge, monkeypatch, ca
         raise metadata.PackageNotFoundError(name)
     monkeypatch.setattr(metadata, 'version', absent)
     assert bridge.main(['serve', 'controlled-model']) == 2
-    assert 'requires installed TensorFold 0.6.6' in capsys.readouterr().err
+    assert 'requires installed ProviderOne 0.6.6' in capsys.readouterr().err
 
 
 @pytest.mark.parametrize('fail', [False, True])
 def test_launcher_binds_both_preimported_cli_factory_surfaces_and_restores_after_dispatch(
         bridge, matching_install, app, monkeypatch, fail):
-    from tensorfold import cli
-    from tensorfold.cuda import http, server
+    from providerone import cli
+    from providerone.cuda import http, server
     native = http.make_handler
     assert server.make_handler is native
     primary = KeyboardInterrupt('controlled launcher dispatch interruption')
@@ -638,9 +638,9 @@ def test_launcher_binds_both_preimported_cli_factory_surfaces_and_restores_after
 @pytest.mark.parametrize('boundary', ['framing', 'cancellation', 'exports'])
 def test_launcher_refuses_incoherent_owned_interfaces_before_dispatch(
         bridge, matching_install, monkeypatch, capsys, boundary):
-    from tensorfold import cli
-    from tensorfold.cuda import server
-    from tensorfold.server import request_body, cancellation
+    from providerone import cli
+    from providerone.cuda import server
+    from providerone.server import request_body, cancellation
     if boundary == 'framing':
         monkeypatch.setattr(request_body, 'read_body', lambda handler, limit: b'{}')
     elif boundary == 'cancellation':
@@ -655,7 +655,7 @@ def test_launcher_refuses_incoherent_owned_interfaces_before_dispatch(
 
 
 def test_exact_installed_launcher_accepts_only_serve(bridge, matching_install, monkeypatch, capsys):
-    from tensorfold import cli
+    from providerone import cli
     calls = []
     monkeypatch.setattr(cli, 'main', lambda arguments: calls.append(arguments))
     assert bridge.main(["models"]) == 2
@@ -664,8 +664,8 @@ def test_exact_installed_launcher_accepts_only_serve(bridge, matching_install, m
 
 
 def test_launcher_refuses_backend_selected_by_an_older_same_version_parser(bridge, matching_install, monkeypatch, capsys):
-    from tensorfold import cli
-    from tensorfold.cuda import http, server
+    from providerone import cli
+    from providerone.cuda import http, server
 
     native = http.make_handler
     parser = SimpleNamespace(parse_args=lambda arguments: SimpleNamespace(backend="mlx"))
@@ -687,15 +687,15 @@ def test_launcher_refuses_non_linux_hosts_before_package_checks(bridge, monkeypa
 
 def test_real_harness_token_route_keeps_authentication_rotation_and_reply_counts(bridge, app, tmp_path):
     import http.client
-    from tensorfold.cuda.http import make_handler
-    from tensorfold.server.authentication import KeyStore
-    from tensorfold.server.http import Server
-    from tensorfold.server import metrics
+    from providerone.cuda.http import make_handler
+    from providerone.server.authentication import KeyStore
+    from providerone.server.http import Server
+    from providerone.server import metrics
     key_file = tmp_path / 'keys'
     key_file.write_text('first: controlled-first\n')
     key_file.chmod(0o600)
     app.auth = KeyStore(key_file=key_file)
-    from tensorfold.server.auth_http import Authenticated
+    from providerone.server.auth_http import Authenticated
     selected = bridge.make_handler_factory(make_handler)(app)
     assert issubclass(selected, Authenticated)
     assert selected.auth is app.auth
@@ -743,7 +743,7 @@ def test_real_harness_token_route_keeps_authentication_rotation_and_reply_counts
 
 def test_a_count_checks_sampling_without_drawing_a_seed(bridge, app, monkeypatch):
     """Counting samples nothing: the native checks run, but no seed is drawn."""
-    from tensorfold.engine import exact_sampling
+    from providerone.engine import exact_sampling
 
     drawn = []
     monkeypatch.setattr(exact_sampling, "fresh_seed", lambda: drawn.append(1) or 1)
@@ -783,7 +783,7 @@ def test_inspection_escaping_bound_precedes_giant_json_fragment_and_encoded_matc
 
 
 def test_prepared_owner_closed_and_native_id_list_reused(bridge, app, monkeypatch):
-    from tensorfold.cuda.server import PreparedRequest
+    from providerone.cuda.server import PreparedRequest
     prepared, closed = [], []
     original, close = App._prepare, PreparedRequest.close
     def prepare(view, body, chat, **kwargs):
@@ -821,7 +821,7 @@ def test_discovery_uses_both_real_routes_and_current_tool_turn_reasoning(bridge,
 
 
 def test_positive_launch_budget_dispatch_stays_default_not_prohibition(bridge, matching_install, monkeypatch):
-    from tensorfold import cli
+    from providerone import cli
     calls = []
     monkeypatch.setattr(cli, 'main', lambda args: calls.append(args) or 17)
     arguments = ['serve', 'controlled-model', '--backend', 'cuda', '--thinking-budget', '2048']
@@ -861,7 +861,7 @@ def test_response_timeout_never_appends_second_http_json_reply(bridge, app):
 
 
 def test_count_failure_preserves_primary_and_prepared_owner_if_close_fails(bridge, app, monkeypatch):
-    from tensorfold.cuda.server import PreparedRequest
+    from providerone.cuda.server import PreparedRequest
     primary, cleanup = RequestError('inspection validation'), OSError('prepared close')
     def encode(*args, **kwargs):
         raise primary
@@ -872,7 +872,7 @@ def test_count_failure_preserves_primary_and_prepared_owner_if_close_fails(bridg
     with pytest.raises(RequestError) as caught:
         bridge.count_request(app, request(return_tokens=True), RequestError)
     assert caught.value is primary and primary.__cause__ is cleanup
-    assert primary._tensorfold_retained_owners
+    assert primary._providerone_retained_owners
 
 
 def test_count_validates_schema_without_compiling_generation_grammar(bridge, app, monkeypatch):

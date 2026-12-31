@@ -6,12 +6,12 @@ import pytest
 
 torch = pytest.importorskip('torch')
 pytest.importorskip('triton')
-PackedProjection = import_module('tensorfold.families.gemma4.cuda.dense_packed').PackedProjection
-PackedProjectionSpec = import_module('tensorfold.families.gemma4.cuda.dense_packed').PackedProjectionSpec
-DTYPES = import_module('tensorfold.families.gemma4.cuda.dense_packed').DTYPES
-Fp4Linear = import_module('tensorfold.cuda.nvfp4.linear').Fp4Linear
-LinearMetadata = import_module('tensorfold.cuda.nvfp4.format').LinearMetadata
-effective_config = import_module('tensorfold.checkpoint_quantization').effective_config
+PackedProjection = import_module('providerone.families.gemma4.cuda.dense_packed').PackedProjection
+PackedProjectionSpec = import_module('providerone.families.gemma4.cuda.dense_packed').PackedProjectionSpec
+DTYPES = import_module('providerone.families.gemma4.cuda.dense_packed').DTYPES
+Fp4Linear = import_module('providerone.cuda.nvfp4.linear').Fp4Linear
+LinearMetadata = import_module('providerone.cuda.nvfp4.format').LinearMetadata
+effective_config = import_module('providerone.checkpoint_quantization').effective_config
 
 
 def descriptor(prescale=True, awq=True):

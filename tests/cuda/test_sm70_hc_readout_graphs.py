@@ -14,13 +14,13 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda.forward import _readout_plain
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
-from tensorfold.families.qwen4_exp.cuda.hc_plans import readout_graphs
-from tensorfold.families.qwen4_exp.cuda.hc_readout_graphs import HCReadoutGraphs
-from tensorfold.families.qwen4_exp.cuda.weight_types import HC
+from providerone.cleanup import raise_failures
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda.forward import _readout_plain
+from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense, GGUFConcat
+from providerone.families.qwen4_exp.cuda.hc_plans import readout_graphs
+from providerone.families.qwen4_exp.cuda.hc_readout_graphs import HCReadoutGraphs
+from providerone.families.qwen4_exp.cuda.weight_types import HC
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason='actual SM70 graph component required')
 

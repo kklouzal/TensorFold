@@ -38,7 +38,7 @@ class _World:
 
 def _on_ranks(run):
     """``run(rank, collectives)`` on eight threads whose all-gathers meet; their results in rank order."""
-    from tensorfold.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
 
     world = _World()
     results, errors = [None] * WORLD, []
@@ -100,7 +100,7 @@ def _layer(kind, g):
 
 def _patch_kernels(monkeypatch, seen):
     """Pass-through stand-ins for the GPU kernels around the projections; each records what it receives."""
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
 
     local = threading.local()
     seen.local = local
@@ -126,7 +126,7 @@ def _patch_kernels(monkeypatch, seen):
 
 
 def _owner(ly, rank, record, collectives):
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     class C2:
         def __call__(self, values, scores, *_, **__):
@@ -158,7 +158,7 @@ def _owner(ly, rank, record, collectives):
 
 
 def _step(tokens):
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     return target.Step(ids=torch.zeros(tokens, dtype=torch.int64), positions=torch.arange(tokens),
                        valid=torch.ones(tokens, dtype=torch.bool), token_req=torch.zeros(tokens, dtype=torch.int32),
@@ -183,7 +183,7 @@ def _cold(t, ly, tokens, record):
 @pytest.mark.parametrize("tokens,cold", ((576, False), (577, True), (1023, True), (1024, False), (1025, False)))
 @pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
 def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens, cold):
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     g = torch.Generator().manual_seed(11)
     ly = _layer(kind, g)
@@ -235,7 +235,7 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
     step and shared state of those rows, after layer 20 stored the compressed KV of all of them."""
     from dataclasses import replace
 
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     def whole(*shape):
         return torch.arange(tokens * torch.Size(shape).numel(), dtype=torch.float32).view(tokens, *shape)
@@ -283,10 +283,10 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
 def test_every_shard_is_larger_than_the_kernels_for_whole_requests_take():
     """From SP_MIN rows on no rank's shard falls to 64 rows, where its norms, head weights and HC transitions would be
     those of whole requests; SP_MIN stays above the band whose output projection does not write the scattered sum."""
-    from tensorfold.cuda.sm70.ds41_dense import ROWS_BAND
-    from tensorfold.cuda.sm70.ds41_gate import MAX_ROWS
-    from tensorfold.families.deepseek_v4.cuda import target
-    from tensorfold.families.deepseek_v4.cuda.kernels import band, index_shard
+    from providerone.cuda.sm70.ds41_dense import ROWS_BAND
+    from providerone.cuda.sm70.ds41_gate import MAX_ROWS
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.kernels import band, index_shard
 
     whole = max(64, ROWS_BAND, MAX_ROWS, band.HC_ROWS, index_shard.HEAD_WEIGHT_ROWS)
     assert target.SP_MIN > ROWS_BAND
@@ -299,7 +299,7 @@ def test_cold_prompts_keep_their_operands_when_they_are_sharded(monkeypatch, tok
     """``begin``: SP_MIN decides the shard, COLD_MAX the operand formats of a cold prompt's attention."""
     from dataclasses import replace
 
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     t = object.__new__(target.Target)
     t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=7, layers=[None] * 40)
@@ -321,8 +321,8 @@ def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
     """The ratio-2 compressor's shard rows (66..1024 at >= SP_MIN tokens) would fall in ds41_gate.rows' band
     (<= ROWS_MAX) by their own count; with the forward's row count they take tensor_rows, the full rows' path whose
     rows are independent of M, so the gathered values and scores are the full path's bits."""
-    from tensorfold.cuda.sm70 import ds41_gate
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.cuda.sm70 import ds41_gate
+    from providerone.families.deepseek_v4.cuda import target
 
     calls = []
     monkeypatch.setattr(ds41_gate, "rows_admit", lambda x, w: 1 <= x.shape[0] <= ds41_gate.ROWS_MAX)
@@ -341,7 +341,7 @@ def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
 def test_prompt_wo_b_partial_reaches_the_sum_unrounded(monkeypatch, tokens):
     """Above the dmv13 rows band, wo_b's FP32 GEMM output is the cross-rank sum's send itself: values FP16 cannot
     hold arrive unrounded, and the sum rounds once to FP16."""
-    from tensorfold.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda import target
 
     g = torch.Generator().manual_seed(3)
     ly = _layer("window", g)

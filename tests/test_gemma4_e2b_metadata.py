@@ -4,7 +4,7 @@ import json
 
 import pytest
 
-from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig, is_e2b
+from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig, is_e2b
 
 
 def e2b_config():
@@ -43,10 +43,10 @@ def test_original_e2b_architecture_is_admitted_without_erasing_features():
 
 
 def test_family_dispatch_accepts_only_e2b_for_the_new_unquantized_format(tmp_path):
-    from tensorfold import families
-    from tensorfold.families import gemma4
+    from providerone import families
+    from providerone.families import gemma4
     raw = e2b_config()
-    family = families.Family("gemma4", "Gemma 4", "tensorfold.families.gemma4")
+    family = families.Family("gemma4", "Gemma 4", "providerone.families.gemma4")
     families.require_readable(family, raw)
     (tmp_path / "config.json").write_text(json.dumps(raw))
     gemma4.check(tmp_path)

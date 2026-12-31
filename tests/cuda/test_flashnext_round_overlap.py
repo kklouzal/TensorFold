@@ -12,11 +12,11 @@ if not torch.cuda.is_available():
 
 from test_flashnext_forward import _model  # noqa: E402
 
-from tensorfold.cuda.streams import Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State  # noqa: E402
+from providerone.cuda.streams import Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import KVNumericError, State  # noqa: E402
 
 PROMPTS = [[5, 17, 99, 250], [1023, 7, 64, 300, 11, 12], [13], [8, 8, 9, 2000, 31]]
 SAMPLINGS = [None, Sampling(seed=1234, top_k=20, top_p=0.95), Sampling(seed=7, top_k=20, top_p=0.95), None]
@@ -138,7 +138,7 @@ def test_b1_a_failure_before_the_status_check_reports_the_failed_frame_first(mon
     of the sampler's readback wait settles the frame's words first, so its codec failure is the error raised (the
     other failure is its context), as a check right after the forward would."""
 
-    from tensorfold.cuda.sampling import collect_streams, launch_streams
+    from providerone.cuda.sampling import collect_streams, launch_streams
 
     w = _model()
     dec = MultiDecoder(w, slots=2, capacity=256, depth=3, kv_dtype=RQ)
@@ -164,7 +164,7 @@ def test_b1_words_latch_every_state_in_order_and_run_once():
     """``KVWords``: the first failure in stream order is raised after every state latched; the follow-up runs only
     for a valid frame; a second check or settle does nothing."""
 
-    from tensorfold.families.qwen4_exp.cuda.forward import KVWords
+    from providerone.families.qwen4_exp.cuda.forward import KVWords
 
     w = _model()
     states = [State(w, 64, 4, RQ) for _ in range(3)]
@@ -192,14 +192,14 @@ def test_b1_words_latch_every_state_in_order_and_run_once():
 
 def _ssd_ngram_model(tmp_path, monkeypatch):
     """The synthetic model with its n-gram branch on a 4-bit table read from disk by the production reader
-    (``--ple-on-ssd`` with TENSORFOLD_SSD_NATIVE_THREADS: the native reader behind the read-ahead wrapper)."""
+    (``--ple-on-ssd`` with PROVIDERONE_SSD_NATIVE_THREADS: the native reader behind the read-ahead wrapper)."""
 
     import struct
 
     import numpy as np
 
     from test_flashnext_forward import _Rand, _cfg, _ple
-    from tensorfold.families.qwen4_exp import host_table
+    from providerone.families.qwen4_exp import host_table
 
     c = _cfg(ple=True)
     rows, dims = c.ngram(0).rows, c.ngram(0).dims
@@ -222,7 +222,7 @@ def _ssd_ngram_model(tmp_path, monkeypatch):
         f.write(header)
         for part in parts:
             f.write(part.tobytes())
-    monkeypatch.setenv("TENSORFOLD_SSD_NATIVE_THREADS", "16")
+    monkeypatch.setenv("PROVIDERONE_SSD_NATIVE_THREADS", "16")
     table = host_table._ssd_table([(path, *entries)])
     return _model(ple=_ple(c, table, _Rand(3))), table
 
@@ -231,7 +231,7 @@ def test_b2_ngram_rows_read_behind_the_first_layers_give_each_streams_solo_token
     """B2: a round's n-gram rows (read through the production SSD reader) are read and copied when the forward
     reaches the n-gram layer, after the layers before it are queued; tokens equal the solo runs."""
 
-    from tensorfold.families.qwen4_exp.cuda import forward as fwd
+    from providerone.families.qwen4_exp.cuda import forward as fwd
 
     w, table = _ssd_ngram_model(tmp_path, monkeypatch)
     try:

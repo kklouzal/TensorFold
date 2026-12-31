@@ -14,15 +14,15 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.retention_wake import RetentionWakeRelay
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+from providerone.cuda.scheduler import Scheduler
+from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.retention_wake import RetentionWakeRelay
+from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 from test_flashnext_history_placement import _seed_zero_indexer_prefix
 from test_retained_catalog_cohort import _cohort_states
 
@@ -92,7 +92,7 @@ def running_cohort(blockage="none", *, pool_size=2):
     # construction omits it because bare component callers can settle directly;
     # this automatic actor must receive every follower completion notification.
     for catalog in catalogs:
-        RetentionWakeRelay.create(catalog.comm, "tf_retention/" + catalog.identity,
+        RetentionWakeRelay.create(catalog.comm, "p1_retention/" + catalog.identity,
             wake=catalog._wake_local, fatal=catalog._wake_failed,
             register=lambda relay, owner=catalog: setattr(owner, "_wake_relay", relay))
         catalog._wake_relay.start()

@@ -10,12 +10,12 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from tensorfold.cuda import sampling, speculative
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import draw
-from tensorfold.families.qwen3_5.cuda.weights import Plain
-from tensorfold.families.qwen3_5_moe.cuda.dflash import DFlash
-from tensorfold.families.qwen3_5_moe.dflash_metadata import DraftConfig
+from providerone.cuda import sampling, speculative
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import draw
+from providerone.families.qwen3_5.cuda.weights import Plain
+from providerone.families.qwen3_5_moe.cuda.dflash import DFlash
+from providerone.families.qwen3_5_moe.dflash_metadata import DraftConfig
 from tests.test_qwen36_dflash import config
 
 if not torch.cuda.is_available():
@@ -150,7 +150,7 @@ def test_native_sparse_q_ties_have_identical_support_bytes_in_solo_and_batch(top
     packets = [batch.sample(r, 1, policy, 17 + r) for r in range(rows)]
     expected_values = logits[0].float().cpu().numpy()
     expected_ids = np.lexsort((np.arange(width), -expected_values))[:256]
-    from tensorfold.engine.rejection import proposal_row
+    from providerone.engine.rejection import proposal_row
     expected = proposal_row(expected_values[expected_ids], expected_ids, policy)
     for r in (2, 0, 1):
         solo = speculative.Chains(logits[r:r + 1], [None], 1, sampled=True).sample(0, 1, policy, 17 + r)
@@ -177,7 +177,7 @@ def test_native_extreme_offset_target_support_noise_and_probabilities(offset, to
 
 @pytest.mark.parametrize("top_k", [0, 2])
 def test_native_open_interval_witness_preserves_target_grammar_and_rejection_support(top_k):
-    from tensorfold.engine.rejection import PROPOSAL, RESIDUAL, ChainPacket, ProbabilityRow, verify
+    from providerone.engine.rejection import PROPOSAL, RESIDUAL, ChainPacket, ProbabilityRow, verify
 
     seed = 4199689772251414973
     masked = torch.tensor([[-float("inf"), 0.]], device="cuda")

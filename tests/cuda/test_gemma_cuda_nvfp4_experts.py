@@ -11,10 +11,10 @@ from test_nvfp4_a4_host_control import oracle_blob
 if torch.cuda.get_device_capability()[0] != 12:
     pytest.skip('native Gemma activation FP4 requires SM12', allow_module_level=True)
 
-from tensorfold.cuda.nvfp4 import checkpoint
-from tensorfold.cuda.nvfp4.experts_a4 import PlanBuffers, pack_projection_a4
-from tensorfold.cuda.nvfp4.grouped_a4 import _ext
-from tensorfold.families.gemma4.cuda.nvfp4_experts import _combine, geglu, load_experts
+from providerone.cuda.nvfp4 import checkpoint
+from providerone.cuda.nvfp4.experts_a4 import PlanBuffers, pack_projection_a4
+from providerone.cuda.nvfp4.grouped_a4 import _ext
+from providerone.families.gemma4.cuda.nvfp4_experts import _combine, geglu, load_experts
 
 
 @pytest.mark.parametrize('n,k', [(64, 64), (704, 2816), (2816, 704)])
@@ -171,7 +171,7 @@ def test_routing_weight_is_not_narrowed_to_bf16_before_multiplication():
 def test_retained_workspace_never_exceeds_the_admitted_expert_workspace():
     from types import SimpleNamespace
 
-    from tensorfold.families.gemma4.cuda.capacity import expert_workspace
+    from providerone.families.gemma4.cuda.capacity import expert_workspace
 
     count, width, dims, slots = 128, 64, 128, 8
     # The real checkpoint shares one gate/up input global per layer: the shared-input row plan is retained too.

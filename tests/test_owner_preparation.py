@@ -6,10 +6,10 @@ import threading
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.owner_execution import (
+from providerone.families.qwen4_exp.cuda.owner_execution import (
     GRAPH_FAMILY, KERNEL_FAMILY, RN_KERNEL_FAMILY, UNCAPTURED, row_buckets,
 )
-from tensorfold.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation, parse_preparation
+from providerone.families.qwen4_exp.cuda.owner_preparation import OwnerPreparation, parse_preparation
 
 
 def specification(*, trial=False):
@@ -56,7 +56,7 @@ def test_nonreusable_charge_separates_private_spare_from_ordinary_allocator_spar
 def test_live_grant_never_credits_unknown_private_pool_or_omits_outside_cap_commitment(
         monkeypatch, private, limit, outside, expected):
     import torch
-    from tensorfold.cuda import capacity, kv_arena
+    from providerone.cuda import capacity, kv_arena
 
     prepared = OwnerPreparation(specification(), role_rows={"decode": 4, "prefill": 8}, manifest_sha256="a" * 64)
     prepared.private_spare_bytes, prepared.outside_active_bytes = private, outside
@@ -75,11 +75,11 @@ def test_live_grant_never_credits_unknown_private_pool_or_omits_outside_cap_comm
 def test_eight_ranks_prepare_once_adopt_the_same_owners_and_retire_metadata(
         monkeypatch, trial, head4, reference, module_failure, rn):
     import torch
-    from tensorfold.cuda import capacity
-    from tensorfold.families.qwen4_exp.cuda import history_owner
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.cuda import capacity
+    from providerone.families.qwen4_exp.cuda import history_owner
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     lock, values = threading.Condition(), {}
@@ -106,7 +106,7 @@ def test_eight_ranks_prepare_once_adopt_the_same_owners_and_retire_metadata(
     store = Store()
     memory = [{"free": 1 << 30, "active": 0, "reserved": 0} for _ in range(8)]
     created, groups, group_owners, bound_heads, retired, init_frontiers = [], [], [], [], [], []
-    from tensorfold.cuda.sm70 import reference_owner_tiles
+    from providerone.cuda.sm70 import reference_owner_tiles
     local = threading.local()
     module_ready = set()
     identity = {"policy": "reference-owner-tile128-preparation-v1", "source_sha256": "b" * 64,
@@ -118,7 +118,7 @@ def test_eight_ranks_prepare_once_adopt_the_same_owners_and_retire_metadata(
         memory[local.rank]["free"] -= 128  # Code outside Torch, consumed BEFORE the arena baseline.
         return dict(identity)
     monkeypatch.setattr(reference_owner_tiles, "prepare", prepare_module)
-    from tensorfold.cuda import comm as comm_module
+    from providerone.cuda import comm as comm_module
 
     class HeadGroup:
         def __init__(self):
@@ -300,8 +300,8 @@ def test_reference_preparation_requires_original_uncaptured_reference_contract(c
 
 
 def test_journalled_owner_constructor_attaches_prepared_borrower_without_late_module_load(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import history_owner
-    from tensorfold.cuda.sm70 import reference_owner_tiles as native
+    from providerone.families.qwen4_exp.cuda import history_owner
+    from providerone.cuda.sm70 import reference_owner_tiles as native
     journal = []
     identity = {"policy": "reference-owner-tile128-preparation-v1", "source_sha256": "b" * 64}
     class Borrower:
@@ -330,7 +330,7 @@ def test_journalled_owner_constructor_attaches_prepared_borrower_without_late_mo
 def test_graph_physical_reader_charges_native_mapped_and_new_nonreusable_only_in_cap(
         monkeypatch, limit, outside, extra, mapped, expected):
     import torch
-    from tensorfold.cuda import capacity, kv_arena
+    from providerone.cuda import capacity, kv_arena
     owner = OwnerPreparation(specification(), role_rows={'decode': 4, 'prefill': 8}, manifest_sha256='a'*64)
     owner.private_spare_bytes, owner.outside_active_bytes = 16, outside
     monkeypatch.setattr(torch.cuda, 'memory_allocated', lambda: 32)

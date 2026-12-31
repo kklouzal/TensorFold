@@ -4,24 +4,24 @@ How a V100 server proves that the libraries it has loaded are the ones its image
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/cuda/sm70/software_binding.py`, `media_software_binding.py` |
+| Code | `src/providerone/cuda/sm70/software_binding.py`, `media_software_binding.py` |
 | Used | only by the Flash Next [media path on V100](sm70-vision.md) (optional, lane paused) and by profile preparation. It needs an image from the [source foundation](../../deploy/v100/source-foundation.md) |
 | A change must keep | that a changed file or library makes the proof invalid, and that a written record never replaces it |
 
-`tensorfold.cuda.sm70.software_binding` binds the administrator-owned source
+`providerone.cuda.sm70.software_binding` binds the administrator-owned source
 foundation to the current process. It invokes the same protected
-`/opt/tensorfold-pins/source_foundation.py::audit_process` implementation;
-TensorFold does not contain a second audit algorithm.
+`/opt/providerone-pins/source_foundation.py::audit_process` implementation;
+ProviderOne does not contain a second audit algorithm.
 
 ```python
-from tensorfold.cuda.sm70.software_binding import issue_source_binding, verify_source_binding
+from providerone.cuda.sm70.software_binding import issue_source_binding, verify_source_binding
 
 authority = issue_source_binding(required=True)  # after supported preparation/warmup
 software_record = verify_source_binding(authority)  # before profile promotion
 ```
 
 The fixed protected inputs are `v100-source-foundation.json`, `source-pins.json`
-and `source_foundation.py` under `/opt/tensorfold-pins`. They must be complete,
+and `source_foundation.py` under `/opt/providerone-pins`. They must be complete,
 bounded, administrator-owned regular files in the immutable protected hierarchy.
 The producer's exact bytes must match its sealed artifact before execution.
 The source-image producer seals these administrator metadata files to mode 0444; a
@@ -37,7 +37,7 @@ status. Partial, malformed, changed or failed-audit inputs raise. Reference
 status cannot pass `verify_source_binding`.
 
 Metadata file retirement reuses the native checkpoint-file stream owner. An
-unretired close preserves `_tensorfold_checkpoint_file_scope` on the original
+unretired close preserves `_providerone_checkpoint_file_scope` on the original
 failure. Promotion callers must apply the existing retained-owner fatal/containment
 classification rather than treating that failure as a safely retired profile
 refusal; there is no reference downgrade or hidden close retry here.
@@ -55,12 +55,12 @@ the results of a model on a GPU.
 
 ## Required source and media software together
 
-`tensorfold.cuda.sm70.media_software_binding` joins that source authority with
+`providerone.cuda.sm70.media_software_binding` joins that source authority with
 the same protected media producer's `audit_install` implementation. A source-only
 authority or a serialized software record cannot satisfy the combined verifier.
 
 ```python
-from tensorfold.cuda.sm70.media_software_binding import (
+from providerone.cuda.sm70.media_software_binding import (
     issue_media_binding, reissue_media_binding, verify_media_binding,
 )
 
@@ -72,9 +72,9 @@ record = verify_media_binding(authority)
 ```
 
 Issuance requires the fixed producer
-`/opt/tensorfold-pins/media_foundation.py` and `media-install.json`,
+`/opt/providerone-pins/media_foundation.py` and `media-install.json`,
 `media-pins.json`, `media-build.json`, `preprocessor_config.json`, and
-`video_preprocessor_config.json` under `/opt/tensorfold-media-pins`. Missing,
+`video_preprocessor_config.json` under `/opt/providerone-media-pins`. Missing,
 partial, aliased, writable, malformed or inconsistent metadata refuses. Producer
 bytes match both the sealed installation artifact and completed-build inputs;
 the build's source-producer identity must match the actual source preparation.

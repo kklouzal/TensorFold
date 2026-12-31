@@ -5,7 +5,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda import expert_copies as copies  # noqa: E402
+from providerone.families.deepseek_v4.cuda import expert_copies as copies  # noqa: E402
 
 EXPERTS, SLOTS, LAYERS = 384, 192, 3
 

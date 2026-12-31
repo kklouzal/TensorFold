@@ -2,7 +2,7 @@
 from types import SimpleNamespace
 import pytest
 
-from tensorfold.families.gemma4.cuda.e2b_policy import E2BBlasPolicy
+from providerone.families.gemma4.cuda.e2b_policy import E2BBlasPolicy
 
 
 class Matmul:

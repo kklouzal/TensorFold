@@ -10,11 +10,11 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda import prefix_policy, teacher_scoring
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda import prefix_policy, teacher_scoring
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.kv_formats import get_pair
 
 
 def weights(provider="sm70", profile="optimized"):
@@ -48,7 +48,7 @@ def method(owner,name,namespace):
     cls=next(node for node in tree.body if isinstance(node,ast.ClassDef) and node.name==owner.__name__)
     fn=next(node for node in cls.body if isinstance(node,ast.FunctionDef) and node.name==name)
     fn.decorator_list=[]
-    namespace={"__package__":"tensorfold.families.qwen4_exp.cuda", "teacher_scoring": teacher_scoring, **namespace}
+    namespace={"__package__":"providerone.families.qwen4_exp.cuda", "teacher_scoring": teacher_scoring, **namespace}
     exec(compile(ast.Module(body=[fn],type_ignores=[]),str(path)+"[declared-prefix-policy]","exec"),namespace)
     return namespace[name]
 

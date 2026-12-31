@@ -8,8 +8,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.qwen3_5.cuda.weights import QLinear  # noqa: E402
-from tensorfold.families.qwen3_5_moe.cuda import mtp, weights  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import QLinear  # noqa: E402
+from providerone.families.qwen3_5_moe.cuda import mtp, weights  # noqa: E402
 
 
 def _affine(n: int, k: int, bits: int, gs: int = 64) -> QLinear:

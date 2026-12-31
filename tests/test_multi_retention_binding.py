@@ -6,13 +6,13 @@ from types import SimpleNamespace as NS
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.state_retention import state_inventory
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.prompt_plan import POINTS
+from providerone.families.qwen4_exp.cuda.retained_catalog import LogicalReference, make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.state_retention import state_inventory
 
 pytest_plugins = ("test_state_retention",)
 

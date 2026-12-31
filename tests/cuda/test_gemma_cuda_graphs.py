@@ -6,7 +6,7 @@ import pytest
 import torch
 from test_gemma_cuda_target import target
 
-from tensorfold.families.gemma4.cuda.graphs import Graphs
+from providerone.families.gemma4.cuda.graphs import Graphs
 
 
 def test_graph_rounds_equal_eager_rounds_with_rollback_and_growing_grids():

@@ -1,8 +1,10 @@
+import hashlib
 import json
+from pathlib import Path
 
 import pytest
 
-from tools.quality_eval import quality_eval
+from tools.quality_eval import build_corpora, quality_eval
 
 
 @pytest.mark.parametrize("serial,drafted", [(False, 2), (True, 0), (True, 2)])
@@ -48,7 +50,7 @@ def test_teacher_decoding_mode(tmp_path, monkeypatch, serial, drafted):
 
 
 def test_serial_quality_rejects_backend_without_draft_control(tmp_path):
-    with pytest.raises(SystemExit, match="requires the TensorFold scoring backend"):
+    with pytest.raises(SystemExit, match="requires the ProviderOne scoring backend"):
         quality_eval.main(["score", "--backend", "vllm", "--serial-decode",
                            "--tokens", str(tmp_path / "unused.json"), "--out", str(tmp_path / "scores.json")])
 
@@ -79,3 +81,12 @@ def test_cluster_t_interval_and_conservative_verdict():
     assert quality_eval._verdict([0.0001, 0.004], 0.005, False) == "worse-within-margin"
     assert quality_eval._verdict([-0.0003, 0.004], 0.005, False) == "equivalent"
     assert max(("equivalent", "worse-within-margin"), key=quality_eval.VERDICTS.index) == "worse-within-margin"
+
+
+def test_the_stored_texts_are_accepted_and_the_built_ones_keep_their_pinned_names():
+    stored = sorted(Path(quality_eval.__file__).parent.glob("corpus-*.tokens.json"))
+    assert stored and all(json.loads(path.read_text())["schema"] == quality_eval.SCHEMA_TOKENS for path in stored)
+    assert json.loads(build_corpora.corpus_bytes(""))["schema"] == "tensorfold.quality-corpus"
+    built = stored[0].parent / "corpus-long2.json"
+    if built.exists():
+        assert hashlib.sha256(built.read_bytes()).hexdigest() == build_corpora.CORPUS_SHA256

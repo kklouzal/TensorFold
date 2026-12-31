@@ -13,10 +13,10 @@ import wave
 import numpy as np
 import pytest
 
-from tensorfold.vision.audio import AudioInput, AudioLimits, audio_source, load_audios
-from tensorfold.vision.images import ImageInput
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.videos import VideoInput, VideoLimits, decode_video
+from providerone.vision.audio import AudioInput, AudioLimits, audio_source, load_audios
+from providerone.vision.images import ImageInput
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.videos import VideoInput, VideoLimits, decode_video
 
 
 def wav_source(samples, *, rate=16_000):
@@ -133,7 +133,7 @@ def test_audio_finite_and_layout_contract():
 
 
 def test_cancelled_audio_never_starts_the_codec():
-    from tensorfold.vision.replay import MediaCancelled
+    from providerone.vision.replay import MediaCancelled
     with pytest.raises(MediaCancelled, match="cancelled"):
         load_audios([audio_source({"data": "YWJjZA==", "format": "wav"})],
                     max_total_samples=480_000, cancelled=lambda: True)
@@ -165,7 +165,7 @@ def test_encoded_vfr_uses_actual_pts_and_unindexed_clips_have_exact_counts(forma
 
 def test_video_without_nominal_rate_uses_measured_presentation_intervals(monkeypatch):
     av = pytest.importorskip("av")
-    from tensorfold.vision import videos
+    from providerone.vision import videos
 
     data = encoded_video("mp4", [0, 1, 2, 8, 10, 12])
     class NoRateContainer:
@@ -205,10 +205,10 @@ def test_native_single_frame_video_is_opt_in_without_changing_legacy_minimum():
 def native_frontend():
     pytest.importorskip("torch")
     pytest.importorskip("transformers")
-    root = os.environ.get("TF_GEMMA_E2B_TEST_MODEL")
+    root = os.environ.get("P1_GEMMA_E2B_TEST_MODEL")
     if not root or not (Path(root) / "processor_config.json").is_file():
-        pytest.skip("set TF_GEMMA_E2B_TEST_MODEL to a local complete E2B processor snapshot")
-    from tensorfold.vision.gemma4_e2b import GemmaE2BProcessor
+        pytest.skip("set P1_GEMMA_E2B_TEST_MODEL to a local complete E2B processor snapshot")
+    from providerone.vision.gemma4_e2b import GemmaE2BProcessor
 
     return GemmaE2BProcessor.from_directory(root)
 

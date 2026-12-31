@@ -6,7 +6,7 @@ import pytest
 
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
-from tensorfold.families.qwen4_exp.cuda import hc_check
+from providerone.families.qwen4_exp.cuda import hc_check
 
 _hc_fuser = hc_check.fuser
 

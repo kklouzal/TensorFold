@@ -5,7 +5,7 @@ import os
 
 import pytest
 
-from tensorfold.cuda import numa_memory
+from providerone.cuda import numa_memory
 
 
 def _policy():
@@ -104,7 +104,7 @@ def test_sample_page_nodes_does_not_alias_page_by_page_interleaving(monkeypatch)
 
 
 def test_engram_fill_faults_every_chunk_inside_the_interleave_scope(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import engram
+    from providerone.families.deepseek_v4.cuda import engram
     events = []
 
     class Scope:

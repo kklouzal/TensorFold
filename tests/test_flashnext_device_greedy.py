@@ -7,10 +7,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.device_greedy import GreedyHandoff, WORDS, recorded_token, workspace_bytes  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.kv_status import KVStatusCohort  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import CAND, KVNumericError, State  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda.device_greedy import GreedyHandoff, WORDS, recorded_token, workspace_bytes  # noqa: E402
+from providerone.families.qwen4_exp.cuda.kv_status import KVStatusCohort  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import CAND, KVNumericError, State  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
 
 
 def frame(scores, ids, norms=None):
@@ -148,7 +148,7 @@ def test_all_known_draft_positions_keep_unsigned64_validation(position):
 
 
 def test_declined_policy_preserves_original_absorb_codec_error_precedence(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda import multi
 
     policy = Sampling(0, temperature=float("nan"))
     owner, stream = policy_owner(policy)
@@ -171,8 +171,8 @@ def test_declined_policy_preserves_original_absorb_codec_error_precedence(monkey
 
 @pytest.mark.parametrize("failed", [False, True])
 def test_device_handoff_observes_each_submitted_graph_span_without_a_new_readback(monkeypatch, failed):
-    from tensorfold.families.qwen4_exp.cuda import mtp
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.families.qwen4_exp.cuda import mtp
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
 
     controller = AdaptiveController(slots=1, row_budget=4, proposal_limit=3, prefill_tokens=4)
     controller.work_observations.configure_indexer(ratio=4, budget=11, heads=4, target_caches=12)

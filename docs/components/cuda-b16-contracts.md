@@ -4,7 +4,7 @@ What the FP16 and BF16 matrix kernels of the dense Qwen family expect from their
 
 | | |
 | --- | --- |
-| Code | `src/tensorfold/families/qwen3_5/cuda/b16.py`, `b16.cpp`, `b16.cu` |
+| Code | `src/providerone/families/qwen3_5/cuda/b16.py`, `b16.cpp`, `b16.cu` |
 | Used | always, for layers without quantized weights |
 | A change must keep | alignment, separate outputs and the order of sums |
 

@@ -1,12 +1,12 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/models/test_deepseek_v41_attention_ops.py (blob 6681f638d9d3209f969333bab235d0a8ec5bb3fd).
-# TensorFold changes: imports (vendored kernels package); heads parametrized to also cover TP8 per-rank shapes
+# ProviderOne changes: imports (vendored kernels package); heads parametrized to also cover TP8 per-rank shapes
 # (8 query heads, 4 indexer heads), oracles and tolerances unchanged.
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import (
+from providerone.families.deepseek_v4.cuda.kernels.attention_ops import (
     attend_draft_latents,
     attend_paged_latents,
     gather_index_keys,
@@ -58,7 +58,7 @@ def test_paged_index_cache_group_boundaries_and_replay(ratio):
     assert torch.isnan(backing[:, -32:]).all()
 
 
-@pytest.mark.parametrize("heads", [8, 4])  # TensorFold: TP4 (8) and TP8 (4) indexer heads per rank
+@pytest.mark.parametrize("heads", [8, 4])  # ProviderOne: TP4 (8) and TP8 (4) indexer heads per rank
 @pytest.mark.parametrize("ratio", [1, 2])
 def test_top512_is_retained_above_short_bypass_threshold_and_masks_future(ratio, heads):
     q = torch.zeros(6, heads, 128, device="cuda", dtype=torch.half)
@@ -79,7 +79,7 @@ def test_top512_is_retained_above_short_bypass_threshold_and_masks_future(ratio,
         torch.testing.assert_close(actual, expected, rtol=0, atol=0)
 
 
-@pytest.mark.parametrize("heads", [16, 8])  # TensorFold: TP4 (16) and TP8 (8) query heads per rank
+@pytest.mark.parametrize("heads", [16, 8])  # ProviderOne: TP4 (16) and TP8 (8) query heads per rank
 @pytest.mark.parametrize("ratio", [0, 1, 2])
 def test_sparse_window_plus_compressed_cache_matches_fp32_softmax_with_sink(ratio, heads):
     _, window, window_table = _paged(512, 1)
@@ -147,7 +147,7 @@ def test_sparse_window_plus_compressed_cache_matches_fp32_softmax_with_sink(rati
         torch.testing.assert_close(actual[i], expected, rtol=0.001, atol=2e-6)
 
 
-@pytest.mark.parametrize("heads", [16, 8])  # TensorFold: TP4 (16) and TP8 (8) query heads per rank
+@pytest.mark.parametrize("heads", [16, 8])  # ProviderOne: TP4 (16) and TP8 (8) query heads per rank
 @pytest.mark.parametrize("context", [3, 127, 259])
 def test_draft_queries_are_noncausal_and_do_not_mutate_context(context, heads):
     _, cache, table = _paged(512, 1)

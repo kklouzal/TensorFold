@@ -7,9 +7,9 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.cuda import capacity, geometry, kv_arena
-from tensorfold.families.qwen3_5_moe.cuda import weights
-from tensorfold.families.qwen3_5_moe.cuda.engine import Qwen36Engine
+from providerone.cuda import capacity, geometry, kv_arena
+from providerone.families.qwen3_5_moe.cuda import weights
+from providerone.families.qwen3_5_moe.cuda.engine import Qwen36Engine
 from tests.test_qwen27_startup_metadata import startup  # noqa: F401
 
 

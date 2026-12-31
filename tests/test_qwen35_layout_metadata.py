@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold.families.qwen3_5.config_metadata import (
+from providerone.families.qwen3_5.config_metadata import (
     DefaultRope,
     resolve_default_rope,
     resolve_layer_types,
@@ -216,7 +216,7 @@ def test_empty_or_null_text_config_keeps_existing_outer_config_semantics(nested)
 
 
 def test_family_cuda_preflight_rejects_unsupported_math():
-    from tensorfold.families.qwen3_5.config_metadata import check_metadata
+    from providerone.families.qwen3_5.config_metadata import check_metadata
 
     raw = {"hidden_act": "gelu", "rope_parameters": {"rope_type": "linear", "factor": 2}}
     with pytest.raises(ValueError, match="hidden_act"):
@@ -253,7 +253,7 @@ class RefuseRuntime(importlib.abc.MetaPathFinder):
         if fullname.split('.')[0] in {{'torch', 'mlx', 'triton', 'numpy', 'cuda', 'ctypes'}}:
             raise RuntimeError('runtime import: ' + fullname)
 sys.meta_path.insert(0, RefuseRuntime())
-from tensorfold.families.qwen3_5.config_metadata import validate_cuda_metadata
+from providerone.families.qwen3_5.config_metadata import validate_cuda_metadata
 validate_cuda_metadata({json.dumps({'head_dim': 256, 'num_hidden_layers': 4})})
 """
     completed = subprocess.run([sys.executable, "-I", "-c", program], check=False, capture_output=True, text=True)

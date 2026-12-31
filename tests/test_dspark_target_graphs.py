@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, KVNumericError, State
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+from providerone.families.qwen4_exp.cuda.state import Buffers, KVNumericError, State
 from test_dspark_runtime import assert_target, bits, setup as runtime_fixture
 from test_dspark_taps import config, state
 
@@ -205,7 +205,7 @@ def test_partial_sink_cannot_export_uninitialized_features_or_finish_as_ordinary
 
 
 def test_failed_pending_graph_is_reset_before_bound_tap_storage_retirement(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
 
     tap = TapWorkspace(config(), 1, "cpu")
     sink(tap, 1, torch.ones(1, 1024, dtype=torch.float16))

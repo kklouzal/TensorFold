@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.kv_formats import get_pair
+from providerone.families.qwen4_exp.kv_formats import get_pair
 from tests.test_cuda_geometry import allocations  # noqa: F401
 from tests.test_flashnext_kv_pairs import make_state, context_tensors
 
@@ -15,7 +15,7 @@ from tests.test_flashnext_kv_pairs import make_state, context_tensors
 @pytest.mark.parametrize("route", ["forward", "mtp_forward"])
 def test_graph_owner_must_reject_changed_static_capture_owner_before_staging(monkeypatch, changed, route):
     import torch
-    from tensorfold.families.qwen4_exp.cuda import graphs
+    from providerone.families.qwen4_exp.cuda import graphs
 
     monkeypatch.setattr(torch.cuda, "graph_pool_handle", lambda: None)
     state = SimpleNamespace(kv_identity=(get_pair("bf16").identity, "stored-basis-native64-v1"), version=0)

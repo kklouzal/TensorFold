@@ -11,9 +11,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.host_experts import load_host_experts  # noqa: E402
-from tensorfold.cuda.packed_experts import PackedExpertCache, SourceIdentity  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
+from providerone.cuda.host_experts import load_host_experts  # noqa: E402
+from providerone.cuda.packed_experts import PackedExpertCache, SourceIdentity  # noqa: E402
+from providerone.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
 from tests.test_host_experts import checkpoint_tensors, reference_pack, write_checkpoint  # noqa: E402
 
 
@@ -47,7 +47,7 @@ def test_cache_hit_equals_independent_oracle_without_pack_or_raw_payload_reads(t
         expected.append(reference_pack(*source, 32))
     def forbidden(*args, **kwargs):
         pytest.fail("a verified hit must not repack or consume the payload reader")
-    monkeypatch.setattr("tensorfold.cuda.host_experts.pack_cpu", forbidden)
+    monkeypatch.setattr("providerone.cuda.host_experts.pack_cpu", forbidden)
     monkeypatch.setattr(_Reader, "get_rows", forbidden)
     cached = load(model, cache, base=base, owned_ids=ids, include_shared=shared, chunk_experts=1)
     assert torch.equal(cached.up, torch.stack(expected[:2], dim=3))
@@ -210,21 +210,21 @@ def test_budget_eviction_and_stale_temporaries_are_bounded(tmp_path):
 
 
 def test_environment_requires_explicit_positive_disk_budget(monkeypatch, tmp_path):
-    monkeypatch.delenv("TENSORFOLD_PACKED_EXPERT_CACHE", raising=False)
-    monkeypatch.delenv("TENSORFOLD_PACKED_EXPERT_CACHE_BYTES", raising=False)
+    monkeypatch.delenv("PROVIDERONE_PACKED_EXPERT_CACHE", raising=False)
+    monkeypatch.delenv("PROVIDERONE_PACKED_EXPERT_CACHE_BYTES", raising=False)
     assert PackedExpertCache.from_environment() is None
-    monkeypatch.setenv("TENSORFOLD_PACKED_EXPERT_CACHE", str(tmp_path / "cache"))
+    monkeypatch.setenv("PROVIDERONE_PACKED_EXPERT_CACHE", str(tmp_path / "cache"))
     for value in ("", "0", "-1", "1.5", "²"):
-        monkeypatch.setenv("TENSORFOLD_PACKED_EXPERT_CACHE_BYTES", value)
+        monkeypatch.setenv("PROVIDERONE_PACKED_EXPERT_CACHE_BYTES", value)
         with pytest.raises(ValueError, match="positive byte count"):
             PackedExpertCache.from_environment()
-    monkeypatch.setenv("TENSORFOLD_PACKED_EXPERT_CACHE_BYTES", " 16384 ")
+    monkeypatch.setenv("PROVIDERONE_PACKED_EXPERT_CACHE_BYTES", " 16384 ")
     assert PackedExpertCache.from_environment().max_bytes == 16384
 
 
 def test_disabled_cache_import_and_factory_do_not_require_posix(monkeypatch, tmp_path):
     """Simulate the optional Windows boundary only; actual POSIX cache execution has separate tests."""
-    import tensorfold.cuda.packed_experts as packed
+    import providerone.cuda.packed_experts as packed
 
     actual_import = builtins.__import__
 
@@ -240,8 +240,8 @@ def test_disabled_cache_import_and_factory_do_not_require_posix(monkeypatch, tmp
         spec.loader.exec_module(module)
         module.os = SimpleNamespace(name="nt", environ={})
         assert module.PackedExpertCache.from_environment() is None
-        module.os.environ = {"TENSORFOLD_PACKED_EXPERT_CACHE": str(tmp_path / "cache"),
-                             "TENSORFOLD_PACKED_EXPERT_CACHE_BYTES": "16384"}
+        module.os.environ = {"PROVIDERONE_PACKED_EXPERT_CACHE": str(tmp_path / "cache"),
+                             "PROVIDERONE_PACKED_EXPERT_CACHE_BYTES": "16384"}
         with pytest.raises(ValueError, match="requires POSIX"):
             module.PackedExpertCache.from_environment()
     assert not (tmp_path / "cache").exists()

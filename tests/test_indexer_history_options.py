@@ -5,7 +5,7 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, serve_options
+from providerone import cli, serve_options
 
 
 def test_history_default_and_explicit_storage_modes():
@@ -24,7 +24,7 @@ def test_archive_rejects_other_providers_before_model_or_accelerator_work():
 
 
 def test_archive_requires_local_gguf_at_serve_boundary(monkeypatch, tmp_path):
-    from tensorfold import gguf_file as gguf
+    from providerone import gguf_file as gguf
 
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: None)
     args = cli.build_parser().parse_args(["serve", str(tmp_path), "--indexer-history", "ram", "--no-drafts"])
@@ -36,10 +36,10 @@ def test_archive_requires_local_gguf_at_serve_boundary(monkeypatch, tmp_path):
 @pytest.mark.torch
 @pytest.mark.parametrize("mode", ["gpu", "ram"])
 def test_family_factory_forwards_only_the_opt_in_history_mode(monkeypatch, mode):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
-    import tensorfold.families.qwen4_exp.cuda.engine as engine
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
+    import providerone.families.qwen4_exp.cuda.engine as engine
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: Path("target.gguf"))
@@ -54,9 +54,9 @@ def test_family_factory_forwards_only_the_opt_in_history_mode(monkeypatch, mode)
 
 
 def test_family_rejects_ram_on_other_checkpoint_formats(monkeypatch):
-    import tensorfold.cuda.exl3.format as exl3
-    import tensorfold.families.qwen4_exp as family
-    import tensorfold.gguf_file as gguf
+    import providerone.cuda.exl3.format as exl3
+    import providerone.families.qwen4_exp as family
+    import providerone.gguf_file as gguf
 
     monkeypatch.setattr(exl3, "is_exl3", lambda _: False)
     monkeypatch.setattr(gguf, "resolve_gguf", lambda _: None)

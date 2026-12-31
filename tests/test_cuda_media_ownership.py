@@ -16,17 +16,17 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.cuda import server
-from tensorfold.families.qwen4_exp.cuda.media_requests import MediaRequest, MediaRequests
-from tensorfold.families.qwen4_exp.cuda.media_runtime import MediaRuntime
-from tensorfold.families.qwen4_exp.media_plan import MediaPlanContract
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.errors import ContextLengthError
-from tensorfold.server.prompts import RenderedPrompt
-from tensorfold.server.token_routes import count_chat
-from tensorfold.vision.media_frontend import MediaExecutor, PreparedReplayMedia
-from tensorfold.vision.media_worker import PROCESSOR_ID
-from tensorfold.vision.replay import MediaProbe, ReplayLease, ReplayRef, ReplayStore
+from providerone.cuda import server
+from providerone.families.qwen4_exp.cuda.media_requests import MediaRequest, MediaRequests
+from providerone.families.qwen4_exp.cuda.media_runtime import MediaRuntime
+from providerone.families.qwen4_exp.media_plan import MediaPlanContract
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.errors import ContextLengthError
+from providerone.server.prompts import RenderedPrompt
+from providerone.server.token_routes import count_chat
+from providerone.vision.media_frontend import MediaExecutor, PreparedReplayMedia
+from providerone.vision.media_worker import PROCESSOR_ID
+from providerone.vision.replay import MediaProbe, ReplayLease, ReplayRef, ReplayStore
 from tests.test_cuda_thinking_controls import ChainEngine, app_for
 from tests.test_cuda_tool_choice import THINK
 from tests.test_media_replay import envelope
@@ -76,7 +76,7 @@ class MediaEngine(ChainEngine):
 @pytest.fixture
 def media_case(tmp_path, monkeypatch):
     from PIL import Image
-    from tensorfold.server import prompts
+    from providerone.server import prompts
 
     bounds = envelope()
     root = tmp_path / "store"
@@ -144,7 +144,7 @@ def body(**fields):
 
 
 def test_app_adopts_the_leader_tokenizer_without_reloading_it(media_case, tmp_path, monkeypatch):
-    from tensorfold import token_metadata
+    from providerone import token_metadata
 
     case = media_case
     case.engine.chat_template = case.app.template
@@ -218,7 +218,7 @@ def test_prepared_request_publication_failure_retires_real_replay(media_case, mo
 
 
 def test_close_authority_failure_cannot_strand_transferred_media(media_case, monkeypatch):
-    from tensorfold.server import prompts
+    from providerone.server import prompts
 
     case = media_case
     primary = MemoryError("close authority lookup failed")
@@ -252,7 +252,7 @@ def test_token_string_publication_runs_after_media_retirement(media_case, monkey
 
 
 def test_logical_thinking_generation_keeps_replay_across_all_subruns(media_case, monkeypatch):
-    from tensorfold.vision import qwen_processing
+    from providerone.vision import qwen_processing
 
     case = media_case
     monkeypatch.setattr(qwen_processing, "continued", lambda *a: pytest.fail("legacy continuation selected"))

@@ -1,7 +1,6 @@
-# Contributing to TensorFold
+# Contributing to ProviderOne
 
-The maintained fork is `https://github.com/kklouzal/TensorFold`, on
-`python-0.6`; upstream is `https://github.com/ashhart/TensorFold`.
+The repository is `https://github.com/kklouzal/ProviderOne`; its main branch is `python-0.6`.
 
 | You want to | Read |
 | --- | --- |
@@ -33,7 +32,7 @@ There is no automatic test run on GitHub. What you do not test, nobody tests.
 
 ```bash
 git fetch origin
-git worktree add ../tensorfold-my-change -b my-change origin/python-0.6
+git worktree add ../providerone-my-change -b my-change origin/python-0.6
 ```
 
 - Never edit the source that a running test uses. Test arms run from a commit or an image, not from a folder in use.
@@ -120,24 +119,10 @@ long-term design. Read Section 1 and the contracts that your change touches.
   and uncertainty.
 - Keep checks of the source, synthetic tests and full-model results apart. Write down what did not run. A result of an earlier image does not
   qualify a later one.
-- Do not rename or edit old evidence. Keep the names, sources and images it was recorded with.
+- Do not edit old results. The project's former name was replaced in the records once, on 2026-12-31 ([what that changed](docs/records/README.md#names)).
 - Tests must work from a fresh checkout, without anybody's `task-artifacts/`.
 
-## Pulling upstream changes
+## Before you delete a branch
 
-Upstream's `python-0.6` is merged through a branch that can be reviewed. Upstream's `main` is a different engine, written in Zig.
-
-```bash
-git remote add upstream https://github.com/ashhart/TensorFold.git     # once
-git fetch origin upstream
-git worktree add ../tensorfold-upstream -b integrate-upstream-YYYYMMDD origin/python-0.6
-cd ../tensorfold-upstream
-git merge upstream/python-0.6
-```
-
-- A merge without conflicts proves nothing. Read the merged callers, tests and generated files.
-- Resolve conflicts for this fork's current contracts, and keep its measured choices and independent references.
-- Keep the authors and license notices of upstream work.
-- Run the affected checks, then open a pull request. Servers get the change through a new image, never through edits in a container.
 - Before you delete a branch that holds unmerged work, merge its tip into `archive/deepseek-experiments` (nothing from that branch goes
   back) and add its name to `docs/experiment-archive-manifest.tsv` there.

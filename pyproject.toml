@@ -3,13 +3,13 @@ requires = ["setuptools>=69"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "tensorfold"
+name = "providerone"
 dynamic = ["version"]
 description = "Fast, exact LLM decoding on Linux with NVIDIA GPUs behind an OpenAI-compatible endpoint"
 readme = "README.md"
 requires-python = ">=3.15"
 license = { text = "Apache-2.0" }
-authors = [{ name = "TensorFold contributors" }]
+authors = [{ name = "ProviderOne contributors" }]
 keywords = ["llm", "cuda", "dgx-spark", "inference", "speculative-decoding", "openai"]
 classifiers = [
   "Development Status :: 3 - Alpha",
@@ -37,11 +37,11 @@ vision = ["Pillow>=10", "transformers>=5.3,<6", "av>=12"]
 grammar = ["xgrammar>=0.2.8,<0.3"]
 
 [project.scripts]
-tensorfold = "tensorfold.cli:main"
+providerone = "providerone.cli:main"
 
 [project.urls]
-Homepage = "https://github.com/kklouzal/TensorFold"
-Documentation = "https://github.com/kklouzal/TensorFold/tree/python-0.6/docs"
+Homepage = "https://github.com/kklouzal/ProviderOne"
+Documentation = "https://github.com/kklouzal/ProviderOne/tree/python-0.6/docs"
 
 [tool.setuptools]
 license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/*"]
@@ -50,20 +50,19 @@ license-files = ["LICENSE", "NOTICE", "THIRD_PARTY_NOTICES.md", "LICENSES/*"]
 where = ["src"]
 
 [tool.setuptools.package-data]
-"tensorfold" = ["*.c"]
-"tensorfold.control.assets" = ["*.json"]
-"tensorfold.cuda" = ["*.cu", "*.cuh", "*.cpp", "*.h"]
-"tensorfold.cuda.kernels" = ["*.cu", "*.cuh", "*.cpp"]
-"tensorfold.cuda.sm70" = ["*.cu", "*.cuh", "*.cpp", "*.h", "onecat_LICENSE.txt", "onecat_NOTICE.txt", "flash_v100_LICENSE.txt", "flash_v100_NOTICE.txt", "gdn_chunk64_LICENSE.txt", "gdn_chunk64_provenance.json", "ds41_lattice/**/*.h", "ds41_lattice/**/*.cuh", "ds41_lattice/**/*.cu", "ds41_lattice/**/*.cpp", "ds41_lattice/*.txt"]
-"tensorfold.families.deepseek_v4.cuda.kernels" = ["onecat_v41_LICENSE.txt", "onecat_v41_NOTICE.txt"]
-"tensorfold.families.qwen3_5.cuda" = ["*.cu", "*.cpp"]
-"tensorfold.families.qwen4_exp" = ["*.cpp"]
-"tensorfold.families.qwen4_exp.cuda" = ["*.cu", "*.cpp", "*.txt"]
-"tensorfold.families.nemotron_h" = ["*.txt"]
-"tensorfold.families.glm5_next.cuda" = ["*.cu", "*.cpp"]
-"tensorfold.families.nemotron_h.cuda" = ["*.cu", "*.cpp"]
-"tensorfold.cuda.exl3" = ["*.cu", "*.cuh", "*.cpp"]
-"tensorfold.cuda.nvfp4" = ["*.cu", "*.cuh", "*.cpp"]
+"providerone" = ["*.c"]
+"providerone.cuda" = ["*.cu", "*.cuh", "*.cpp", "*.h"]
+"providerone.cuda.kernels" = ["*.cu", "*.cuh", "*.cpp"]
+"providerone.cuda.sm70" = ["*.cu", "*.cuh", "*.cpp", "*.h", "onecat_LICENSE.txt", "onecat_NOTICE.txt", "flash_v100_LICENSE.txt", "flash_v100_NOTICE.txt", "gdn_chunk64_LICENSE.txt", "gdn_chunk64_provenance.json", "ds41_lattice/**/*.h", "ds41_lattice/**/*.cuh", "ds41_lattice/**/*.cu", "ds41_lattice/**/*.cpp", "ds41_lattice/*.txt"]
+"providerone.families.deepseek_v4.cuda.kernels" = ["onecat_v41_LICENSE.txt", "onecat_v41_NOTICE.txt"]
+"providerone.families.qwen3_5.cuda" = ["*.cu", "*.cpp"]
+"providerone.families.qwen4_exp" = ["*.cpp"]
+"providerone.families.qwen4_exp.cuda" = ["*.cu", "*.cpp", "*.txt"]
+"providerone.families.nemotron_h" = ["*.txt"]
+"providerone.families.glm5_next.cuda" = ["*.cu", "*.cpp"]
+"providerone.families.nemotron_h.cuda" = ["*.cu", "*.cpp"]
+"providerone.cuda.exl3" = ["*.cu", "*.cuh", "*.cpp"]
+"providerone.cuda.nvfp4" = ["*.cu", "*.cuh", "*.cpp"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
@@ -71,7 +70,7 @@ pythonpath = ["src", "tests"]
 
 [tool.ruff]
 line-length = 120
-extend-exclude = ["src/tensorfold/families/deepseek_v4/vendor"]   # third-party code kept unmodified
+extend-exclude = ["src/providerone/families/deepseek_v4/vendor"]   # third-party code kept unmodified
 
 [tool.setuptools.dynamic]
-version = { attr = "tensorfold.__version__" }
+version = { attr = "providerone.__version__" }

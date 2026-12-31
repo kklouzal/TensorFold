@@ -9,8 +9,8 @@ torch = pytest.importorskip("torch")
 np = pytest.importorskip("numpy")
 
 # Optional Torch must be gated before importing the CUDA package's CPU helpers.
-from tensorfold.cuda.host_experts import load_host_experts, pack_cpu  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
+from providerone.cuda.host_experts import load_host_experts, pack_cpu  # noqa: E402
+from providerone.families.qwen4_exp.cuda.reader import _Reader  # noqa: E402
 
 
 def triple(e=2, n=64, k=128, gs=32, seed=19):

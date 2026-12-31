@@ -60,7 +60,7 @@ def probe(configs):
 
     # A tiny independently specified uncompressed Y4M fixture needs no encoder
     # capability. CPU PyAV must return RGB pixels and reliable 2fps timestamps.
-    with tempfile.TemporaryDirectory(prefix="tf-media-decoder-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="p1-media-decoder-") as temporary:
         path = Path(temporary) / "constant.y4m"
         raw = bytearray(b"YUV4MPEG2 W4 H4 F2:1 Ip A1:1 C444\n")
         for index in range(4):
@@ -118,7 +118,7 @@ def probe(configs):
             or result.last_hidden_state.dtype != torch.float16 or result.pooler_output.dtype != torch.float16
             or not torch.isfinite(result.last_hidden_state).all() or not torch.isfinite(result.pooler_output).all()):
         raise ValueError("tiny actual HF FP16 vision model failed its shape/finite contract")
-    return {"schema": "tensorfold.v100-media-software-probe", "version": 1,
+    return {"schema": "providerone.v100-media-software-probe", "version": 1,
             "scope": "CPU processor/decoder and tiny actual HF model; not SC117 quality or V100 qualification",
             "packages": {name: importlib.metadata.version(name) for name in ("torch", "torchvision", "transformers", "av", "pillow")},
             "image_class": type(image).__name__, "image_backend": image.backend, "video_class": type(video).__name__,

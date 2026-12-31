@@ -53,8 +53,8 @@ def test_writer_stores_codec_bytes_and_rotates_queries(fmt):
     """qkv_prep with FMT: K/V rows equal the codec's encoding of the FP32 rows bitwise, queries equal the codec's
     rotation of the FP32 queries bitwise. Head 0 is fed the K input with qw == kw, so its FP32 query output is the
     exact FP32 key the writer encodes; v_mode 2 stores the raw FP32 V input."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from providerone.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70 import rotorquant_q4_native as rq
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(5)
@@ -96,7 +96,7 @@ def _fill(fmt, S, length, scale, dev):
     src = torch.randn(length, 1, D, device=dev) * scale
     codes = torch.zeros(S, 1, _code_bytes(fmt), dtype=torch.uint8, device=dev)
     scales = torch.zeros(S, 1, D // 128, device=dev)
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from providerone.cuda.sm70 import rotorquant_q4_native as rq
     rq.encode(src, codes, scales, codec=fmt, rows=length)
     rows = torch.cat([codes.view(S, -1), scales.view(S, -1).view(torch.uint8)], 1).contiguous()
     dec = torch.empty(S, 1, D, dtype=torch.float16, device=dev)
@@ -109,8 +109,8 @@ def _fill(fmt, S, length, scale, dev):
 def test_attention_matches_fp64_over_decoded_operands(fmt, rows, length):
     """Causal attention over quantized K/V equals FP64 attention of the rotated query against the codec's decoded
     FP16 K/V, rotated back by the codec (FP16 operands, FP32 accumulation: same bound as the FP16 cache test)."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
-    from tensorfold.cuda.sm70 import rotorquant_q4_native as rq
+    from providerone.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70 import rotorquant_q4_native as rq
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(7 + rows)
@@ -148,7 +148,7 @@ def test_attention_matches_fp64_over_decoded_operands(fmt, rows, length):
 def test_attention_segments_equal_single_stream_calls(fmt, n):
     """Several streams' segments in one quantized launch equal each stream's own launch (bitwise): a tile's arithmetic
     does not depend on the launch's other tiles or their placement on the grid."""
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     torch.manual_seed(13)
@@ -176,7 +176,7 @@ def test_attention_segments_equal_single_stream_calls(fmt, n):
 
 
 def test_formats_refuse_unsupported_caches():
-    from tensorfold.cuda.sm70.gemma4_native import extension
+    from providerone.cuda.sm70.gemma4_native import extension
     ext = extension()
     dev = torch.device("cuda")
     x = torch.zeros(1, 4 * 256, device=dev)

@@ -5,7 +5,7 @@ under TRITON_INTERPRET=1."""
 import pytest
 import torch
 
-from tensorfold.cuda.triton_launch import INTERPRET
+from providerone.cuda.triton_launch import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")
@@ -19,7 +19,7 @@ def _torch_packet(local, rank):
 
 @pytest.mark.parametrize("n", [16160, 300, 4096, 8193])
 def test_row_packet_is_the_torch_packet(n):
-    from tensorfold.cuda.tp_rows_triton import row_packet
+    from providerone.cuda.tp_rows_triton import row_packet
 
     g = torch.Generator().manual_seed(n)
     x = (torch.randn((10, n + 7), generator=g) * 3).half().float()       # FP16-rounded: many equal maxima
@@ -41,7 +41,7 @@ def test_row_packet_is_the_torch_packet(n):
 
 
 def test_row_packet_writes_where_it_is_told():
-    from tensorfold.cuda.tp_rows_triton import row_packet
+    from providerone.cuda.tp_rows_triton import row_packet
 
     local = torch.randn(5, 700, device=DEVICE)
     whole = torch.full((7, 3), -9.0, device=DEVICE)

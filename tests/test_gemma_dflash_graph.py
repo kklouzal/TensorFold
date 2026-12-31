@@ -10,8 +10,8 @@ import pytest
 torch = pytest.importorskip('torch')
 pytest.importorskip('triton')
 
-from tensorfold.families.gemma4.cuda import capacity, dflash  # noqa: E402
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine  # noqa: E402
+from providerone.families.gemma4.cuda import capacity, dflash  # noqa: E402
+from providerone.families.gemma4.cuda.engine import Gemma4Engine  # noqa: E402
 
 
 @pytest.fixture
@@ -196,7 +196,7 @@ def test_first_drain_fault_is_latched_before_any_second_cuda_attempt(runtime):
 
 
 def test_normal_request_cancel_remains_recoverable_after_graph_work(runtime):
-    from tensorfold.server.cancellation import RequestCancelled
+    from providerone.server.cancellation import RequestCancelled
 
     engine = engine_for(runtime)
     cancelled = RequestCancelled('cooperative cancellation')
@@ -221,7 +221,7 @@ def test_cancellation_type_import_failure_occurs_before_lane_work(runtime, monke
     primary = MemoryError('cancellation import failed')
 
     def unavailable(name, *args, **kwargs):
-        if name == 'tensorfold.server.cancellation':
+        if name == 'providerone.server.cancellation':
             raise primary
         return original(name, *args, **kwargs)
 
@@ -322,7 +322,7 @@ def test_header_admission_adds_one_graph_generation_without_snapshot_multiplier(
 
     from gemma_cuda_target_metadata_test import inventory, tiny_config
     from test_gemma_cuda_dflash_metadata import config, write_checkpoint
-    from tensorfold.cuda import capacity as common
+    from providerone.cuda import capacity as common
 
     raw = tiny_config()
     text = raw['text_config']
@@ -333,9 +333,9 @@ def test_header_admission_adds_one_graph_generation_without_snapshot_multiplier(
     cfg, _ = write_checkpoint(directory, {**config(), 'num_target_layers': text['num_hidden_layers'],
                                          'vocab_size': text['vocab_size'],
                                          'dflash_config': {'target_layer_ids': [0, 1], 'mask_token_id': 4}})
-    metadata = ModuleType('tensorfold.checkpoint_metadata')
+    metadata = ModuleType('providerone.checkpoint_metadata')
     metadata.read_config = lambda directory: raw
-    monkeypatch.setitem(sys.modules, 'tensorfold.checkpoint_metadata', metadata)
+    monkeypatch.setitem(sys.modules, 'providerone.checkpoint_metadata', metadata)
     monkeypatch.setitem(sys.modules, 'torch', ModuleType('torch'))
     original = common.headers
     monkeypatch.setattr(common, 'headers', lambda path: original(path) if path == directory else headers)

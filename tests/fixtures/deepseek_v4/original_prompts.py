@@ -5,8 +5,8 @@ from __future__ import annotations
 import copy
 from typing import Any
 
-from tensorfold.families.deepseek_v4.vendor.encoding_dsv4 import ASSISTANT_SP_TOKEN as ASSISTANT
-from tensorfold.families.deepseek_v4.vendor.encoding_dsv4 import encode_messages
+from providerone.families.deepseek_v4.vendor.encoding_dsv4 import ASSISTANT_SP_TOKEN as ASSISTANT
+from providerone.families.deepseek_v4.vendor.encoding_dsv4 import encode_messages
 
 EFFORTS = {"max": "max", "high": "high", "xhigh": "max"}
 

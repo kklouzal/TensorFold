@@ -13,9 +13,9 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 import pytest
-from tensorfold.families.qwen4_exp.ssd_table import SSDTable
-from tensorfold.families.qwen4_exp.native_ssd import NativeSSDTable, NativeReadAhead, load_reader
-from tensorfold.families.qwen4_exp import host_table
+from providerone.families.qwen4_exp.ssd_table import SSDTable
+from providerone.families.qwen4_exp.native_ssd import NativeSSDTable, NativeReadAhead, load_reader
+from providerone.families.qwen4_exp import host_table
 
 pytestmark = [
     pytest.mark.torch,
@@ -139,7 +139,7 @@ class NativeTests(unittest.TestCase):
                 self.assert_threads_released(before)
 
     def test_canonical_host_table_selector(self):
-        key = "TENSORFOLD_SSD_NATIVE_THREADS"
+        key = "PROVIDERONE_SSD_NATIVE_THREADS"
         old = os.environ.pop(key, None)
         try:
             table = host_table._ssd_table(self.files, read_ahead=False)

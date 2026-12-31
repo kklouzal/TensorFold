@@ -3,7 +3,7 @@
 The synthetic part runs anywhere CUDA is: a one-layer model whose projections are EXL3 trellis layers (random
 words, the mul1 codebook) and whose in_proj_a/b and embedding are plain bf16, as a real pack stores them.
 
-The checkpoint part needs ``TENSORFOLD_QWEN27_EXL3=<pack dir>`` and ``TENSORFOLD_QWEN27_DRAFTER=<DFlash2 dir>``
+The checkpoint part needs ``PROVIDERONE_QWEN27_EXL3=<pack dir>`` and ``PROVIDERONE_QWEN27_DRAFTER=<DFlash2 dir>``
 (turboderp/Qwen3.8-27B-exl3 at any width, z-lab/Qwen3.8-27B-DFlash2); skipped otherwise.
 """
 
@@ -18,15 +18,15 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.exl3.linear import Exl3Linear
-from tensorfold.families.qwen3_5.cuda.decode import draft_decode, serial_decode
-from tensorfold.families.qwen3_5.cuda.dflash2 import _exl3_sub_head
-from tensorfold.families.qwen3_5.cuda.exl3_load import PLANS
-from tensorfold.families.qwen3_5.cuda.forward import State, commit, tree_forward
-from tensorfold.families.qwen3_5.cuda.weights import GDN, Config, Exl3, Layer, Plain, Weights
+from providerone.cuda.exl3.linear import Exl3Linear
+from providerone.families.qwen3_5.cuda.decode import draft_decode, serial_decode
+from providerone.families.qwen3_5.cuda.dflash2 import _exl3_sub_head
+from providerone.families.qwen3_5.cuda.exl3_load import PLANS
+from providerone.families.qwen3_5.cuda.forward import State, commit, tree_forward
+from providerone.families.qwen3_5.cuda.weights import GDN, Config, Exl3, Layer, Plain, Weights
 
-MODEL = os.environ.get("TENSORFOLD_QWEN27_EXL3", "")
-DRAFTER = os.environ.get("TENSORFOLD_QWEN27_DRAFTER", "")
+MODEL = os.environ.get("PROVIDERONE_QWEN27_EXL3", "")
+DRAFTER = os.environ.get("PROVIDERONE_QWEN27_DRAFTER", "")
 
 
 def _trellis_layer(n: int, k: int, bits: int, gen: torch.Generator, split=None) -> Exl3Linear:
@@ -143,8 +143,8 @@ def test_prompts_ignore_chunking_and_resume_as_fresh():
     """The EXL3 prompt path (decoded weights, fixed-tile GEMM): a prompt's state is the same in any chunks, and a kept
     prompt end continued with more tokens equals the longer prompt fresh."""
 
-    from tensorfold.cuda.exl3.prefill import Workspace
-    from tensorfold.families.qwen3_5.cuda.prefill import prefill_state
+    from providerone.cuda.exl3.prefill import Workspace
+    from providerone.families.qwen3_5.cuda.prefill import prefill_state
 
     w = _model(Workspace())
     prompt = [3 + (7 * i) % 250 for i in range(67)]
@@ -164,8 +164,8 @@ def test_prompts_ignore_chunking_and_resume_as_fresh():
 @pytest.fixture(scope="module")
 def engine():
     if not (MODEL and Path(MODEL).is_dir() and DRAFTER and Path(DRAFTER).is_dir()):
-        pytest.skip("needs TENSORFOLD_QWEN27_EXL3 and TENSORFOLD_QWEN27_DRAFTER")
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        pytest.skip("needs PROVIDERONE_QWEN27_EXL3 and PROVIDERONE_QWEN27_DRAFTER")
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     return Qwen27Engine(Path(MODEL), Path(DRAFTER), max_rows=12)
 
@@ -176,7 +176,7 @@ def test_checkpoint_drafted_equals_serial(engine, seed):
 
     from tokenizers import Tokenizer
 
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
     from qwen_rejection_checks import checkpoint_controls
 
     tok = Tokenizer.from_file(str(Path(MODEL) / "tokenizer.json"))

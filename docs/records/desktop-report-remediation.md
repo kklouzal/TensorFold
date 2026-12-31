@@ -24,7 +24,7 @@ The supplied desktop report measured **71.92 GiB of packed affine expert
 authority** for its checkpoint. Its ModelOpt inventory listed **63.3 GiB of
 routed experts** and **47.7 GiB of n-gram tables**. These components already
 exceed the profile's 56-decimal-GB EXL3 limit before loading workspace; use the
-checkpoint-specific `TF_RAM_BYTES` setting and host admission. SSD table reads
+checkpoint-specific `P1_RAM_BYTES` setting and host admission. SSD table reads
 change residency, while file pages and the rest of the host still consume RAM.
 
 ## RAM experts, host registration and storage
@@ -69,10 +69,10 @@ Enabling it requires both environment variables, with a positive decimal disk
 quota selected from the checkpoint's packed authority and available storage:
 
 ```bash
-: "${TF_PACKED_CACHE_DIR:?Set an absolute private service-owned cache directory}"
-: "${TF_PACKED_CACHE_BYTES:?Set a positive checkpoint-specific byte quota}"
-export TENSORFOLD_PACKED_EXPERT_CACHE="$TF_PACKED_CACHE_DIR"
-export TENSORFOLD_PACKED_EXPERT_CACHE_BYTES="$TF_PACKED_CACHE_BYTES"
+: "${P1_PACKED_CACHE_DIR:?Set an absolute private service-owned cache directory}"
+: "${P1_PACKED_CACHE_BYTES:?Set a positive checkpoint-specific byte quota}"
+export PROVIDERONE_PACKED_EXPERT_CACHE="$P1_PACKED_CACHE_DIR"
+export PROVIDERONE_PACKED_EXPERT_CACHE_BYTES="$P1_PACKED_CACHE_BYTES"
 ```
 
 For Docker, pass these two variables with `-e`, or add them to the Compose
@@ -147,7 +147,7 @@ weight/KV precision or runtime settings. This implementation retains explicit
 host routing preparation and does not claim device-only routing or decode
 CUDA-graph capture for distributed expert work.
 
-Use `python3 -m tensorfold.cuda.expert_launch` to own all rank sessions. It takes
+Use `python3 -m providerone.cuda.expert_launch` to own all rank sessions. It takes
 one through four distinct visible GPU UUIDs or CUDA ordinals with `--devices`,
 the shared `--expert-shards`, and an optional `--master-port` (default 29551).
 It supplies rank/topology flags and loopback rendezvous itself; do not repeat
@@ -168,7 +168,7 @@ there is no automatic port change. [NCCL discovery and recovery](../../RUNBOOK.m
 also distinguish the active Python wheel from system libraries and explicit overrides.
 
 The launcher uses the package CLI by default outside the container. In the
-fork container, `TENSORFOLD_EXPERT_ENTRYPOINT=/opt/harness/tensorfold_harness.py`
+fork container, `PROVIDERONE_EXPERT_ENTRYPOINT=/opt/harness/providerone_harness.py`
 selects the trusted installed Harness for each rank, retaining `/v1/tokenize`
 and its metadata on rank zero. An explicit `--rank-entrypoint FILE` overrides
 that setting. This is an operator-controlled trusted Python program, never a
@@ -182,27 +182,27 @@ and expert counts from actual headers; the available local EXL3 checkpoint is
 unsuitable for this expert-rank example. The following commands use Bash.
 
 ```bash
-: "${TENSORFOLD_IMAGE:?Set the built fork image ID or recorded tag}"
-: "${TF_MODEL_DIR:?Set the complete immutable model directory}"
-: "${TF_CACHE_DIR:?Set the writable service cache directory}"
-: "${TF_RAM_BYTES:?Set a checkpoint-specific positive RAM byte limit}"
-: "${TF_EP_GPU0:?Set the first visible NVIDIA GPU UUID}"
-: "${TF_EP_GPU1:?Set the second visible NVIDIA GPU UUID}"
-: "${TF_EP_SHARDS:?Set two positive counts summing to num_experts}"
-TF_EP_DEVICES="$TF_EP_GPU0,$TF_EP_GPU1"
+: "${PROVIDERONE_IMAGE:?Set the built fork image ID or recorded tag}"
+: "${P1_MODEL_DIR:?Set the complete immutable model directory}"
+: "${P1_CACHE_DIR:?Set the writable service cache directory}"
+: "${P1_RAM_BYTES:?Set a checkpoint-specific positive RAM byte limit}"
+: "${P1_EP_GPU0:?Set the first visible NVIDIA GPU UUID}"
+: "${P1_EP_GPU1:?Set the second visible NVIDIA GPU UUID}"
+: "${P1_EP_SHARDS:?Set two positive counts summing to num_experts}"
+P1_EP_DEVICES="$P1_EP_GPU0,$P1_EP_GPU1"
 ```
 
 Select the UUID device-request mechanism:
 
 ```bash
-TF_GPU_ARGS=(--gpus "\"device=$TF_EP_DEVICES\"")
+P1_GPU_ARGS=(--gpus "\"device=$P1_EP_DEVICES\"")
 ```
 
 Or select native CDI using exact registered NVIDIA names:
 
 ```bash
-TF_GPU_ARGS=(--device "nvidia.com/gpu=$TF_EP_GPU0" \
-             --device "nvidia.com/gpu=$TF_EP_GPU1" \
+P1_GPU_ARGS=(--device "nvidia.com/gpu=$P1_EP_GPU0" \
+             --device "nvidia.com/gpu=$P1_EP_GPU1" \
              -e NVIDIA_VISIBLE_DEVICES=void)
 ```
 
@@ -212,16 +212,16 @@ without relying on request-list enumeration order. Use the chosen GPU array
 in the common command:
 
 ```bash
-docker run --rm "${TF_GPU_ARGS[@]}" \
-  --shm-size 1g --memory "$TF_RAM_BYTES" --memory-swap "$TF_RAM_BYTES" \
+docker run --rm "${P1_GPU_ARGS[@]}" \
+  --shm-size 1g --memory "$P1_RAM_BYTES" --memory-swap "$P1_RAM_BYTES" \
   --pids-limit 512 --ulimit memlock=-1 --ulimit stack=67108864 \
-  -e TENSORFOLD_EXPERT_ENTRYPOINT=/opt/harness/tensorfold_harness.py \
-  -e HF_HUB_OFFLINE=1 -e TENSORFOLD_NO_UPDATE_CHECK=1 \
-  --mount "type=bind,src=$TF_MODEL_DIR,dst=/model,readonly" \
-  --mount "type=bind,src=$TF_CACHE_DIR,dst=/cache" \
-  -p 127.0.0.1:8080:8080 --entrypoint python3 "$TENSORFOLD_IMAGE" \
-  /opt/harness/cuda_entrypoint.py python3 -m tensorfold.cuda.expert_launch \
-  --devices "$TF_EP_DEVICES" --expert-shards "$TF_EP_SHARDS" --master-port 29551 \
+  -e PROVIDERONE_EXPERT_ENTRYPOINT=/opt/harness/providerone_harness.py \
+  -e HF_HUB_OFFLINE=1 -e PROVIDERONE_NO_UPDATE_CHECK=1 \
+  --mount "type=bind,src=$P1_MODEL_DIR,dst=/model,readonly" \
+  --mount "type=bind,src=$P1_CACHE_DIR,dst=/cache" \
+  -p 127.0.0.1:8080:8080 --entrypoint python3 "$PROVIDERONE_IMAGE" \
+  /opt/harness/cuda_entrypoint.py python3 -m providerone.cuda.expert_launch \
+  --devices "$P1_EP_DEVICES" --expert-shards "$P1_EP_SHARDS" --master-port 29551 \
   -- serve /model --backend cuda --host 0.0.0.0 --port 8080 \
   --name Flash-Next-EP --parallel 4 --context 32768 --max-tokens 256 \
   --vram-experts auto --vram-experts-pin off --kv-full-windows 1 \
@@ -478,7 +478,7 @@ device-residency algorithm or another interconnect. Records and limitations:
 sealed `routing/evidence-manifest.json`.
 
 Raw records referenced above are members of the retained
-`tensorfold-report-remediation-20261017` evidence packet; transfer/routing
+`providerone-report-remediation-20261017` evidence packet; transfer/routing
 manifests and the packed receipt identify their content hashes. These controlled
 comparisons establish no 5090/4080, PCIe5, full trained affine/ModelOpt,
 long-context, HTTP tail-latency or general combined speedup prediction.

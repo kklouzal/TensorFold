@@ -5,10 +5,10 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cli import build_parser
-from tensorfold.serve_options import check
-from tensorfold.server.http import Server
-from tensorfold.server.request_limits import require_finite_endpoint_limits
+from providerone.cli import build_parser
+from providerone.serve_options import check
+from providerone.server.http import Server
+from providerone.server.request_limits import require_finite_endpoint_limits
 
 
 def _options(tmp_path, *flags):
@@ -38,7 +38,7 @@ def test_finite_explicit_policy_preserves_values_without_inferred_defaults(tmp_p
 
 
 def test_cli_refuses_missing_policy_before_payload_resolution_or_model_loading(tmp_path, monkeypatch):
-    from tensorfold import cli, families, hub
+    from providerone import cli, families, hub
 
     options = _options(tmp_path, "--no-update-check")
     family = _family()

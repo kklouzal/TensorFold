@@ -5,9 +5,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.geometry import indexed_stream_geometry
-from tensorfold.families.qwen4_exp.kv_formats import FORMATS as REGISTRY, get_pair
-from tensorfold.families.qwen4_exp.cuda.sm70_kv import (
+from providerone.cuda.geometry import indexed_stream_geometry
+from providerone.families.qwen4_exp.kv_formats import FORMATS as REGISTRY, get_pair
+from providerone.families.qwen4_exp.cuda.sm70_kv import (
     FORMATS,
     RAW_POLICY,
     ROTOR_POLICY,
@@ -101,8 +101,8 @@ def test_q4_geometry_fails_before_allocation(head_dim, format_name):
 @pytest.mark.parametrize("key,value", PAIRS)
 def test_engine_accepts_only_the_exact_candidate_before_model_or_cuda(monkeypatch, tmp_path, key, value):
     from gguf_fixture import tiny_model
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     source = tiny_model(tmp_path / "model.gguf")
 
@@ -120,8 +120,8 @@ def test_engine_accepts_only_the_exact_candidate_before_model_or_cuda(monkeypatc
 
 @pytest.mark.parametrize("format_name", ["fp16", COMPACT_Q4, COMPACT_ISO4])
 def test_sm70_only_formats_still_refuse_a_non_gguf_source_before_template(monkeypatch, tmp_path, format_name):
-    from tensorfold.cuda import chat_template
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.cuda import chat_template
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     monkeypatch.setattr(chat_template, "prepare_chat_template", lambda *a, **kw: pytest.fail("provider guard was bypassed"))
     with pytest.raises(ValueError, match="GGUF SM70"):
@@ -133,8 +133,8 @@ def test_sm70_only_formats_still_refuse_a_non_gguf_source_before_template(monkey
 @pytest.mark.parametrize("mtp", [False, True])
 def test_half_state_uses_real_packed_and_scale_bytes_through_clone_resize_copy(key, value, mtp):
     import torch
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.cuda.dspark_cuda import _Stamp
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.dspark_cuda import _Stamp
 
     pair = get_pair("bf16", key, value)
     w = model(8, mtp=mtp)
@@ -188,7 +188,7 @@ def test_half_state_uses_real_packed_and_scale_bytes_through_clone_resize_copy(k
 @pytest.mark.parametrize("world", [1, 2, 4, 8])
 @pytest.mark.parametrize("key,value", PAIRS)
 def test_geometry_status_words_match_actual_state_and_peer_packet(world, key, value):
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     state = State(model(world), 37, 4, kv_pair=get_pair("bf16", key, value))
     actual = sum(t.nbytes for t in (state.kv_status, state._kv_peer_status) if t is not None)
@@ -257,7 +257,7 @@ def test_full_window_forecast_counts_q4_packing_fp32_scales_and_replace_overlap(
 @pytest.mark.usefixtures("allocations")
 def test_rotor_policy_numeric_failure_is_sticky_and_foreign_snapshot_cannot_mutate():
     import torch
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError, State
 
     w = model()
     state = State(w, 37, 4, kv_pair=get_pair(ROTOR_Q4))
@@ -284,8 +284,8 @@ def test_rotor_policy_numeric_failure_is_sticky_and_foreign_snapshot_cannot_muta
 
 def test_tp_handshake_rejects_ordered_format_and_working_policy_disagreement(fake_runtime):  # noqa: F811
     import torch
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     class Comm:
         def __init__(self, peer=None):

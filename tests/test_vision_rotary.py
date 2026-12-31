@@ -6,7 +6,7 @@ import sys
 
 import pytest
 
-from tensorfold.vision import rotary
+from providerone.vision import rotary
 
 
 @pytest.fixture(autouse=True)

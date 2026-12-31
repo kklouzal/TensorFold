@@ -2,7 +2,7 @@ from random import Random
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.expert_transfer import ExpertSwap, plan_expert_transfers
+from providerone.families.deepseek_v4.cuda.expert_transfer import ExpertSwap, plan_expert_transfers
 
 
 def _minimum_swaps(current, proposed):

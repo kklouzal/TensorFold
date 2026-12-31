@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.expert_placement import (
+from providerone.families.deepseek_v4.cuda.expert_placement import (
     agree_placement,
     checkpoint_placement_identity,
     encode_placement,
@@ -67,7 +67,7 @@ def test_placement_does_not_wait_on_a_fifo(tmp_path):
 
 
 def test_failed_history_does_not_announce_a_forward():
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     write = Future()
     write.set_exception(OSError("history write failed"))

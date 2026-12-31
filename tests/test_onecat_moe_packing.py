@@ -6,9 +6,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tensorfold.cuda.sm70 import onecat_moe_packing as packing
-from tensorfold.families.qwen4_exp import gguf_iq
-from tensorfold.families.qwen4_exp.gguf_tables import IQ2S_GRID, IQ3S_GRID, IQ3XXS_GRID, KVALUES_IQ4NL
+from providerone.cuda.sm70 import onecat_moe_packing as packing
+from providerone.families.qwen4_exp import gguf_iq
+from providerone.families.qwen4_exp.gguf_tables import IQ2S_GRID, IQ3S_GRID, IQ3XXS_GRID, KVALUES_IQ4NL
 
 
 def raw_rows(kind, rows=160, blocks=10):

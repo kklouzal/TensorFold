@@ -1,4 +1,4 @@
-"""Version tracking and `tensorfold update`, with GitHub and pip replaced by fakes (no network, no installs)."""
+"""Version tracking and `providerone update`, with GitHub and pip replaced by fakes (no network, no installs)."""
 
 import io
 import json
@@ -11,10 +11,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import __version__, cli, update
+from providerone import __version__, cli, update
 
 
-SAMPLE = """# What's new in TensorFold
+SAMPLE = """# What's new in ProviderOne
 
 ## 99.0.0 (1 Jan 2099)
 
@@ -29,7 +29,7 @@ SAMPLE = """# What's new in TensorFold
 @pytest.fixture(autouse=True)
 def _cache(tmp_path, monkeypatch):
     # These cases exercise the unmanaged developer updater; managed images refuse separately.
-    monkeypatch.delenv("TF_FOUNDATION_STATE", raising=False)
+    monkeypatch.delenv("P1_FOUNDATION_STATE", raising=False)
     monkeypatch.setattr(update, "CACHE", tmp_path / "update-check.json")
     monkeypatch.setattr(update, "SEEN", tmp_path / "version-seen")
     monkeypatch.setattr("urllib.request.urlopen", _offline)
@@ -60,8 +60,8 @@ def test_latest_release_reads_github_once_a_day(monkeypatch):
     assert update.latest_release() == "v9.9.9"
     monkeypatch.setattr("urllib.request.urlopen", _no_network)
     assert update.latest_release() == "v9.9.9"             # from the day's cache
-    assert calls == ["https://api.github.com/repos/kklouzal/TensorFold/releases/latest"]
-    assert json.loads(update.CACHE.read_text())["repo"] == "kklouzal/TensorFold"
+    assert calls == ["https://api.github.com/repos/kklouzal/ProviderOne/releases/latest"]
+    assert json.loads(update.CACHE.read_text())["repo"] == "kklouzal/ProviderOne"
 
 
 def test_offline_is_silent(monkeypatch):
@@ -74,21 +74,21 @@ def test_offline_is_silent(monkeypatch):
 
 
 def test_notice_only_for_a_newer_release():
-    assert "run `tensorfold update`" in update.notice("v99.0.0")
+    assert "run `providerone update`" in update.notice("v99.0.0")
     assert update.notice(f"v{__version__}") is None
 
 
 def test_background_check_can_be_switched_off(monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("PROVIDERONE_NO_UPDATE_CHECK", "1")
     monkeypatch.setattr(update, "latest_release", _no_network)
     assert update.check_in_background() is None
 
 
 def test_background_check_prints_the_notice(monkeypatch, capsys):
-    monkeypatch.delenv("TENSORFOLD_NO_UPDATE_CHECK", raising=False)
+    monkeypatch.delenv("PROVIDERONE_NO_UPDATE_CHECK", raising=False)
     monkeypatch.setattr(update, "latest_release", lambda: "v99.0.0")
     update.check_in_background().join(5)
-    assert "TensorFold 99.0.0 is available" in capsys.readouterr().out
+    assert "ProviderOne 99.0.0 is available" in capsys.readouterr().out
 
 
 def test_update_installs_the_latest_tag_with_this_python(monkeypatch):
@@ -99,7 +99,7 @@ def test_update_installs_the_latest_tag_with_this_python(monkeypatch):
     monkeypatch.setattr(update.subprocess, "run", lambda *a, **k: SimpleNamespace(stdout="99.0.0\n", returncode=0))
     assert update.update() == 0
     assert commands == [[sys.executable, "-m", "pip", "install", "--upgrade",
-                         "git+https://github.com/kklouzal/TensorFold.git@v99.0.0"]]
+                         "git+https://github.com/kklouzal/ProviderOne.git@v99.0.0"]]
 
 
 def test_check_only_and_current_install_nothing(monkeypatch, capsys):
@@ -119,7 +119,7 @@ def test_editable_clone_fast_forwards_only_when_clean(monkeypatch, tmp_path):
     import uuid
 
     monkeypatch.setattr(uuid, "uuid4", lambda: SimpleNamespace(hex="a" * 32))
-    private = "refs/tensorfold/update/" + "a" * 32
+    private = "refs/providerone/update/" + "a" * 32
     base, raw, commit = "1" * 40, "2" * 40, "3" * 40
 
     def result(command, **kw):
@@ -132,7 +132,7 @@ def test_editable_clone_fast_forwards_only_when_clean(monkeypatch, tmp_path):
     assert update.update() == 0
     assert commands == [["git", "-C", str(tmp_path), "update-ref", "--no-deref", private, base, ""],
                         ["git", "-C", str(tmp_path), "fetch", "--no-tags",
-                         "https://github.com/kklouzal/TensorFold.git", "refs/tags/v99.0.0:" + private],
+                         "https://github.com/kklouzal/ProviderOne.git", "refs/tags/v99.0.0:" + private],
                         ["git", "-C", str(tmp_path), "merge", "--ff-only", commit],
                         ["git", "-C", str(tmp_path), "update-ref", "--no-deref", "-d", private, raw]]
     before = list(commands)
@@ -169,7 +169,7 @@ def test_update_shows_whats_new_from_the_new_tag(monkeypatch, capsys):
     assert update.update() == 0
     out = capsys.readouterr().out
     assert f"What's new since {__version__}" in out and "Faster everything" in out
-    assert fetched == ["https://raw.githubusercontent.com/kklouzal/TensorFold/v99.0.0/CHANGELOG.md"]
+    assert fetched == ["https://raw.githubusercontent.com/kklouzal/ProviderOne/v99.0.0/CHANGELOG.md"]
     assert update.SEEN.read_text() == "99.0.0"             # the first run after it stays quiet
 
 
@@ -192,14 +192,14 @@ def test_offline_the_notes_link_still_prints(capsys):
 
 
 def test_the_first_run_of_a_version_points_at_its_notes_once(monkeypatch):
-    monkeypatch.delenv("TENSORFOLD_NO_UPDATE_CHECK", raising=False)
-    assert f"TensorFold {__version__}" in update.first_run_notice()
+    monkeypatch.delenv("PROVIDERONE_NO_UPDATE_CHECK", raising=False)
+    assert f"ProviderOne {__version__}" in update.first_run_notice()
     assert update.first_run_notice() is None
     update.SEEN.write_text("0.0.1")
     assert "what's new" in update.first_run_notice()       # updated some other way
     update.SEEN.write_text("99.0.0")
     assert update.first_run_notice() is None               # a downgrade
-    monkeypatch.setenv("TENSORFOLD_NO_UPDATE_CHECK", "1")
+    monkeypatch.setenv("PROVIDERONE_NO_UPDATE_CHECK", "1")
     update.SEEN.write_text("0.0.1")
     assert update.first_run_notice() is None
 
@@ -209,7 +209,7 @@ def test_the_changelog_has_this_version():
     assert re.search(rf"^## {re.escape(__version__)} ", text, re.M), f"CHANGELOG.md needs a ## {__version__} section"
 
 
-@pytest.mark.parametrize("repo", [None, "ashhart/TensorFold", "another/TensorFold"])
+@pytest.mark.parametrize("repo", [None, "ashhart/TensorFold", "another/ProviderOne"])
 def test_legacy_or_foreign_release_cache_never_advertises_a_native_update(monkeypatch, repo):
     cached = {"tag": "v1.0.7", "checked": time.time()}
     if repo is not None:
@@ -223,8 +223,8 @@ def test_legacy_or_foreign_release_cache_never_advertises_a_native_update(monkey
 
     monkeypatch.setattr("urllib.request.urlopen", owned_release)
     assert update.latest_release() == "v0.6.6"
-    assert calls == ["https://api.github.com/repos/kklouzal/TensorFold/releases/latest"]
-    assert json.loads(update.CACHE.read_text())["repo"] == "kklouzal/TensorFold"
+    assert calls == ["https://api.github.com/repos/kklouzal/ProviderOne/releases/latest"]
+    assert json.loads(update.CACHE.read_text())["repo"] == "kklouzal/ProviderOne"
 
 
 @pytest.mark.parametrize("tag", [
@@ -242,8 +242,8 @@ def test_invalid_release_metadata_cannot_reach_git_or_pip(monkeypatch, tag, caps
     monkeypatch.setattr(update, "_editable_clone", _no_network)
     monkeypatch.setattr(update.subprocess, "call", _no_network)
     assert update.update(force=True) == 1
-    assert calls == ["https://api.github.com/repos/kklouzal/TensorFold/releases/latest"]
-    assert "could not resolve a published release for kklouzal/TensorFold" in capsys.readouterr().err
+    assert calls == ["https://api.github.com/repos/kklouzal/ProviderOne/releases/latest"]
+    assert "could not resolve a published release for kklouzal/ProviderOne" in capsys.readouterr().err
     assert not update.CACHE.exists()
 
 
@@ -253,7 +253,7 @@ def test_supported_version_tags_keep_their_exact_release_identity(monkeypatch, t
     assert update.latest_release() == tag
 
 
-@pytest.mark.parametrize("cached", [[], {}, {"repo": "kklouzal/TensorFold", "tag": "v1.0#main", "checked": 0}])
+@pytest.mark.parametrize("cached", [[], {}, {"repo": "kklouzal/ProviderOne", "tag": "v1.0#main", "checked": 0}])
 def test_invalid_cache_offline_stays_silent_without_a_branch_fallback(cached):
     update.CACHE.write_text(json.dumps(cached))
     assert update.latest_release() is None
@@ -264,7 +264,7 @@ def test_no_published_release_does_not_install_or_fetch_a_branch(monkeypatch, ca
     from urllib.error import HTTPError
 
     def missing(request, timeout):
-        assert request.full_url == "https://api.github.com/repos/kklouzal/TensorFold/releases/latest"
+        assert request.full_url == "https://api.github.com/repos/kklouzal/ProviderOne/releases/latest"
         raise HTTPError(request.full_url, 404, "No published releases", {}, None)
 
     monkeypatch.setattr("urllib.request.urlopen", missing)
@@ -289,8 +289,8 @@ def test_editable_update_uses_owned_release_despite_foreign_origin_and_local_tag
         return subprocess.run(["git", *map(str, args)], text=True, capture_output=True, check=True).stdout.strip()
 
     def identity(repo):
-        git("-C", repo, "config", "user.name", "TensorFold Test")
-        git("-C", repo, "config", "user.email", "tensorfold-test@example.invalid")
+        git("-C", repo, "config", "user.name", "ProviderOne Test")
+        git("-C", repo, "config", "user.email", "providerone-test@example.invalid")
         git("-C", repo, "config", "commit.gpgsign", "false")
         git("-C", repo, "config", "tag.gpgsign", "false")
 
@@ -332,7 +332,7 @@ def test_editable_update_uses_owned_release_despite_foreign_origin_and_local_tag
     assert update.update() == 0
     assert interleaved == [owned_commit]
     assert git("-C", clone, "rev-parse", "HEAD") == owned_commit
-    assert git("-C", clone, "for-each-ref", "--format=%(refname)", "refs/tensorfold/update") == ""
+    assert git("-C", clone, "for-each-ref", "--format=%(refname)", "refs/providerone/update") == ""
     assert (clone / "implementation.txt").read_text() == "Owned Python release"
     assert git("-C", clone, "rev-parse", "refs/tags/v99.0.0") == foreign_commit
     assert git("-C", clone, "remote", "get-url", "origin") == str(foreign)

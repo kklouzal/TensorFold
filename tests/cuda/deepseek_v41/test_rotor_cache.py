@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import rotorquant_q4_native as native
-from tensorfold.families.deepseek_v4.cuda.rotor_cache import RotorCache, live_rows
+from providerone.cuda.sm70 import rotorquant_q4_native as native
+from providerone.families.deepseek_v4.cuda.rotor_cache import RotorCache, live_rows
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 CUDA required")
@@ -147,9 +147,9 @@ def test_h64_masked_rotate_fault_on_replay_with_changed_validity(fault):
 
 
 def test_h64_packed_writer_bytes_survive_prefix_copy_and_restore():
-    from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-    from tensorfold.families.deepseek_v4.cuda.prefix import SlotState
-    from tensorfold.families.deepseek_v4.cuda.target import BLOCK, Pool
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+    from providerone.families.deepseek_v4.cuda.prefix import SlotState
+    from providerone.families.deepseek_v4.cuda.target import BLOCK, Pool
 
     device = "cuda"
     count, source = 132, 2
@@ -238,9 +238,9 @@ def test_h64_packed_writer_fault_on_replay_with_changed_validity(rows, fault):
 
 
 def _cold_fault(boundary):
-    from tensorfold.families.deepseek_v4.cuda.kernels.mu_packed import RING
-    from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
-    from tensorfold.families.deepseek_v4.cuda.target import Step, Target
+    from providerone.families.deepseek_v4.cuda.kernels.mu_packed import RING
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
+    from providerone.families.deepseek_v4.cuda.target import Step, Target
 
     tokens = 9
     rows = torch.zeros((tokens, 512), device="cuda", dtype=torch.float16)

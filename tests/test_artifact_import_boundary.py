@@ -4,7 +4,7 @@ from pathlib import Path
 import subprocess
 import sys
 
-import tensorfold
+import providerone
 
 from test_flashnext_gguf import fixture
 
@@ -15,24 +15,24 @@ def test_neutral_inventory_sidecar_and_unknown_family_need_no_backend(tmp_path):
     sidecar = tmp_path / "prepared"
     sidecar.mkdir()
     (sidecar / "config.json").write_text(json.dumps({"gguf_entrypoint": str(path)}))
-    package_file = Path(tensorfold.__file__).resolve()
+    package_file = Path(providerone.__file__).resolve()
     package_parent = package_file.parent.parent
     code = r'''
 import importlib.abc
 import sys
 sys.path.insert(0, sys.argv[1])
-blocked = ('torch', 'mlx', 'triton', 'tensorfold.cuda', 'tensorfold.families')
+blocked = ('torch', 'mlx', 'triton', 'providerone.cuda', 'providerone.families')
 class Block(importlib.abc.MetaPathFinder):
     def find_spec(self, fullname, path=None, target=None):
         if any(fullname == name or fullname.startswith(name + '.') for name in blocked):
             raise AssertionError('neutral artifact read imported ' + fullname)
 sys.meta_path.insert(0, Block())
-import tensorfold
+import providerone
 from pathlib import Path
-assert Path(tensorfold.__file__).resolve() == Path(sys.argv[3]).resolve()
-from tensorfold.gguf_file import GGUFCheckpoint, resolve_gguf
-from tensorfold.checkpoint_metadata import read_config
-from tensorfold.tensor_file import read_metadata_json
+assert Path(providerone.__file__).resolve() == Path(sys.argv[3]).resolve()
+from providerone.gguf_file import GGUFCheckpoint, resolve_gguf
+from providerone.checkpoint_metadata import read_config
+from providerone.tensor_file import read_metadata_json
 entry = resolve_gguf(sys.argv[2])
 assert read_metadata_json(sys.argv[2] + '/config.json')['gguf_entrypoint'] == str(entry)
 checkpoint = GGUFCheckpoint.open(entry)

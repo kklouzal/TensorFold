@@ -6,11 +6,11 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from tensorfold.cuda.kernels import qmm
-from tensorfold.cuda.requant import requantize
-from tensorfold.families.qwen3_5.cuda.weights import Plain
-from tensorfold.families.qwen3_5_moe.cuda.dflash import DFlash
-from tensorfold.families.qwen3_5_moe.dflash_metadata import DraftConfig, draft_weights
+from providerone.cuda.kernels import qmm
+from providerone.cuda.requant import requantize
+from providerone.families.qwen3_5.cuda.weights import Plain
+from providerone.families.qwen3_5_moe.cuda.dflash import DFlash
+from providerone.families.qwen3_5_moe.dflash_metadata import DraftConfig, draft_weights
 from tests.test_qwen36_dflash import config
 
 if not torch.cuda.is_available():

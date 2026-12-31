@@ -10,10 +10,10 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import prompt_precision
-from tensorfold.cuda.kernels.qmm import quantize_rows
-from tensorfold.cuda.nvfp4 import format as fmt
-from tensorfold.cuda.nvfp4.linear import Concat, Fp4Linear, Fp8BlockLinear, Fp8Linear, Mx8Linear
+from providerone.cuda import prompt_precision
+from providerone.cuda.kernels.qmm import quantize_rows
+from providerone.cuda.nvfp4 import format as fmt
+from providerone.cuda.nvfp4.linear import Concat, Fp4Linear, Fp8BlockLinear, Fp8Linear, Mx8Linear
 from kernel_inputs import fp4_weight
 
 
@@ -35,8 +35,8 @@ def _check_rows(lin, x):
 def test_slices_meet_in_part_with_the_clusters_bits(kind):
     """SM 8.9 has no clusters: K slices add through ``part`` and the reduce, in the clusters' order: the same bits."""
 
-    from tensorfold.cuda.kernels import qmm
-    from tensorfold.cuda.nvfp4 import linear
+    from providerone.cuda.kernels import qmm
+    from providerone.cuda.nvfp4 import linear
 
     n, k, m = 5120, 17408, 37                                                   # 4 slices (a down projection)
     if kind == "fp4":
@@ -82,7 +82,7 @@ def test_fp8_decode_is_the_dequantized_product_and_rows_are_independent(n, k):
 def _bf16_prompts(lin, x, ref):
     """bf16 prompts: the dequantized product within fp32 accumulation, a row's bits in any chunk and any tile."""
 
-    from tensorfold.cuda.nvfp4 import linear
+    from providerone.cuda.nvfp4 import linear
 
     with prompt_precision.using(False):                                   # bf16 whichever precision is the default
         got = lin.prefill(x)
@@ -185,7 +185,7 @@ def test_block_fp8_decode_is_exact_prompts_take_its_bits_and_fp8_prompts_track_i
 
 
 def test_block_fp8_and_bf16_concat_keeps_each_projection():
-    from tensorfold.families.qwen4_exp.cuda.bf16 import b16_from_rows, matmul
+    from providerone.families.qwen4_exp.cuda.bf16 import b16_from_rows, matmul
 
     w, s = _fp8b(200, 512, 3)
     a = Fp8BlockLinear.from_checkpoint(torch.from_numpy(w).cuda().view(torch.float8_e4m3fn),
@@ -204,7 +204,7 @@ def test_block_fp8_and_bf16_concat_keeps_each_projection():
 def test_fragment_order_in_row_chunks_matches_one_gather(monkeypatch):
     """The FP8 fragment layout built a chunk of rows at a time equals one gather over every row (rows past N zero)."""
 
-    from tensorfold.cuda.nvfp4 import linear
+    from providerone.cuda.nvfp4 import linear
 
     codes = torch.randint(0, 256, (450, 128), dtype=torch.uint8)
     whole = linear._fragment_order(codes, 512)                      # one chunk: 512 <= FRAGMENT_ROWS

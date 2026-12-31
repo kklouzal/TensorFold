@@ -8,8 +8,8 @@ import sys
 
 import pytest
 
-from tensorfold.cuda import local_store
-from tensorfold.cleanup import finish, rollback
+from providerone.cuda import local_store
+from providerone.cleanup import finish, rollback
 
 
 @pytest.mark.parametrize("options", [dict(master="0.0.0.0"), dict(master="192.0.2.1"), dict(master="remote.invalid"),

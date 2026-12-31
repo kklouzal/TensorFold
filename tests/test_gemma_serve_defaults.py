@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import pytest
 
-from tensorfold import cli, families, hub
-from tensorfold.families.gemma4 import CUDA_DRAFTER, cuda_serve_defaults
-from tensorfold.families.gemma4.cuda import capacity, e2b_metadata
+from providerone import cli, families, hub
+from providerone.families.gemma4 import CUDA_DRAFTER, cuda_serve_defaults
+from providerone.families.gemma4.cuda import capacity, e2b_metadata
 
 MEASURED = {"drafter_bits": 8, "draft_rows": 5}
 

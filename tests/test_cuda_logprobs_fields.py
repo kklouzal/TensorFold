@@ -90,7 +90,7 @@ def test_unaligned_probability_modes_fail_before_generation(tmp_path, fields):
 
 def test_split_utf8_probabilities_preserve_the_original_bytes():
     from tokenizers import Tokenizer, decoders, models
-    from tensorfold.server.probabilities import TokenBytes
+    from providerone.server.probabilities import TokenBytes
 
     tok = Tokenizer(models.WordLevel({"[UNK]": 0, "Ã": 1, "©": 2}, unk_token="[UNK]"))
     tok.decoder = decoders.ByteLevel()
@@ -102,7 +102,7 @@ def test_split_utf8_probabilities_preserve_the_original_bytes():
 
 def test_added_tokens_follow_the_bytelevel_decoder():
     from tokenizers import AddedToken, Tokenizer, decoders, models
-    from tensorfold.server.probabilities import TokenBytes
+    from providerone.server.probabilities import TokenBytes
 
     tok = Tokenizer(models.WordLevel({"[UNK]": 0}, unk_token="[UNK]"))
     tok.decoder = decoders.ByteLevel()

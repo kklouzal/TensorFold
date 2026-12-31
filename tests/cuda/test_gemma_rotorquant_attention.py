@@ -17,11 +17,11 @@ import pytest
 import torch
 from test_gemma_cuda_target import target
 
-from tensorfold.families.gemma4.cuda import attention, rotor_attention
-from tensorfold.families.gemma4.cuda.graphs import Graphs
-from tensorfold.families.gemma4.cuda.state import ROTOR_PREPARED, State
-from tensorfold.families.gemma4.cuda.weights import Config
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as rq
+from providerone.families.gemma4.cuda import attention, rotor_attention
+from providerone.families.gemma4.cuda.graphs import Graphs
+from providerone.families.gemma4.cuda.state import ROTOR_PREPARED, State
+from providerone.families.gemma4.cuda.weights import Config
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as rq
 
 DEV = torch.device("cuda")
 EPS = 1e-6

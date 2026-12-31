@@ -56,7 +56,7 @@ class PreparedTokenizer:
 
 def prepared_chat_template(directory, source="fixture"):
     """Actual captured template protocol, with isolated regular-file metadata."""
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     (directory / "tokenizer_config.json").write_text(json.dumps({"chat_template": source}))
     return ChatTemplate(directory)

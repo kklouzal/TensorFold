@@ -3,8 +3,8 @@ import threading
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
 from tests.test_cuda_admission import http_server, post
 from tests.cuda_http_fixtures import CALL, TOOLS, stream_calls
 from tests.text_tokenizer_fixture import TextTokenizer

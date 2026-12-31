@@ -11,9 +11,9 @@ torch = pytest.importorskip("torch")
 pytest.importorskip("transformers")
 pytest.importorskip("triton")
 from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM  # noqa: E402
-from tensorfold.families.gemma4.cuda import sparkulator_attention as candidate  # noqa: E402
-from tensorfold.families.gemma4.cuda.assistant_attention import assistant_native_reference  # noqa: E402
-from tensorfold.families.gemma4.sparkulator_metadata import global_gqa_workspace_bytes
+from providerone.families.gemma4.cuda import sparkulator_attention as candidate  # noqa: E402
+from providerone.families.gemma4.cuda.assistant_attention import assistant_native_reference  # noqa: E402
+from providerone.families.gemma4.sparkulator_metadata import global_gqa_workspace_bytes
 
 
 def model():
@@ -112,8 +112,8 @@ def test_wrong_stride_gradient_cpu_and_context_fail_without_fallback(monkeypatch
 
 @pytest.mark.parametrize("enabled", [False, True])
 def test_head_factory_selects_loader_before_upload_and_composes_native_reference(monkeypatch, enabled):
-    from tensorfold.families.gemma4.cuda import sparkulator
-    from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
+    from providerone.families.gemma4.cuda import sparkulator
+    from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
 
     cfg = SparkulatorConfig.from_dict(json.loads(
         (Path(__file__).parent / "fixtures/gemma4_sparkulator_26b_config.json").read_text()))
@@ -142,8 +142,8 @@ def test_head_factory_selects_loader_before_upload_and_composes_native_reference
 
 
 def test_enabled_context_refused_before_load_native_retains_full_architecture(monkeypatch):
-    from tensorfold.families.gemma4.cuda import sparkulator
-    from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
+    from providerone.families.gemma4.cuda import sparkulator
+    from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
 
     cfg = SparkulatorConfig.from_dict(json.loads(
         (Path(__file__).parent / "fixtures/gemma4_sparkulator_26b_config.json").read_text()))
@@ -164,8 +164,8 @@ def test_enabled_context_refused_before_load_native_retains_full_architecture(mo
 
 @pytest.mark.parametrize("options", [{"sampled_q": 1}, {"sampled_q": True, "block": 17}])
 def test_invalid_sampled_mode_fails_before_load(monkeypatch, options):
-    from tensorfold.families.gemma4.cuda import sparkulator
-    from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
+    from providerone.families.gemma4.cuda import sparkulator
+    from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
 
     cfg = SparkulatorConfig.from_dict(json.loads(
         (Path(__file__).parent / "fixtures/gemma4_sparkulator_26b_config.json").read_text()))
@@ -179,8 +179,8 @@ def test_invalid_sampled_mode_fails_before_load(monkeypatch, options):
 
 
 def test_unqualified_torch_git_blocks_enabled_before_load_and_keeps_native(monkeypatch):
-    from tensorfold.families.gemma4.cuda import sparkulator
-    from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig
+    from providerone.families.gemma4.cuda import sparkulator
+    from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig
 
     cfg = SparkulatorConfig.from_dict(json.loads(
         (Path(__file__).parent / "fixtures/gemma4_sparkulator_26b_config.json").read_text()))

@@ -8,11 +8,11 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip('torch')
-from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig  # noqa: E402
-from tensorfold.families.gemma4.cuda import dense_engine_storage as storage  # noqa: E402
-from tensorfold.families.gemma4.cuda import dense_loader  # noqa: E402
-from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402
-from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
+from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig  # noqa: E402
+from providerone.families.gemma4.cuda import dense_engine_storage as storage  # noqa: E402
+from providerone.families.gemma4.cuda import dense_loader  # noqa: E402
+from providerone.families.gemma4.cuda.e2b_target import E2BTarget  # noqa: E402
+from providerone.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
 
 FIXTURES = Path(__file__).parent / 'fixtures'
 
@@ -104,8 +104,8 @@ def test_header_refuses_partial_core_and_quantized_exclusion(monkeypatch):
 
 
 def setup_target(monkeypatch, raw, failure=None, install_failure=False, unsafe_load=False):
-    import tensorfold.checkpoint_metadata as metadata
-    from tensorfold.families.gemma4.cuda import e2b_runtime, e2b_policy, e2b_attention, e2b_norm
+    import providerone.checkpoint_metadata as metadata
+    from providerone.families.gemma4.cuda import e2b_runtime, e2b_policy, e2b_attention, e2b_norm
     calls = []
     weight = torch.nn.Parameter(torch.ones(8, 4, dtype=torch.bfloat16), requires_grad=False)
     embedding = SimpleNamespace(weight=weight)
@@ -155,14 +155,14 @@ def test_packed_loader_failure_preserves_primary_and_terminal_lease(monkeypatch,
     raw, _ = packed_fixture()
     primary = RuntimeError('loader failed')
     if marker:
-        primary._tensorfold_retained_owners = [object()]
+        primary._providerone_retained_owners = [object()]
     _, calls = setup_target(monkeypatch, raw, primary, unsafe_load=terminal)
     with pytest.raises(RuntimeError) as caught:
         E2BTarget(tmp_path)
     assert caught.value is primary
     assert calls == (['inspect', 'load'] if terminal else ['inspect', 'load', 'close'])
     if terminal:
-        assert any(isinstance(owner, E2BTarget) for owner in primary._tensorfold_retained_owners)
+        assert any(isinstance(owner, E2BTarget) for owner in primary._providerone_retained_owners)
 
 
 def test_packed_late_install_failure_drains_before_release(monkeypatch, tmp_path):
@@ -183,8 +183,8 @@ def test_incompatible_projection_refused_before_lease_or_load(monkeypatch, tmp_p
 
 
 def test_family_and_vision_metadata_use_same_dense_storage_gate():
-    from tensorfold.families.gemma4 import check_metadata
-    from tensorfold.vision.config import validate_vision_config
+    from providerone.families.gemma4 import check_metadata
+    from providerone.vision.config import validate_vision_config
     raw, _ = packed_fixture()
     check_metadata(raw)
     assert validate_vision_config(raw, 'gemma4') is raw['vision_config']
@@ -197,8 +197,8 @@ def test_family_and_vision_metadata_use_same_dense_storage_gate():
 
 @pytest.mark.parametrize('uma', [False, True])
 def test_capacity_charges_packed_staging_and_workspace_without_reuse_credit(monkeypatch, uma):
-    from tensorfold.cuda import capacity
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone.cuda import capacity
+    from providerone.families.gemma4.cuda import e2b_engine
     raw, inventory = packed_fixture()
     cfg = E2BConfig.from_checkpoint(raw)
     plan = storage.PackedStorage(1000, 200, 300, ((64, 64),), 16)
@@ -227,12 +227,12 @@ def test_capacity_charges_packed_staging_and_workspace_without_reuse_credit(monk
 
 
 def test_cli_family_modelopt_gate_and_full_precision_refusal(monkeypatch, tmp_path):
-    from tensorfold import families
-    from tensorfold.cuda import precision
-    from tensorfold.families.gemma4.cuda.e2b_engine import E2BEngine
-    import tensorfold.checkpoint_metadata as metadata
+    from providerone import families
+    from providerone.cuda import precision
+    from providerone.families.gemma4.cuda.e2b_engine import E2BEngine
+    import providerone.checkpoint_metadata as metadata
     raw, _ = packed_fixture()
-    family = families.Family('gemma4', 'Gemma 4', 'tensorfold.families.gemma4')
+    family = families.Family('gemma4', 'Gemma 4', 'providerone.families.gemma4')
     families.require_readable(family, raw)
     monkeypatch.setattr(metadata, 'read_config', lambda _: raw)
     with precision.using(precision.FULL), pytest.raises(ValueError, match='precision checkpoint'):
@@ -261,8 +261,8 @@ def test_missing_media_tensor_refused_by_allocation_free_native_schema(monkeypat
 
 
 def test_packed_host_cgroup_refusal_precedes_device_plan_and_target(monkeypatch):
-    from tensorfold.cuda import capacity
-    from tensorfold.families.gemma4.cuda import e2b_engine
+    from providerone.cuda import capacity
+    from providerone.families.gemma4.cuda import e2b_engine
     raw, _ = packed_fixture()
     cfg = E2BConfig.from_checkpoint(raw)
     plan = storage.PackedStorage(1000, 200, 300, ((64, 64),), 16)
@@ -278,10 +278,10 @@ def test_packed_host_cgroup_refusal_precedes_device_plan_and_target(monkeypatch)
 @pytest.mark.parametrize('retirement_fails,transport_fails', [(False, False), (True, False), (False, True)])
 def test_actual_loader_status_records_retirement_without_exception_annotations(monkeypatch, tmp_path, retirement_fails, transport_fails):
     import transformers
-    from tensorfold.families.gemma4.cuda import e2b_runtime
+    from providerone.families.gemma4.cuda import e2b_runtime
     raw, _ = packed_fixture()
     # This status test models the owned-manifest protocol, not publisher input.
-    (tmp_path/dense_loader.MANIFEST).write_text('{}')
+    (tmp_path/dense_loader.MANIFESTS[0]).write_text('{}')
     cfg = E2BConfig.from_checkpoint(raw)
     status = dense_loader.DenseLoadStatus()
     primary = RuntimeError('bind failed')
@@ -346,7 +346,7 @@ def test_actual_loader_status_records_retirement_without_exception_annotations(m
         assert frames and frames[0]['_native_cause'] is native_cause
         assert frames[0]['_native_context'] is native_context
         assert isinstance(caught.value.__cause__, MemoryError)
-    assert not hasattr(primary, '_tensorfold_retained_owners')
+    assert not hasattr(primary, '_providerone_retained_owners')
     assert status.safe_to_release is not (retirement_fails or transport_fails)
     assert not status.transferred
     assert calls == ([] if transport_fails else ['sync', 'reader-close'])

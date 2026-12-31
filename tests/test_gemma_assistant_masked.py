@@ -7,7 +7,7 @@ import pytest
 import torch
 from transformers.models.gemma4_assistant.modeling_gemma4_assistant import Gemma4AssistantMaskedEmbedder
 
-from tensorfold.families.gemma4.cuda.assistant_masked import TensorMaskedEmbedder, DeviceGreedyChain, device_greedy_chain
+from providerone.families.gemma4.cuda.assistant_masked import TensorMaskedEmbedder, DeviceGreedyChain, device_greedy_chain
 
 
 def native_embedder():
@@ -88,7 +88,7 @@ def test_device_packet_checks_every_flag_before_publishing_ids(flags):
 
 @torch.inference_mode()
 def test_device_recurrent_chain_native_math_one_readback_and_frozen_position(monkeypatch):
-    import tensorfold.cuda.sampling as sampling
+    import providerone.cuda.sampling as sampling
     from transformers import Gemma4AssistantConfig, Gemma4AssistantForCausalLM, Gemma4TextConfig
     from transformers.models.gemma4.modeling_gemma4 import Gemma4TextScaledWordEmbedding
     torch.manual_seed(37)

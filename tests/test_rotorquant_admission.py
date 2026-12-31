@@ -11,9 +11,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli, serve_options
-from tensorfold.families import qwen3_5, qwen4_exp
-from tensorfold.families.qwen4_exp import kv_formats
+from providerone import cli, serve_options
+from providerone.families import qwen3_5, qwen4_exp
+from providerone.families.qwen4_exp import kv_formats
 from tests.test_cuda_capacity import HEAD, Loaded, checkpoint, fake_runtime, small_config  # noqa: F401
 from tests.test_cuda_geometry import allocations  # noqa: F401
 from tests.test_cuda_growing_caches import weights
@@ -25,7 +25,7 @@ INCOMPATIBLE = tuple((name, peer) for name, peer in itertools.combinations(("int
 
 
 def _state(dtype, capacity=37, limit=128, *, world=1):
-    module = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    module = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     model = weights()
     model.meta = {"world": world}
     model.cfg.head_dim = 256
@@ -66,9 +66,9 @@ def test_configuration_lists_share_one_accelerator_free_format_authority():
     environment = os.environ.copy()
     environment["PYTHONPATH"] = str(root / "src")
     code = (
-        "import sys; from tensorfold import cli; "
-        "from tensorfold.families import qwen4_exp; "
-        "from tensorfold.families.qwen4_exp import kv_formats; "
+        "import sys; from providerone import cli; "
+        "from providerone.families import qwen4_exp; "
+        "from providerone.families.qwen4_exp import kv_formats; "
         "assert qwen4_exp.CUDA_KV_DTYPES is kv_formats.DTYPES; "
         "cli.build_parser(); assert 'torch' not in sys.modules; "
         "assert 'triton' not in sys.modules; assert 'scipy' not in sys.modules"
@@ -85,7 +85,7 @@ def test_descriptors_are_frozen_and_same_bits_do_not_mean_same_protocol():
         assert item.bits in (3, 4, 6, 7, 8) and item.group == 128 and item.scale_bytes == 4
         assert item.rotor.bits == item.bits and item.rotor.group == item.group
         assert item.rotor.scale_dtype == "float32"
-        from tensorfold.families.qwen4_exp.cuda.rotorquant_ref import variant_id
+        from providerone.families.qwen4_exp.cuda.rotorquant_ref import variant_id
         assert item.codec == variant_id(item.rotor.variant)
         assert item.handshake != kv_formats.get("int4").handshake
         assert item.handshake not in identifiers
@@ -115,8 +115,8 @@ def test_only_flash_next_cuda_accepts_the_new_cache_at_cli_validation(fmt):
 @pytest.mark.parametrize("capacity", [1, 37, 65])
 def test_exact_cache_storage_and_group_metadata_match_the_shared_geometry(fmt, capacity):
     import torch
-    from tensorfold.cuda.geometry import kv_bytes
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.cuda.geometry import kv_bytes
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
 
     cache = KVCache(capacity, 2, 256, "cpu", fmt.name)
     assert cache.format is fmt and cache.codec == fmt.codec and cache.bits == fmt.bits
@@ -133,7 +133,7 @@ def test_exact_cache_storage_and_group_metadata_match_the_shared_geometry(fmt, c
 
 @pytest.mark.torch
 def test_cache_and_family_configuration_names_stay_identical():
-    from tensorfold.families.qwen4_exp.cuda import kvcache
+    from providerone.families.qwen4_exp.cuda import kvcache
 
     assert kvcache.DTYPES is qwen4_exp.CUDA_KV_DTYPES
     assert kvcache.BITS_OF is kv_formats.BITS_OF
@@ -233,7 +233,7 @@ def test_same_bit_width_prefix_copy_rejects_different_codec_or_rotation(allocati
 def test_geometry_format_difference_equals_measured_live_cache_difference(
         allocations, monkeypatch, fmt, streams):  # noqa: F811
     import torch
-    from tensorfold.cuda import geometry
+    from providerone.cuda import geometry
 
     text = dict(small_config(), head_dim=256)
     count = 2 if streams == 1 else 1
@@ -255,7 +255,7 @@ def test_geometry_format_difference_equals_measured_live_cache_difference(
         legacy = geometry.indexed_stream_geometry(text, 4, 4, 8, mtp=True, kv_bits=4)
         # Exercise real host pointer serialization/allocation without executing
         # kernels; the allocation fixture uses opaque Triton type tags.
-        module = importlib.import_module("tensorfold.families.qwen4_exp.cuda.attn_multi")
+        module = importlib.import_module("providerone.families.qwen4_exp.cuda.attn_multi")
         byte_type = object()
         monkeypatch.setattr(module.tl, "uint8", byte_type, raising=False)
         model = weights()
@@ -283,7 +283,7 @@ def test_geometry_format_difference_equals_measured_live_cache_difference(
 @pytest.mark.parametrize("fmt", ROTOR, ids=lambda item: item.name)
 @pytest.mark.parametrize("head_dim", [64, 192, 384])
 def test_unsupported_head_dimension_is_refused_before_any_weights(tmp_path, fake_runtime, fmt, head_dim):  # noqa: F811
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     checkpoint(tmp_path, dict(small_config(), head_dim=head_dim), HEAD)
     calls, _ = fake_runtime
@@ -307,9 +307,9 @@ def test_production_format_requires_power_of_two_heads_without_restricting_legac
 @pytest.mark.parametrize("fmt", ROTOR, ids=lambda item: item.name)
 @pytest.mark.parametrize("streams", [1, 4])
 def test_actual_engine_uses_format_layout_for_window_admission(tmp_path, monkeypatch, fake_runtime, fmt, streams):  # noqa: F811
-    from tensorfold.cuda import geometry
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine, KEEP, KEEP_SERIAL
-    from tensorfold.families.qwen4_exp.cuda.prompt_plan import POINTS
+    from providerone.cuda import geometry
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine, KEEP, KEEP_SERIAL
+    from providerone.families.qwen4_exp.cuda.prompt_plan import POINTS
 
     text = dict(small_config(), head_dim=256)
     checkpoint(tmp_path, text, HEAD)
@@ -338,7 +338,7 @@ def test_actual_engine_uses_format_layout_for_window_admission(tmp_path, monkeyp
 @pytest.mark.parametrize("world", [1, 2])
 def test_numeric_status_wire_and_tp_peer_rows_match_fixed_admission(allocations, fmt, world):  # noqa: F811
     import torch
-    from tensorfold.cuda import geometry
+    from providerone.cuda import geometry
 
     state = _state(fmt.name, world=world)
     assert state.kv_status.dtype == torch.int32 and state.kv_status.shape == (2,)
@@ -364,8 +364,8 @@ def test_numeric_status_wire_and_tp_peer_rows_match_fixed_admission(allocations,
 @pytest.mark.parametrize("dtype,peer", INCOMPATIBLE)
 def test_two_ranks_reject_same_bits_with_different_codec_identity(fake_runtime, dtype, peer):  # noqa: F811
     import torch
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     class Exchange:
         def __init__(self, other=None):

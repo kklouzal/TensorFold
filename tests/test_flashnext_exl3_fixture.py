@@ -6,10 +6,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 from flashnext_exl3_fixture import EXPERT_WIDTHS, PROJECTIONS, write_checkpoint  # noqa: E402
-from tensorfold.cuda.exl3 import format as fmt  # noqa: E402
-from tensorfold.families.qwen4_exp import ram_experts  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.exl3_pack import Pack  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.weight_types import Config  # noqa: E402
+from providerone.cuda.exl3 import format as fmt  # noqa: E402
+from providerone.families.qwen4_exp import ram_experts  # noqa: E402
+from providerone.families.qwen4_exp.cuda.exl3_pack import Pack  # noqa: E402
+from providerone.families.qwen4_exp.cuda.weight_types import Config  # noqa: E402
 
 
 @pytest.mark.parametrize("mtp", [False,True])

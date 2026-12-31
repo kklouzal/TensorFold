@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.geometry import dflash2_geometry, dflash2_weights, draft_geometry, draft_ring_rows
+from providerone.cuda.geometry import dflash2_geometry, dflash2_weights, draft_geometry, draft_ring_rows
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so decode imports)
 
 pytestmark = pytest.mark.torch
@@ -124,7 +124,7 @@ def _engine(torch):
 def test_a_restored_state_reads_the_flat_drafters_window_after_the_ring_wrapped(allocations):  # noqa: F811
     import torch
 
-    decode = importlib.import_module("tensorfold.families.glm5_next.cuda.decode")
+    decode = importlib.import_module("providerone.families.glm5_next.cuda.decode")
     e = _engine(torch)
     flat, ring = FakeDrafter(torch, ring=False), FakeDrafter(torch, ring=True)
     assert ring.ring == 128
@@ -155,7 +155,7 @@ def test_a_restored_state_reads_the_flat_drafters_window_after_the_ring_wrapped(
 def test_a_saved_state_drops_the_window_and_a_ring_needs_one(allocations):  # noqa: F811
     import torch
 
-    decode = importlib.import_module("tensorfold.families.glm5_next.cuda.decode")
+    decode = importlib.import_module("providerone.families.glm5_next.cuda.decode")
     e = _engine(torch)
     ring = FakeDrafter(torch, ring=True)
     ring.add(20, tag=1)

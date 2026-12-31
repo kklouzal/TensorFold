@@ -9,10 +9,10 @@ import pytest
 
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import health
-from tensorfold.cuda.memory_gate import NoRoom
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server import metrics
+from providerone.cuda import health
+from providerone.cuda.memory_gate import NoRoom
+from providerone.cuda.scheduler import Scheduler
+from providerone.server import metrics
 from tests.test_cuda_server_disconnect import MESSAGES, app_for, post, serving
 
 ADMIT, PREFILL, SAMPLE, ROUND = 0.02, 0.03, 0.01, 0.002
@@ -90,10 +90,10 @@ def test_ttft_decomposes_into_contiguous_parts(tmp_path, stream):
     assert status == 200, text[:300]
     if stream:
         frames = [json.loads(line[6:]) for line in text.splitlines()
-                  if line.startswith("data: {") and '"tensorfold"' in line]
-        stats = frames[-1]["tensorfold"]
+                  if line.startswith("data: {") and '"providerone"' in line]
+        stats = frames[-1]["providerone"]
     else:
-        stats = json.loads(text)["tensorfold"]
+        stats = json.loads(text)["providerone"]
     assert stats["stats_version"] == 3 and "_first_token_at" not in stats
     assert all(stats[key] >= 0 for key in PARTS)
     assert stats["admit_s"] >= 2 * ADMIT                   # the held attempt's lookup is admission work, not waiting

@@ -22,17 +22,17 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.sampling import sample_rows  # noqa: E402
-from tensorfold.cuda.streams import PrefixCache, Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda import decode  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine, entry_end  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.forward import State  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.multi import MultiDecoder  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.prefill import CHUNK, prefill_chunk, prefill_state  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
+from providerone.cuda.sampling import sample_rows  # noqa: E402
+from providerone.cuda.streams import PrefixCache, Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda import decode  # noqa: E402
+from providerone.families.qwen3_5.cuda.decode import clone_state, draft_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen3_5.cuda.engine import KEEP_ONE, Qwen27Engine, entry_end  # noqa: E402
+from providerone.families.qwen3_5.cuda.forward import State  # noqa: E402
+from providerone.families.qwen3_5.cuda.multi import MultiDecoder  # noqa: E402
+from providerone.families.qwen3_5.cuda.prefill import CHUNK, prefill_chunk, prefill_state  # noqa: E402
+from providerone.families.qwen3_5.cuda.qmm_fast import prepare  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Attention, Config, GDN, Layer, QLinear, Weights  # noqa: E402
 from prefix_checks import same_bits  # noqa: E402
 
 V = 512

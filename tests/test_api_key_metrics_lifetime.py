@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from tensorfold.server import authentication, metrics
+from providerone.server import authentication, metrics
 
 
 @pytest.fixture

@@ -66,7 +66,7 @@ def _side(root, mode, reference=None, *, arrays=None, alter=None, host_fault=Non
                 record['teacher_profile'] = copy.deepcopy(profile)
                 record['coordinate_profile_identity'] = activation
             if group == 'child_native_records':
-                record['mapped_elfs'] = [{'name': 'tf_gguf_fixture', 'sha256': '7' * 64}]
+                record['mapped_elfs'] = [{'name': 'p1_gguf_fixture', 'sha256': '7' * 64}]
                 if native_fault:
                     native_fault(record)
             if record_fault:
@@ -74,7 +74,7 @@ def _side(root, mode, reference=None, *, arrays=None, alter=None, host_fault=Non
             item = {**_write(root, name, record), 'rank': rank}
             groups[group].append(item)
             authority_groups[group].append({**item, 'file': name.removeprefix('teacher/')})
-    authority = {'schema': 'tensorfold.owned-teacher-authority-v1', 'mode': mode, 'method': 'none',
+    authority = {'schema': 'providerone.owned-teacher-authority-v1', 'mode': mode, 'method': 'none',
                  'closed': True, 'finished': True, 'failed': False, 'cohort_complete': True, 'launch_exit': 0,
                  'input_sha256': 'd' * 64, 'reference_sha256': reference, 'input_ids': [5, 6], 'vocab': 4,
                  'widths': [1] * 4, 'teacher_ids': teacher_ids, 'frames': frames, 'runtime_sources': sources,
@@ -88,28 +88,28 @@ def _side(root, mode, reference=None, *, arrays=None, alter=None, host_fault=Non
     client = {'complete': True, 'client_protocol_passed': True, 'post_attempts': 1, 'mode': mode,
               'token_ids': authority['teacher_ids'], 'teacher_plan_sha256': 'd' * 64, 'teacher_client_sha256': 'f' * 64,
               'cached_tokens': 0, 'drafts': False, 'drafted': 0, 'accepted': 0}
-    model = {'schema': 'tensorfold.owned-teacher-model-result-v1', 'teacher_plan_sha256': 'd' * 64,
+    model = {'schema': 'providerone.owned-teacher-model-result-v1', 'teacher_plan_sha256': 'd' * 64,
              'teacher_client_sha256': 'f' * 64, 'launch_exit': 0, 'teacher_authority': authority_ref,
              'client_report': _write(root, 'teacher/teacher-client-report.json', client), **groups}
     _write(root, 'teacher/teacher-model-result.json', model)
     operation = {'teacher_plan': {'sha256': 'd' * 64}, 'teacher_client': {'sha256': 'f' * 64},
                  'model_assets': ['same-actual-checkpoint'], 'frontend_assets': ['same-actual-frontend'],
                  'frontend_root': '/frontend/same', 'model_entrypoint': '/models/same', 'execution_manifest': None}
-    inner = {'schema': 'tensorfold.owned-teacher-operation-result-v1', 'mode': 'owned-teacher-model-v1',
+    inner = {'schema': 'providerone.owned-teacher-operation-result-v1', 'mode': 'owned-teacher-model-v1',
              'source_commit': ('1' if mode == 'capture' else '2') * 40, 'image_id_declared': image or 'sha256:' + '3' * 64,
              'operation': operation, 'source_after_match': True, 'content_binding_complete': True,
              'content_binding': _write(root, 'model-content-binding.json', {'completed': True}),
              'parent_cuda_uninitialized': True, 'model_result': model, 'primary_error': None, 'post_errors': [],
              'scope': 'synthetic CPU boundary fixture'}
     _write(root, 'owned-teacher-operation-result.json', inner)
-    host = {'schema': 'tensorfold.native-contract-host-result-v1', 'report_complete': True, 'source_match': True,
+    host = {'schema': 'providerone.native-contract-host-result-v1', 'report_complete': True, 'source_match': True,
             'health_match': True, 'primary_error': None, 'cleanup_errors': [], 'attach_exit': 0,
             'container': {'Image': inner['image_id_declared'], 'State': {'Status': 'exited', 'Running': False, 'Pid': 0, 'ExitCode': 0, 'OOMKilled': False}},
             'inner': inner}
     if host_fault:
         host_fault(host)
     host_ref = _write(root, 'host-result.json', host)
-    completion = {'schema': 'tensorfold.owned-teacher-completion-v1', 'host_result_sha256': host_ref['sha256'],
+    completion = {'schema': 'providerone.owned-teacher-completion-v1', 'host_result_sha256': host_ref['sha256'],
                   'authority_sha256': authority_ref['sha256'], 'host_cli_exit': 0,
                   'operation_gate_sha256': '4' * 64, 'review_sha256': '5' * 64, 'terminal_observation_sha256': '6' * 64}
     if completion_fault:
@@ -217,7 +217,7 @@ def test_nonfinite_vectors_are_not_summarized_as_quality(tmp_path):
 
 def test_comparison_cli_binds_input_and_preserves_diagnostic_status(tmp_path):
     first, second = _pair(tmp_path)
-    data = {'schema': 'tensorfold.owned-teacher-comparison-input-v1', 'reference': first, 'replay': second, 'read_timeout_s': 10}
+    data = {'schema': 'providerone.owned-teacher-comparison-input-v1', 'reference': first, 'replay': second, 'read_timeout_s': 10}
     path = tmp_path / 'input.json'
     path.write_text(json.dumps(data))
     out = tmp_path / 'result'
@@ -390,17 +390,17 @@ def test_actual_activation_identity_requires_sha256_before_normalization(tmp_pat
 # Normal RN controller evidence is deliberately independent of closed-client
 # fixtures above: no teacher-client/model-result/typed Host files are supplied.
 def _standalone(root, mode, reference=None, method=None, fault=None, arrays=None,
-                down_method='tensorfold', iq2_source='active-frame', prefill_method='tensorfold'):
+                down_method='providerone', iq2_source='active-frame', prefill_method='providerone'):
     _side(root, mode, reference, arrays=arrays)
     authority_path = root / 'teacher/teacher-authority.json'
     a = json.loads(authority_path.read_text())
     base = ['owned-etp4-native-slots-v1', 8, 4, 512, 640, 2560, 11, 32, 4096, False, 'grouped-v1']
     selector = ['owned-onecat-gu-current-down-v1', method, 117976064, 67108864, 'reference-grouped4']
-    if down_method != 'tensorfold':
+    if down_method != 'providerone':
         selector += ['down', down_method]
     if iq2_source != 'active-frame':
         selector += ['iq2-source', iq2_source]
-    if prefill_method != 'tensorfold':
+    if prefill_method != 'providerone':
         selector += ['prefill', prefill_method]
     plan_id = base + (['grouped-gate-up', 4] if method is None else
                      ['owned-onecat-active-frame-current-down-v1', selector])
@@ -417,7 +417,7 @@ def _standalone(root, mode, reference=None, method=None, fault=None, arrays=None
     for f in a['frames']:
         f['execution_family'] = family
         f['kv_identity'] = copy.deepcopy(semantic['state_kv_identity'])
-    plan = {'schema': 'tensorfold.owned-teacher-plan-v1', 'mode': mode, 'vocab': 4,
+    plan = {'schema': 'providerone.owned-teacher-plan-v1', 'mode': mode, 'vocab': 4,
             'context': 262144, 'input_ids': a['input_ids'], 'identity': a['declared_identity'],
             'max_frames': 4, 'reference': None, 'read_timeout_s': 30}
     plan_ref = _write(root, 'operator/teacher-plan.json', plan)
@@ -429,29 +429,29 @@ def _standalone(root, mode, reference=None, method=None, fault=None, arrays=None
         startup = {'rank': rank, 'teacher_profile': p, 'plan_identity': plan_id,
                    'teacher_server_instance_id': 'instance', 'runtime_cli_sha256': '1' * 64,
                    'coordinate_profile_identity': profile['coordinate_profile_identity']}
-        paths = ['/cache/tf_gguf_fixture.so']
+        paths = ['/cache/p1_gguf_fixture.so']
         if method is None:
             startup['grouped_gate_up'] = {'requested_rows': 4, 'actual_rows': 4}
         else:
-            onecat_gu = method != 'tensorfold'
+            onecat_gu = method != 'providerone'
             origins = {'gate_up': {'path': paths[0]}, 'down': {'path': paths[0]}}
             if onecat_gu:
-                paths += ['/cache/tf_onecat_gu_fixture.so', '/cache/tf_onecat_pack_fixture.so']
+                paths += ['/cache/p1_onecat_gu_fixture.so', '/cache/p1_onecat_pack_fixture.so']
                 origins.update(gate_up={'path': paths[1]}, packer={'path': paths[2]})
-            if down_method != 'tensorfold':
-                paths.append('/cache/tf_onecat_down_fixture.so')
+            if down_method != 'providerone':
+                paths.append('/cache/p1_onecat_down_fixture.so')
                 origins['q8_down'] = {'path': paths[-1]}
             if iq2_source != 'active-frame':
-                paths.append('/cache/tf_onecat_gu_raw_iq2_fixture.so')
+                paths.append('/cache/p1_onecat_gu_raw_iq2_fixture.so')
                 origins['raw_iq2_gate_up'] = {'path': paths[-1]}
-            startup['onecat_experts'] = {'schema': 'tensorfold.private-onecat-frame-binding-v1', 'rank': rank, 'world': 8,
+            startup['onecat_experts'] = {'schema': 'providerone.private-onecat-frame-binding-v1', 'rank': rank, 'world': 8,
                 'status': 'prepared-execution-eligible', 'record': {
-                    'schema': 'tensorfold.onecat-active-frame-owner-v1', 'enabled': True, 'closed': False,
+                    'schema': 'providerone.onecat-active-frame-owner-v1', 'enabled': True, 'closed': False,
                     'profile': {'policy': 'owned-onecat-active-frame-current-down-v1', 'method': method,
                                 'down_method': down_method, 'iq2_source': iq2_source,
                                 'prefill_method': prefill_method,
-                                'down_format_policy': {'20': down_method, '42': 'tensorfold'},
-                                'mtp_provider': 'tensorfold-fp32-mtp',
+                                'down_format_policy': {'20': down_method, '42': 'providerone'},
+                                'mtp_provider': 'providerone-fp32-mtp',
                                 'banks': 48, 'additional_device_bytes': 117976064 if onecat_gu else 0,
                                 'frame_slab_bytes': 117964800 if onecat_gu else 0,
                                 'shared_lookup_bytes': 11264 if onecat_gu else 0, 'packer_workspace_bytes': 0,
@@ -497,19 +497,19 @@ def _standalone(root, mode, reference=None, method=None, fault=None, arrays=None
         'after': _write(root, 'client/stats-after/result.json', stats),
         'request': _write(root, 'client/one-short/request.json', {'method': 'POST', 'url': 'http://localhost/v1/completions', 'body': body}),
         'exchange': _write(root, 'client/one-short/exchange.json', {'complete': True, 'cancelled_by_client': False, 'status': 200}),
-        'post': _write(root, 'client/one-short/result.json', {'tensorfold': {'token_ids': a['teacher_ids'], 'drafts': False,
+        'post': _write(root, 'client/one-short/result.json', {'providerone': {'token_ids': a['teacher_ids'], 'drafts': False,
                  'drafted': 0, 'accepted': 0, 'cached': 0}, 'usage': {'prompt_tokens': 2, 'completion_tokens': 4}})}
-    records['completion'] = _write(root, 'completion.json', {'schema': 'tensorfold.owned-teacher-completion-v1',
+    records['completion'] = _write(root, 'completion.json', {'schema': 'providerone.owned-teacher-completion-v1',
         'host_result_sha256': records['host']['sha256'], 'authority_sha256': authority['sha256'], 'host_cli_exit': 0,
         'operation_gate_sha256': '4' * 64, 'review_sha256': '5' * 64, 'terminal_observation_sha256': '6' * 64})
     return {'root': str(root), 'files': records}
 
 
-@pytest.mark.parametrize('method,iq2_source', [('tensorfold', 'active-frame'),
-    ('tensorfold-fp32-epilogue', 'active-frame'), ('tensorfold-fp32-epilogue', 'raw'),
+@pytest.mark.parametrize('method,iq2_source', [('providerone', 'active-frame'),
+    ('providerone-fp32-epilogue', 'active-frame'), ('providerone-fp32-epilogue', 'raw'),
     ('onecat-half-epilogue', 'active-frame'), ('onecat-half-epilogue', 'raw')])
-@pytest.mark.parametrize('down_method', ['tensorfold', 'onecat-q8-slots'])
-@pytest.mark.parametrize('prefill_method', ['tensorfold', 'candidate'])
+@pytest.mark.parametrize('down_method', ['providerone', 'onecat-q8-slots'])
+@pytest.mark.parametrize('prefill_method', ['providerone', 'candidate'])
 def test_standalone_candidate_diagnostic_uses_real_normal_controller_artifacts(tmp_path, method, down_method, iq2_source, prefill_method):
     a = _standalone(tmp_path / 'ref', 'capture')
     b = _standalone(tmp_path / 'candidate', 'replay', a['files']['authority']['sha256'], method,
@@ -530,7 +530,7 @@ def test_standalone_candidate_diagnostic_uses_real_normal_controller_artifacts(t
 
 def test_standalone_quality_reports_logit_drift_separately_from_teacher_probabilities(tmp_path):
     a = _standalone(tmp_path / 'ref', 'capture')
-    method = 'tensorfold-fp32-epilogue'
+    method = 'providerone-fp32-epilogue'
     shifted = [np.array([1., 2., 2., 1.], dtype='<f4') for _ in range(4)]
     b = _standalone(tmp_path / 'candidate', 'replay', a['files']['authority']['sha256'], method, arrays=shifted)
     report = quality.compare_owned_candidate_teacher(a, b, method=method, read_timeout_s=30)
@@ -554,7 +554,7 @@ def test_standalone_quality_reports_logit_drift_separately_from_teacher_probabil
 ])
 def test_standalone_candidate_inspect_validates_array_and_nested_json_before_vectors(tmp_path, monkeypatch, raw, error):
     a = _standalone(tmp_path / 'ref', 'capture')
-    method = 'tensorfold-fp32-epilogue'
+    method = 'providerone-fp32-epilogue'
     b = _standalone(tmp_path / 'candidate', 'replay', a['files']['authority']['sha256'], method)
     reference = b['files']['inspect']
     (Path(b['root']) / reference['file']).write_bytes(raw)
@@ -566,7 +566,7 @@ def test_standalone_candidate_inspect_validates_array_and_nested_json_before_vec
 
 def test_standalone_candidate_array_support_does_not_weaken_object_records(tmp_path, monkeypatch):
     a = _standalone(tmp_path / 'ref', 'capture')
-    method = 'tensorfold-fp32-epilogue'
+    method = 'providerone-fp32-epilogue'
     b = _standalone(tmp_path / 'candidate', 'replay', a['files']['authority']['sha256'], method)
     b['files']['runtime'] = _write(Path(b['root']), b['files']['runtime']['file'], [])
     monkeypatch.setattr(quality, '_owned_comparison_vector', lambda *a, **k: pytest.fail('invalid object reached NPY'))
@@ -581,14 +581,14 @@ def test_standalone_candidate_array_support_does_not_weaken_object_records(tmp_p
     ('completion', lambda x: x.update(host_cli_exit=1)),
     ('seal', lambda x: x.update(App='sha256:' + '9' * 64)),
     ('source_after', lambda x: x.update(all_match=False)),
-    ('post', lambda x: x['tensorfold'].update(cached=1)),
+    ('post', lambda x: x['providerone'].update(cached=1)),
     ('after', lambda x: x['server'].update(instance_id='replacement')),
     ('origins', lambda x: x.update(workers=x['workers'][:-1])),
     ('runtime', lambda x: x['capacity_plan']['execution_profile_binding'].update(identity='other-model')),
 ])
 def test_standalone_candidate_rejects_incomplete_or_unrelated_evidence_before_npy(tmp_path, monkeypatch, key, change):
     a = _standalone(tmp_path / 'ref', 'capture')
-    method = 'tensorfold-fp32-epilogue'
+    method = 'providerone-fp32-epilogue'
     b = _standalone(tmp_path / 'candidate', 'replay', a['files']['authority']['sha256'], method)
     path = Path(b['root']) / b['files'][key]['file']
     value = json.loads(path.read_text())
@@ -601,7 +601,7 @@ def test_standalone_candidate_rejects_incomplete_or_unrelated_evidence_before_np
 
 @pytest.mark.parametrize('fault', ['method', 'missing', 'rank-semantic', 'producer', 'plan'])
 def test_standalone_candidate_explicit_delta_and_all_rank_linkage(tmp_path, monkeypatch, fault):
-    method = 'tensorfold-fp32-epilogue'
+    method = 'providerone-fp32-epilogue'
     def mutate(kind, rank, value):
         if kind != 'startup' or rank != 7:
             return

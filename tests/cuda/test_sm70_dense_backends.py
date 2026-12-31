@@ -5,7 +5,7 @@ import threading
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import dense_backends as dense
+from providerone.cuda.sm70 import dense_backends as dense
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available()
     or torch.cuda.get_device_capability() != (7, 0), reason='requires actual SM70')

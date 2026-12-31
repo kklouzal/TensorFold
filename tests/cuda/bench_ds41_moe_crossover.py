@@ -26,7 +26,7 @@ sys.path[:0] = [HERE, HERE.rsplit("/", 1)[0]]
 from test_sm70_ds41_decode_moe import ordered  # noqa: E402
 from test_sm70_onecat_ds41 import bank, checkpoint  # noqa: E402
 
-from tensorfold.cuda.sm70 import ds41_decode_moe as em, ds41_lattice_moe as lat  # noqa: E402
+from providerone.cuda.sm70 import ds41_decode_moe as em, ds41_lattice_moe as lat  # noqa: E402
 
 E, LOCAL, TOP, REPS = 384, 192, 6, 10
 MS = (32, 48, 64, 65, 80, 96, 112, 127, 128, 160, 192, 224, 256, 320, 384, 448, 512, 768, 1024)

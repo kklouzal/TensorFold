@@ -7,10 +7,10 @@ import pytest
 import torch
 
 from test_flashnext_sm70_family import _small_weights
-from tensorfold.cuda.sm70 import family_ops
-from tensorfold.families.qwen4_exp.cuda import forward as target, glue
-from tensorfold.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.cuda.sm70 import family_ops
+from providerone.families.qwen4_exp.cuda import forward as target, glue
+from providerone.families.qwen4_exp.cuda.dspark_taps import TapWorkspace
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 target tap gate")
 

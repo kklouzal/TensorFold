@@ -10,9 +10,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.cancellation import RequestCancelled
-from tensorfold.server.errors import CapacityError
+from providerone.cuda.scheduler import Scheduler
+from providerone.server.cancellation import RequestCancelled
+from providerone.server.errors import CapacityError
 from test_flashnext_tp_scheduler import cohort as _cohort
 
 cohort = _cohort
@@ -227,7 +227,7 @@ def test_waiting_principal_bytes_use_actual_auth_scope_without_consuming_other_p
 
 
 def test_queue_deadline_retires_without_gpu_and_does_not_poll_expired_cpu_owner(monkeypatch):
-    import tensorfold.cuda.scheduler as source
+    import providerone.cuda.scheduler as source
 
     clock = [100.]
     monkeypatch.setattr(source.time, "monotonic", lambda: clock[0])
@@ -346,7 +346,7 @@ def test_unknown_admission_callback_failure_is_contained_before_numerical_work(f
 
 
 def test_fifo_ticket_and_policy_reach_all_eight_actual_tp_controls(cohort):
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
 
     store = cohort[0].comm.store
     def wait(keys, duration):
@@ -386,10 +386,10 @@ def test_fifo_ticket_and_policy_reach_all_eight_actual_tp_controls(cohort):
 
 
 def test_valid_shaped_peer_request_drift_is_rejected_before_any_gpu_slot(monkeypatch):
-    from tensorfold.cuda.scheduler import AdmissionStatus
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.input_preparation import install_input_preparation
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.cuda.scheduler import AdmissionStatus
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.input_preparation import install_input_preparation
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
     from test_flashnext_tp_scheduler import Decoder as PeerDecoder
     from test_input_preparation import Store
 
@@ -406,7 +406,7 @@ def test_valid_shaped_peer_request_drift_is_rejected_before_any_gpu_slot(monkeyp
         peer = TensorParallelDecoder(decoder, NS(_abort_comm=False))
         peer.configure_admission_policy("fifo")
         peers.append(peer)
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", store.abort)
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", store.abort)
     source = Stream([4], 2)
     source.admission_ticket = 7
     source.admission_status = AdmissionStatus(7, 100., 100, None)
@@ -465,9 +465,9 @@ def test_common_restore_publication_retries_without_manufacturing_a_wake_or_new_
 
 
 def test_waiting_failure_frame_retirement_follows_positive_actor_retirement():
-    from tensorfold.cuda.output_mailbox import OutputMailbox
-    from tensorfold.cuda.scheduler import AdmissionStatus
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.output_mailbox import OutputMailbox
+    from providerone.cuda.scheduler import AdmissionStatus
+    from providerone.cuda.streams import Stream
 
     decoder = Decoder()
     decoder.retirement_ready.clear()
@@ -475,7 +475,7 @@ def test_waiting_failure_frame_retirement_follows_positive_actor_retirement():
     calls = []
     def retired(error):
         assert decoder.retirement_ready.is_set()
-        assert error.__dict__["_tensorfold_request_state_retired"] is True
+        assert error.__dict__["_providerone_request_state_retired"] is True
         calls.append(error)
         return error
     scheduler.serving_profiles = NS(error_outcome=retired, failure=None)

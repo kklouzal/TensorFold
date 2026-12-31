@@ -26,7 +26,7 @@ def request(kind="short", maximum=3):
 
 
 def statistics(capacity=2):
-    return {"object": "tensorfold.stats", "server": {"instance_id": "unchanged"},
+    return {"object": "providerone.stats", "server": {"instance_id": "unchanged"},
             "model": {"id": "target", "aliases": [], "context_length": 32, "kv_dtype": "int8"},
             "totals": {"cancelled": 0},
             "load": {"requests_in_flight": 0, "requests_running": 0, "requests_waiting": 0},
@@ -59,7 +59,7 @@ class Service:
         self.seen = []
 
     def runtime(self):
-        return {"object": "tensorfold.runtime", "context_tokens": 32,
+        return {"object": "providerone.runtime", "context_tokens": 32,
                 "capacity_plan": statistics()["capacity_plan"],
                 "execution": {"epoch": self.generations, "effective": copy.deepcopy(self.settings)},
                 "sessions": {"allocated_slots": self.capacity, "retained": min(self.capacity, len(self.kept)) if self.keep else 0,
@@ -77,7 +77,7 @@ class Service:
             if path == "/v1/runtime":
                 if body is not None:
                     self.settings.update(body)
-                    result = {"object": "tensorfold.runtime.update"}
+                    result = {"object": "providerone.runtime.update"}
                 else:
                     result = self.runtime()
             elif path == "/v1/tokenize":
@@ -120,7 +120,7 @@ class Service:
                                     "finish_reason": "stop" if name == "stop" else "length"}],
                       "usage": {"prompt_tokens": count, "completion_tokens": body["max_tokens"],
                                 "total_tokens": count + body["max_tokens"]},
-                      "tensorfold": {"token_ids": list(range(body["max_tokens"])), "cached": max(0, count - 1)}}
+                      "providerone": {"token_ids": list(range(body["max_tokens"])), "cached": max(0, count - 1)}}
             (directory / "response.raw").write_text(json.dumps(result))
             return result
         finally:
@@ -238,7 +238,7 @@ def test_early_eos_never_claims_actual_context_exhaustion(monkeypatch, tmp_path)
         if body is not None and kwargs.get("path") is None and body["messages"][0]["content"] == "exact":
             value["choices"][0]["finish_reason"] = "stop"
             value["usage"].update(completion_tokens=2, total_tokens=31)
-            value["tensorfold"]["token_ids"] = [0, 1]
+            value["providerone"]["token_ids"] = [0, 1]
             (self.out / label / "response.raw").write_text(json.dumps(value))
         return value
 
@@ -483,12 +483,12 @@ def correctness_service(fault=None, *, long_capacity=0, allowance=64):
                             length = max(0, length - 1)
                         slots.append({"slot": index, "slot_generation": 1, "request_active": index in active,
                                       "target_cached_length": length, "history_poisoned": False})
-                    return self.respond({"object": "tensorfold.runtime", "context_tokens": 4096,
+                    return self.respond({"object": "providerone.runtime", "context_tokens": 4096,
                         "reading_contract": "advisory_host_snapshot_no_gpu_synchronization",
                         "sessions": {"retained": 0, "active": len(active), "decode": len(active), "prefill": 0},
                         "placement": {"slots": slots, "active_request_slots": len(active)},
                         "execution": {"effective": {"proposal_limit": 4}}})
-                return self.respond({"object": "tensorfold.runtime", "context_tokens": 4096,
+                return self.respond({"object": "providerone.runtime", "context_tokens": 4096,
                     "sessions": {"retained": 0, "active": 0, "decode": 0, "prefill": 0},
                     "placement": {"slots": []}, "execution": {"effective": {}}})
             row = statistics(capacity=long_capacity or 1)
@@ -543,7 +543,7 @@ def correctness_service(fault=None, *, long_capacity=0, allowance=64):
                 if fault == "sse-dispatch":
                     stats["drafts"] = False
                 frame = {"choices": [{"index": 0, "delta": {"content": text}, "finish_reason": finish}],
-                         "usage": usage, "tensorfold": stats}
+                         "usage": usage, "providerone": stats}
                 if fault == "sse-parity":
                     frame["choices"][0]["delta"]["content"] = "different"
                 raw = b": retained comment\n\ndata: " + json.dumps(frame).encode() + b"\n\n"
@@ -553,7 +553,7 @@ def correctness_service(fault=None, *, long_capacity=0, allowance=64):
                     raw += b"data: [DONE]\n\n"
                 return self.respond(raw, "text/event-stream")
             self.respond({"choices": [{"index": 0, "message": {"role": "assistant", "content": text},
-                                       "finish_reason": finish}], "usage": usage, "tensorfold": stats})
+                                       "finish_reason": finish}], "usage": usage, "providerone": stats})
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
     worker = threading.Thread(target=server.serve_forever, kwargs={"poll_interval": .01})
@@ -738,7 +738,7 @@ def test_supplied_long_derives_capacity_and_accepts_semantic_eos_without_claimin
     for pair in result["cases"].values():
         assert pair["serial"]["choices"][0]["finish_reason"] == "stop"
         assert pair["serial"]["usage"]["completion_tokens"] < 64
-        assert pair["serial"]["tensorfold"]["cached"] == 0
+        assert pair["serial"]["providerone"]["cached"] == 0
         assert len(pair["prompt_token_ids_sha256"]) == 64
     assert all(row["sha256"] for row in result["oracles"].values())
 

@@ -12,18 +12,18 @@ torch = pytest.importorskip("torch")
 
 from test_gemma_cuda_vision_contracts import configuration, patches
 
-from tensorfold.cuda.geometry import UnitCosts
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.gemma4.cuda.vision import (
+from providerone.cuda.geometry import UnitCosts
+from providerone.cuda.streams import Stream
+from providerone.families.gemma4.cuda.vision import (
     GemmaCudaVision,
     PreparedGemmaVision,
     ProcessorGeometry,
     VisionFrame,
     _frame,
 )
-from tensorfold.families.gemma4.sm70 import engine as E
-from tensorfold.families.gemma4.sm70 import vision as V
-from tensorfold.families.gemma4.sm70.ops import OP_FORWARD, OP_TOWER, T_ENCODE, T_FREE
+from providerone.families.gemma4.sm70 import engine as E
+from providerone.families.gemma4.sm70 import vision as V
+from providerone.families.gemma4.sm70.ops import OP_FORWARD, OP_TOWER, T_ENCODE, T_FREE
 
 
 def emulated_fp16_linear(x, weight):
@@ -358,8 +358,8 @@ def test_media_admission_refuses_scoring_and_requires_the_tower():
 def test_serve_vision_options_reach_the_sm70_engine_and_set_sub_options_are_refused(monkeypatch, tmp_path):
     import argparse
 
-    from tensorfold import families, serve_options
-    from tensorfold.families import gemma4
+    from providerone import families, serve_options
+    from providerone.families import gemma4
 
     made = {}
     monkeypatch.setattr(families, "read_config", lambda _: {})

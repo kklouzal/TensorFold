@@ -4,8 +4,8 @@ import json
 import random
 import sys
 
-from tensorfold.cuda import prompt_reuse
-from tensorfold.cuda.prompt_reuse import PromptReuse
+from providerone.cuda import prompt_reuse
+from providerone.cuda.prompt_reuse import PromptReuse
 
 TEXTS = ["", "plain words", 'a "quoted" \\ path\n\t', "caf\u00e9 \u20ac", "\U0001f600 wide", "\ud83d", '{"messages": [{}]}', "}, {", "]}",
          "\x00\x1f", "data:image/png;base64,AAAA", "\\u0041"]

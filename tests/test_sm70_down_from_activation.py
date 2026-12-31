@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gguf_ops
+from providerone.cuda.sm70 import gguf_ops
 
 
 def frame(module):

@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from tensorfold.engine.model_identity import capture_shared_model_identity
+from providerone.engine.model_identity import capture_shared_model_identity
 
 
 class Exchange:

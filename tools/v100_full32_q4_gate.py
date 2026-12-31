@@ -27,12 +27,12 @@ else:
 
 require, fields, absolute, asset, read, object_json = (ordinary.require, ordinary.fields,
     ordinary.absolute, ordinary.asset, ordinary.read, ordinary.object_json)
-SCHEMA = 'tensorfold.full32-q4-capacity-operation-v1'
-RESULT_SCHEMA = 'tensorfold.full32-q4-capacity-result-v1'
-RANK_SCHEMA = 'tensorfold.full32-q4-capacity-rank-v1'
+SCHEMA = 'providerone.full32-q4-capacity-operation-v1'
+RESULT_SCHEMA = 'providerone.full32-q4-capacity-result-v1'
+RANK_SCHEMA = 'providerone.full32-q4-capacity-rank-v1'
 CODEC = 'rotorquant-iso4-sm70-v1'
 CONTRACT = 'full-window-physical-headroom-v1'
-ROOT_GO_SCHEMA = 'tensorfold.full32-q4-capacity-Root-GO-v1'
+ROOT_GO_SCHEMA = 'providerone.full32-q4-capacity-Root-GO-v1'
 C36 = frozenset({(role, n*rows, n) for n in (1,2,4,8,16,24)
     for rows in (range(1,6) if n==1 else (1,5)) for role in ('verify','mtp')} |
     {('verify',28,8),('mtp',28,8),*(('mtp',n,n) for n in (3,5,6,7))})
@@ -42,7 +42,7 @@ OPERATION_LIMIT = 1 << 20
 
 
 def profile_preparation(profile):
-    require(type(profile) is dict and profile.get('schema') == 'tensorfold.execution-profile-manifest'
+    require(type(profile) is dict and profile.get('schema') == 'providerone.execution-profile-manifest'
         and type(profile.get('version')) is int and profile['version'] == 1
         and type(profile.get('artifacts')) is dict and profile['artifacts'],
         'complete original execution profile required')
@@ -130,7 +130,7 @@ def serve_argv(spec):
 
 def _proof_resources():
     """Use the shared actual-Python JSON payload accounting for bounded receipts."""
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+    from providerone.families.qwen4_exp.cuda.retention_resources import (
         _json_payload_policy,_json_parse_payload,_json_tree_payload,_streamed_json_encoding_payload,_python_layout)
     policy=_json_payload_policy()
     # Source proof is a bounded 32-State/8-rank/C40 metadata projection; no tensors
@@ -154,17 +154,17 @@ def _write_rank(path,record):
 
 
 def _installed_wheel(expected):
-    import tensorfold
-    from tensorfold import _fd_owner
-    package=Path(tensorfold.__file__).resolve().parent
+    import providerone
+    from providerone import _fd_owner
+    package=Path(providerone.__file__).resolve().parent
     require(not package.is_relative_to(Path('/tools')), 'installed application cannot be a source overlay')
     actual={}
     for path in package.rglob('*'):
         if path.is_file() and '__pycache__' not in path.parts and path.suffix!='.pyc':
-            actual['tensorfold/'+str(path.relative_to(package))]=campaign.identity(path)
+            actual['providerone/'+str(path.relative_to(package))]=campaign.identity(path)
     require(actual==expected['members'], 'actual whole installed application differs from selected wheel')
     require(_fd_owner._source_sha256==expected['fd_owner_source']['sha256'], 'actual native FD source binding differs')
-    from tensorfold.cuda.sm70 import software_binding
+    from providerone.cuda.sm70 import software_binding
     binding=software_binding.issue_source_binding(required=True);software_binding.verify_source_binding(binding)
     return {'wheel_members':len(actual),'wheel_sha256':hashlib.sha256(json.dumps(expected,sort_keys=True).encode()).hexdigest(),
             'installed_root':str(package),'FD_source_sha256':_fd_owner._source_sha256}
@@ -177,7 +177,7 @@ def _verify_tool_helpers(directory,tools,*,application=None):
     for logical_name,module in tuple(sys.modules.items()):
         filename=getattr(module,'__file__',None)
         if filename and ('tools/'+Path(filename).name) in tools['files']:
-            if logical_name.startswith('tensorfold.'):
+            if logical_name.startswith('providerone.'):
                 require(application is not None,'application collision lacks source authority: '+logical_name)
                 root,members=application
                 relative=logical_name.replace('.','/')+'.py'
@@ -214,13 +214,13 @@ def worker(operation_path,digest,tail):
         tools['files'],sort_keys=True,separators=(',',':')).encode()).hexdigest()==tools['source_uid'],
         'worker tool source authority differs')
     wheel=object_json(read('/operator/wheel.json',16<<20))
-    import tensorfold
-    package=Path(tensorfold.__file__).resolve().parent
+    import providerone
+    package=Path(providerone.__file__).resolve().parent
     require(not package.is_relative_to(Path('/tools')),'application cannot originate in tool overlay')
     application=(package,wheel['members'])
     _verify_tool_helpers(Path('/tools'),tools,application=application)
-    from tensorfold import cli
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
+    from providerone import cli
+    from providerone.families.qwen4_exp.cuda.execution_identity import retention_identity_payload
     if __package__:
         from . import v100_target_window_teacher as shared
         from . import v100_owned_qualification as owned
@@ -239,7 +239,7 @@ def worker(operation_path,digest,tail):
     obligation=_proof_resources()
     def before_listener(engine):
         try:
-            from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFDense,GGUFConcat
+            from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFDense,GGUFConcat
             require(GGUFDense.implementation==GGUFConcat.implementation=='reference'
                 and owned._native_family_receipt(engine) is None and owned._prepared_m32_receipt(engine) is None
                 and owned._owned_q8_preparation_receipt(engine) is None,
@@ -259,7 +259,7 @@ def worker(operation_path,digest,tail):
             require(facts['Uid'].split()==facts['Gid'].split()==['1000']*4
                 and facts['CapEff']==facts['CapPrm']==facts['CapInh']==facts['CapAmb']=='0000000000000000',
                 'ordinary workers must remain nonroot capability-zero')
-            from tensorfold import cli as installed_cli
+            from providerone import cli as installed_cli
             _write_rank(output/f'full32-rank-{engine.rank}.json',{'schema':RANK_SCHEMA,'rank':engine.rank,'grouped_gate_up':owned._grouped_gate_up_receipt(engine,4),
                 'PID':os.getpid(),'operation_sha256':digest,'capacity':proof,'retention':retention,'startup':startup,
                 'numerical_trial':{'dense':'reference','concat':'reference','native_family':False,
@@ -335,18 +335,18 @@ def _host_shared(tool_root,tools):
     try:
         if __package__:from . import v100_target_window_teacher as shared
         else:import v100_target_window_teacher as shared
-        from tensorfold.families.qwen4_exp.cuda import service_memory,execution_identity
-        from tensorfold.families.qwen4_exp import kv_formats
+        from providerone.families.qwen4_exp.cuda import service_memory,execution_identity
+        from providerone.families.qwen4_exp import kv_formats
         for module in (service_memory,execution_identity,kv_formats):
             path=Path(module.__file__)
-            relative='src/tensorfold/'+str(path.relative_to(Path(sys.modules['tensorfold'].__file__).parent))
+            relative='src/providerone/'+str(path.relative_to(Path(sys.modules['providerone'].__file__).parent))
             require(path.absolute()==tool_root/'source'/relative
                 and campaign.identity(path)['sha256']==tools['files'][relative]['sha256'],
                     'host capacity validator imported a different family source')
         require(campaign.identity(Path(shared.__file__))['sha256']==tools['files']['tools/v100_target_window_teacher.py']['sha256'],
                 'host shared capacity producer/consumer source differs')
-        _verify_tool_helpers(tool_root/'source/tools',tools,application=(tool_root/'source/src/tensorfold',
-            {name.removeprefix('src/'):record for name,record in tools['files'].items() if name.startswith('src/tensorfold/')}))
+        _verify_tool_helpers(tool_root/'source/tools',tools,application=(tool_root/'source/src/providerone',
+            {name.removeprefix('src/'):record for name,record in tools['files'].items() if name.startswith('src/providerone/')}))
         return shared
     finally:sys.path.pop(0)
 
@@ -364,7 +364,7 @@ def collect(output,spec,app,tools,shared):
         require(row['operation_sha256']==spec['_operation_sha256'],'rank operation authority differs')
         require(row['numerical_trial']=={'dense':'reference','concat':'reference','native_family':False,
             'prepared_linears':False,'owned_q8_window_prepare':False},'actual capacity numerical profile differs')
-        require(row['runtime_cli_sha256']==app['files']['src/tensorfold/cli.py']['sha256']
+        require(row['runtime_cli_sha256']==app['files']['src/providerone/cli.py']['sha256']
             and row['producer_sha256']==tools['files']['tools/v100_target_window_teacher.py']['sha256']
             and row['owned_observer_sha256']==tools['files']['tools/v100_owned_qualification.py']['sha256']
             and row['observer_sha256']==tools['files']['tools/v100_full32_q4_gate.py']['sha256'], 'actual application/producer/observer source binding differs')
@@ -376,7 +376,7 @@ def collect(output,spec,app,tools,shared):
         require(row['process']['Uid'].split()==row['process']['Gid'].split()==['1000']*4
             and all(row['process'][name]=='0000000000000000' for name in ('CapEff','CapPrm','CapInh','CapAmb')),
                 'ordinary Cap0 process evidence differs')
-        require(row['startup']['schema']=='tensorfold.private-owned-qualification-v1'
+        require(row['startup']['schema']=='providerone.private-owned-qualification-v1'
             and row['startup']['target_banks']==48 and row['startup']['mtp_banks']==1
             and row['startup']['capability']==[7,0] and row['capacity']['rank']==rank and row['startup']['state_count']==32
             and row['startup']['world']==8 and row['startup']['rank']==rank

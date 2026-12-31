@@ -29,7 +29,7 @@ int main() {
         if (!std::cin.read(reinterpret_cast<char*>(&scale),1) || !std::cin.read(reinterpret_cast<char*>(bytes),4)) return 2;
         uint32_t bits=uint32_t(bytes[0])|uint32_t(bytes[1])<<8|uint32_t(bytes[2])<<16|uint32_t(bytes[3])<<24;
         float factor; std::memcpy(&factor,&bits,4);
-        float value=tf_sm70_nvfp4::value(code,scale,factor); std::memcpy(&bits,&value,4);
+        float value=p1_sm70_nvfp4::value(code,scale,factor); std::memcpy(&bits,&value,4);
         for (unsigned i=0;i<4;++i) bytes[i]=static_cast<unsigned char>(bits>>(8*i));
         std::cout.write(reinterpret_cast<char*>(bytes),4);
     }
@@ -37,7 +37,7 @@ int main() {
 }
 ''')
     executable = directory / "probe"
-    root = Path(__file__).resolve().parents[1] / "src/tensorfold/cuda/sm70"
+    root = Path(__file__).resolve().parents[1] / "src/providerone/cuda/sm70"
     subprocess.run([compiler, "-std=c++17", "-O3", "-ffp-contract=off", "-fno-fast-math", "-I", str(root),
                     str(source), "-o", str(executable)], check=True, capture_output=True)
     return executable

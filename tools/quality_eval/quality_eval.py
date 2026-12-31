@@ -2,18 +2,18 @@
 """Teacher-forced output-quality evaluation of a served model, and A/B comparison of two runs.
 
   tokenize --corpus corpus-v1.json --tokenizer DIR [--chat-template FILE] --out corpus-v1.tokens.json
-      Freeze a corpus into token IDs (needs ``transformers`` and ``tensorfold``; run it once per corpus version,
-      e.g. inside the serving image). Chat documents (``messages``) use TensorFold's served template renderer,
+      Freeze a corpus into token IDs (needs ``transformers`` and ``providerone``; run it once per corpus version,
+      e.g. inside the serving image). Chat documents (``messages``) use ProviderOne's served template renderer,
       thinking off; text documents (``text``) are tokenized raw, without BOS.
-  score --tokens corpus-v1.tokens.json --out RUN.json [--url http://127.0.0.1:8000] [--backend tensorfold|vllm]
+  score --tokens corpus-v1.tokens.json --out RUN.json [--url http://127.0.0.1:8000] [--backend providerone|vllm]
         [--top 20] [--repeat 1] [--model NAME] [--continuation-limit N] [--serial-decode]
-      TensorFold: POST /v1/tensorfold/score (the server must run with TENSORFOLD_PRIVATE_SCORE=1). Every
+      ProviderOne: POST /v1/providerone/score (the server must run with PROVIDERONE_PRIVATE_SCORE=1). Every
       document's prompt tokens are scored by prompt-pass (prefill) rows and its continuation by teacher-forced
       decode/MTP-verify rows (``--continuation-limit N``: only the first N, for prefill-path runs). vLLM: /v1/completions with ``prompt_logprobs`` over prompt+continuation (one pass).
-      For TensorFold, ``--serial-decode`` requests scoring without draft verification.
+      For ProviderOne, ``--serial-decode`` requests scoring without draft verification.
   cachecheck --tokens corpus.tokens.json --mode extend|repeat|prime --out-cold COLD.json --out-cached CACHED.json
         [--url ...] [--top 20] [--continuation-limit N] [--min-prompt 64] [--align ROWS] [--prime-first]
-      Prefix-cache qualification (TensorFold only). Per document: prime the server's prompt cache with a plain
+      Prefix-cache qualification (ProviderOne only). Per document: prime the server's prompt cache with a plain
       greedy /v1/completions request (``extend``: the first half of the prompt plus one token; ``repeat``: the
       whole prompt; ``prime``: the document's ``prime`` ids, e.g. an earlier turn of its conversation, expecting
       its ``cached`` tokens reused), score the document borrowing that state (score ``reuse``), then score it cold. Writes two
@@ -43,9 +43,9 @@ import urllib.request
 from functools import partial
 from pathlib import Path
 
-SCHEMA_TOKENS = "tensorfold.quality-corpus-tokens"
-SCHEMA_RUN = "tensorfold.quality-run"
-SCHEMA_RESULT = "tensorfold.quality-comparison"
+SCHEMA_TOKENS = "tensorfold.quality-corpus-tokens"      # the name inside the frozen files, whose bytes are pinned
+SCHEMA_RUN = "providerone.quality-run"
+SCHEMA_RESULT = "providerone.quality-comparison"
 CONTINUATION_TOKENS = 192          # text documents: at most this many final tokens are scored by decode rows
 
 
@@ -57,19 +57,19 @@ def _sha(path: Path) -> str:
 
 def tokenize(args) -> None:
     from transformers import AutoTokenizer
-    from tensorfold.server.text import CHANNEL_MARKERS, render_prompt_ids
+    from providerone.server.text import CHANNEL_MARKERS, render_prompt_ids
 
     corpus_path, tok_dir = Path(args.corpus), Path(args.tokenizer)
     corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
     tok = AutoTokenizer.from_pretrained(str(tok_dir))
     # Exported padding/truncation are batch settings, not the model's tokenization (as in
-    # tensorfold.token_metadata.load_tokenizer); AEON Gemma 4 ships left padding to 4096.
+    # providerone.token_metadata.load_tokenizer); AEON Gemma 4 ships left padding to 4096.
     tok.backend_tokenizer.no_padding()
     tok.backend_tokenizer.no_truncation()
     template = None
     if getattr(args, "deepseek_v41", False):
-        # DeepSeek-V4.1 is served through TensorFold's version of its encoder (families/deepseek_v4/prompts_v41), not Jinja.
-        from tensorfold.families.deepseek_v4.prompts_v41 import DeepSeekV41Tokenizer
+        # DeepSeek-V4.1 is served through ProviderOne's version of its encoder (families/deepseek_v4/prompts_v41), not Jinja.
+        from providerone.families.deepseek_v4.prompts_v41 import DeepSeekV41Tokenizer
         v41 = DeepSeekV41Tokenizer(tok)
         render_prompt_ids = lambda _tok, messages, enable_thinking, add_generation_prompt: v41.apply_chat_template(
             messages, add_generation_prompt=add_generation_prompt, thinking_mode="chat")
@@ -125,13 +125,13 @@ def _post(url: str, body: dict, timeout: float = 1800.0) -> dict:
         raise SystemExit(f"{url}: HTTP {error.code}: {error.read()[:2000]!r}") from None
 
 
-def _score_tensorfold(url: str, doc: dict, top: int, model: str | None, *, draft: bool = True) -> dict:
+def _score_providerone(url: str, doc: dict, top: int, model: str | None, *, draft: bool = True) -> dict:
     body = {"prompt": doc["prompt"], "continuation": doc["continuation"], "top_logprobs": top}
     if model:
         body["model"] = model
     if not draft:
         body["draft"] = False
-    got = _post(url.rstrip("/") + "/v1/tensorfold/score", body)
+    got = _post(url.rstrip("/") + "/v1/providerone/score", body)
     prompt = got["prompt"]
     if [row["id"] for row in prompt] != doc["prompt"][1:] or [row["id"] for row in got["continuation"]] != doc["continuation"]:
         raise SystemExit(f"{doc['id']}: the server scored different tokens than the corpus")
@@ -164,20 +164,20 @@ def _score_vllm(url: str, doc: dict, top: int, model: str | None) -> dict:
                         key=lambda kv: kv[1]["rank"])
         scored.append({"id": ids[i], "logprob": float(own["logprob"]),
                        "top": [[k, float(v["logprob"])] for k, v in ranked]})
-    cut = len(doc["prompt"])                          # prompt rows plus the reply's first token, as TensorFold
+    cut = len(doc["prompt"])                          # prompt rows plus the reply's first token, as ProviderOne
     return {"prefill": scored[:cut], "decode": scored[cut:], "stats": None}
 
 
 def score(args) -> None:
-    if args.serial_decode and args.backend != "tensorfold":
-        raise SystemExit("--serial-decode requires the TensorFold scoring backend")
+    if args.serial_decode and args.backend != "providerone":
+        raise SystemExit("--serial-decode requires the ProviderOne scoring backend")
     tokens_path = Path(args.tokens)
     corpus = json.loads(tokens_path.read_text(encoding="utf-8"))
     if corpus.get("schema") != SCHEMA_TOKENS:
         raise SystemExit("not a frozen corpus token file")
-    scorer = _score_tensorfold if args.backend == "tensorfold" else _score_vllm
+    scorer = _score_providerone if args.backend == "providerone" else _score_vllm
     if args.serial_decode:
-        scorer = partial(_score_tensorfold, draft=False)
+        scorer = partial(_score_providerone, draft=False)
     limit = args.continuation_limit
     if limit is not None and limit < 1:
         raise SystemExit("--continuation-limit needs at least one token (the prompt-end row)")
@@ -213,7 +213,7 @@ def _score_rows(url: str, doc: dict, top: int, model: str | None, reuse: bool) -
     body = {"prompt": doc["prompt"], "continuation": doc["continuation"], "top_logprobs": top, "reuse": reuse}
     if model:
         body["model"] = model
-    return _post(url.rstrip("/") + "/v1/tensorfold/score", body)
+    return _post(url.rstrip("/") + "/v1/providerone/score", body)
 
 
 def cachecheck(args) -> None:
@@ -231,7 +231,7 @@ def cachecheck(args) -> None:
 
     def write():
         for docs, out, label in ((cold_docs, args.out_cold, "cold"), (cached_docs, args.out_cached, "cached")):
-            Path(out).write_text(json.dumps({"schema": SCHEMA_RUN, "version": 1, "backend": "tensorfold",
+            Path(out).write_text(json.dumps({"schema": SCHEMA_RUN, "version": 1, "backend": "providerone",
                 "label": f"cachecheck-{args.mode}-{label}", "url": args.url, "top": args.top,
                 "tokens_file": tokens_path.name, "tokens_sha256": _sha(tokens_path),
                 **({"continuation_limit": limit} if limit is not None else {}),
@@ -256,7 +256,7 @@ def cachecheck(args) -> None:
             body["model"] = args.model
         out = _post(base + "/v1/completions", body)
         if reply_mode:
-            ids = (out.get("tensorfold") or {}).get("token_ids")
+            ids = (out.get("providerone") or {}).get("token_ids")
             if not ids or len(ids) < 2:
                 raise SystemExit("reply mode: the prime returned no reply token ids (return_token_ids)")
             return [int(t) for t in ids]
@@ -538,7 +538,7 @@ def main(argv=None) -> None:
     p.add_argument("--tokens", required=True)
     p.add_argument("--out", required=True)
     p.add_argument("--url", default="http://127.0.0.1:8000")
-    p.add_argument("--backend", choices=("tensorfold", "vllm"), default="tensorfold")
+    p.add_argument("--backend", choices=("providerone", "vllm"), default="providerone")
     p.add_argument("--model")
     p.add_argument("--label", default="")
     p.add_argument("--top", type=int, default=20)
@@ -546,7 +546,7 @@ def main(argv=None) -> None:
     p.add_argument("--continuation-limit", type=int,
                    help="score only each document's first N continuation tokens (a prefill-path run; compare "
                         "requires both runs to use the same N)")
-    p.add_argument("--serial-decode", action="store_true", help="TensorFold only: score continuation rows with drafting disabled")
+    p.add_argument("--serial-decode", action="store_true", help="ProviderOne only: score continuation rows with drafting disabled")
     p.set_defaults(run=score)
     p = sub.add_parser("cachecheck")
     p.add_argument("--tokens", required=True)

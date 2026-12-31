@@ -9,9 +9,9 @@ import torch
 from safetensors import safe_open
 from safetensors.torch import save_file
 
-from tensorfold.cuda import direct_read
-from tensorfold.cuda import experts as grouped
-from tensorfold.families.qwen4_exp.cuda import weights
+from providerone.cuda import direct_read
+from providerone.cuda import experts as grouped
+from providerone.families.qwen4_exp.cuda import weights
 
 DEV = "cuda"
 

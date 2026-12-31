@@ -8,9 +8,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.qwen4_exp.cuda.forward import _kv_check  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State  # noqa: E402
-from tensorfold.families.qwen4_exp.kv_formats import get_pair  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import _kv_check  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import KVNumericError, State  # noqa: E402
+from providerone.families.qwen4_exp.kv_formats import get_pair  # noqa: E402
 
 
 def state(status=(0, -2), world=2, pair=None):

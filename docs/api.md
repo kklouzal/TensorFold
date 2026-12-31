@@ -1,8 +1,8 @@
 # API reference
 
-Every route, request field and reply of the TensorFold server. It speaks OpenAI's Chat Completions, Completions and Responses APIs
+Every route, request field and reply of the ProviderOne server. It speaks OpenAI's Chat Completions, Completions and Responses APIs
 and Anthropic's Messages API. The base URL is `http://127.0.0.1:8080/v1` with the default server settings; the server's own flags
-are in the [reference](fork-reference.md#configuration).
+are in the [reference](reference.md#configuration).
 
 | Topic | Sections |
 | --- | --- |
@@ -19,7 +19,7 @@ are in the [reference](fork-reference.md#configuration).
 
 ## API keys
 
-The server accepts repeated `--api-key KEY`, comma-separated `TENSORFOLD_API_KEY`, and `--api-key-file PATH`.
+The server accepts repeated `--api-key KEY`, comma-separated `PROVIDERONE_API_KEY`, and `--api-key-file PATH`.
 The sources add keys together. A file has one key per line, optional `label: key` entries, and lines starting with
 `#` for comments. Set its permissions to `0600`; startup refuses a file readable by other users.
 The server stores SHA-256 digests and compares every configured digest for each authentication attempt.
@@ -32,17 +32,17 @@ With no keys, every route is open; a non-loopback bind prints a warning.
 
 Replace the key file atomically to rotate keys. Its modification time is checked at most once a second; SIGHUP
 requests an immediate reload. An empty, unreadable or malformed replacement closes authenticated routes until a
-valid file returns. Request logs and `tensorfold:requests_total` use labels, never keys or digests.
+valid file returns. Request logs and `providerone:requests_total` use labels, never keys or digests.
 Unnamed keys receive `cli-N`, `env-N` or `file-N` labels. Labels contain at most 64 letters, digits, dots,
 underscores or hyphens; choose non-secret labels.
 
-For the [control room](control.md), `tensorfold tui --url URL --token-env VARIABLE` sends that variable's value as a bearer key.
+For the [control room](control.md), `providerone tui --url URL --token-env VARIABLE` sends that variable's value as a bearer key.
 Prefer a restricted file over command-line keys, which can appear in the operating system's process list.
 
 Enabling authentication, changing `--api-key` or the path of the key file, or changing `--metrics-open` needs a restart.
 
-`tensorfold:requests_total{key,status}` keeps a label's counts while that label is configured, also when its key changes. Removing
-a label ends its series; adding it later starts a new one. `tensorfold:http_replies_total{status}` counts all replies of the
+`providerone:requests_total{key,status}` keeps a label's counts while that label is configured, also when its key changes. Removing
+a label ends its series; adding it later starts a new one. `providerone:http_replies_total{status}` counts all replies of the
 process.
 
 ## Routes
@@ -255,7 +255,7 @@ For decisions, `chat_template_kwargs` may be omitted, null, or an object contain
 | `return_progress` | With `stream`, llama.cpp's `prompt_progress` frames while the prompt prefills ([prompt progress](#prompt-progress)) | CUDA Flash Next `--parallel`, Gemma 4, DeepSeek-V4.1 |
 | `user` (or header `X-Session-Id`, which wins) | Session id of the request's conversation: when the request finishes its kept prefix chain is evicted last for `--prefix-pin-ttl` seconds, and the session's next request refreshes the pin (without one, a request finishing on the same chain refreshes it). Grants no authority; never changes a reply. Chat and text completions only (Responses and Messages requests pin by chain) | CUDA Gemma 4 and DeepSeek-V4.1 `--tp 8` |
 | `logprobs`, `top_logprobs` | Probabilities of the generated tokens ([log probabilities](#log-probabilities)) | Flash Next on one GPU |
-| `return_token_ids` | Adds the reply's token IDs as `token_ids` to the `tensorfold` object | All families |
+| `return_token_ids` | Adds the reply's token IDs as `token_ids` to the `providerone` object | All families |
 | `n` | Must be 1; multiple choices receive HTTP 400 | - |
 
 ### Fields that are accepted and ignored
@@ -352,7 +352,7 @@ It does not hold, and replies may differ (greedy ones included), when any of the
   wherever a draw or argmax sits at a near tie.
 - **Rejection sampling of drafts**, on by default for sampled streams without a top-p or min-p cut, a grammar or a temperature below 0.1.
   Such a reply follows the target's distribution but is not the keyed draw of its seed: it differs from the undrafted reply, and
-  depends on how its rounds were cut, so a cold prompt and its cached repeat give different replies. `TENSORFOLD_DS41_EXPERIMENT_DRAFT_REJECTION=0`
+  depends on how its rounds were cut, so a cold prompt and its cached repeat give different replies. `PROVIDERONE_DS41_EXPERIMENT_DRAFT_REJECTION=0`
   brings the keyed draw back. [How it works](recipes/deepseek-v41-v100.md#rejection-sampling-of-drafts).
 - **Prefix-cache state.** A resumed prefix holds the KV its first run wrote (reply tokens' KV from decode or verify
   rows), and a cold prompt recomputes it with prefill kernels on other chunk shapes.
@@ -369,13 +369,13 @@ another lane and batch, with each later token drawn under the same position key 
 `logit_bias` follows the [additive OpenAI score
 convention](https://developers.openai.com/api/reference/resources/chat/subresources/completions/methods/create): an object such as
 `{"123": -100, "456": 2.5}` maps canonical decimal token IDs in the actual output vocabulary to finite adjustments in [-100, 100].
-TensorFold adds them in float32 after repetition/frequency/presence penalties and before temperature, top-k, top-p, min-p, greedy
+ProviderOne adds them in float32 after repetition/frequency/presence penalties and before temperature, top-k, top-p, min-p, greedy
 argmax and effective target-p extraction. Null, an empty map or only zero adjustments is off. A negative finite value is strong
 suppression, **not a universal hard ban**; the effect depends on other scores, temperature and numerical underflow. Grammar masks
 remain hard masks. Speculative rejection uses this actual processed target p; an already drawn proposal/q is never rewritten. A
 candidate path that processes history before its own draw includes the same adjustment in its recorded actual q. Cached raw logits
 remain reusable by an unbiased request, and continuation preserves the request's bias. Unsupported engines and rank configurations
-refuse active bias rather than ignore it. Responses forwards this TensorFold request extension to the same chat path.
+refuse active bias rather than ignore it. Responses forwards this ProviderOne request extension to the same chat path.
 
 `presence_penalty` and `frequency_penalty` (each -2 to 2; 0 is off) follow the OpenAI definition over the tokens the
 reply has generated so far, reasoning included: a token's score loses `frequency_penalty` times its count plus
@@ -406,7 +406,7 @@ unless a stop string or a tool call ended the reply.
 
 ### Concurrency, keepalive and disconnects
 
-`--parallel` sets how many requests decode together; [the reference](fork-reference.md#gpus-and-streams) lists what each family
+`--parallel` sets how many requests decode together; [the reference](reference.md#gpus-and-streams) lists what each family
 supports. GLM and Nemotron serve one request at a time.
 
 A stream gets an SSE comment line (`: keepalive`) while it waits for the engine's turn, while its prompt fills (at most one a
@@ -455,7 +455,7 @@ Changing earlier rendered tokens can reduce prefix reuse.
 
 ### DeepSeek-V4.1 prompts and calls
 
-DeepSeek-V4.1 prompts are TensorFold's version of DeepSeek's own encoder, built
+DeepSeek-V4.1 prompts are ProviderOne's version of DeepSeek's own encoder, built
 in and used by default ([what it changes](recipes/deepseek-v41-v100.md#the-prompt)).
 It accepts an explicit function namespace and returns it alongside the bare
 function name. Existing qualified names such as `files::read` still round
@@ -531,7 +531,7 @@ Supported model/backend configurations enforce `response_format` (`{"type": "jso
 `{"type": "json_object"}`) and vLLM's `guided_json`, `guided_regex`, `guided_choice`, `guided_grammar` (EBNF) and
 `structured_outputs` (`json`, `json_object`, `regex`, `choice` or `grammar`), alone or with `--parallel N`. Flash Next on two
 newer GPUs refuses `--parallel`. It needs xgrammar on the server: the containers have it, a source installation needs `pip install
-'tensorfold[grammar]'`, which also installs Torch. Drafting stays on. The engine masks each target row to the tokens the grammar
+'providerone[grammar]'`, which also installs Torch. Drafting stays on. The engine masks each target row to the tokens the grammar
 allows after that row's path and omits invalid verification paths. The sampling contract above applies to constrained replies,
 including its distinction between greedy identity and sampled distribution preservation. Two GPUs compile the same grammar and
 mask their own vocabulary columns. With thinking on, the grammar starts after the think end (`</think>`, or Gemma 4's
@@ -654,7 +654,7 @@ literal values must exclude the renderer's parameter delimiter (`</parameter>` f
 Strict tools require a supported renderer and an engine with grammar support. They are refused beside
 `response_format` or the `guided_*` fields and on the modern Flash Next provider on two GPUs under `--parallel`.
 `strict: false` keeps the lenient path, except for a forced call on DeepSeek-V4.1 ([above](#function-tools)). Clients that validate ordinary tool arguments before execution can explicitly
-choose that path without changing their schemas. TensorFold never retries a strict request without enforcement or
+choose that path without changing their schemas. ProviderOne never retries a strict request without enforcement or
 silently drops its constraints.
 
 Active structured output or strict tools cannot be combined with `ignore_eos: true`; the server returns HTTP 400
@@ -689,7 +689,7 @@ template, and effort does not set a token budget. With thinking off, GLM-5.3's p
 reasoning-effort line and an empty think block. GLM-5.3 keeps every earlier assistant turn's reasoning in the prompt, as zai-org's
 template does by default (`clear_thinking` false), also on checkpoints whose template still clears it before the last user
 message, so a new user message leaves the earlier turns' tokens, and their kept prompt states, as they were. A request's
-`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat; `TF_GLM_CLEAR_THINKING=1` makes
+`chat_template_kwargs.clear_thinking: true` drops it, as the model card advises for plain chat; `P1_GLM_CLEAR_THINKING=1` makes
 that the server default.
 
 The template of the [DavidAU E4B checkpoint](recipes/gemma-4-e4b.md) always turns thinking on. A request that turns it off gets
@@ -763,7 +763,7 @@ thoughts would have been cut and all 53 looping ones were caught
 mathematics thoughts have not been calibrated. Gemma 4 ran with the guard on eight V100s from 2026-12-19; no live close was
 recorded.
 
-A reply whose thought the guard closed carries `thinking_loop` in its `tensorfold` object: `{"closed": true, "rule":
+A reply whose thought the guard closed carries `thinking_loop` in its `providerone` object: `{"closed": true, "rule":
 RULE, "at": INDEX}`, where `INDEX` is the reply token index of the closing think marker it put in (absent on every
 other reply), so a client can act on repeated loops (for example, compact the conversation after several looping
 turns). The server logs one line per close (`thinking loop guard: REQUEST_ID ...`), and `/stats`'
@@ -773,13 +773,13 @@ turns). The server logs one line per close (`thinking loop guard: REQUEST_ID ...
 
 Every reply carries an `x-request-id` header. A request's own `X-Client-Request-Id` (OpenAI's client header), else
 its `x-request-id`, is used when it is 1 to 128 letters, digits, `.`, `_`, `:` or `-`; otherwise the server makes one
-(`req-` and 32 hex digits). The same id is the reply's `tensorfold.request_id` and names it in the server's `done`
+(`req-` and 32 hex digits). The same id is the reply's `providerone.request_id` and names it in the server's `done`
 line.
 
 On CUDA, a reply that ends at an end token with its think block still open (thinking on, finish `stop`, reasoning
 but no answer and no call) prints one warning line naming its request id, prompt and reply token counts and the end
-token. With `TENSORFOLD_FAILURE_CAPTURE_DIR` set, the server also writes that one request (its body with image and
-video parts redacted, its generated token IDs and its `tensorfold` statistics) to a file there, written whole and
+token. With `PROVIDERONE_FAILURE_CAPTURE_DIR` set, the server also writes that one request (its body with image and
+video parts redacted, its generated token IDs and its `providerone` statistics) to a file there, written whole and
 readable by the server's user alone. The directory holds at most 32 files and 256 MiB: a capture that would pass
 either is skipped with a line saying so, never written over an older one. Nothing is captured for any other reply,
 and capturing never changes the reply.
@@ -793,7 +793,7 @@ nothing names them. A capacity refusal (a full request queue under `--max-pendin
 started. An unknown route is HTTP 404.
 
 Flash Next on eight V100s with the adaptive runtime does not start without `--max-pending-requests` and `--max-http-connections`
-(`TF_MAX_PENDING_REQUESTS` and `TF_MAX_HTTP_CONNECTIONS` in its Compose file). The first counts queued, running and canceled
+(`P1_MAX_PENDING_REQUESTS` and `P1_MAX_HTTP_CONNECTIONS` in its Compose file). The first counts queued, running and canceled
 requests until the engine released them; the second also counts slow readers.
 
 Each CUDA engine sequence owns at most its validated reply allowance in queued
@@ -842,11 +842,11 @@ Every reply's usage, streamed ones included, carries its prompt, completion and 
 `prompt_tokens_details.cached_tokens` (the prompt tokens found in the prefix cache) and
 `completion_tokens_details.reasoning_tokens` (the thinking tokens, through the closing think marker); timing details
 depend on the engine.
-TensorFold also reports generation statistics such as decode rate, time to first token and draft acceptance, in a
-`tensorfold` object: on a non-streamed reply's top level, and on a stream's finish chunk and (with
+ProviderOne also reports generation statistics such as decode rate, time to first token and draft acceptance, in a
+`providerone` object: on a non-streamed reply's top level, and on a stream's finish chunk and (with
 `stream_options.include_usage`) its usage chunk too, so the timings ride the frame that carries usage.
 
-### The `tensorfold` object
+### The `providerone` object
 
 Times are seconds. `prepare_s`, `queue_s` and `ttft_s` count from the moment the request line was read.
 
@@ -920,7 +920,7 @@ and send the request once with `"draft": false`. DeepSeek-V4.1 promises equality
 
 ## Statistics
 
-`GET /stats` and `GET /v1/stats` answer one JSON object, schema `tensorfold.stats` version 1. A
+`GET /stats` and `GET /v1/stats` answer one JSON object, schema `providerone.stats` version 1. A
 field the server cannot read is null, never a fabricated zero. A scrape reads counters and the sizes of tables the
 engine already keeps, a few dozen values and a pass over the live lanes and kept prefix points: no GPU call, no engine
 lock and no work in a round. Successful polls (of `/stats`, `/metrics` and `/health`) are not logged. The sections
@@ -929,11 +929,11 @@ Times are seconds, sizes bytes.
 
 | Field | Meaning |
 | --- | --- |
-| `object`, `schema_version` | `"tensorfold.stats"`, `1` |
+| `object`, `schema_version` | `"providerone.stats"`, `1` |
 | `time.unix_s`, `time.uptime_s` | Now (wall clock) and seconds since the server process started (monotonic) |
 | `server.version`, `server.backend` | The package version and `cuda` |
 | `server.instance_id`, `server.started_unix_s` | This process's random id and start: a new id means a restart, whose prefix cache and counters start empty |
-| `server.source_revision` | The container build's source commit (`TENSORFOLD_SOURCE_REVISION`, set from the image's `SOURCE_REVISION`), else null; a label, not a proof |
+| `server.source_revision` | The container build's source commit (`PROVIDERONE_SOURCE_REVISION`, set from the image's `SOURCE_REVISION`), else null; a label, not a proof |
 | `model.id`, `model.aliases` | `--name` and each `--alias` |
 | `model.model_type`, `model.context_length` | The checkpoint's `model_type`; the served context (the `max_model_len` of `/v1/models`) |
 | `model.default_max_tokens`, `model.thinking_default`, `model.vision` | The reply limit a request without one gets, whether replies think by default, whether images are accepted |
@@ -1042,7 +1042,7 @@ representation that a server uses.
 Only Flash Next GGUF on V100s with the adaptive runtime has these controls.
 That lane has been paused since November 2026.
 
-`GET /v1/runtime` reports schema `tensorfold.runtime` version 1 on adaptive GGUF
+`GET /v1/runtime` reports schema `providerone.runtime` version 1 on adaptive GGUF
 CUDA engines. The same API-key gate protects reads and writes; `--metrics-open`
 does not open this route. Other engines return 404 for this GET. Its counts and
 placement readings are advisory host snapshots, with no GPU synchronization.
@@ -1115,10 +1115,10 @@ The scrape carries `requests_running`, `requests_waiting`, `prompt_tokens_total`
 `mtp_accepted_total` (draft tokens verified and kept on finished requests; the engines keep one draft counter, so copies and chain
 drafts share it), `request_latency_seconds` (arrival until the whole reply was written), `time_to_first_token_seconds` and
 `request_decode_seconds` (each finished request's `decode_s`, from its first token taken; `generation_tokens_total` less one token
-per request, over its `_sum`, is the decode rate), all under the `tensorfold:` prefix. Readings are repeated under vLLM's names
+per request, over its `_sum`, is the decode rate), all under the `providerone:` prefix. Readings are repeated under vLLM's names
 with vLLM's meanings (`num_requests_running`, `num_requests_waiting`, `spec_decode_num_draft_tokens_total`,
 `spec_decode_num_accepted_tokens_total`, `e2e_request_latency_seconds`, `request_decode_time_seconds`, `num_preemptions_total`),
-so a dashboard copied from vLLM fills by swapping the `tensorfold:` prefix for the metric name. `kv_cache_usage_perc` is vLLM's
+so a dashboard copied from vLLM fills by swapping the `providerone:` prefix for the metric name. `kv_cache_usage_perc` is vLLM's
 KV-cache usage, one unlabeled 0-to-1 reading (`/stats`' `kv.usage_ratio`), published where the engine reports KV memory; earlier
 releases published a per-stream token ratio under this name, which `kv_cache_usage_ratio{pool}` keeps.
 
@@ -1142,7 +1142,7 @@ fabricated zero.
 ## The Responses API
 
 `POST /v1/responses` takes OpenAI's Responses request and runs it as the equivalent chat completion, through the
-same handler and engine path. A response has that chat completion's prompt and tokens (the `tensorfold` block's
+same handler and engine path. A response has that chat completion's prompt and tokens (the `providerone` block's
 `token_sha` matches) and drafts. It equals its `"draft": false` run and its solo run wherever the engine's chat
 completion does (on DeepSeek-V4.1 see [Reproducibility](#reproducibility-on-deepseek-v41-cuda)).
 
@@ -1224,7 +1224,7 @@ Every lookup uses the authenticated key's digest-derived trust domain; a shared 
 Relabeling a key preserves its domain; replacing it creates a different domain. Body `user`, `metadata` and cache
 hints grant no authority. Authentication-disabled listeners have one local trust domain.
 
-The limits JSON has `schema: "tensorfold.api-record-limits"`, exact integer `version: 1`, and every field below:
+The limits JSON has `schema: "providerone.api-record-limits"`, exact integer `version: 1`, and every field below:
 
 - Global counts: `max_responses`, `max_conversations`, `max_items`, `max_active_operations`.
 - Principal counts: `max_principal_responses`, `max_principal_conversations`, `max_principal_items`,
@@ -1298,10 +1298,10 @@ These are server flags; a request chooses only `draft`, `priority` and its sampl
 
 - `--draft-method auto|none|mtp|dspark|dflash2` and `--drafter` select where drafts come from. The target model checks every
   draft, whatever the source.
-- `--kv-dtype` and its variants select the cache formats ([formats](fork-reference.md#kv-cache-formats)). On V100, raw FP16 and
+- `--kv-dtype` and its variants select the cache formats ([formats](reference.md#kv-cache-formats)). On V100, raw FP16 and
   INT8 and the owned RotorQuant 4-bit formats resume kept prompts, for greedy and sampled requests alike. With
-  `rotorquant-signed128-4` and `rotorquant-signed64-norm4` every prompt starts cold and replies report `tensorfold.cached` 0.
-- `--kv-full-windows N|auto` reserves whole context windows ([V100 options](fork-reference.md#cache-memory-and-vision)).
+  `rotorquant-signed128-4` and `rotorquant-signed64-norm4` every prompt starts cold and replies report `providerone.cached` 0.
+- `--kv-full-windows N|auto` reserves whole context windows ([V100 options](reference.md#cache-memory-and-vision)).
 
 A resumed prompt computes its last part in other pieces than a cold one and rounds differently. How this changes the quality was
 [measured](records/measurement-archive.md#prompt-reuse-with-positive-temperature-on-flash-next-eight-v100s).

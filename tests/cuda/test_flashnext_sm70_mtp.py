@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda.sm70_mtp_weights import Dense, DenseExperts
+from providerone.families.qwen4_exp.cuda.sm70_mtp_weights import Dense, DenseExperts
 
 pytestmark = pytest.mark.skipif(torch.cuda.get_device_capability() != (7, 0), reason="SM70 stock MTP")
 
@@ -74,7 +74,7 @@ def test_native_experts_fp16_storage_fp32_accumulation_and_dynamic_routes_graph(
 
 def _weights_with_stock_mtp_protocol():
     from test_flashnext_sm70_family import _small_weights
-    from tensorfold.families.qwen4_exp.cuda.weight_types import MTPW, MoEW
+    from providerone.families.qwen4_exp.cuda.weight_types import MTPW, MoEW
 
     w = _small_weights(True)
     c = w.cfg
@@ -101,10 +101,10 @@ def _weights_with_stock_mtp_protocol():
 
 @pytest.mark.parametrize("cache", ["fp16", "int8"])
 def test_shared_stock_mtp_chunk_prefix_copy_and_graph_use_advancing_own_cache(cache):
-    from tensorfold.families.qwen4_exp.cuda.forward import forward
-    from tensorfold.families.qwen4_exp.cuda.graphs import Graphs
-    from tensorfold.families.qwen4_exp.cuda.mtp import mtp_forward
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
+    from providerone.families.qwen4_exp.cuda.forward import forward
+    from providerone.families.qwen4_exp.cuda.graphs import Graphs
+    from providerone.families.qwen4_exp.cuda.mtp import mtp_forward
+    from providerone.families.qwen4_exp.cuda.state import Buffers, State
 
     w = _weights_with_stock_mtp_protocol()
     serial, batched = [State(w, 24, 12, cache) for _ in range(2)]

@@ -1,6 +1,6 @@
 # Tools
 
-Commands for people who develop, measure or build TensorFold. Most servers need none of them. The exceptions: `launch_cuda_tp.py` starts the
+Commands for people who develop, measure or build ProviderOne. Most servers need none of them. The exceptions: `launch_cuda_tp.py` starts the
 ranks on several GPUs, `generate_numa_seccomp.py` prepares a V100 container, and the production launch of the
 [Flash Next Compose file for V100](../deploy/v100/README.md) runs `v100_execution_manifest.py` and `v100_owned_qualification.py`.
 

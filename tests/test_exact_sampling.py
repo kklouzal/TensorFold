@@ -3,7 +3,7 @@
 import numpy as np
 import pytest
 
-from tensorfold.engine.exact_sampling import Sampling, choose, fresh_seed, uniform
+from providerone.engine.exact_sampling import Sampling, choose, fresh_seed, uniform
 
 
 def test_same_inputs_same_token_and_position_matters():
@@ -56,7 +56,7 @@ def test_uniform_in_open_interval_and_fresh_seeds_are_independent_63_bit_keys():
 
 
 def test_choose_rows_matches_choose_row_by_row_alone_or_batched():
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     rng = np.random.default_rng(7)
 
@@ -80,7 +80,7 @@ def test_choose_rows_matches_choose_row_by_row_alone_or_batched():
 @pytest.mark.parametrize("offset", [1e30, -1e30, np.finfo(np.float64).max, -np.finfo(np.float64).max])
 @pytest.mark.parametrize("top_k,top_p,min_p", [(0, 1., 0.), (2, .9, .2), (0, .5, 1.)])
 def test_extreme_common_offset_cannot_erase_keyed_noise(offset, top_k, top_p, min_p):
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     ids = np.array([7, 2, 19, 5], dtype=np.int64)
     baseline, shifted = np.zeros(4), np.full(4, offset)
@@ -95,7 +95,7 @@ def test_extreme_common_offset_cannot_erase_keyed_noise(offset, top_k, top_p, mi
 
 
 def test_exactly_represented_score_shifts_preserve_support_and_draw():
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     values = np.array([[4., 2., 1., -3.], [-5., -1., 2., 0.]])
     ids = np.array([[9, 8, 2, 3], [9, 8, 2, 3]], dtype=np.int64)
@@ -108,7 +108,7 @@ def test_exactly_represented_score_shifts_preserve_support_and_draw():
 
 
 def test_extreme_finite_difference_has_zero_tail_mass_without_invalid_operation():
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     bound = np.finfo(np.float64).max
     values, ids = np.array([bound, -bound, -np.inf]), np.array([3, 4, 5], dtype=np.int64)
@@ -121,7 +121,7 @@ def test_extreme_finite_difference_has_zero_tail_mass_without_invalid_operation(
 def test_uniform_grid_exact_endpoints_by_independent_inverse_hash():
     from fractions import Fraction
 
-    from tensorfold.engine.exact_sampling import uniform_rows
+    from providerone.engine.exact_sampling import uniform_rows
 
     mask = (1 << 64) - 1
 
@@ -151,7 +151,7 @@ def test_uniform_grid_exact_endpoints_by_independent_inverse_hash():
 
 
 def test_endpoint_witness_preserves_masks_and_scalar_vector_key_bits():
-    from tensorfold.engine.exact_sampling import choose_rows, uniform_rows
+    from providerone.engine.exact_sampling import choose_rows, uniform_rows
 
     seed, position = 4199689772251414973, 1
     ids = np.array([0, 1], dtype=np.int64)

@@ -7,7 +7,7 @@ import threading
 
 import pytest
 
-from tensorfold.cuda.sm70.source_cache import stage_sources
+from providerone.cuda.sm70.source_cache import stage_sources
 
 
 def fixture(tmp_path):
@@ -104,7 +104,7 @@ def test_failed_atomic_publication_retires_its_private_staging(tmp_path, monkeyp
     def fail(*_args):
         raise PermissionError("publication refused")
 
-    monkeypatch.setattr("tensorfold.cuda.sm70.source_cache.os.rename", fail)
+    monkeypatch.setattr("providerone.cuda.sm70.source_cache.os.rename", fail)
     with pytest.raises(PermissionError, match="publication refused"):
         stage(root, source, header, cache)
     assert list((cache / "_sm70_sources").iterdir()) == []

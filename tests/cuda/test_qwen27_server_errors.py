@@ -15,8 +15,8 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-MODEL = Path(os.environ.get("TF_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
-DRAFTER = os.environ.get("TF_QWEN27_DRAFTER", "")          # the DFlash2 directory; unset serves --no-drafts
+MODEL = Path(os.environ.get("P1_QWEN27_MODEL", "/models/Qwen3.8-27B-MLX-4bit"))
+DRAFTER = os.environ.get("P1_QWEN27_DRAFTER", "")          # the DFlash2 directory; unset serves --no-drafts
 pytestmark = pytest.mark.skipif(not (MODEL / "config.json").is_file(), reason="real checkpoint not mounted")
 
 HI = [{"role": "user", "content": "Name three prime numbers."}]
@@ -35,8 +35,8 @@ REFUSED = [   # (body, the start of the error message)
 
 @pytest.fixture(scope="module")
 def app():
-    from tensorfold.cuda.server import App
-    from tensorfold.families.qwen3_5 import cuda_engine
+    from providerone.cuda.server import App
+    from providerone.families.qwen3_5 import cuda_engine
 
     engine = cuda_engine(MODEL, drafter=DRAFTER, no_drafts=not DRAFTER, context=2048, context_explicit=True)
     return App(engine, MODEL, "qwen27-cuda")
@@ -44,7 +44,7 @@ def app():
 
 @contextmanager
 def serving(app):
-    from tensorfold.cuda.server import make_handler
+    from providerone.cuda.server import make_handler
 
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), make_handler(app))
     worker = threading.Thread(target=httpd.serve_forever, kwargs={"poll_interval": 0.01}, daemon=True)
@@ -77,8 +77,8 @@ def token_sha(port, stream):
     status, _, text = post(port, {**VALID, "stream": stream})
     assert status == 200
     if stream:
-        return events(text)[-2]["tensorfold"]["token_sha"]
-    return json.loads(text)["tensorfold"]["token_sha"]
+        return events(text)[-2]["providerone"]["token_sha"]
+    return json.loads(text)["providerone"]["token_sha"]
 
 
 def test_refused_and_failed_requests_leave_the_next_reply_unchanged(app):

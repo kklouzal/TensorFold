@@ -10,13 +10,13 @@ pytest.importorskip("torch")
 
 import torch
 
-from tensorfold.cuda import server
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.server.api_records import ApiRecordStore
-from tensorfold.server.errors import RequestError
-from tensorfold.server.token_routes import count_chat
-from tensorfold.token_metadata import load_tokenizer, tokenizer_vocab_size
+from providerone.cuda import server
+from providerone.cuda.scheduler import Scheduler
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.server.api_records import ApiRecordStore
+from providerone.server.errors import RequestError
+from providerone.server.token_routes import count_chat
+from providerone.token_metadata import load_tokenizer, tokenizer_vocab_size
 from tests.test_api_records import limits
 from tests.test_cuda_retention_resources import catalog
 
@@ -24,7 +24,7 @@ from tests.test_cuda_retention_resources import catalog
 @pytest.fixture(scope="module")
 def target():
     pytest.importorskip("xgrammar")
-    path = os.environ.get("TENSORFOLD_TEST_TARGET_FRONTEND")
+    path = os.environ.get("PROVIDERONE_TEST_TARGET_FRONTEND")
     if path is None:
         pytest.skip("actual prepared SC117 frontend is an explicit qualification input")
     directory = Path(path)
@@ -69,7 +69,7 @@ def app_for_target(target, monkeypatch, policy=None):
         engine.scheduler = Scheduler(NS(), max_streams=1, admission_policy="fifo", max_waiting_input_bytes=1 << 20)
         # CPU source test observes the actual projection; it cannot grant a
         # process/V100 memory entitlement on this host.
-        monkeypatch.setattr("tensorfold.cuda.capacity.admit_host_commitment",
+        monkeypatch.setattr("providerone.cuda.capacity.admit_host_commitment",
                             lambda *_args, **_kwargs: {"release_qualified": False})
     return server.App(engine, directory, "native-target", max_tokens=1, context_window=4096,
                       max_pending_requests=2 if policy is not None else None,

@@ -6,7 +6,7 @@ import struct
 
 import pytest
 
-from tensorfold.families.gemma4.dflash_metadata import DraftConfig, checked_headers
+from providerone.families.gemma4.dflash_metadata import DraftConfig, checked_headers
 
 
 def config():

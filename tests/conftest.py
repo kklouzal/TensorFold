@@ -8,11 +8,11 @@ import os
 import pytest
 
 # no release checks or first-run notes from tests; tests/test_update.py turns them on where it tests them
-os.environ.setdefault("TENSORFOLD_NO_UPDATE_CHECK", "1")
+os.environ.setdefault("PROVIDERONE_NO_UPDATE_CHECK", "1")
 
 # the CUDA memory policy's environment overrides: gpu-pytest exports a cap for the engine tests
-MEMORY_POLICY_ENV = ("TENSORFOLD_CUDA_MEMORY_LIMIT_GB", "TENSORFOLD_MEMORY_RESERVE_GIB",
-                     "TENSORFOLD_CUDA_MEMORY_RESERVE_GIB")
+MEMORY_POLICY_ENV = ("PROVIDERONE_CUDA_MEMORY_LIMIT_GB", "PROVIDERONE_MEMORY_RESERVE_GIB",
+                     "PROVIDERONE_CUDA_MEMORY_RESERVE_GIB")
 
 
 @pytest.fixture

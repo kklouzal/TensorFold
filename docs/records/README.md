@@ -1,6 +1,6 @@
 # Records
 
-Evidence with a date: what was measured, tried and tested, on which source and which machine. **Nothing here is needed to use or change TensorFold**; the
+Evidence with a date: what was measured, tried and tested, on which source and which machine. **Nothing here is needed to use or change ProviderOne**; the
 [guides](../README.md) say what is true today. Come here to see where a number comes from, or why something was dropped.
 
 - "Now", "current", "pending" and "production" in a record mean its date. A result holds for the source, image, hardware and settings named beside it.
@@ -18,6 +18,11 @@ Evidence with a date: what was measured, tried and tested, on which source and w
 | --- | --- |
 | [Development diary](deepseek-v41-v100-diary.md) | every step of the lane with its measurements, December 2026 |
 | [Performance and status history](performance-history.md) | the same steps in short form, with Gemma 4 and shared features; until 2026-12-24 |
+
+## Names
+
+Until 2026-12-31 the project was called TensorFold. Its name was replaced in these pages, in the names of images, paths and settings too; an
+image, a folder or a commit of that time still carries the old name. The [receipts](receipts) are kept as they were written.
 
 ## All models and machines
 

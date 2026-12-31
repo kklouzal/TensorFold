@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold.cuda import capacity, numa_memory
-from tensorfold.families.qwen4_exp.cuda import indexer_admission as admission
-from tensorfold.families.qwen4_exp.cuda.indexer_history import HistoryPlan
+from providerone.cuda import capacity, numa_memory
+from providerone.families.qwen4_exp.cuda import indexer_admission as admission
+from providerone.families.qwen4_exp.cuda.indexer_history import HistoryPlan
 
 
 GIB = 1 << 30
@@ -50,7 +50,7 @@ def placement(monkeypatch):
     monkeypatch.setattr(numa_memory, "configure_gpu_numa", lambda *a, **kw: target)
     monkeypatch.setattr(numa_memory, "node_memory_snapshot", snapshot)
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 400 * GIB, "MemAvailable": 300 * GIB})
-    monkeypatch.delenv("TENSORFOLD_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MEMORY_RESERVE_GIB", raising=False)
     monkeypatch.setattr(admission, "_same_host_words", lambda: [11, 22, 33, 44])
     created = []
 
@@ -135,7 +135,7 @@ def test_discovery_counter_and_budget_failures_never_allocate_or_strand_a_peer(m
 
 
 def test_existing_host_reserve_authority_is_unchanged_for_numa_users(monkeypatch):
-    monkeypatch.delenv("TENSORFOLD_MEMORY_RESERVE_GIB", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MEMORY_RESERVE_GIB", raising=False)
     assert capacity.host_stream_reserve_bytes(400 * GIB) == 2 * GIB
-    monkeypatch.setenv("TENSORFOLD_MEMORY_RESERVE_GIB", "6")
+    monkeypatch.setenv("PROVIDERONE_MEMORY_RESERVE_GIB", "6")
     assert capacity.host_stream_reserve_bytes(400 * GIB) == 6 * GIB

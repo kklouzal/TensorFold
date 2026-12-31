@@ -1,5 +1,5 @@
 """Explicit budget and required-call transitions, without model/runtime work."""
-from tensorfold.engine.call_gate import CallGate, ThinkBudget
+from providerone.engine.call_gate import CallGate, ThinkBudget
 
 EOS, END, OPEN, WHY, FENCE, NL, DATA = range(7)
 TEXT = {EOS: '', END: '</think>', OPEN: '<tool_call>', WHY: 'why', FENCE: '```', NL: '\n', DATA: 'payload'}
@@ -10,7 +10,7 @@ def decode(ids, **kwargs):
 
 
 def budget(limit):
-    from tensorfold.engine.grammar import AnswerBoundary
+    from providerone.engine.grammar import AnswerBoundary
     gate = ThinkBudget(limit, [NL, END], END, stop_ids=(EOS,), decode=decode)
     gate.intent = AnswerBoundary(7, think_end=END, answer_start=OPEN, answer_opener='<tool_call>',
                                  answer_headers=('<tool_call>payload',), decode=decode,
@@ -64,7 +64,7 @@ def test_required_call_quoted_opener_never_marks_a_call_started():
 
 
 def test_quoted_close_does_not_end_budget_but_trusted_fix_notifies_exact_published_index():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
     gate = budget(4)
     events, published, prompts = [], [], []
     def generate(prompt, count, callback):
@@ -82,7 +82,7 @@ def test_quoted_close_does_not_end_budget_but_trusted_fix_notifies_exact_publish
 
 
 def test_reply_cap_before_forced_close_does_not_invent_an_activation_event():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
     events, published = [], []
     gate = budget(1)
     def generate(prompt, count, callback):
@@ -94,7 +94,7 @@ def test_reply_cap_before_forced_close_does_not_invent_an_activation_event():
 
 
 def test_continuation_run_sums_times_but_keeps_first_runs_cached_prompt():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
     gate = budget(2)
     calls = []
     def generate(prompt, count, callback):
@@ -108,7 +108,7 @@ def test_continuation_run_sums_times_but_keeps_first_runs_cached_prompt():
 
 
 def test_continuation_runs_merge_non_additive_stats_by_their_meaning():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
     gate = budget(2)
     calls = []
     def generate(prompt, count, callback):
@@ -134,7 +134,7 @@ def test_continuation_runs_merge_non_additive_stats_by_their_meaning():
 def test_generate_gated_copies_a_list_prompt_and_passes_a_tuple_prompt_as_it_is():
     """The first run's prompt: its own list of a list prompt, the tuple itself (immutable: DeepSeek-V4.1's compact
     path, never copied); a continuation run is prompt + reply either way."""
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
     for prompt in ([DATA, NL], (DATA, NL)):
         gate, received = budget(2), []
 

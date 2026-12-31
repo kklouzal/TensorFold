@@ -7,11 +7,11 @@
 # build the verified image (deploy/v100/README.md). The first start compiles the Gemma CUDA extension into the cache.
 # The host prefix tier is pinned at startup: run `sudo sysctl vm.compact_memory=1` once just before `up` (proactive
 # compaction is off on this host; README.md, "Required host settings").
-name: tensorfold-v100-gemma4
+name: providerone-v100-gemma4
 
 services:
-  tensorfold:
-    image: ${TENSORFOLD_V100_IMAGE:-tensorfold-v100:verified}
+  providerone:
+    image: ${PROVIDERONE_V100_IMAGE:-providerone-v100:verified}
     container_name: gemma4-v100
     entrypoint: [/opt/venv/bin/python, /src/deploy/v100/gemma4_tp_harness.py]
     command:
@@ -57,12 +57,12 @@ services:
       # a directory they are downloaded once, into the cache volume; that needs HF_HUB_OFFLINE=0 when the container is created.
       HF_HUB_OFFLINE: ${HF_HUB_OFFLINE:-1}
       HF_HOME: /cache/huggingface
-      TENSORFOLD_NO_UPDATE_CHECK: '1'
+      PROVIDERONE_NO_UPDATE_CHECK: '1'
       PYTHONUNBUFFERED: '1'
       OMP_NUM_THREADS: '1'
       MAX_JOBS: '32'
       # NVLink small all-gather for the per-layer FP32 decode partials (6.2 -> 5.0 ms per serial step, measured).
-      TF_SMALL_GATHER_BYTES: '262144'
+      P1_SMALL_GATHER_BYTES: '262144'
       TORCH_EXTENSIONS_DIR: /cache/extensions
       GEMMA4_PORT: ${GEMMA4_PORT:-8000}
     volumes:

@@ -5,9 +5,9 @@ import pytest
 import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 
-from tensorfold.families.gemma4.cuda import assistant_local as candidate
-from tensorfold.families.gemma4.cuda.assistant_attention import AssistantAttentionPolicy
-from tensorfold.families.gemma4.cuda.e2b_attention import E2BTextAttention
+from providerone.families.gemma4.cuda import assistant_local as candidate
+from providerone.families.gemma4.cuda.assistant_attention import AssistantAttentionPolicy
+from providerone.families.gemma4.cuda.e2b_attention import E2BTextAttention
 from tests.test_gemma_assistant import tiny
 
 

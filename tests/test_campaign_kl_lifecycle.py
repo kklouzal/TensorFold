@@ -22,7 +22,7 @@ finally:
 @pytest.fixture
 def boundary(monkeypatch):
     package, cuda, server, cli = (ModuleType(name) for name in
-                                  ("tensorfold", "tensorfold.cuda", "tensorfold.cuda.server", "tensorfold.cli"))
+                                  ("providerone", "providerone.cuda", "providerone.cuda.server", "providerone.cli"))
     package.__path__, cuda.__path__ = [], []
     package.cuda, package.cli, cuda.server = cuda, cli, server
     original = object()
@@ -108,7 +108,7 @@ def test_missing_hook_and_parser_exit_restore_previous_binding(boundary):
 
 def test_real_cli_main_cleanup_value_error_cannot_become_dump_success(boundary, capsys):
     # Execute the maintained CLI's actual main body with only model construction/parser replaced by fixtures.
-    path = ROOT / "src" / "tensorfold" / "cli.py"
+    path = ROOT / "src" / "providerone" / "cli.py"
     node = next(node for node in ast.parse(path.read_bytes()).body if isinstance(node, ast.FunctionDef)
                 and node.name == "main")
     calls = []

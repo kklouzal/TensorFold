@@ -36,8 +36,8 @@ def prepare_environment() -> dict[str, str]:
     from foundation_guard import read_json, verify
     environment = dict(os.environ)
     environment.pop("_CUDA_COMPAT_STATUS", None)
-    environment.pop("TF_FOUNDATION_RUNTIME_PHASE", None)
-    state_path = environment.get("TF_FOUNDATION_STATE")
+    environment.pop("P1_FOUNDATION_RUNTIME_PHASE", None)
+    state_path = environment.get("P1_FOUNDATION_STATE")
     if not state_path:
         raise RuntimeError("CUDA launch requires its sealed foundation state")
     state = read_json(Path(state_path))
@@ -60,7 +60,7 @@ def prepare_environment() -> dict[str, str]:
         native_failure = error
     else:
         environment["LD_LIBRARY_PATH"] = native["LD_LIBRARY_PATH"]
-        environment["TF_CUDA_DRIVER_PROOF"] = json.dumps(dict(proof, mode="native"))
+        environment["P1_CUDA_DRIVER_PROOF"] = json.dumps(dict(proof, mode="native"))
         return environment
     library = compat / "libcuda.so.1"
     if not library.is_file() or str(library.resolve(strict=True)) not in state["native_files"]:
@@ -74,7 +74,7 @@ def prepare_environment() -> dict[str, str]:
     except (OSError, RuntimeError, ValueError, subprocess.TimeoutExpired) as error:
         raise RuntimeError(f"native CUDA probe: {native_failure}; compatibility probe: {error}") from error
     environment["LD_LIBRARY_PATH"] = candidate["LD_LIBRARY_PATH"]
-    environment["TF_CUDA_DRIVER_PROOF"] = json.dumps(dict(proof, mode="forward-compatible"))
+    environment["P1_CUDA_DRIVER_PROOF"] = json.dumps(dict(proof, mode="forward-compatible"))
     return environment
 
 
@@ -90,7 +90,7 @@ def main() -> int:  # noqa: RET503 - successful os.execve never returns.
             raise ValueError("invalid protected foundation environment")
         environment.update(values)
     except (OSError, RuntimeError, ValueError, KeyError, subprocess.SubprocessError) as error:
-        print(f"TensorFold CUDA startup refused: {error}", file=sys.stderr)
+        print(f"ProviderOne CUDA startup refused: {error}", file=sys.stderr)
         return 1
     # NVIDIA's entrypoint may transform loader variables. Check actual providers
     # after it has executed, immediately before the final application exec.

@@ -455,6 +455,9 @@ def test_files_of_one_server_process_merge_and_a_session_cannot_be_reused(mb, tm
     arm_files = arm(tmp_path, mb, "a.json", first, "same") + "," + arm(tmp_path, mb, "b.json", first, "same")
     with pytest.raises(ValueError, match="duplicate repeat"):
         mb.load_arm(arm_files)
+    former = Path(arm(tmp_path, mb, "former.json", BASE, "one"))
+    former.write_text(former.read_text().replace(mb.SCHEMA, "tensorfold.matrix-benchmark"))      # from before 2026-12-31
+    assert mb.load_arm(str(former))["plan"]
     assert len(mb.load_arm(arm(tmp_path, mb, "a.json", BASE, "one") + "," +
                            arm(tmp_path, mb, "b.json", BASE, "two"))["sessions"]) == 2
     ref = sessions(tmp_path, mb, "ref", BASE, (1.0, 1.001))

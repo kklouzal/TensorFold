@@ -17,7 +17,7 @@ import torch
 import torch.nn.functional as F
 from mu_testlib import DEVICE, qdq  # noqa: F401
 
-from tensorfold.families.deepseek_v4.cuda.kernels import (
+from providerone.families.deepseek_v4.cuda.kernels import (
     attention_ops,
     compression,
     engram,
@@ -77,7 +77,7 @@ pk = load_payload("local_mu_packed")
 tk = load_payload("local_ds41_mu_topk")
 rx = load_payload("local_ds41_mu_reindex")
 BS = 16
-# index heads per TP rank: 8 = index_n_heads 32 / TP4 (overlay); TensorFold also runs 4 (TP8) via
+# index heads per TP rank: 8 = index_n_heads 32 / TP4 (overlay); ProviderOne also runs 4 (TP8) via
 # DS41MU_INDEX_HEADS=4 (test_mu_interpret runs the scores and select sections that way too).
 H = int(os.environ.get("DS41MU_INDEX_HEADS", "8"))
 
@@ -181,7 +181,7 @@ if section("scores"):
         out = torch.full((3, blocks * 8), float("nan")).half()
         rx.candidate_scores(q, w, cache, table, positions, valid, token_req, cand,
                             layout=LAYOUT, layer=20, block=8, out=out)
-        # TensorFold TP8: FP32 out = unrounded head sums; rounding once gives the FP16 store, dead slots unset.
+        # ProviderOne TP8: FP32 out = unrounded head sums; rounding once gives the FP16 store, dead slots unset.
         out32 = torch.full((3, blocks * 8), float("nan"))
         rx.candidate_scores(q, w, cache, table, positions, valid, token_req, cand,
                             layout=LAYOUT, layer=20, block=8, out=out32)

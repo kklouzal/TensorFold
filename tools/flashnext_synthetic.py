@@ -1,7 +1,7 @@
 """A real-shape synthetic Flash Next (Qwen3.8-Flash-Next) for decode benchmarks on one CUDA GPU.
 
 Random MLX affine 4-bit / group-32 weights at the production dimensions, assembled exactly as
-``tensorfold.families.qwen4_exp.cuda.weights.load`` assembles a checkpoint's arrays (the same ``Config``,
+``providerone.families.qwen4_exp.cuda.weights.load`` assembles a checkpoint's arrays (the same ``Config``,
 ``LayerW``/``HC``/``MoEW``/``AttnW``/``GDNW``/``PLEW``/``MTPW`` dataclasses, the same "tiled"/"frag" packings, the same
 grouped expert tables with the shared expert last, the same draft head over the packaged draft vocabulary, the same
 RoPE policy object) but with fewer layers. ``bench_decode_round.py`` documents what is and is not represented.
@@ -27,7 +27,7 @@ import numpy as np
 import torch
 
 # The production checkpoint's text config (TensorFold/Qwen3.8-Flash-Next-MLX-4bit-MTP snapshot 2b170fa6,
-# copied from ~/tensorfold-perf-20261013/flashnext-config.json). ``--config`` may point at the real file instead.
+# copied from ~/providerone-perf-20261013/flashnext-config.json). ``--config`` may point at the real file instead.
 REAL_CONFIG: dict = {
     "architectures": ["Qwen4ExpForConditionalGeneration"],
     "model_type": "qwen4_exp",
@@ -96,8 +96,8 @@ def synthetic_config(real: dict, pattern: str, experts: int, ngram_base: int, pl
 def read_config(model_dir: Path, yarn_factor: float | None):
     """``Config`` and the RoPE policy through the production readers (``rope_parameters``, ``Config.read``)."""
 
-    from tensorfold.families.qwen4_exp import rope_parameters
-    from tensorfold.families.qwen4_exp.cuda.weights import Config
+    from providerone.families.qwen4_exp import rope_parameters
+    from providerone.families.qwen4_exp.cuda.weights import Config
 
     rope = rope_parameters(model_dir, yarn_factor)
     return Config.read(model_dir, rope=rope), rope
@@ -146,7 +146,7 @@ def plan_weight_bytes(c, *, mtp: bool, draft_rows: int, share_mtp_experts: bool)
 def plan_state_bytes(c, kv_dtype: str, rows: int, *, mtp: bool) -> int:
     """One stream's committed state at ``rows`` cache rows (``State.cache_bytes`` plus its DeltaNet and conv state)."""
 
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     pair = get_pair(kv_dtype)
     att = sum(1 for k in c.layer_types if k != "linear") + (1 if mtp else 0)
@@ -172,7 +172,7 @@ class Rand:
         return words, s, b
 
     def q4(self, n: int, k: int, scale: float = SCALE):
-        from tensorfold.families.qwen4_exp.cuda import qmm
+        from providerone.families.qwen4_exp.cuda import qmm
 
         return qmm.make_q4(*self.mlx(n, k, scale=scale))
 
@@ -182,8 +182,8 @@ class Rand:
     def hc(self, c, inject: bool):
         """weights.load's ``hc``: [down (+ inject)] and up, each "tiled" (decode) and "frag" (prompt)."""
 
-        from tensorfold.families.qwen4_exp.cuda import qmm
-        from tensorfold.families.qwen4_exp.cuda.weights import HC
+        from providerone.families.qwen4_exp.cuda import qmm
+        from providerone.families.qwen4_exp.cuda.weights import HC
 
         S, D, LOW = c.streams, c.hidden, c.low
         parts = [self.mlx(LOW, S * D)] + ([self.mlx(S, S * D)] if inject else [])
@@ -195,7 +195,7 @@ class Rand:
         """weights.load's ``moe`` table (routed experts, then the shared one; gate, up and down), packed a chunk of
         experts at a time into the grouped layout ``experts.make`` builds."""
 
-        from tensorfold.cuda import experts as grouped
+        from providerone.cuda import experts as grouped
 
         E1, W, D = c.experts + 1, c.moe_width, c.hidden
         if c.shared_width != W:
@@ -220,7 +220,7 @@ class Rand:
         (``skew_seed``; the shared expert's gate row and every other array unchanged), so some experts win more
         rows' top-k than others and a window's rows share experts (``bench_decode_round --router-skew``)."""
 
-        from tensorfold.families.qwen4_exp.cuda.weights import MoEW
+        from providerone.families.qwen4_exp.cuda.weights import MoEW
 
         # router rows (bf16) then the shared expert's gate row (dequantized MLX in the checkpoint: bf16 here)
         router = torch.randn((c.experts + 1, c.hidden), generator=self.g, device=DEV) * 0.05
@@ -230,8 +230,8 @@ class Rand:
         return MoEW(router.to(torch.bfloat16), self.experts(c) if experts is None else experts)
 
     def attention(self, c):
-        from tensorfold.families.qwen4_exp.cuda import qmm
-        from tensorfold.families.qwen4_exp.cuda.weights import AttnW
+        from providerone.families.qwen4_exp.cuda import qmm
+        from providerone.families.qwen4_exp.cuda.weights import AttnW
 
         D = c.hidden
         hd = c.head_dim
@@ -242,8 +242,8 @@ class Rand:
                      self.norm(c.index_dim), self.q4(D, c.heads * hd))
 
     def gdn(self, c):
-        from tensorfold.families.qwen4_exp.cuda import qmm
-        from tensorfold.families.qwen4_exp.cuda.weights import GDNW
+        from providerone.families.qwen4_exp.cuda import qmm
+        from providerone.families.qwen4_exp.cuda.weights import GDNW
 
         D = c.hidden
         # weights.load's ``gdn``: stack_q4([qkv, z, b, a]), conv [conv_dim, taps] bf16, A_log/dt_bias fp32, norm bf16
@@ -255,7 +255,7 @@ class Rand:
                     self.q4(D, c.nv * c.dv))
 
     def ple(self, c, table, ngram):
-        from tensorfold.families.qwen4_exp.cuda.weights import PLEW
+        from providerone.families.qwen4_exp.cuda.weights import PLEW
 
         S, D = c.streams, c.hidden
         conv = (torch.randn((S * D, c.ple_kernel), generator=self.g, device=DEV) * 0.3).to(torch.bfloat16)
@@ -266,7 +266,7 @@ class Rand:
 def check_chunked_pack(seed: int = 5) -> None:
     """``Rand.experts``'s chunked table equals ``experts.make`` over the same arrays (small shapes, chunks of 2)."""
 
-    from tensorfold.cuda import experts as grouped
+    from providerone.cuda import experts as grouped
 
     @dataclass
     class Small:
@@ -390,10 +390,10 @@ def build(c, rope, *, seed: int, mtp: bool, draft_vocab: str | int | None, share
 
     import time
 
-    from tensorfold.families.qwen4_exp.cuda import qmm
-    from tensorfold.families.qwen4_exp.cuda.weights import LayerW, MTPW, Weights, draft_token_ids
-    from tensorfold.families.qwen4_exp.host_table import open_table
-    from tensorfold.families.qwen4_exp.ple_lifetime import PLETables
+    from providerone.families.qwen4_exp.cuda import qmm
+    from providerone.families.qwen4_exp.cuda.weights import LayerW, MTPW, Weights, draft_token_ids
+    from providerone.families.qwen4_exp.host_table import open_table
+    from providerone.families.qwen4_exp.ple_lifetime import PLETables
 
     t0 = time.perf_counter()
     r = Rand(seed)

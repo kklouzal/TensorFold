@@ -8,13 +8,13 @@ import pytest
 import torch
 from safetensors.torch import save_file
 
-from tensorfold.engine.exact_sampling import Sampling, choose_rows
-from tensorfold.families.qwen4_exp.cuda import forward
-from tensorfold.families.qwen4_exp.cuda.dspark_admission import inspect
-from tensorfold.families.qwen4_exp.cuda.dspark_config import DSparkConfig
-from tensorfold.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime, prepare
-from tensorfold.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State, KVResizeError
+from providerone.engine.exact_sampling import Sampling, choose_rows
+from providerone.families.qwen4_exp.cuda import forward
+from providerone.families.qwen4_exp.cuda.dspark_admission import inspect
+from providerone.families.qwen4_exp.cuda.dspark_config import DSparkConfig
+from providerone.families.qwen4_exp.cuda.dspark_runtime import DSparkRuntime, prepare
+from providerone.families.qwen4_exp.cuda.dspark_weights import tensor_shapes
+from providerone.families.qwen4_exp.cuda.state import Buffers, State, KVResizeError
 from test_dspark_taps_forward import cpu_weights
 
 
@@ -238,7 +238,7 @@ def test_prepare_journals_owner_before_fallible_loading_and_close_is_retryable(t
     w = cpu_weights(monkeypatch)
     text = source(tmp_path / "draft", w)
     p = inspect(tmp_path / "draft", text, chunk_bytes=4096)
-    from tensorfold.families.qwen4_exp.cuda import dspark_runtime
+    from providerone.families.qwen4_exp.cuda import dspark_runtime
 
     def fail(*a, **k):
         assert isinstance(w.dspark, DSparkRuntime) and w.dspark.plan is p

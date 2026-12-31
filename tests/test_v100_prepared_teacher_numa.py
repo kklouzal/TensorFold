@@ -170,9 +170,9 @@ def test_host_exact_cap40_image_policy_cpuset_and_inspected_seccomp(payload, cap
         spec['uuids'] = plan['ordered_gpu_uuids']
         spec['health_baseline'] = {gpu: [rank, 0, 0, 0, 0, 'No'] for rank, gpu in enumerate(spec['uuids'])}
         spec['environment'].update(CUDA_VISIBLE_DEVICES=','.join(spec['uuids']),
-            NVIDIA_VISIBLE_DEVICES=','.join(spec['uuids']), TENSORFOLD_PREFILL_ROWS='256',
-            TENSORFOLD_SM70_PROFILE='reference', TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN='grouped-v1',
-            TENSORFOLD_NUMA_RECEIPT_DIR=numa.RECEIPT_DIR, NCCL_IGNORE_CPU_AFFINITY='0')
+            NVIDIA_VISIBLE_DEVICES=','.join(spec['uuids']), PROVIDERONE_PREFILL_ROWS='256',
+            PROVIDERONE_SM70_PROFILE='reference', PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN='grouped-v1',
+            PROVIDERONE_NUMA_RECEIPT_DIR=numa.RECEIPT_DIR, NCCL_IGNORE_CPU_AFFINITY='0')
         spec['numa'] = {**value}
         for key, (name, _) in numa.FILES.items():
             target = owner.operator/name
@@ -287,7 +287,7 @@ def test_versioned_reader_binds_complete24_receipt_reference_without_weakening_n
     report = quality.compare_owned_candidate_teacher(first, second, method=selector['gu'], down_method=selector['down'],
         iq2_source=selector['iq2_source'], prefill_method=selector['prefill_method'], teacher_scope=numa.SCOPE,
         read_timeout_s=30, numa=True)
-    assert report['schema'] == 'tensorfold.prepared-expert-teacher-numa-comparison-v2'
+    assert report['schema'] == 'providerone.prepared-expert-teacher-numa-comparison-v2'
     assert report['quality_metrics']['ppl_ratio'] == 1 and not report['quality_acceptance']
     assert all(len(proof['ranks']) == 8 for proof in report['numa_evidence'])
     receipt = tmp_path/'replay/numa/rank-6-ready.json'

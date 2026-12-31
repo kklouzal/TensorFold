@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from tensorfold.cuda import capacity
+from providerone.cuda import capacity
 from test_adaptive_session_capacity import admission as _admission
 
 GIB = 2**30
@@ -32,7 +32,7 @@ class Device:
 @pytest.fixture
 def device(monkeypatch):
     monkeypatch.setattr(capacity, "unified", lambda _torch: False)
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "4")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "4")
     monkeypatch.delenv(capacity.LIMIT_ENV, raising=False)
     return Device()
 
@@ -72,7 +72,7 @@ def test_counter_exhaustion_is_not_swallowed_as_an_unknown_observation(device, m
 
 
 def test_selected_baseline_floor_does_not_change_legacy_live_budget_api(device, monkeypatch):
-    monkeypatch.setenv("TENSORFOLD_CUDA_MEMORY_RESERVE_GIB", "3")
+    monkeypatch.setenv("PROVIDERONE_CUDA_MEMORY_RESERVE_GIB", "3")
     with pytest.raises(ValueError, match="4 GiB"):
         capacity.device_allocation_baseline(NS(cuda=device))
     legacy = Device()

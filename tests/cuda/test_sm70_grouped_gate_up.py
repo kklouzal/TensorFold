@@ -2,7 +2,7 @@
 import torch
 import pytest
 
-from tensorfold.cuda.sm70 import gguf_ops
+from providerone.cuda.sm70 import gguf_ops
 from tests.cuda import test_sm70_grouped_down160 as incumbent
 
 native_pair = incumbent.native_pair

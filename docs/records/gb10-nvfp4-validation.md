@@ -50,7 +50,7 @@ used. Each model protocol's same-process post-consumer proof passed with
 All four profiles used 48 resident ModelOpt routed banks, `--precision checkpoint`,
 `--kv-dtype rotorquant-iso4`, `--parallel 4`, `--ple-on-ssd` and `--vision`.
 Native MTP was disabled or set to three/six proposals as shown below. The export's
-declared static group-16 W4A4 uses TensorFold's explicit FP32 round-to-nearest
+declared static group-16 W4A4 uses ProviderOne's explicit FP32 round-to-nearest
 [native arithmetic](../components/cuda-kernel-contracts.md); shared/backbone/MTP tensors keep
 their separately declared representations. Equality below is within this math
 and KV format, not against full precision or another runtime's quantizer.
@@ -74,7 +74,7 @@ body EOF; the quartet interval includes barrier/executor joins. Final quiet,
 provider proof and engine retirement follow outside that timer. The 512 MiB MTP3
 profile captured 58 of 102 possible keys; 2048 MiB captured all 102. The 4096 MiB MTP6
 profile captured all 192. The first two profiles used bd1's default 512 MiB cap;
-2048/4096 MiB were explicit `TENSORFOLD_MULTI_GRAPH_MIB` overrides. These are
+2048/4096 MiB were explicit `PROVIDERONE_MULTI_GRAPH_MIB` overrides. These are
 graph-memory caps, not context lengths or selection of the later AUTO default.
 
 MTP6 had the highest observed rates among these tested configurations. One
@@ -152,7 +152,7 @@ build input UID is
 
 Two fresh installed model starts used the same checkpoint, precision, four
 slots, RotorQuant-iso4, SSD tables, vision, short LRU prompt and 512-token protocol
-as above. `TENSORFOLD_MULTI_GRAPH_MIB` was unset: actual records report
+as above. `PROVIDERONE_MULTI_GRAPH_MIB` was unset: actual records report
 `automatic=true`, using native-pool inactive-memory accounting. The MTP0 run
 captured eight verify keys; MTP6 captured all 128 verify plus 64 MTP keys.
 The MTP6 record reports a 17,988,594,142 B allowance derived by runtime admission

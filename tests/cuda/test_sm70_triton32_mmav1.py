@@ -13,9 +13,9 @@ import torch
 import triton
 import triton.language as tl
 
-from tensorfold.cuda.sm70 import triton_driver
-from tensorfold.cuda.sm70.triton_options import COMPILER_OPTIONS
-from tensorfold.families.qwen4_exp.cuda.engine import STARTUP_SECONDS
+from providerone.cuda.sm70 import triton_driver
+from providerone.cuda.sm70.triton_options import COMPILER_OPTIONS
+from providerone.families.qwen4_exp.cuda.engine import STARTUP_SECONDS
 
 pytestmark = pytest.mark.skipif(
     os.environ.get(triton_driver.PROFILE_ENV) != triton_driver.PROFILE32
@@ -37,11 +37,11 @@ def _dot64(left, right, result):
 def test_actual_sm70_triton32_dot_uses_volta_mma_and_preserves_integer_known_answer(record_property):
     # Use the actual installed SDK auditor: it binds selected compiler/libdevice
     # bytes and cache namespace, not a guessed compatible CUDA version string.
-    path = Path('/opt/tensorfold-pins/source_foundation.py')
+    path = Path('/opt/providerone-pins/source_foundation.py')
     spec = importlib.util.spec_from_file_location('selected_sm70_mmav1_guard', path)
     guard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(guard)
-    pins = guard.read_json(Path('/opt/tensorfold-pins/source-pins.json'))[0]
+    pins = guard.read_json(Path('/opt/providerone-pins/source-pins.json'))[0]
     provider = guard.triton_provider_identity(pins)
     assert provider['version'] == triton.__version__ == '3.2.0'
     prepared = triton_driver.prepare_driver(timeout_s=STARTUP_SECONDS, fma_geometry=(2560, 10, 11))
@@ -67,7 +67,7 @@ def test_actual_sm70_triton32_dot_uses_volta_mma_and_preserves_integer_known_ans
     result = torch.empty((64, 64), dtype=torch.float32, device='cuda')
     _dot64[(1,)](a, b, result, num_warps=4, **COMPILER_OPTIONS)
     np.testing.assert_array_equal(result.cpu().numpy(), expected)
-    receipt = {'schema': 'tensorfold.sm70-triton32-mmav1-conformance-v1', 'shape': [64, 64, 64],
+    receipt = {'schema': 'providerone.sm70-triton32-mmav1-conformance-v1', 'shape': [64, 64, 64],
         'input': 'fp16 exact small integers', 'output': 'fp32', 'oracle': 'independent Int64 CPU matrix product',
         'actual_target': {'backend': compiled.metadata.target.backend, 'arch': compiled.metadata.target.arch},
         'compiler_options': dict(COMPILER_OPTIONS),

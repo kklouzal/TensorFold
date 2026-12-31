@@ -8,10 +8,10 @@ if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
 from test_flashnext_forward import _model
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.vision.qwen_cuda import EncodedVision
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.vision.qwen_cuda import EncodedVision
 
 
 def _image(w, prompt, seed):
@@ -81,7 +81,7 @@ def test_image_positions_cover_unaligned_sparse_pool_blocks(rows):
 @pytest.mark.parametrize("drafted", [False, True])
 def test_image_prompts_share_passes_with_text_and_live_decodes(drafted):
     from dataclasses import replace
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     w = _model()
     w.cfg = replace(w.cfg, index_budget=8)
@@ -146,8 +146,8 @@ def test_identity_image_positions_preserve_text_state_bits():
 @pytest.mark.parametrize("rows,start", [(1, 0), (7, 2039), (16, 120001)])
 def test_text_rotary_kernels_keep_release_bits(kind, rows, start):
     import flashnext_text_reference as release
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
-    from tensorfold.families.qwen4_exp.cuda import attention, glue
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda import attention, glue
 
     generator = torch.Generator(device="cuda").manual_seed(319)
     def random(shape):

@@ -2,7 +2,7 @@
 ``exllamav3``'s ``reconstruct``, for every bit width the checkpoint holds, and the layer's forward versus
 ``LinearEXL3``.
 
-Needs ``TENSORFOLD_EXL3_MODEL=<checkpoint dir>`` (and ``exllamav3`` importable for the comparison): skipped
+Needs ``PROVIDERONE_EXL3_MODEL=<checkpoint dir>`` (and ``exllamav3`` importable for the comparison): skipped
 otherwise, so the default suite stays runnable on the box that has neither.
 """
 
@@ -15,14 +15,14 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.exl3 import format as fmt
-from tensorfold.cuda.exl3 import linear
+from providerone.cuda.exl3 import format as fmt
+from providerone.cuda.exl3 import linear
 
-MODEL = os.environ.get("TENSORFOLD_EXL3_MODEL", "")
+MODEL = os.environ.get("PROVIDERONE_EXL3_MODEL", "")
 SMALL = 8_000_000                      # elements: keep the numpy reference's memory sane
 
 pytestmark = pytest.mark.skipif(not MODEL or not Path(MODEL).is_dir(),
-                                reason="set TENSORFOLD_EXL3_MODEL to an EXL3 checkpoint")
+                                reason="set PROVIDERONE_EXL3_MODEL to an EXL3 checkpoint")
 
 
 def _checkpoint() -> fmt.Checkpoint:

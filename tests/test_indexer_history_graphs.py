@@ -4,8 +4,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import attention_qualification
-from tensorfold.families.qwen4_exp.cuda import bound_graphs, graphs, history_runtime, multi_graphs
+from providerone.cuda.sm70 import attention_qualification
+from providerone.families.qwen4_exp.cuda import bound_graphs, graphs, history_runtime, multi_graphs
 
 
 class Replay:

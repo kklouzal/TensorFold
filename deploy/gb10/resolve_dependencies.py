@@ -76,7 +76,7 @@ def resolve(architecture: str, archive: Path, output: Path, pins_path: Path, man
     roots = [*official, *other, *APPLICATION_ROOTS,
              *sorted({text for record in owned_builds(pins).values() for text in record["build_requires"]})]
     owned = ",".join(sorted(owned_builds(pins))) or ":none:"
-    with tempfile.TemporaryDirectory(prefix="tensorfold-resolve-") as temporary:
+    with tempfile.TemporaryDirectory(prefix="providerone-resolve-") as temporary:
         work = Path(temporary)
         with tarfile.open(archive) as bundle:
             bundle.extractall(work / "interpreter", filter="data")

@@ -11,8 +11,8 @@ import sys
 
 import pytest
 
-from tensorfold.cuda.cohort import FAILURE_FD_ENV, notify_failure
-from tensorfold.cuda.expert_launch import supervise
+from providerone.cuda.cohort import FAILURE_FD_ENV, notify_failure
+from providerone.cuda.expert_launch import supervise
 
 
 def test_unmanaged_launch_does_not_claim_process_containment(monkeypatch):
@@ -41,7 +41,7 @@ def test_notification_uses_only_a_valid_borrowed_pipe(monkeypatch, tmp_path):
 
 @pytest.mark.skipif(sys.platform != "linux", reason="V100 supervisor uses Linux session ownership")
 def test_fatal_channel_retires_live_peers_without_waiting_for_their_exit(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
 
     read_fd, write_fd = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
     children = []
@@ -121,7 +121,7 @@ def test_tp_launcher_wires_rank_channel_and_restores_process_policy(monkeypatch)
 def test_launcher_persist_allowance_covers_the_measured_shutdown_persists():
     """The allowance covers the measured worst case (11.1 GiB/rank written in up to 111 s on 8x V100) with margin,
     and the launcher's unset-tier bound is the tier's default size."""
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import DEFAULT_BYTES
+    from providerone.families.qwen4_exp.cuda.prefix_host import DEFAULT_BYTES
     path = Path(__file__).resolve().parents[1] / "tools" / "launch_cuda_tp.py"
     spec = importlib.util.spec_from_file_location("tp_launcher_allowance", path)
     module = importlib.util.module_from_spec(spec)
@@ -132,7 +132,7 @@ def test_launcher_persist_allowance_covers_the_measured_shutdown_persists():
 
 
 def test_invalid_supervisor_callbacks_and_capabilities_fail_before_spawn(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
 
     def forbidden(*args, **kwargs):
         pytest.fail("invalid control spawned a rank")
@@ -201,14 +201,14 @@ try:
             while True: time.sleep(.01)
         time.sleep(.15)
         if mode == 'fatal':
-            os.write(int(os.environ['TENSORFOLD_COHORT_FAILURE_FD']), b'F')
+            os.write(int(os.environ['PROVIDERONE_COHORT_FAILURE_FD']), b'F')
             while True: time.sleep(.01)
         if mode == 'nonzero': raise SystemExit(23)
 except KeyboardInterrupt:
     (root / 'STOP').write_text('stop')
 finally:
     (root / f'summary-{rank}').write_text('closed')
-'''.replace("TENSORFOLD_COHORT_FAILURE_FD", FAILURE_FD_ENV))
+'''.replace("PROVIDERONE_COHORT_FAILURE_FD", FAILURE_FD_ENV))
     wrapper = tmp_path / "parent.py"
     launcher = Path(__file__).parents[1] / "tools/launch_cuda_tp.py"
     wrapper.write_text(f'''import importlib.util, sys
@@ -260,7 +260,7 @@ raise SystemExit(m.main(['--gpus', {','.join(map(str, range(ranks)))!r}, '--', {
 
 
 def test_shutdown_during_spawn_retires_acquired_rank_without_spawning_peers(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
 
     children, pidfds = [], []
     spawn = launcher.subprocess.Popen
@@ -284,7 +284,7 @@ def test_shutdown_during_spawn_retires_acquired_rank_without_spawning_peers(monk
 
 
 def test_spawn_keyboard_interrupt_preserves_cancellation_and_retires_rank(monkeypatch):
-    import tensorfold.cuda.expert_launch as launcher
+    import providerone.cuda.expert_launch as launcher
 
     children, pidfds = [], []
     spawn = launcher.subprocess.Popen

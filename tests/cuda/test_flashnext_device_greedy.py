@@ -18,13 +18,13 @@ def _qualify(native, rank, world, port, results):
     from test_flashnext_sm70_bound_graphs import _assert_state
     from test_flashnext_sm70_mtp import _weights_with_stock_mtp_protocol
 
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import family_ops
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import padded_linears
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import family_ops
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import padded_linears
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     comm, failed = NCCL(), False
     graphs = []
@@ -33,7 +33,7 @@ def _qualify(native, rank, world, port, results):
         torch.cuda.set_per_process_memory_fraction(0.05, rank)
         family_ops._NATIVE_FAMILY = family_ops._NATIVE_ATTENTION = True
         padded_linears._ENABLED = True
-        comm.open(rank, world, "127.0.0.1", port, timeout_s=120, key="tf_device_greedy_uid")
+        comm.open(rank, world, "127.0.0.1", port, timeout_s=120, key="p1_device_greedy_uid")
         receipts = []
         for depth, tied in ((2, False), (7, False), (3, True)):
             w = _weights_with_stock_mtp_protocol()

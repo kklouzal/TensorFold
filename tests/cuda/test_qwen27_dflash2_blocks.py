@@ -10,9 +10,9 @@ if not torch.cuda.is_available():
 
 from safetensors.torch import save_file  # noqa: E402
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.dflash2 import DFlash2  # noqa: E402
-from tensorfold.families.qwen3_5.cuda.weights import Config, QLinear, Weights  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda.dflash2 import DFlash2  # noqa: E402
+from providerone.families.qwen3_5.cuda.weights import Config, QLinear, Weights  # noqa: E402
 
 H, V, RANK, INTER = 2048, 512, 512, 512
 
@@ -90,7 +90,7 @@ def test_blocks_of_several_streams_equal_their_own(tmp_path):
 
 
 def test_stochastic_packets_keep_exact_support_probability_bytes_and_draws_across_batches(tmp_path):
-    from tensorfold.engine.penalties import History, Penalties
+    from providerone.engine.penalties import History, Penalties
 
     d = _drafter(tmp_path)
     gen = torch.Generator(device="cuda").manual_seed(4)

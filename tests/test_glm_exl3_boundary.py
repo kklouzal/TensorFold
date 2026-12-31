@@ -6,7 +6,7 @@ from pathlib import Path
 import re
 import unittest
 
-SOURCE = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/glm5_next/cuda/exl3.cpp'
+SOURCE = Path(__file__).resolve().parents[1] / 'src/providerone/families/glm5_next/cuda/exl3.cpp'
 MAXIMUM = 2**63 - 1
 
 

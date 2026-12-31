@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
 # Ported from 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f tests/models/test_deepseek_v41_quant_rope.py (blob c110c9a13dd35abadbdceee47a25917d92a64a88).
-# TensorFold changes: local imports and an explicit YaRN override test.
+# ProviderOne changes: local imports and an explicit YaRN override test.
 import ast
 import math
 import os
@@ -11,7 +11,7 @@ from pathlib import Path
 import pytest
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, attention_qdq, rope_table
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope, attention_qdq, rope_table
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA required")
 
@@ -120,9 +120,9 @@ def test_attention_qdq_ties_signed_zero_and_graph_replay(fp4, group, e4m3):
 
 @pytest.mark.parametrize("compressed", [False, True])
 def test_rope_table_matches_reviewed_official_function(compressed):
-    path = Path(os.environ.get("TENSORFOLD_DS41_OFFICIAL", "")) / "inference/model.py"
+    path = Path(os.environ.get("PROVIDERONE_DS41_OFFICIAL", "")) / "inference/model.py"
     if not path.exists():
-        pytest.skip("set TENSORFOLD_DS41_OFFICIAL to DeepSeek's own checkpoint directory, which holds inference/model.py")
+        pytest.skip("set PROVIDERONE_DS41_OFFICIAL to DeepSeek's own checkpoint directory, which holds inference/model.py")
     tree = ast.parse(path.read_text())
     method = next(
         n
@@ -155,7 +155,7 @@ def test_rope_table_matches_reviewed_official_function(compressed):
 
 
 def test_yarn_factor_two_changes_compressed_low_frequencies_only():
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+    from providerone.families.deepseek_v4.cuda.weights import Geometry
 
     geometry = Geometry()
     stock = geometry.rope_parameters()

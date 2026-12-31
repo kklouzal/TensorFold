@@ -11,8 +11,8 @@ was spilled; it survives a restart through the image's ``last_use_ms``."""
 from types import SimpleNamespace
 
 import pytest
-from tensorfold.families.deepseek_v4.cuda import prefix
-from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
+from providerone.families.deepseek_v4.cuda import prefix
+from providerone.families.qwen4_exp.cuda.prefix_index import compact
 
 from tests.test_ds41_prefix_regressions import _bare_tier
 
@@ -208,7 +208,7 @@ def test_retention_reads_the_index_last_use_not_the_spill_time(monkeypatch):
 
 def test_only_a_spill_that_would_be_retained_may_displace_one(monkeypatch):
     """``_incoming_retained`` reads what ``_retained`` will: whole, long enough, recently used, held by no entry."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
 
     from tests.test_ds41_host_persist import _remembered
     rig, clock = _rig(monkeypatch, retain=3600.0, tokens=600)
@@ -309,7 +309,7 @@ def test_an_idle_conversation_survives_busier_longer_chains(monkeypatch, retain)
     taking turns (their chains spill, partially and whole, every turn) and ten one-shot sessions pass through. The
     tier has room for every conversation, yet by value alone (tokens x decayed recency) the idle chain is displaced
     and its next turn goes cold; retained, it resumes from host RAM."""
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
 
     from tests.test_deepseek_v41_prefix import (
         A,
@@ -357,7 +357,7 @@ def test_an_idle_conversation_survives_busier_longer_chains(monkeypatch, retain)
     ("deepseek_v41", 1, {"prefix_host_retain": 60.0}, "DeepSeek-V4.1"),
 ])
 def test_serve_options_validate_the_retain_flags(tmp_path, model_type, tp, fields, error):
-    from tensorfold.serve_options import check
+    from providerone.serve_options import check
 
     family = SimpleNamespace(title="Test family", model_type=model_type,
                              package=SimpleNamespace(cuda_engine=lambda *a, **k: None, CUDA_TP8=True))
@@ -370,7 +370,7 @@ def test_serve_options_validate_the_retain_flags(tmp_path, model_type, tp, field
 
 
 def test_checked_retain():
-    from tensorfold.families.deepseek_v4 import checked_retain
+    from providerone.families.deepseek_v4 import checked_retain
     assert checked_retain(None) == (0.0, 25000) and checked_retain(10800, 30000) == (10800.0, 30000)
     for bad in (True, -1, float("inf"), float("nan"), "3h"):
         with pytest.raises(ValueError):
@@ -381,9 +381,9 @@ def test_checked_retain():
 
 
 def test_the_flags_reach_the_engine(monkeypatch, tmp_path):
-    from tensorfold import cli
-    from tensorfold.cuda import precision, prompt_precision
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone import cli
+    from providerone.cuda import precision, prompt_precision
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     class Reached(Exception):
         pass

@@ -3,9 +3,9 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.vision.gemma4_e2b import GemmaE2BProcessor, _vision_blocks
-from tensorfold.vision.audio import AudioInput
-from tensorfold.vision.images_http import ImageInputError
+from providerone.vision.gemma4_e2b import GemmaE2BProcessor, _vision_blocks
+from providerone.vision.audio import AudioInput
+from providerone.vision.images_http import ImageInputError
 
 
 def test_native_vision_groups_preserve_contiguous_image_video_and_text_boundaries():
@@ -35,6 +35,6 @@ def test_no_audio_profile_requires_no_extractor_and_rejects_direct_audio(monkeyp
     monkeypatch.setattr(frontend, 'prepare', lambda *a, **kw: kw['audios'])
     def forbidden(*args, **kwargs):
         raise AssertionError('audio decoder must not run without audio sources')
-    monkeypatch.setattr('tensorfold.vision.gemma4_e2b.load_audios', forbidden)
+    monkeypatch.setattr('providerone.vision.gemma4_e2b.load_audios', forbidden)
     assert frontend.prepare_messages([{'role':'user','content':'describe'}],lambda _: 'describe',
                                      max_prompt_tokens=8192) == []

@@ -22,21 +22,21 @@ hardware: [GB10](../gb10/README.md), [V100](../v100/README.md).
 | Requests at once | 2 run, 6 more can wait; further ones get HTTP 503. At most 32 HTTP connections |
 | Context | 262,144 tokens for prompt and reply together; the checkpoint's own RoPE, no YaRN |
 | Reply length | 32,768 tokens by default |
-| KV cache | `rotorquant-iso3`, three bits for keys and values: a trade of accuracy for memory; output can change ([formats](../../docs/fork-reference.md#kv-cache-formats)) |
+| KV cache | `rotorquant-iso3`, three bits for keys and values: a trade of accuracy for memory; output can change ([formats](../../docs/reference.md#kv-cache-formats)) |
 | Experts | `--vram-experts auto`: weights, slot state and workspace first, then the expert cache takes the remaining GPU memory less a safety margin ([how it works](../../docs/recipes/ram-experts.md)) |
 | Drafting | off (`--mtp-drafts 0`) |
 | Prompt arithmetic | BF16 activations (`--no-prefill-fp8`) |
 | Thinking | on, no server-side limit (`--thinking-budget 0`); a request can set its own |
-| Memory limit | `TF_RAM_BYTES`, 56,000,000,000 bytes (about 52.2 GiB) by default, and no swap: the measured EXL3 profile |
+| Memory limit | `P1_RAM_BYTES`, 56,000,000,000 bytes (about 52.2 GiB) by default, and no swap: the measured EXL3 profile |
 | Processes, compiler jobs | at most 256, 8 |
-| Address | `127.0.0.1:8080` (`TF_BIND_IP`, `TF_PORT`) |
+| Address | `127.0.0.1:8080` (`P1_BIND_IP`, `P1_PORT`) |
 
 Everything that the command does not set comes from the [checkpoint's metadata](../../docs/model-metadata.md), including
 quantization settings, end tokens and the chat template. So the model directory must be complete. Another template must be mounted
 read-only and passed with `--chat-template`.
 
 On a machine that does nothing else, you can remove the container's memory, CPU and process limits and set
-`TENSORFOLD_MEMORY_RESERVE_GIB=8` and `TENSORFOLD_CUDA_MEMORY_RESERVE_GIB=0` in the container's environment. TensorFold then keeps
+`PROVIDERONE_MEMORY_RESERVE_GIB=8` and `PROVIDERONE_CUDA_MEMORY_RESERVE_GIB=0` in the container's environment. ProviderOne then keeps
 8 GiB of host memory free at startup and uses all GPU memory that is left. It cannot stop other programs from taking host memory
 later, so watch `MemAvailable`.
 
@@ -50,9 +50,9 @@ you rely on it.
 ## Build the image
 
 1. On an AMD64 machine, run the [input preparation](../gb10/foundation.md#prepare-the-tracked-selected-inputs) with
-   `TF_BUILD_ARCH=amd64`.
+   `P1_BUILD_ARCH=amd64`.
 2. In the same shell, run the [build command](../gb10/foundation.md#build-and-audit) with `--target runtime --tag
-   tensorfold-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
+   providerone-fork:local`. Compose can build it, too, with the overlay `../gb10/compose.build.yaml` that the same section
    describes.
 
 To run an image that exists already, you need neither step. The entrypoint of the image checks the driver and starts the
@@ -74,7 +74,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.yaml config
 ```
 
-Set `TENSORFOLD_IMAGE` to the actual image ID/digest or a recorded local build
+Set `PROVIDERONE_IMAGE` to the actual image ID/digest or a recorded local build
 tag. Set all four directory variables to absolute paths. Acquire the entire
 checkpoint at a recorded revision before starting: the model mount is read-only
 and Hugging Face access is offline. Model files must remain immutable while the
@@ -88,13 +88,13 @@ and removes the original cache ancestry used for path authorization. For this
 profile, materialize a complete model tree at a fresh destination first:
 
 ```bash
-TF_SNAPSHOT=/absolute/path/to/hub/models--owner--model/snapshots/recorded-revision
-TF_MODEL_DIR=/absolute/path/to/materialized-model
-test ! -e "$TF_MODEL_DIR" && cp -aL -- "$TF_SNAPSHOT" "$TF_MODEL_DIR"
+P1_SNAPSHOT=/absolute/path/to/hub/models--owner--model/snapshots/recorded-revision
+P1_MODEL_DIR=/absolute/path/to/materialized-model
+test ! -e "$P1_MODEL_DIR" && cp -aL -- "$P1_SNAPSHOT" "$P1_MODEL_DIR"
 ```
 
 Allow disk space for the copied payloads, check that the copy completed, and verify the checkpoint revision/content before using
-`TF_MODEL_DIR` in `.env`. A complete owned cache may instead be mounted read-only with its directory layout preserved and the
+`P1_MODEL_DIR` in `.env`. A complete owned cache may instead be mounted read-only with its directory layout preserved and the
 actual snapshot path supplied to `serve`; a flat snapshot-only bind does not supply that layout. Do not make the entire host cache
 writable to solve broken links. The source loader supports managed HF shared blobs only through the snapshot's own repository blob
 link, a real shared `blobs` directory with regular `.huggingface-shared-blobs` marker `1\n`, and canonical regular
@@ -108,7 +108,7 @@ Create the cache, temporary and work directories before launch. UID/GID
 traverse access to the model directory. Choose dedicated service directories
 outside the source checkout. Bind mounts refuse missing host directories;
 Compose will not silently create root-owned paths. Do not use a shared system
-temporary directory for `TF_TMP_DIR`.
+temporary directory for `P1_TMP_DIR`.
 
 The root filesystem is read-only, with all capabilities dropped and
 `no-new-privileges` enabled. Writable storage is limited to `/cache`, `/tmp` and
@@ -121,7 +121,7 @@ to edit inside the container.
 
 The base profile retains `gpus: all`. On a mixed-vendor host, select the NVIDIA
 UUID explicitly through the optional device-request override. Set
-`TF_GPU_UUID` in `.env` from `nvidia-smi -L`, then include the same files for
+`P1_GPU_UUID` in `.env` from `nvidia-smi -L`, then include the same files for
 `config`, `up`, `ps`, `logs`, `stop` and later updates:
 
 ```bash
@@ -130,7 +130,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.gpus.yaml config
 ```
 
-Alternatively, use `compose.cdi.yaml` with `TF_CDI_DEVICE` set to an exact
+Alternatively, use `compose.cdi.yaml` with `P1_CDI_DEVICE` set to an exact
 NVIDIA name from `nvidia-ctk cdi list`, such as `nvidia.com/gpu=GPU-...`.
 Native CDI needs Linux Docker Engine with CDI enabled and its NVIDIA
 specification installed; Docker enables CDI by default from Engine 28.3.0.
@@ -152,7 +152,7 @@ use an explicit device list. For device requests, the replacement is:
 
 ```yaml
 services:
-  tensorfold:
+  providerone:
     gpus: !override
       - driver: nvidia
         device_ids: [GPU-first-uuid, GPU-second-uuid]
@@ -169,25 +169,25 @@ execution or multi-GPU correctness.
 
 ### Set host capacity and restart behavior
 
-Set `TF_RAM_BYTES` to a positive decimal byte count that fits the checkpoint's
+Set `P1_RAM_BYTES` to a positive decimal byte count that fits the checkpoint's
 actual resident authority, loading/staging peak, pinned buffers and mapped-file
 working set as well as serving state. The default is the measured EXL3 profile,
 not a budget for every affine or NVFP4 checkpoint. Raising a cgroup ceiling
-does not create host RAM or bypass TensorFold admission. Leave measured host
+does not create host RAM or bypass ProviderOne admission. Leave measured host
 headroom for the OS, other services, compiler/transient allocations and page
 cache. Confirm startup estimates, host `MemAvailable` and cgroup
 `memory.current`/`memory.events`; a mapped table's file size alone does not
 establish its resident peak. Stop or reduce competing allocations before retrying
 an admission refusal. No universal host-headroom byte count is prescribed.
 
-`TF_RESTART_POLICY` retains `unless-stopped` by default. During setup, choose
+`P1_RESTART_POLICY` retains `unless-stopped` by default. During setup, choose
 `no` for a single attempt or `on-failure:3` to limit Docker's failure retries.
 Docker already increases restart delays and resets that delay after a run of
 at least ten seconds. A retry cannot fix an unchanged capacity refusal; inspect
 the first failure and correct its settings. Use Docker as the single restart
 owner. See [Docker restart behavior](https://docs.docker.com/reference/cli/docker/container/run/#restart-policies---restart).
 
-`TF_BIND_IP` defaults to `127.0.0.1`, and `TF_PORT` defaults to `8080`. For remote
+`P1_BIND_IP` defaults to `127.0.0.1`, and `P1_PORT` defaults to `8080`. For remote
 clients, set a specific trusted host interface and apply the service's access
 controls, for example `--api-key-file` ([API](../../docs/api.md)).
 The default bridge networking needs no host IPC, host network or Docker socket.
@@ -198,7 +198,7 @@ docker compose --env-file deploy/discrete-gpu/.env \
 docker compose --env-file deploy/discrete-gpu/.env \
   -f deploy/discrete-gpu/compose.yaml ps
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml logs --tail 100 -f tensorfold
+  -f deploy/discrete-gpu/compose.yaml logs --tail 100 -f providerone
 ```
 
 Logs rotate at 20 MB, three files. Docker's `unless-stopped` policy restarts
@@ -231,8 +231,8 @@ Leaving it unset retains reservation for all slots. Full-context capacity and
 service workspace must still fit on rank zero.
 
 The [packed affine expert cache](../../docs/components/packed-expert-cache.md) is also
-opt-in. Add `TENSORFOLD_PACKED_EXPERT_CACHE` and
-`TENSORFOLD_PACKED_EXPERT_CACHE_BYTES` explicitly to the container environment
+opt-in. Add `PROVIDERONE_PACKED_EXPERT_CACHE` and
+`PROVIDERONE_PACKED_EXPERT_CACHE_BYTES` explicitly to the container environment
 or a local Compose override; `.env` interpolation variables are not forwarded
 to the container automatically. Put it in service-owned private writable cache
 storage and select a disk quota from the actual checkpoint. NVFP4 and EXL3
@@ -275,12 +275,12 @@ can always retire within 60 seconds.
 
 ```bash
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml stop tensorfold
+  -f deploy/discrete-gpu/compose.yaml stop providerone
 docker compose --env-file deploy/discrete-gpu/.env \
-  -f deploy/discrete-gpu/compose.yaml start tensorfold
+  -f deploy/discrete-gpu/compose.yaml start providerone
 ```
 
-To update, retain the old image/configuration, change `TENSORFOLD_IMAGE` in the
+To update, retain the old image/configuration, change `PROVIDERONE_IMAGE` in the
 environment file to the new recorded build, and run `up -d` again. Recheck
 health, admitted context, complete generations and restart. Restore the old
 image/configuration if the replacement fails. Do not update installed packages

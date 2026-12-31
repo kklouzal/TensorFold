@@ -8,11 +8,11 @@ torch = pytest.importorskip("torch")
 if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0):
     pytest.skip("an SM70 CUDA device required", allow_module_level=True)
 
-from tensorfold.cuda import device_sampling as ds
-from tensorfold.cuda import sampling as host
-from tensorfold.cuda.tp_rows import compact_packet
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.gemma4.sm70 import engine as E
+from providerone.cuda import device_sampling as ds
+from providerone.cuda import sampling as host
+from providerone.cuda.tp_rows import compact_packet
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.gemma4.sm70 import engine as E
 
 GEMMA_DEFAULT = Sampling(7, temperature=1.0, top_k=64, top_p=0.95)      # the checkpoint's generation_config
 

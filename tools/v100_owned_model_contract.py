@@ -11,32 +11,32 @@ import math
 import sys
 import urllib.parse
 
-SCHEMA = 'tensorfold.v100-owned-teacher-operation-v1'
+SCHEMA = 'providerone.v100-owned-teacher-operation-v1'
 MODE = 'owned-teacher-model-v1'
-RESULT_SCHEMA = 'tensorfold.owned-teacher-model-result-v1'
-HOST_RESULT_SCHEMA = 'tensorfold.owned-teacher-operation-result-v1'
-BENCHMARK_SCHEMA = 'tensorfold.v100-owned-benchmark-operation-v1'
+RESULT_SCHEMA = 'providerone.owned-teacher-model-result-v1'
+HOST_RESULT_SCHEMA = 'providerone.owned-teacher-operation-result-v1'
+BENCHMARK_SCHEMA = 'providerone.v100-owned-benchmark-operation-v1'
 BENCHMARK_MODE = 'owned-benchmark-model-v1'
-BENCHMARK_CLIENT_SCHEMA = 'tensorfold.owned-benchmark-client-v1'
-BENCHMARK_RESULT_SCHEMA = 'tensorfold.owned-benchmark-model-result-v1'
-BENCHMARK_HOST_RESULT_SCHEMA = 'tensorfold.owned-benchmark-operation-result-v1'
-CHILD_ENV = 'TENSORFOLD_NATIVE_CONTRACT_CHILD_EVIDENCE'
-DRIVER_ENV = 'TF_NATIVE_CONTRACT_DRIVER'
-DRIVER_SHA_ENV = 'TF_NATIVE_CONTRACT_DRIVER_SHA256'
-PREFIX_ENV = 'TF_NATIVE_CONTRACT_REQUIRED_PREFIXES'
-REQUIRED_PREFIXES = ['tf_gguf_']
+BENCHMARK_CLIENT_SCHEMA = 'providerone.owned-benchmark-client-v1'
+BENCHMARK_RESULT_SCHEMA = 'providerone.owned-benchmark-model-result-v1'
+BENCHMARK_HOST_RESULT_SCHEMA = 'providerone.owned-benchmark-operation-result-v1'
+CHILD_ENV = 'PROVIDERONE_NATIVE_CONTRACT_CHILD_EVIDENCE'
+DRIVER_ENV = 'P1_NATIVE_CONTRACT_DRIVER'
+DRIVER_SHA_ENV = 'P1_NATIVE_CONTRACT_DRIVER_SHA256'
+PREFIX_ENV = 'P1_NATIVE_CONTRACT_REQUIRED_PREFIXES'
+REQUIRED_PREFIXES = ['p1_gguf_']
 FRONTEND_NAMES = {'config.json', 'generation_config.json', 'ready.json', 'tokenizer.json', 'tokenizer_config.json'}
 REQUIRED_TOOLS = {'tools/v100_owned_qualification.py', 'tools/launch_cuda_tp.py',
                   'tools/v100_native_contract_driver.py', 'tools/v100_owned_model_contract.py',
                   'tools/v100_rotorquant_quality.py', 'tools/v100_rotorquant_live.py'}
 
-PREPARED_TEACHER_SCHEMA = 'tensorfold.v100-prepared-expert-teacher-operation-v1'
+PREPARED_TEACHER_SCHEMA = 'providerone.v100-prepared-expert-teacher-operation-v1'
 PREPARED_TEACHER_MODE = 'owned-prepared-expert-teacher-model-v1'
-NUMA_PREPARED_TEACHER_SCHEMA = 'tensorfold.v100-prepared-expert-teacher-numa-operation-v2'
+NUMA_PREPARED_TEACHER_SCHEMA = 'providerone.v100-prepared-expert-teacher-numa-operation-v2'
 NUMA_PREPARED_TEACHER_MODE = 'owned-prepared-expert-teacher-numa-model-v2'
-NUMERICAL_TEACHER_SCHEMA = 'tensorfold.v100-numerical-teacher-operation-v3'
+NUMERICAL_TEACHER_SCHEMA = 'providerone.v100-numerical-teacher-operation-v3'
 NUMERICAL_TEACHER_MODE = 'owned-numerical-teacher-model-v3'
-WINDOW_TEACHER_SCHEMA = 'tensorfold.v100-target-window-teacher-operation-v4'
+WINDOW_TEACHER_SCHEMA = 'providerone.v100-target-window-teacher-operation-v4'
 WINDOW_TEACHER_MODE = 'owned-target-window-teacher-model-v4'
 WINDOW_TEACHER_SCOPE = 'rn12-p256-e120-c8-mtp4-forced-window-v1'
 ATEN_WINDOW_TEACHER_SCOPE = 'aten-q8-p256-e120-c8-mtp4-layouts-v1'
@@ -297,7 +297,7 @@ def validate_teacher_completion(value, *, host_result_sha256, authority_sha256):
     """
     fields = {'schema', 'host_result_sha256', 'authority_sha256', 'host_cli_exit',
               'operation_gate_sha256', 'review_sha256', 'terminal_observation_sha256'}
-    require(type(value) is dict and set(value) == fields and value['schema'] == 'tensorfold.owned-teacher-completion-v1'
+    require(type(value) is dict and set(value) == fields and value['schema'] == 'providerone.owned-teacher-completion-v1'
             and type(value['host_cli_exit']) is int and value['host_cli_exit'] == 0
             and all(sha(value[key]) for key in fields - {'schema', 'host_cli_exit'})
             and value['host_result_sha256'] == host_result_sha256 and value['authority_sha256'] == authority_sha256,
@@ -307,7 +307,7 @@ def validate_teacher_completion(value, *, host_result_sha256, authority_sha256):
 
 def validate_completed_teacher_host(value, *, authority_sha256, authority_bytes, image_id=None):
     """Validate the positive raw Host/inner closure; external CLI is separate."""
-    require(type(value) is dict and value.get('schema') == 'tensorfold.native-contract-host-result-v1'
+    require(type(value) is dict and value.get('schema') == 'providerone.native-contract-host-result-v1'
             and value.get('report_complete') is True and value.get('source_match') is True
             and value.get('health_match') is True and value.get('primary_error') is None
             and value.get('cleanup_errors') == [] and type(value.get('attach_exit')) is int and value['attach_exit'] == 0,
@@ -340,7 +340,7 @@ def validate_teacher_client(value):
     keys = {'schema', 'teacher_plan_sha256', 'base', 'model', 'expected_service',
             'readiness_timeout_s', 'whole_timeout_s', 'socket_timeout_s', 'response_bytes'}
     require(type(value) is dict and set(value) == keys
-            and value['schema'] == 'tensorfold.owned-teacher-client-v1', 'closed teacher client DATA required')
+            and value['schema'] == 'providerone.owned-teacher-client-v1', 'closed teacher client DATA required')
     require(sha(value['teacher_plan_sha256']) and type(value['model']) is str
             and 0 < len(value['model']) <= 256 and '\0' not in value['model'], 'teacher plan and served model identity required')
     _validate_client_service(value)
@@ -373,7 +373,7 @@ def child_observer_resources():
     # 1MiB hash chunk and bounded 4MiB serialized record. The 512MiB allowance
     # includes simultaneous parsed/text/JSON forms; runtime allocator RSS is a
     # separate measured property, not established by this source projection.
-    return {'schema': 'tensorfold.teacher-child-observer-resources-v1',
+    return {'schema': 'providerone.teacher-child-observer-resources-v1',
             'world': 8, 'per_rank_host_bytes': 512 << 20, 'global_host_bytes': 8 * (512 << 20),
             'record_bytes': 4 << 20, 'limits': dict(MODEL_OBSERVER_LIMITS),
             'projection': {'worker_controlled_peak_bytes': 400 << 20, 'parent_overlap_bytes': 256 << 20,
@@ -406,9 +406,9 @@ def validate_host_operation(host, inner):
 
 
 def _validate_reference_environment(host):
-    require(host['environment'].get('TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN') in (None, 'inherit'),
+    require(host['environment'].get('PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN') in (None, 'inherit'),
             'first teacher operation must inherit default selectors')
-    require(host['environment'].get('TENSORFOLD_SM70_PROFILE', 'reference') == 'reference', 'first teacher profile must remain reference')
+    require(host['environment'].get('PROVIDERONE_SM70_PROFILE', 'reference') == 'reference', 'first teacher profile must remain reference')
 
 
 def _validate_model_host(host, inner, *, schema, mode):
@@ -423,7 +423,7 @@ def _validate_model_host(host, inner, *, schema, mode):
     mounts = host['mounts']
     frontend = [m for m in mounts if m['target'] == '/frontend']
     require(len(frontend) == 1 and frontend[0]['read_only'] is True
-            and host['environment'].get('TF_GGUF_ASSETS_DIR') == '/frontend', 'separate readonly prepared frontend required')
+            and host['environment'].get('P1_GGUF_ASSETS_DIR') == '/frontend', 'separate readonly prepared frontend required')
     assets = [*inner['operation']['model_assets'], *inner['operation']['frontend_assets']]
     for item in assets:
         owners = [m for m in mounts if PurePosixPath(item['path']).is_relative_to(PurePosixPath(m['target']))]

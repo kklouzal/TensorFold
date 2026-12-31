@@ -9,8 +9,8 @@ if not torch.cuda.is_available():
 from test_flashnext_forward import _model
 from prefix_checks import same_bits
 from test_flashnext_prompt_cache import _assert_same_state, _prompt, _same_snap
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
+from providerone.engine.exact_sampling import Sampling
+from providerone.families.qwen4_exp.cuda.decode import Engine, prefill, serial_decode
 
 
 @pytest.mark.parametrize("mtp", [False, True])

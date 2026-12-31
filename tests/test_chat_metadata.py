@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from tensorfold.chat_metadata import resolve_chat_templates
+from providerone.chat_metadata import resolve_chat_templates
 
 
 def config(directory, value):

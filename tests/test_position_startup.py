@@ -3,7 +3,7 @@ import pytest
 import torch
 
 from gguf_fixture import tiny_model
-from tensorfold.families.qwen4_exp.position_profile import prepare_position_vectors, resolve_position_profile
+from providerone.families.qwen4_exp.position_profile import prepare_position_vectors, resolve_position_profile
 
 
 class DeviceBoundary(Exception):
@@ -11,8 +11,8 @@ class DeviceBoundary(Exception):
 
 
 def engine_boundary(monkeypatch):
-    from tensorfold.cuda import chat_template, comm
-    from tensorfold.families.qwen4_exp.cuda import retention_resources, weights
+    from providerone.cuda import chat_template, comm
+    from providerone.families.qwen4_exp.cuda import retention_resources, weights
     import torch.distributed
 
     # This fixture ends at set_device. Earlier CPU ownership prerequisites are
@@ -44,7 +44,7 @@ def engine_boundary(monkeypatch):
 
 def test_exact_range_failure_reaches_neither_device_nor_weight_retention(tmp_path, monkeypatch):
     import gguf_fixture
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     # Preserve every actual toy tensor geometry; only the valid partial-rotary
     # policy changes. Its FP32 factor*frequency overflow is analogous to the
@@ -65,8 +65,8 @@ def test_exact_range_failure_reaches_neither_device_nor_weight_retention(tmp_pat
 
 
 def test_real_unique_engine_prepares_exact_cpu_vectors_before_device_boundary(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp import position_profile
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp import position_profile
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     path = tiny_model(tmp_path / "native.gguf")
     events = engine_boundary(monkeypatch)
@@ -88,8 +88,8 @@ def test_real_unique_engine_prepares_exact_cpu_vectors_before_device_boundary(tm
 
 @pytest.mark.parametrize("world", [1, 8])
 def test_legacy_replicated_yarn_has_no_new_binding_or_coordinate_allocations(tmp_path, monkeypatch, world):
-    from tensorfold.families.qwen4_exp import position_profile
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp import position_profile
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     path = tiny_model(tmp_path / "legacy.gguf")
     events = engine_boundary(monkeypatch)
@@ -107,7 +107,7 @@ def test_legacy_replicated_yarn_has_no_new_binding_or_coordinate_allocations(tmp
 
 
 def test_direct_gguf_loader_rejects_stale_preparation_before_reader_acquisition(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights
 
     path = tiny_model(tmp_path / "source.gguf")
     profile = resolve_position_profile(path, requested_context=64)
@@ -120,7 +120,7 @@ def test_direct_gguf_loader_rejects_stale_preparation_before_reader_acquisition(
 
 
 def test_generic_gguf_dispatch_rejects_orphan_preparation_before_reader_acquisition(tmp_path, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights, weights
+    from providerone.families.qwen4_exp.cuda import gguf_weights, weights
 
     path = tiny_model(tmp_path / "source.gguf")
     profile = resolve_position_profile(path, requested_context=64)
@@ -132,11 +132,11 @@ def test_generic_gguf_dispatch_rejects_orphan_preparation_before_reader_acquisit
 
 def test_direct_gguf_loader_adopts_checked_target_vector_without_rebuilding(tmp_path, monkeypatch):
     from pathlib import Path
-    from tensorfold.cuda.sm70 import gguf_ops
-    from tensorfold.gguf_file import PackedTensor
-    from tensorfold.families.qwen4_exp.gguf import decode_rows
-    from tensorfold.families.qwen4_exp.cuda import gguf_weights
-    from tensorfold.families.qwen4_exp.rope import RopeParameters
+    from providerone.cuda.sm70 import gguf_ops
+    from providerone.gguf_file import PackedTensor
+    from providerone.families.qwen4_exp.gguf import decode_rows
+    from providerone.families.qwen4_exp.cuda import gguf_weights
+    from providerone.families.qwen4_exp.rope import RopeParameters
 
     path = tiny_model(tmp_path / "source.gguf")
     profile = resolve_position_profile(path, requested_context=64)
@@ -170,12 +170,12 @@ def test_coordinate_activation_is_shared_fresh_and_retires_owned_cpu_keys(
     from datetime import timedelta
     from types import SimpleNamespace
     from tests.test_serving_profile_construction import Store
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
-    from tensorfold.families.qwen4_exp.position_profile import bind_position_profile
-    from tensorfold.families.qwen4_exp.cuda import execution_identity
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.position_profile import bind_position_profile
+    from providerone.families.qwen4_exp.cuda import execution_identity
     import threading
     import secrets
 
@@ -230,8 +230,8 @@ def test_coordinate_activation_is_shared_fresh_and_retires_owned_cpu_keys(
         participants.append((owner, model))
     def attach_owned_metadata():
         # Observe actual prepared metadata; the request flag alone is not authority.
-        from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-        from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan
+        from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+        from providerone.families.qwen4_exp.cuda.owned_experts import Plan
         for owner, model in participants:
             c = model.cfg
             part = ExpertPartition.bound(model.meta["expert_partition"], world=8, rank=owner.rank,

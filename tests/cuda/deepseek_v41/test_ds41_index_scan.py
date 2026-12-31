@@ -9,8 +9,8 @@ if not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0)
     pytest.skip("SM70 required", allow_module_level=True)
 
 from ds41_index_scan_torch import block_maxima, former_select, full_scores, orderable
-from tensorfold.cuda.sm70 import ds41_index_scan
-from tensorfold.families.deepseek_v4.cuda.kernels import attention_ops as ops
+from providerone.cuda.sm70 import ds41_index_scan
+from providerone.families.deepseek_v4.cuda.kernels import attention_ops as ops
 
 HEADS, WORLD, BLOCKS, BLOCK = 32, 8, 2048, 8
 SENTINEL = 0x7E57

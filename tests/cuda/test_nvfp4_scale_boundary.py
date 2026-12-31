@@ -8,8 +8,8 @@ pytest.importorskip("triton")
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native NVFP4 MMA requires an SM12.x GPU", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4 import checkpoint
-from tensorfold.cuda.nvfp4.linear import Fp4Linear
+from providerone.cuda.nvfp4 import checkpoint
+from providerone.cuda.nvfp4.linear import Fp4Linear
 
 
 @pytest.mark.parametrize("bad", [0x7F, 0x80, 0xFF])

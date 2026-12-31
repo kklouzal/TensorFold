@@ -11,14 +11,14 @@ import torch
 from torch import nn
 from torch.nn import functional as F
 
-from tensorfold.families.gemma4.assistant_metadata import AssistantConfig
-from tensorfold.families.gemma4.cuda.assistant_fp8 import AssistantFP8Core, _Linear, memory_bytes, projection_shapes
+from providerone.families.gemma4.assistant_metadata import AssistantConfig
+from providerone.families.gemma4.cuda.assistant_fp8 import AssistantFP8Core, _Linear, memory_bytes, projection_shapes
 
 
 class ShapeOnlyOperation:
     """No tensor/kernel simulation: metadata-only substitute for lifecycle tests."""
     def __init__(self, weight):
-        from tensorfold.cuda.requant import resident_bytes
+        from providerone.cuda.requant import resident_bytes
         self.bytes = resident_bytes('fp8', *weight.shape)
     def nbytes(self):
         return self.bytes
@@ -49,7 +49,7 @@ def skeleton():
 
 
 def fake_preparation(monkeypatch, model, drain):
-    import tensorfold.cuda.requant as requant
+    import providerone.cuda.requant as requant
     monkeypatch.setattr(requant, 'requantize', lambda weight, kind: ShapeOnlyOperation(weight))
     return AssistantFP8Core(model, drain=drain)
 
@@ -172,7 +172,7 @@ def test_drain_failure_retains_private_and_installed_owners_until_explicit_retir
 
 
 def test_failed_preparation_clears_unpublished_private_owners_and_never_changes_model(monkeypatch):
-    import tensorfold.cuda.requant as requant
+    import providerone.cuda.requant as requant
     model = skeleton()
     original = model.pre_projection
     weak, calls, drains = [], [], []
@@ -192,7 +192,7 @@ def test_failed_preparation_clears_unpublished_private_owners_and_never_changes_
 
 
 def test_reject_invalid_source_before_any_private_preparation(monkeypatch):
-    import tensorfold.cuda.requant as requant
+    import providerone.cuda.requant as requant
     model = skeleton()
     model.post_projection = nn.Linear(256, 2560, bias=True, dtype=torch.bfloat16, device='meta')
     calls = []
@@ -205,8 +205,8 @@ def test_reject_invalid_source_before_any_private_preparation(monkeypatch):
 
 
 def test_partial_wrapper_metadata_failure_drops_owned_operation_without_stripping_traceback(monkeypatch):
-    import tensorfold.cuda.requant as requant
-    from tensorfold.families.gemma4.cuda import assistant_fp8
+    import providerone.cuda.requant as requant
+    from providerone.families.gemma4.cuda import assistant_fp8
     model = skeleton()
     weak, drains = [], []
     primary = ValueError('wrapper train metadata failed')
@@ -233,7 +233,7 @@ def test_partial_wrapper_metadata_failure_drops_owned_operation_without_strippin
 
 
 def test_linear_subclass_with_custom_forward_is_not_silently_bypassed(monkeypatch):
-    import tensorfold.cuda.requant as requant
+    import providerone.cuda.requant as requant
     model = skeleton()
     class DifferentLinear(nn.Linear):
         def forward(self, value):
@@ -247,8 +247,8 @@ def test_linear_subclass_with_custom_forward_is_not_silently_bypassed(monkeypatc
 
 
 def test_partial_wrapper_base_init_failure_does_not_retain_operation_argument(monkeypatch):
-    import tensorfold.cuda.requant as requant
-    from tensorfold.families.gemma4.cuda import assistant_fp8
+    import providerone.cuda.requant as requant
+    from providerone.families.gemma4.cuda import assistant_fp8
     model = skeleton()
     weak = []
     primary = MemoryError('base Module metadata allocation')

@@ -4,9 +4,9 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.prefix_host import HostPrefixTier
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.prefix_host import HostPrefixTier
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 PAGE = 4
 
@@ -278,7 +278,7 @@ def test_an_entry_evicted_while_its_restore_target_grows_is_not_restored():
 
 def test_slab_sizes_are_what_pinning_allocates():
     # The pinned allocator rounds a request up to a power of two: a slab is one (so pinned == charged bytes).
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES, pinned_slab_bytes
+    from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES, pinned_slab_bytes
 
     gib = 1 << 30
     assert pinned_slab_bytes(8 * gib) == 8 * gib                      # 64 GiB over eight ranks: unchanged
@@ -488,7 +488,7 @@ def test_mtp_rows_share_and_restore_as_their_own_dimension():
 
 
 def test_chains_merge_so_a_restore_reads_few_extents_and_rows_are_copied_a_logarithmic_number_of_times():
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import MAX_CHAIN
+    from providerone.families.qwen4_exp.cuda.prefix_host import MAX_CHAIN
 
     host = tier(capacity=1 << 22)
     rows = 4 * 40 + 4

@@ -17,7 +17,7 @@ class Out:
 def reply(temperature=0, ignore=False):
     tokens = list(range(100, 116)) if ignore else [100, 1]
     return {'prompt': q.PROMPT, 'output': len(tokens), 'cached': q.PROMPT,
-        'tensorfold': {'token_ids': tokens, 'drafts': True},
+        'providerone': {'token_ids': tokens, 'drafts': True},
         'message': {'content': 'READY' if temperature == 0 else 'Useful answer'},
         'finish': 'length' if ignore else 'stop',
         'usage': {'prompt_tokens': q.PROMPT, 'completion_tokens': len(tokens), 'total_tokens': q.PROMPT + len(tokens)}}
@@ -49,15 +49,15 @@ def test_original_independent_oracles_cannot_be_waived(mutation):
     if mutation == 'gold':
         value['message']['content'] = 'NOT READY'
     elif mutation == 'work':
-        value['tensorfold']['token_ids'].pop()
+        value['providerone']['token_ids'].pop()
     elif mutation == 'total':
         value['usage']['total_tokens'] = 131072
     elif mutation == 'cached':
         value['cached'] -= 1
     elif mutation == 'boolean_id':
-        value['tensorfold']['token_ids'][0] = True
+        value['providerone']['token_ids'][0] = True
     else:
-        value['tensorfold']['drafts'] = False
+        value['providerone']['drafts'] = False
     with pytest.raises(ValueError):
         q.validate_native(value, temperature=0, ignore_eos=mutation == 'work', previous=[100, 1])
 

@@ -7,12 +7,12 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families import qwen4_exp
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.execution_identity import draft_artifact_files
-from tensorfold.families.qwen4_exp.cuda.profile_construction import Construction, ConstructionFatal
-from tensorfold.families.qwen4_exp.cuda.serving_profiles import PATH_OPTIONS, _required_files, prepare
-from tensorfold.server import runtime
+from providerone.families import qwen4_exp
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.execution_identity import draft_artifact_files
+from providerone.families.qwen4_exp.cuda.profile_construction import Construction, ConstructionFatal
+from providerone.families.qwen4_exp.cuda.serving_profiles import PATH_OPTIONS, _required_files, prepare
+from providerone.server import runtime
 from test_serving_profile_manifest import profile_files
 from test_serving_profile_construction import Comm, Store
 from test_serving_profile_transitions import LoadDouble, pipeline, wait_until
@@ -69,7 +69,7 @@ def test_repeated_admin_wake_failure_has_terminal_containment_instead_of_strandi
             raise errors[min(len(calls)-1, 1)]
 
         monkeypatch.setattr(engines[0].scheduler.waiting, "wake", wake)
-        monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+        monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
         with pytest.raises(ConstructionFatal) as caught:
             runtime.request(app, {"serving_profile": "B.json"})
         assert all(contains_exception(caught.value, error) for error in errors)
@@ -98,7 +98,7 @@ def test_construction_fatal_diagnostics_cannot_replace_primary_or_delay_notifica
         if fault == "notify":
             raise notification
 
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", notify)
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", notify)
     scope = Construction(Comm(0, 1, Store()), 22)
 
     def put(*args):
@@ -123,7 +123,7 @@ def test_failed_expected_refusal_publication_escalates_before_peers_can_wait_for
         raise diagnostic
 
     monkeypatch.setattr(scope, "put", put)
-    monkeypatch.setattr("tensorfold.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
+    monkeypatch.setattr("providerone.cuda.cohort.notify_failure", lambda: notices.append("fatal"))
     with pytest.raises(ValueError) as caught:
         scope.fail(primary)
     assert caught.value is primary and scope.fatal and notices == ["fatal"]
@@ -205,7 +205,7 @@ def test_merged_dflash2_signature_normalization_and_complete_pairing_inventory(t
     pairing.write_text('{"draft_pairing":{"draft_config":"draft/config.json","draft_weights":"draft/model.safetensors"}}')
     override = root / "selected-tokenizer.json"
     override.write_bytes((root / "target/tokenizer.json").read_bytes())
-    monkeypatch.setattr("tensorfold.token_metadata.tokenizer_override", lambda: SimpleNamespace(path=override))
+    monkeypatch.setattr("providerone.token_metadata.tokenizer_override", lambda: SimpleNamespace(path=override))
     raw["options"].update(dflash2_model_dir="draft", execution_profile_manifest="pairing.json")
     for path in (draft / "config.json", draft / "model.safetensors", pairing):
         raw["artifacts"].append({"path": str(path.relative_to(root)), "size": path.stat().st_size,

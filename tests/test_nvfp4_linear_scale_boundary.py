@@ -7,9 +7,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.cuda.kernels import qmm
-from tensorfold.cuda.nvfp4 import checkpoint, format
-from tensorfold.cuda.nvfp4.linear import Fp4Linear
+from providerone.cuda.kernels import qmm
+from providerone.cuda.nvfp4 import checkpoint, format
+from providerone.cuda.nvfp4.linear import Fp4Linear
 
 
 def scales(dtype, values):

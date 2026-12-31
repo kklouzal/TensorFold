@@ -70,7 +70,7 @@ def source_inventory(row, downloads, sources):
             raise ValueError("generated media source cache exceeded its byte/file budget")
         identity = file_identity(path)
         generated.append({"path": relative, **identity})
-    return {"schema": "tensorfold.v100-media-source-cache", "version": 1,
+    return {"schema": "providerone.v100-media-source-cache", "version": 1,
             "source": row["name"], "archive": expected_identity(row),
             "original_files": len(originals), "original_inventory_sha256": hashlib.sha256(canonical(originals)).hexdigest(),
             "generated_outputs": sorted(generated, key=lambda row: row["path"])}
@@ -180,7 +180,7 @@ def begin_build_environment(state, stage, script):
     if (controls["MAX_JOBS"] not in tuple(map(str, range(1, 65)))
             or any(value != controls["MAX_JOBS"] for value in controls.values())):
         raise ValueError("media build controls require matching canonical jobs 1..64")
-    values = {"schema": "tensorfold.v100-media-build-environment", "version": 2 if stage == "pyav" else 1, "stage": stage,
+    values = {"schema": "providerone.v100-media-build-environment", "version": 2 if stage == "pyav" else 1, "stage": stage,
               "producer_script_sha256": file_identity(script)["sha256"],
               "producer_helper_sha256": file_identity(Path(__file__))["sha256"], **controls}
     if stage == "pyav":
@@ -252,7 +252,7 @@ def build_environments(state, sources, script_sha256, helper_sha256):
         value = read_json(base.with_suffix(".json"))[0]
         expected_fields = fields | ({"pyav_build_ext"} if stage == "pyav" else set())
         if (type(value) is not dict or set(value) != expected_fields
-                or value["schema"] != "tensorfold.v100-media-build-environment"
+                or value["schema"] != "providerone.v100-media-build-environment"
                 or type(value["version"]) is not int or value["version"] != (2 if stage == "pyav" else 1) or value["stage"] != stage
                 or value["producer_script_sha256"] != script_sha256 or value["producer_helper_sha256"] != helper_sha256
                 or value["source_receipt_sha256"] != source["sha256"]
@@ -272,7 +272,7 @@ def native_requirements(pins, source_apt, source_apt_bytes):
     names = pins["native_requirements"]
     if not names or len(set(names)) != len(names) or any(name not in selected for name in names):
         raise ValueError("media native requirements must be provided by the selected foundation bundle")
-    return {"schema": "tensorfold.v100-media-native-requirements", "version": 1,
+    return {"schema": "providerone.v100-media-native-requirements", "version": 1,
             "role": "foundation-provided packages; verify only, never reinstall",
             "source_apt_bundle_sha256": hashlib.sha256(source_apt_bytes).hexdigest(),
             "packages": [selected[name] for name in names]}
@@ -360,7 +360,7 @@ def capture_build(pins, state, project, *, base_runtime):
     producers = {name: file_identity(project / "deploy/v100" / name) for name in owned}
     environments = build_environments(state, inputs, producers["media_build.sh"]["sha256"],
                                       producers["media_foundation.py"]["sha256"])
-    return {"schema": "tensorfold.v100-media-build", "version": 1,
+    return {"schema": "providerone.v100-media-build", "version": 1,
             "pins_sha256": hashlib.sha256(canonical(pins)).hexdigest(), "source_receipts": inputs,
             "source_wheels": {path.name: file_identity(path) for path in wheels},
             "native_prefix": prefix_inventory(state / "native"), "ninja_toolchain": ninja,
@@ -392,17 +392,17 @@ def runtime_inventory():
         container = av.ContainerFormat(name)
         if container.is_input:
             demuxers.append({"name": name, "description": container.long_name})
-    prefix = Path("/opt/tensorfold-media/ffmpeg-9.0.2/lib")
+    prefix = Path("/opt/providerone-media/ffmpeg-9.0.2/lib")
     library = ctypes.CDLL(str(prefix / "libavutil.so.61"))
     library.avutil_configuration.restype = ctypes.c_char_p
     configuration = library.avutil_configuration().decode("utf-8")
-    dav1d = ctypes.CDLL("/opt/tensorfold-media/dav1d-1.5.4/lib/libdav1d.so")
+    dav1d = ctypes.CDLL("/opt/providerone-media/dav1d-1.5.4/lib/libdav1d.so")
     dav1d.dav1d_version.restype = ctypes.c_char_p
-    mapped = foundation_runtime_identity(read_json(Path("/opt/tensorfold-pins/source-pins.json"))[0])["mapped_libraries"]
+    mapped = foundation_runtime_identity(read_json(Path("/opt/providerone-pins/source-pins.json"))[0])["mapped_libraries"]
     providers = {}
     for stem in (*av.library_versions, "libdav1d"):
         matches = sorted(path for path in mapped if Path(path).name.startswith(stem + ".so"))
-        owner = Path("/opt/tensorfold-media/dav1d-1.5.4/lib") if stem == "libdav1d" else prefix
+        owner = Path("/opt/providerone-media/dav1d-1.5.4/lib") if stem == "libdav1d" else prefix
         expected_root = owner.resolve(strict=True)
         if len(matches) != 1 or not Path(matches[0]).is_relative_to(expected_root):
             raise ValueError("loaded media provider differs from its owned prefix: " + stem)
@@ -451,11 +451,11 @@ def installed_paths(package_names, prefix, metadata):
 def capture_install(pins, runtime, base_runtime, metadata, wheels):
     """Seal added media bytes without changing the selected Torch/native provider authority."""
     build = read_json(metadata / "media-build.json")[0]
-    if (build.get("schema") != "tensorfold.v100-media-build" or type(build.get("version")) is not int
+    if (build.get("schema") != "providerone.v100-media-build" or type(build.get("version")) is not int
             or build["version"] != 1 or build.get("pins_sha256") != hashlib.sha256(canonical(pins)).hexdigest()
-            or prefix_inventory(Path("/opt/tensorfold-media")) != build.get("native_prefix")
+            or prefix_inventory(Path("/opt/providerone-media")) != build.get("native_prefix")
             or file_identity(Path(__file__)) != build["producer_inputs"]["media_foundation.py"]
-            or file_identity(Path("/opt/tensorfold-pins/source_foundation.py")) != build["producer_inputs"]["source_foundation.py"]):
+            or file_identity(Path("/opt/providerone-pins/source_foundation.py")) != build["producer_inputs"]["source_foundation.py"]):
         raise ValueError("installed media bytes differ from their completed source-build receipt")
     verify_owned_wheels(pins, wheels, build)
     inherited = inherited_transformers_identity(pins, base_runtime)
@@ -480,8 +480,8 @@ def capture_install(pins, runtime, base_runtime, metadata, wheels):
     if (any(actual["packages"][name] != version for name, version in expected.items())
             or actual["torchvision_cuda"] != -1):
         raise ValueError("installed media providers differ from the pinned CPU source build")
-    paths = installed_paths(selected, Path("/opt/tensorfold-media"), metadata)
-    return {"schema": "tensorfold.v100-media-install", "version": 1,
+    paths = installed_paths(selected, Path("/opt/providerone-media"), metadata)
+    return {"schema": "providerone.v100-media-install", "version": 1,
             "pins_sha256": hashlib.sha256(canonical(pins)).hexdigest(),
             "packages": selected, "runtime": actual, "inherited_providers": {"transformers": inherited},
             "artifacts": [{"path": path, **file_identity(path)} for path in sorted(paths)],
@@ -491,7 +491,7 @@ def capture_install(pins, runtime, base_runtime, metadata, wheels):
 
 
 def audit_install(manifest, pins):
-    if (manifest.get("schema") != "tensorfold.v100-media-install" or type(manifest.get("version")) is not int
+    if (manifest.get("schema") != "providerone.v100-media-install" or type(manifest.get("version")) is not int
             or manifest["version"] != 1 or manifest.get("release_qualified") is not False
             or manifest.get("pins_sha256") != hashlib.sha256(canonical(pins)).hexdigest()):
         raise ValueError("unsupported installed media software manifest")
@@ -506,10 +506,10 @@ def audit_install(manifest, pins):
         seen.add(str(path))
         if file_identity(path) != expected_identity(row):
             raise ValueError("installed media software artifact changed: " + str(path))
-    if (installed_paths(manifest["packages"], Path("/opt/tensorfold-media"), Path("/opt/tensorfold-media-pins")) != seen
+    if (installed_paths(manifest["packages"], Path("/opt/providerone-media"), Path("/opt/providerone-media-pins")) != seen
             or runtime_inventory() != manifest["runtime"]):
         raise ValueError("actual installed media software differs from its sealed inventory")
-    return {"schema": "tensorfold.v100-media-audit", "version": 1, "software_integrity": "passed",
+    return {"schema": "providerone.v100-media-audit", "version": 1, "software_integrity": "passed",
             "artifact_count": len(seen), "runtime_sha256": hashlib.sha256(canonical(manifest["runtime"])).hexdigest(),
             "release_qualified": False, "pending_gates": manifest["pending_gates"]}
 
@@ -604,7 +604,7 @@ def main():
     parser.add_argument("--base-runtime", type=Path)
     parser.add_argument("--source-apt", type=Path)
     parser.add_argument("--foundation-pins", type=Path)
-    parser.add_argument("--metadata", type=Path, default=Path("/opt/tensorfold-media-pins"))
+    parser.add_argument("--metadata", type=Path, default=Path("/opt/providerone-media-pins"))
     parser.add_argument("--source-name")
     parser.add_argument("--receipt", type=Path)
     parser.add_argument("--state", type=Path)
@@ -614,11 +614,11 @@ def main():
     args = parser.parse_args()
     pins = read_json(args.pins)[0]
     if args.command == "verify-native-requirements":
-        if pins.get("schema") != "tensorfold.v100-media-native-requirements" or pins.get("version") != 1:
+        if pins.get("schema") != "providerone.v100-media-native-requirements" or pins.get("version") != 1:
             raise ValueError("invalid media native requirement schema")
         verify_native_requirements(pins, read_json(args.foundation_pins)[0])
         return
-    if (pins.get("schema") != "tensorfold.v100-media-inputs" or type(pins.get("version")) is not int
+    if (pins.get("schema") != "providerone.v100-media-inputs" or type(pins.get("version")) is not int
             or pins["version"] != 1):
         raise ValueError("unsupported media source input manifest")
     if args.command == "render-native-requirements":

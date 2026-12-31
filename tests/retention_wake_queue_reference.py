@@ -12,16 +12,16 @@ import threading
 import time
 import uuid
 
-from tensorfold.cleanup import raise_failures, rollback
-from tensorfold.cuda.store_wait import timed_out
-from tensorfold.thread_work import ThreadWork
+from providerone.cleanup import raise_failures, rollback
+from providerone.cuda.store_wait import timed_out
+from providerone.thread_work import ThreadWork
 
 MAX_WORD = (1 << 63) - 1
 MAX_PACKET_BYTES = 64
 # The actual Store transport preserves this ONE native queue across fully
 # retired catalog activations. Its native backend does not erase empty queues.
-TRANSPORT_QUEUE = "tf_retention/wake/v1/queue"
-TRANSPORT_LEASE = "tf_retention/wake/v1/receiver-owner"
+TRANSPORT_QUEUE = "p1_retention/wake/v1/queue"
+TRANSPORT_LEASE = "p1_retention/wake/v1/receiver-owner"
 
 
 class RetentionWakeRelay:
@@ -75,7 +75,7 @@ class RetentionWakeRelay:
                     owner._receiver = base.clone()
                     owner._receiver.set_timeout(owner.timeout)
                     owner._worker = ThreadWork(owner._receive)
-                    owner._thread = threading.Thread(target=owner._worker.run, name="tensorfold-retention-wake", daemon=False)
+                    owner._thread = threading.Thread(target=owner._worker.run, name="providerone-retention-wake", daemon=False)
             return owner
         except BaseException as primary:
             rollback(owner, primary, lambda: owner.close(timeout=0 if owner.timeout is None else owner.timeout.total_seconds()))

@@ -29,8 +29,8 @@ def regular_fixture(path):
 
 
 def metadata_module():
-    path = ROOT / "src/tensorfold/tensor_file.py"
-    module = ModuleType("tensorfold.tensor_file")
+    path = ROOT / "src/providerone/tensor_file.py"
+    module = ModuleType("providerone.tensor_file")
     module.__file__ = str(path)
     exec(compile(path.read_bytes(), str(path), "exec"), vars(module))
     module._regular_stream = regular_fixture
@@ -38,13 +38,13 @@ def metadata_module():
 
 
 def header_function():
-    path = ROOT / "src/tensorfold/cuda/capacity.py"
+    path = ROOT / "src/providerone/cuda/capacity.py"
     tree = ast.parse(path.read_text())
     sizes = next(node for node in tree.body if isinstance(node, ast.Assign)
                  and any(isinstance(target, ast.Name) and target.id == "SIZES" for target in node.targets))
     function = next(node for node in tree.body if isinstance(node, ast.FunctionDef) and node.name == "headers")
     module = ast.fix_missing_locations(ast.Module(body=[sizes, function], type_ignores=[]))
-    namespace = dict(os=os, Path=Path, Callable=Callable, __name__="tensorfold.cuda.capacity", __package__="tensorfold.cuda")
+    namespace = dict(os=os, Path=Path, Callable=Callable, __name__="providerone.cuda.capacity", __package__="providerone.cuda")
     exec(compile(module, str(path), "exec"), namespace)
     return namespace["headers"]
 
@@ -63,7 +63,7 @@ class IndexTargets(unittest.TestCase):
         self.root = Path(self.temp.name)
         self.metadata = metadata_module()
         self.headers = header_function()
-        self.modules = patch.dict(sys.modules, {"tensorfold.tensor_file": self.metadata})
+        self.modules = patch.dict(sys.modules, {"providerone.tensor_file": self.metadata})
         self.modules.start()
         self.addCleanup(self.modules.stop)
 

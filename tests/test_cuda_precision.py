@@ -4,8 +4,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold import cli
-from tensorfold.cuda import precision
+from providerone import cli
+from providerone.cuda import precision
 from tests.cli_server_fixture import cuda_cli_app, cuda_cli_engine, install_cli_server
 from tests.test_cuda_cli import _family
 
@@ -25,7 +25,7 @@ def test_the_flag_parses_and_defaults_to_the_checkpoints_math():
 @pytest.mark.parametrize("flags,mode", [([], "checkpoint"), (["--precision", "full"], "full"),
                                         (["--precision", "checkpoint"], "checkpoint")])
 def test_the_mode_is_set_before_loading_and_shown(tmp_path, monkeypatch, request, capsys, flags, mode):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     seen = []
 
@@ -48,7 +48,7 @@ def test_the_mode_is_set_before_loading_and_shown(tmp_path, monkeypatch, request
 
 
 def test_prefill_fp8_is_refused_under_the_checkpoints_math(tmp_path, monkeypatch, request):
-    import tensorfold.cuda.server as server
+    import providerone.cuda.server as server
 
     family = _family(cuda_engine=lambda *a, **k: SimpleNamespace(
         max_len=8192, w=SimpleNamespace(fast_prefill=False, precision="checkpoint")))
@@ -60,7 +60,7 @@ def test_prefill_fp8_is_refused_under_the_checkpoints_math(tmp_path, monkeypatch
             cli._serve_cuda(args, family, tmp_path, 8192)
     finally:
         precision.set_mode(precision.CHECKPOINT)
-        from tensorfold.cuda import prompt_precision
+        from providerone.cuda import prompt_precision
 
         prompt_precision.set_fp8(prompt_precision.FP8_BY_DEFAULT)
 
@@ -82,7 +82,7 @@ def test_each_chip_runs_the_formats_it_has_the_mma_for(capability, nvfp4, fp8):
 def test_no_chip_is_refused_and_the_startup_line_names_the_math(monkeypatch, capability, nvfp4, fp8):
     import torch
 
-    from tensorfold.families.qwen3_5.cuda import nvfp4_load
+    from providerone.families.qwen3_5.cuda import nvfp4_load
 
     monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
     monkeypatch.setattr(torch.cuda, "get_device_capability", lambda *a: capability)

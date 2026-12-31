@@ -11,7 +11,7 @@ import pytest
 pytest.importorskip("torch")  # Guard the optional provider before backend imports/collection.
 from torch.distributed import DistStoreError, TCPStore
 
-from tensorfold.cleanup import raise_failures
+from providerone.cleanup import raise_failures
 from retention_wake_queue_reference import (
     MAX_WORD, TRANSPORT_LEASE, TRANSPORT_QUEUE, RetentionWakeRelay,
 )

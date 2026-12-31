@@ -10,7 +10,7 @@ LENGTHS = [0, 1, 3, 254, 255, 256, 600, 5000]
 
 
 def _worker(rank: int, port: int) -> None:
-    from tensorfold.families.qwen3_5.cuda.decode_tp import _share
+    from providerone.families.qwen3_5.cuda.decode_tp import _share
 
     dist.init_process_group("gloo", init_method=f"tcp://127.0.0.1:{port}", rank=rank, world_size=2)
     try:

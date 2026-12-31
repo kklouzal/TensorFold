@@ -4,7 +4,7 @@ Root runs under the owned quota/host-floor/terminal-retaining supervisor.
 --fatal probes each need a FRESH worker; the expected device failure must be
 retained for exact-CID SIGKILL, never followed by CUDA cleanup/retry. Ordinary
 pytest excludes those probes. Actual-head coverage additionally requires the
-explicit pinned TENSORFOLD_DELTA4_MODEL_DIR; a skip is not qualification.
+explicit pinned PROVIDERONE_DELTA4_MODEL_DIR; a skip is not qualification.
 """
 import argparse
 from dataclasses import replace
@@ -15,9 +15,9 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from tensorfold.cuda import b16_delta4_vector as vector
-from tensorfold.cuda import b16_delta4 as codec
-from tensorfold.families.qwen3_5.cuda.b16 import matmul as raw_reference
+from providerone.cuda import b16_delta4_vector as vector
+from providerone.cuda import b16_delta4 as codec
+from providerone.families.qwen3_5.cuda.b16 import matmul as raw_reference
 from tests.delta4_oracle import decode_cpu_chunks
 
 
@@ -174,7 +174,7 @@ def test_native_input_dtype_rows_shape_alignment_and_encoded_schema_refusals():
 
 
 def test_actual_pinned_head_all_words_and_raw_projection_rows1_to5(record_property):
-    directory = os.environ.get('TENSORFOLD_DELTA4_MODEL_DIR')
+    directory = os.environ.get('PROVIDERONE_DELTA4_MODEL_DIR')
     if directory is None:
         pytest.skip('actual-head gate requires explicit pinned AEON snapshot; small tests do not qualify it')
     root = Path(directory)

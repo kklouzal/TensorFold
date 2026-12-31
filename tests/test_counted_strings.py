@@ -5,9 +5,9 @@ import random
 
 import pytest
 
-from tensorfold.engine import counted, grammar
-from tensorfold.families.deepseek_v4 import strict_tools_v41
-from tensorfold.server import strict_tools as st
+from providerone.engine import counted, grammar
+from providerone.families.deepseek_v4 import strict_tools_v41
+from providerone.server import strict_tools as st
 
 np = pytest.importorskip("numpy")
 xgr = pytest.importorskip("xgrammar")

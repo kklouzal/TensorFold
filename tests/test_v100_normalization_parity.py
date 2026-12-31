@@ -5,8 +5,8 @@ import pytest
 import torch
 
 from tools import v100_owned_qualification as owned
-from tensorfold.cuda.sm70 import reference_owner_tiles as runtime
-from tensorfold.families.qwen4_exp.cuda.history_owner import merge_statistics
+from providerone.cuda.sm70 import reference_owner_tiles as runtime
+from providerone.families.qwen4_exp.cuda.history_owner import merge_statistics
 from tests.test_sm70_global_normalization import aligned_workspace, rank_orders, sample
 
 pytestmark = pytest.mark.torch
@@ -209,8 +209,8 @@ def test_retirement_publish_error_releases_views_and_notifies(tmp_path, monkeypa
 
 def test_setup_failure_notifies_before_receipt_failed_suppresses_outer_notifier(tmp_path, monkeypatch):
     import os
-    from tensorfold import cli
-    from tensorfold.cuda.cohort import FAILURE_FD_ENV
+    from providerone import cli
+    from providerone.cuda.cohort import FAILURE_FD_ENV
     from tools import bench_concurrent
     from tests.test_v100_owned_qualification import worker_args
 

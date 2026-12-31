@@ -10,19 +10,19 @@ from types import SimpleNamespace as NS
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cleanup import finish
-from tensorfold.cuda.output_mailbox import OutputMailbox
-from tensorfold.cuda.scheduler import DeliveryOwner
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import forward, media_mtp, media_requests
-from tensorfold.families.qwen4_exp.cuda.media_producer import MediaInputProducer
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.families.qwen4_exp.cuda.state import Buffers, State
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation, TensorParallelDecoder
-from tensorfold.server.request_limits import RequestLimit
-from tensorfold.vision.images_http import ImageInputError
-from tensorfold.vision.media_work import MediaWork
+from providerone.cleanup import finish
+from providerone.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.scheduler import DeliveryOwner
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import forward, media_mtp, media_requests
+from providerone.families.qwen4_exp.cuda.media_producer import MediaInputProducer
+from providerone.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.state import Buffers, State
+from providerone.families.qwen4_exp.cuda.tp_scheduler import FrozenCancellation, TensorParallelDecoder
+from providerone.server.request_limits import RequestLimit
+from providerone.vision.images_http import ImageInputError
+from providerone.vision.media_work import MediaWork
 from test_dspark_taps_forward import cpu_weights
 from test_flashnext_media_mtp import bind_reference_inputs
 from test_media_request_work import full_prepared
@@ -58,7 +58,7 @@ def test_saved_media_cursor_keeps_actual_ahead_job_epoch_and_never_restarts_cons
     for state in (source, destination):
         bind_reference_inputs(weights, state, target)
         state.media_inputs_enabled = True
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
     target.compact_indexer_stage = compact_indexer.Staging(64, 1, "cpu", mtp=False)
     target.target_indexer_coordinate_storage = target.compact_indexer_stage.coordinates
     target.target_indexer_position = weights.positions.target

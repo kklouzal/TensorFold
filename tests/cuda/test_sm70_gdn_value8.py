@@ -6,8 +6,8 @@ import json
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import gdn_native, gdn_value8
-from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch
+from providerone.cuda.sm70 import gdn_native, gdn_value8
+from providerone.families.qwen4_exp.cuda.gdn import GDNScratch
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="requires actual SM70 component lease")

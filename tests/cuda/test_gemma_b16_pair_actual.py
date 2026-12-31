@@ -1,6 +1,6 @@
 """Root-only B01 actual-weight bit/partition/graph oracles; no speed claim.
 
-Set TENSORFOLD_B01_MODEL_DIR to the immutable pinned llmfan46 snapshot. Only
+Set PROVIDERONE_B01_MODEL_DIR to the immutable pinned llmfan46 snapshot. Only
 four BF16 projection pairs are read; no model/expert loading or weight copies
 beyond the original CPU->CUDA transfer. Independent b16 calls remain oracles.
 """
@@ -13,7 +13,7 @@ import pytest
 import torch
 from safetensors import safe_open
 
-from tensorfold.families.qwen3_5.cuda.b16 import matmul, matmul_pair, prompt, prompt_pair
+from providerone.families.qwen3_5.cuda.b16 import matmul, matmul_pair, prompt, prompt_pair
 
 
 def assert_bits(actual, expected):
@@ -25,7 +25,7 @@ def assert_bits(actual, expected):
 
 @pytest.fixture(params=[('kv', 0), ('kv', 28), ('gate_up', 0), ('gate_up', 29)])
 def actual_pair(request, record_property):
-    root = os.environ.get('TENSORFOLD_B01_MODEL_DIR')
+    root = os.environ.get('PROVIDERONE_B01_MODEL_DIR')
     if root is None:
         pytest.skip('explicit immutable actual-weight snapshot required')
     root = Path(root)

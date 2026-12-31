@@ -4,9 +4,9 @@ import json
 
 import pytest
 
-from tensorfold.engine.penalties import Penalties
-from tensorfold.server.errors import RequestError
-from tensorfold.server.request_options import parse_numbers
+from providerone.engine.penalties import Penalties
+from providerone.server.errors import RequestError
+from providerone.server.request_options import parse_numbers
 
 
 @pytest.mark.parametrize("field,value,words", [("presence_penalty", 2.5, "between -2 and 2"),
@@ -96,7 +96,7 @@ def test_defaults_an_engine_cannot_apply_are_named_not_applied(tmp_path, capsys)
     pytest.importorskip("tokenizers")
     from tokenizers import Tokenizer, models, pre_tokenizers
 
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
     from tests.test_harness_tokenizer import NoGenerationEngine
 
     tokenizer = Tokenizer(models.WordLevel({"[UNK]": 0, "w": 1}, unk_token="[UNK]"))

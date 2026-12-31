@@ -24,17 +24,17 @@ if os.environ.get("TRITON_INTERPRET", "0") == "1":
     from test_deepseek_v41_engram import _auxiliaries
     from v41_engram_oracle import EngramHashState
 
-    from tensorfold.families.deepseek_v4.cuda.kernels import mhc_fused
-    from tensorfold.families.deepseek_v4.cuda.kernels.compression import V41C2State
-    from tensorfold.families.deepseek_v4.cuda.kernels.engram import V41EngramHashState, apply_engram_gate
-    from tensorfold.families.deepseek_v4.cuda.kernels.mhc import (
+    from providerone.families.deepseek_v4.cuda.kernels import mhc_fused
+    from providerone.families.deepseek_v4.cuda.kernels.compression import V41C2State
+    from providerone.families.deepseek_v4.cuda.kernels.engram import V41EngramHashState, apply_engram_gate
+    from providerone.families.deepseek_v4.cuda.kernels.mhc import (
         collapse_hc,
         expand_hc,
         fp32_projection,
         hc_mixes,
         route_experts,
     )
-    from tensorfold.families.deepseek_v4.cuda.kernels.router import route_topk
+    from providerone.families.deepseek_v4.cuda.kernels.router import route_topk
 
 
 @pytest.mark.parametrize("tokens", [1, 3])

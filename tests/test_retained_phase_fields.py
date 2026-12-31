@@ -5,8 +5,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda import execution_identity
-from tensorfold.families.qwen4_exp.cuda.retention_resources import StoreFieldGuard
+from providerone.families.qwen4_exp.cuda import execution_identity
+from providerone.families.qwen4_exp.cuda.retention_resources import StoreFieldGuard
 
 
 class Store:

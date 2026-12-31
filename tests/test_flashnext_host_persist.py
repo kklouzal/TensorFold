@@ -21,9 +21,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda import prefix_host, prefixes  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES, HostPrefixTier, _Region  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex  # noqa: E402
+from providerone.families.qwen4_exp.cuda import prefix_host, prefixes  # noqa: E402
+from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES, HostPrefixTier, _Region  # noqa: E402
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex  # noqa: E402
 
 PAGE, ROWS, SLOTS, LAYERS = 4, 32, 4, 2
 SLAB = 16 * BLOCK_BYTES
@@ -90,7 +90,7 @@ def _snapshot(world, rank, pos, seed, *, principal=None, end=False, kv_identity=
     snap = {"pos": pos, "rec": torch.randn((3, 5), generator=g), "conv": torch.randn((2, 4), generator=g).half(),
             "ple_tail": torch.randn(6, generator=g), "ple_history": np.array([7, 8, pos], dtype=np.int64),
             "mtp_len": pos, "kv_identity": kv_identity, "kv_status": (0, -2),
-            "compact_indexer": {"schema": "tensorfold.compact-indexer-v1", "lengths": (pos, pos),
+            "compact_indexer": {"schema": "providerone.compact-indexer-v1", "lengths": (pos, pos),
                                 "tails": tuple({"origin": 0, "length": pos, "pooled_valid": pos // 4,
                                                 "raw": torch.randn((4, 2), generator=g).half(),
                                                 "coordinates": torch.arange(12).view(4, 3)}
@@ -161,7 +161,7 @@ def _engine(tmp_path, cohort, rank, *, seed=0, persist=True, max_bytes=None, kv=
             mtp=True, states=None, slab=SLAB, sm70_profile="reference", kv_identity=KV_IDENTITY):
     """One rank of the Flash Next engine's persistence surface over CPU tensors, its image directory opened and
     restored as at startup (after the warmup, before serving)."""
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
     model, mtp_dir = _model_files(tmp_path)
     gather = cohort.gather(rank)
@@ -522,7 +522,7 @@ def test_an_image_larger_than_the_slab_is_rejected(tmp_path):
 
 
 def test_a_rank_write_failure_publishes_nothing(tmp_path, monkeypatch, capsys):
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
     real = kv_persist.Persist.write_rank
 
     def write_rank(self, *args):
@@ -572,7 +572,7 @@ def test_the_size_bound_keeps_the_most_valuable_entries_and_their_extent_chains(
 # ------------------------------------------------------------------------------------------------- crashes, lock
 def _persist_and_hang(tmp_path, started):
     """Child process: persist an image whose payload write never finishes (killed there)."""
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     real = kv_persist._pwrite
 
@@ -683,7 +683,7 @@ def test_before_close_persists_only_an_idle_unpoisoned_decoder_on_rank_0(tmp_pat
 
 
 def test_close_persists_before_the_stop_frame_and_raises_a_persist_failure_after_releasing(tmp_path):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     e = object.__new__(FlashNextEngine)
     order = []
     e._lifecycle, e._calls, e.scheduler, e.comm = threading.Condition(), {}, None, object()
@@ -706,7 +706,7 @@ def test_close_persists_before_the_stop_frame_and_raises_a_persist_failure_after
 
 
 def test_the_scheduler_operation_runs_the_rank_image_write():
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
     d = object.__new__(TensorParallelDecoder)
     d.admission_policy, d.requests = "legacy", {}
     d.decoder, d.engine = NS(), NS(persist_rank_image=lambda: (True, None))
@@ -721,8 +721,8 @@ def test_the_scheduler_operation_runs_the_rank_image_write():
 def test_the_options_take_flash_next_tp8(tmp_path):
     import argparse
 
-    from tensorfold import serve_options
-    from tensorfold.families import qwen4_exp
+    from providerone import serve_options
+    from providerone.families import qwen4_exp
 
     family = NS(model_type="qwen4_exp", package=qwen4_exp)
     options = dict(master="127.0.0.1", kv_persist_dir=tmp_path / "kv")
@@ -737,7 +737,7 @@ def test_the_options_take_flash_next_tp8(tmp_path):
 
 
 def test_plain_values_round_trip_with_their_types():
-    from tensorfold.families.qwen4_exp.cuda.prefix_host import _plain_in, _plain_out
+    from providerone.families.qwen4_exp.cuda.prefix_host import _plain_in, _plain_out
     value = {"a": (1, "x", None, True, 2.5, [np.int64(3), np.float32(0.5)]),
              "array": np.arange(6, dtype=np.int64).reshape(2, 3), "cpu": torch.arange(4, dtype=torch.bfloat16)}
     back = _plain_in(json.loads(json.dumps(_plain_out(value))))

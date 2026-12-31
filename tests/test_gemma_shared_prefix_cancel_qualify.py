@@ -107,7 +107,7 @@ def test_stream_primary_and_native_cause_survive_close_and_publication_without_i
     monkeypatch.setattr(q.urllib.request, "urlopen", lambda *args, **kwargs: Response())
     imported = builtins.__import__
     def no_package(name, *args, **kwargs):
-        if name.startswith("tensorfold"):
+        if name.startswith("providerone"):
             raise AssertionError("undeclared installed package import")
         return imported(name, *args, **kwargs)
     monkeypatch.setattr(builtins, "__import__", no_package)

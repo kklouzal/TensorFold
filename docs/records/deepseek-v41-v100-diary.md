@@ -9,14 +9,14 @@ replaced some of the earlier ones, so a section says what was true on its date.
 - Every idea with its verdict in one line, the rejected ones included: [since the 1214 checkpoint](../development/experiments.md) and
   [before it](../development/experiments-before-1214.md).
 
-Names in these sections that the code no longer has: the variable `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS` (now `..._DRAFT_ROWS`), the kernels
+Names in these sections that the code no longer has: the variable `PROVIDERONE_DS41_EXPERIMENT_DRAFT_DEPTHS` (now `..._DRAFT_ROWS`), the kernels
 `ds41_attend_rows`, `hier_bulk_kernel`, `dense_spread` and `onecat_ds41_fused`, the trace reason `short_uncached_tail`, the tests
 `test_ds41_markov_keyed.py` and `test_dspark_glue.py`, and the prompt plan `plan-ds41-v1`.
 
 ## Verified 16-lane W8 profile
 
 An earlier check: source `4fc31cf2` was tested on SC117 with eight 32 GiB V100s at 185 W per GPU,
-using image `tensorfold-v100:py315-app-48c51356-pillow13` (`67b43e682057`). Both
+using image `providerone-v100:py315-app-48c51356-pillow13` (`67b43e682057`). Both
 KV modes passed the same-image startup and API checks at TP8/ETP4, 128K context,
 and 32 lanes. The held-out RotorQuant quality comparison returned seven
 equivalent and five inconclusive results. These checks cover that 128K
@@ -26,7 +26,7 @@ The verified deployment used source `0a1888de` in image `67b43e682057` on
 eight 32 GiB V100s at 185 W each. It used TP8/ETP4, RotorQuant Q4,
 16 lanes, a 1,048,576-token configured context, and one guaranteed full-window
 reservation. The deployment set
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` to select ordinary decode
+`PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=8` to select ordinary decode
 run-ahead at an admitted width of eight or more. Narrower loads use adaptive DSpark.
 
 Two independent stock visits and two W8 visits completed the six funded
@@ -52,7 +52,7 @@ On source `0a1888de` and image `67b43e682057`, two W8 visits and two W4 visits
 ran the full 12-cell production matrix on eight 32 GiB V100s at 185 W per GPU.
 Each used TP8/ETP4, RotorQuant Q4, adaptive Avifenesh D5, 16 lanes, and one
 guaranteed 1,048,576-token window. W4 is
-`TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=4` and selects ordinary decode
+`PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=4` and selects ordinary decode
 at four or more admitted requests.
 
 | Metric | W4 change versus W8 | 95% interval |
@@ -100,9 +100,9 @@ sampled, one visit per configuration against same-day production baselines):
   rounds lost 1.3-1.9 ms of GPU-idle time.
 - **Width and depth.** Steady full-width rates (width x (1 + mean kept) / round) now beat ordinary decoding
   through width 5. Experiment settings used:
-  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2` (verify depth per lane count; its length is the verify
-  bucket; removed 2026-12-22), `TENSORFOLD_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=6`, and
-  `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2` (ordinary rounds at two or more admitted requests while a
+  `PROVIDERONE_DS41_EXPERIMENT_DRAFT_DEPTHS=5,3,3,3,2` (verify depth per lane count; its length is the verify
+  bucket; removed 2026-12-22), `PROVIDERONE_DS41_EXPERIMENT_DRAFT_BYPASS_WIDTH=6`, and
+  `PROVIDERONE_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH=2` (ordinary rounds at two or more admitted requests while a
   prompt fills, so drafted rounds do not shrink the prompt's share of each decode gap).
 
 | ETP | Aggregate decode | Aggregate prefill | KV pages |
@@ -134,7 +134,7 @@ prompts, so it could not see the slowdown. Three defects combined:
   restarted at its own tapped rows, as mid-reply resumes already did (`dspark_fallback=partial_window` in the
   draft trace). A full-window resume that rewinds a slot whose window was restarted past its first row restarts
   the window at that row, so the restart no longer masks valid rows.
-- **Fill width on every fill.** `TENSORFOLD_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` applied while any prompt
+- **Fill width on every fill.** `PROVIDERONE_DS41_EXPERIMENT_DRAFT_FILL_BYPASS_WIDTH` applied while any prompt
   filled, including the short tool-result tail that starts every agent turn. It now applies only to long fills: a
   chunk paused across turns, or more than one chunk left.
 - **Prompt groups sized from the wrong round time.** A drafted round beside a filling prompt was timed with host
@@ -284,7 +284,7 @@ The KV pool keeps its size: the verify-capture allowance of the built-in table s
 Three decode kernels were rewritten from a profile of the shared-pool build. Each gives the same bits as the
 kernel it replaces:
 
-* **Router gate.** `tensorfold.cuda.sm70.ds41_gate` is a CUDA kernel that reads each 1,024-column gate block once
+* **Router gate.** `providerone.cuda.sm70.ds41_gate` is a CUDA kernel that reads each 1,024-column gate block once
   per row tile, using `_row_projection`'s reduction order with `--fmad=false`. It is bit-identical at 1-64 rows.
 * **Dense rows.** `ds41_dense.Group` packs two 32-row weight tiles per CTA (`tp`), sharing one activation load,
   and gives qa_kv 8 warps. Only the qa_kv change alters bits: 158 instead of 195 of its 28,672 outputs are not
@@ -383,7 +383,7 @@ This build was integrated on `claude/integ-f-20261205`. Every result below is 8x
 
 **Decode during another request's prompt.** Live two-session traffic showed every slow reply (15-52 tok/s)
 overlapping a fresh 21-30K-token prompt. A reply waits one prompt-unit group plus its round
-(`tensorfold.cuda.geometry.DECODE_GAP_MS`). It was set to 160 ms after a trial of 120 ms in daily use, so it was not
+(`providerone.cuda.geometry.DECODE_GAP_MS`). It was set to 160 ms after a trial of 120 ms in daily use, so it was not
 benchmarked. Mixed prefill+decode batches would remove the wait; that remains open.
 
 ## Index pipeline occupancy (2026-12-05)
@@ -648,7 +648,7 @@ per chunk. The roofline is about 0.17 ms per call (64 MiB of FP16 in and 64 MiB 
 were bound by layout conversions, not by memory: every quaternion stage and the RoPE pair swap went through shared
 memory, with 63 (query) and 111 (output) barriers per program.
 
-From 256 rows both chains now run as CUDA kernels (`tensorfold/cuda/sm70/ds41_rotor_rope.cu`). Each thread holds
+From 256 rows both chains now run as CUDA kernels (`providerone/cuda/sm70/ds41_rotor_rope.cu`). Each thread holds
 one 64-value block, so the whole chain runs in registers: RoPE, the H64 basis, the error checks and the FP8 QDQ.
 Each warp stages its loads and stores through shared memory in whole 128-byte rows. The RoPE cosines and sines come
 from a small Triton kernel (`rotor_rope.rope_cs`) that evaluates the same expression as before, once per row and
@@ -854,7 +854,7 @@ which takes KV pages from the pool (a 16-width depth-3 table left 129,940 pages 
 
 8x V100 at 200 W; source `ae6c02a8` against the deployed `2edcb12a`. Allocator history over a whole worst-case run
 (ETP4, snapshots every 60 s) put the largest reserved-memory jump (+480 MiB, on top of a 505 MiB logits buffer) in
-the private teacher-forced score (`POST /v1/tensorfold/score`, `TENSORFOLD_PRIVATE_SCORE=1` only): full-size
+the private teacher-forced score (`POST /v1/providerone/score`, `PROVIDERONE_PRIVATE_SCORE=1` only): full-size
 log-sum-exp and top-k temporaries over an 8,192-row step's FP32 vocabulary-shard logits. The score now runs 2,048
 rows per chunk; its per-row results are bitwise the same (1 to 8,192 rows, ties included). The same worst case at
 the old 2,208 MiB reserve then left 1,408-1,428 MiB (ETP4), 1,272 MiB (ETP2) and 1,016 MiB (ETP1) free, against
@@ -898,7 +898,7 @@ positions only).
 The 8x V100 SXM2 NVLink network is two fully connected quads, {0,1,2,3} and {4,5,6,7}, plus the links i <-> i+4.
 The earlier LL row all-reduce sends each rank's slice to its owner and the summed slice back. Pairs that share no
 link go through a relay, so the critical path is four hops. `small_gather.hierarchical()` recognizes the topology
-from every rank's NVML links. `hier_allreduce_kernel` (`src/tensorfold/cuda/small_gather.cu`) then needs three hops:
+from every rank's NVML links. `hier_allreduce_kernel` (`src/providerone/cuda/small_gather.cu`) then needs three hops:
 
 1. Each rank sends a quarter of every row to each quad peer, and each rank sums its quarter over the quad.
 2. Each rank exchanges that quarter sum with its partner in the other quad.
@@ -1057,7 +1057,7 @@ releases the GIL every row. The DSpark Markov kernels run on a (request, block) 
   The B arms recorded about 27k decode routes per layer in the window (production arms: none from verify rounds).
 - GPU tests: `test_ds41_decode_band.py`, `test_ds41_verify_graph.py`, `test_ds41_markov_keyed.py`,
   `test_dspark_glue.py`, `test_dspark_speculation.py`, `test_deepseek_v41_expert_balance_oracle.py`: 172 passed. A
-  serving arm with `TENSORFOLD_DS41_TEST_EXPERT_REBALANCES=3` committed three live placements under drafted C1/C4
+  serving arm with `PROVIDERONE_DS41_TEST_EXPERT_REBALANCES=3` committed three live placements under drafted C1/C4
   traffic without errors.
 - Measured and not adopted: a re-measured decode-MoE fragment schedule (0.1-0.3% shorter C2-C9 rounds, but
   0.15-0.25% longer C1 rounds in two windows, cause not isolated); FP32 hierarchical row pieces for the drafter's
@@ -1072,7 +1072,7 @@ long context this was most of the index pipeline: in the 2026-12-05 single-GPU b
 kernels' time per round at 6 rows and 175K positions, and 82% at 640K. The Triton kernels computed the dots as FP32
 FMAs, one 64-key block per SM at a time in about 15 us.
 
-`src/tensorfold/cuda/sm70/ds41_index_scores.cu` replaces both (`index_shard.shard_scores`, and
+`src/providerone/cuda/sm70/ds41_index_scores.cu` replaces both (`index_shard.shard_scores`, and
 `mu_reindex.candidate_scores` with the `-inf` fill):
 
 * The dots run on the tensor cores (`mma.sync.m8n8k4`, FP16 operands, FP32 accumulation). They are exact: a query
@@ -1298,7 +1298,7 @@ The prompts are the next turns of public agent sessions, essays and questions. W
 A decode layer was a chain of about thirty small kernels. Between them the GPU idles for about 1.5 us each, every kernel
 reads its operands again, and some of them moved the weights at a third of the memory's speed. Node traces of the
 previous build put 7% of a one-stream round in such gaps and another 11% in transfers and waits for other GPUs. A decode
-layer of up to 64 rows now runs these kernels, each a single launch (`tensorfold.cuda.sm70`):
+layer of up to 64 rows now runs these kernels, each a single launch (`providerone.cuda.sm70`):
 
 | Kernel | Does, in one launch | Before |
 |---|---|---|
@@ -1807,11 +1807,11 @@ not pursued.
 one server session with one repeat per cell, 180 W, image `67b43e682057`, `--parallel 32 --context 65536
 --prefix-host-bytes 16G`, corrected source `aef6e42a`). Ten requests across five cells rendered 2 to 27 tokens above the
 planned length. The reference is the frozen 1Cat-vLLM deployment on the same host at 180 W with its configured
-1,048,576-token context and the same benchmark plan. The first three measurement columns show TensorFold vs 1Cat.
+1,048,576-token context and the same benchmark plan. The first three measurement columns show ProviderOne vs 1Cat.
 These measurements describe the tested deployments and workloads. One repeat per cell leaves between-session
 uncertainty unresolved.
 
-| Cell | Prefill tok/s | Decode tok/s per user | Output tok/s, whole run | TensorFold p99 token gap (ms) |
+| Cell | Prefill tok/s | Decode tok/s per user | Output tok/s, whole run | ProviderOne p99 token gap (ms) |
 | --- | --- | --- | --- | ---: |
 | C1 4K | 3884 vs 2383 | 71.1 vs 60.6 | 62 vs 50 | 15.6 |
 | C1 16K | 4293 vs 3305 | 68.2 vs 59.0 | 45 vs 38 | 16.1 |
@@ -1824,8 +1824,8 @@ uncertainty unresolved.
 | C32 4K | 3062 vs 1936 | 13.2 vs 14.5 | 263 vs 196 | 173.4 |
 | C32 16K | 3730 vs 1636 | 10.1 vs 27.2 | 104 vs 50 | 177.5 |
 
-All admitted TensorFold replies streamed concurrently. Whole-run output rose in all ten cells, while median
-per-user decode was lower in seven. The largest observed TensorFold token gap was 308.5 ms at C24 4K.
+All admitted ProviderOne replies streamed concurrently. Whole-run output rose in all ten cells, while median
+per-user decode was lower in seven. The largest observed ProviderOne token gap was 308.5 ms at C24 4K.
 
 ### Fixed-order prefill RMS
 
@@ -1936,7 +1936,7 @@ Measured on SC117 (180 W, image `67b43e682057`,
 - Tower parity (one V100, real mmproj, 7 images including tall/wide/largest): the FP16 tower is bitwise equal to the
   friend's patch-150 tower, and the FP32 oracle is within relative L2 1e-4 of upstream's FP32 math. Group-wise
   encodes are bitwise equal to whole ones.
-- Answers (greedy, thinking off): two photos described correctly, OCR of a rendered "TENSORFOLD 2026", counts of 5
+- Answers (greedy, thinking off): two photos described correctly, OCR of a rendered "PROVIDERONE 2026", counts of 5
   and 3 circles, and a two-image question: 7/7. An exact repeat reused all 456 prompt tokens (TTFT 1.49 s cold,
   0.05 s cached). The other photo at the same size reused none and was described as itself.
 - TTFT: about 1.14 s for one 994-token image (the tower takes about 0.63 s of it). For four such images (3,989
@@ -2147,7 +2147,7 @@ ETP4 completed an expert move in a running server with the generic allowance; wi
 
 - Earlier builds waited for every running request to finish first: 126 s in one production rebalance, 113 s of it waiting.
 - Later builds held new requests only for the round in flight, but recaptured the graphs when a group's slots became or ceased to be
-  canonical. On 8x V100 (`TENSORFOLD_DS41_TEST_EXPERT_REBALANCES`), holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture
+  canonical. On 8x V100 (`PROVIDERONE_DS41_TEST_EXPERT_REBALANCES`), holds were 9.5-11.0 s with a recapture (move 0.1-0.2 s, recapture
   about 9 s) and 0.1-2.2 s with the graphs kept; 1-2 live requests resumed each time, agent replays through the fences had no errors,
   and greedy replies with kept graphs matched a fresh capture on the same placement in 24 of 24 uncached prompts.
 - With a route map on every layer (2026-12-22, image of `98bd390b`, same trigger, four

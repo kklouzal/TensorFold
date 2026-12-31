@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.streams import Stream
+from providerone.cuda.streams import Stream
 from tests.test_cuda_27b_ignore_eos import scripted_decoder
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
 
@@ -46,7 +46,7 @@ def plan(dec, modes=None):
 
 
 def test_one_stream_drafts_the_block_its_trees_keep_and_keeps_the_prior(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = decoder(multi, monkeypatch, [3], CURVE)
     dec.block, dec.spent = 6, {1: [1.0] * 8}
     dec._verify(plan(dec), {})
@@ -54,7 +54,7 @@ def test_one_stream_drafts_the_block_its_trees_keep_and_keeps_the_prior(allocati
 
 
 def test_streams_draft_a_level_below_the_deepest_kept_node(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = decoder(multi, monkeypatch, [3, 5, 2])
     dec._verify(plan(dec), {})
     assert dec.draft.blocks == [16] and dec.block == 7          # depth 5 kept: 6 levels and the pending row
@@ -69,7 +69,7 @@ def test_streams_draft_a_level_below_the_deepest_kept_node(allocations, monkeypa
 
 
 def test_other_gpus_plan_on_the_prior_and_the_old_curve(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = decoder(multi, monkeypatch, [3, 2], CURVE)
     dec.spent = {2: [1.0] * 8}
     assert dec._overhead(2) == 1.0
@@ -79,7 +79,7 @@ def test_other_gpus_plan_on_the_prior_and_the_old_curve(allocations, monkeypatch
 
 
 def test_other_gpus_draft_every_level(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     assert (12, 0) in multi.DEPTH_CHIPS and (12, 1) not in multi.DEPTH_CHIPS
     dec = decoder(multi, monkeypatch, [3, 2])
     dec.depth = False                                            # a GB10 or an unmeasured GPU
@@ -89,7 +89,7 @@ def test_other_gpus_draft_every_level(allocations, monkeypatch):  # noqa: F811
 
 
 def test_a_cpu_stand_in_on_a_gpu_machine_plans_as_on_a_host_box(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
 
     def capability(device):                                     # as torch: CUDA devices only
         if multi.torch.device(device).type != "cuda":
@@ -108,7 +108,7 @@ def test_a_cpu_stand_in_on_a_gpu_machine_plans_as_on_a_host_box(allocations, mon
 
 
 def test_the_block_never_drops_under_the_drafters_training_block(allocations, monkeypatch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = decoder(multi, monkeypatch, [3, 2])
     dec.draft.trained = 8                                        # DFlash2's block_size
     dec._verify(plan(dec), {})
@@ -122,7 +122,7 @@ def test_the_block_never_drops_under_the_drafters_training_block(allocations, mo
 
 
 def test_the_overhead_past_one_stream_is_the_median_of_the_last_rounds(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.costs, dec.overhead = CURVE, (8.0, 1.5)
     for i, ms in enumerate([33.0, 34.0, 60.0]):                   # 32 rows cost 23.9 ms on the curve
@@ -141,7 +141,7 @@ def test_the_overhead_past_one_stream_is_the_median_of_the_last_rounds(allocatio
 
 @pytest.mark.parametrize("batch", [False, True])
 def test_rounds_time_only_while_streams_go_on(allocations, monkeypatch, batch):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     monkeypatch.setattr(multi, "BATCH", batch)
     dec = scripted_decoder(multi, list(range(10, 40)))          # no end token: each stream decodes its count
     dec.costs, dec.overhead = CURVE, (8.0, 1.5)
@@ -162,7 +162,7 @@ def test_rounds_time_only_while_streams_go_on(allocations, monkeypatch, batch): 
 
 
 def test_the_curve_times_both_sides_of_each_row_step(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     assert multi.calibration_rows(1) == [1, 2, 4, 8, 12, 16]
     rows = multi.calibration_rows(8)
     assert {16, 17, 32, 33, 64, 65, 128} <= set(rows) and rows[-1] == 128 and 129 not in rows
@@ -172,7 +172,7 @@ def test_tree_streams_draft_and_finish_under_their_own_policies(allocations, mon
     """The shared verifier hands the drafter each tree stream's own penalties, in launch order, finishes
     each block under them at the stream's first proposal position (the plan's context length), and penalizes only
     a penalized stream's rows, by its window and path; a one-row stream is not drafted."""
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = decoder(multi, monkeypatch, [3, 2, 1])
     applied = []
 
@@ -188,7 +188,7 @@ def test_tree_streams_draft_and_finish_under_their_own_policies(allocations, mon
             return rows
 
     history = History()
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     first, one_row = Sampling(1, temperature=0), Sampling(2, temperature=0)
     for sid, policy, penalties in [(0, first, None), (1, one_row, None), (2, None, history)]:

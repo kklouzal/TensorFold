@@ -6,7 +6,7 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda import b16_delta4 as codec
+from providerone.cuda import b16_delta4 as codec
 from tests.delta4_oracle import decode_cpu_chunks
 
 

@@ -6,10 +6,10 @@ from pathlib import Path
 import struct
 import itertools
 
-from tensorfold.cuda.sm70 import rotorquant_compact as compact
-from tensorfold.cuda.sm70 import rotorquant_q4_native as native
-from tensorfold.families.qwen4_exp.kv_formats import KVPairFormat, get
-from tensorfold.families.qwen4_exp.cuda.sm70_kv import FORMATS as SM70_FORMATS, OWNED_ONLY
+from providerone.cuda.sm70 import rotorquant_compact as compact
+from providerone.cuda.sm70 import rotorquant_q4_native as native
+from providerone.families.qwen4_exp.kv_formats import KVPairFormat, get
+from providerone.families.qwen4_exp.cuda.sm70_kv import FORMATS as SM70_FORMATS, OWNED_ONLY
 
 pytestmark = pytest.mark.skipif(
     not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
@@ -71,9 +71,9 @@ def test_compact_native_graph_live_mask_and_reserved_metadata_validation():
                          ids=lambda pair: f'K-{pair.key_dtype}__V-{pair.value_dtype}')
 def test_compact_native_attention_consumes_packed_metadata_and_inverse_value_basis(pair):
     from types import SimpleNamespace
-    from tensorfold.cuda.sm70.attention_native import attention
-    from tensorfold.cuda.sm70 import family_ops as ops
-    from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref
+    from providerone.cuda.sm70.attention_native import attention
+    from providerone.cuda.sm70 import family_ops as ops
+    from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref
 
     torch.manual_seed(14)
     keys, rows, dim, heads = 67, 3, 256, 3

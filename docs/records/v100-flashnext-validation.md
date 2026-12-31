@@ -5,9 +5,9 @@ depth 3 with INT8 KV and three full windows was selected and served; the SC117 c
 replaced this setup. That lane is paused too. Guides: [V100 deployment](../../deploy/v100/README.md) and [Flash Next
 recipe](../recipes/qwen3.8-flash-next.md).
 
-Implementation base: `kklouzal/TensorFold`, branch `python-0.6`,
+Implementation base: `kklouzal/ProviderOne`, branch `python-0.6`,
 `94d84f510f87ee27950d821626a3510bff9c5625`, 2026-10-24. Native model runs use the
-existing TensorFold CUDA family engine, scheduler, tokenizer/chat preparation
+existing ProviderOne CUDA family engine, scheduler, tokenizer/chat preparation
 and HTTP server. No vLLM inference or vendor operators are used.
 
 ## Repaired target checkpoint (C21)
@@ -43,7 +43,7 @@ The fallback regression covers R1/R3 and raw/int8 without changing State positio
 Out-of-scope former native/GQA cases explicitly refuse or use original Torch;
 retired experimental sources remain archived. No tolerance was widened.
 
-`TENSORFOLD_SM70_PROFILE=optimized` is an explicit normal-engine selection;
+`PROVIDERONE_SM70_PROFILE=optimized` is an explicit normal-engine selection;
 `reference` remains the general default. The optimized profile requires the
 pinned runtime and TP8 Flash Next geometry, agrees its identity before payload
 loading and prepares ownership before States/graphs. Native attention is limited
@@ -160,8 +160,8 @@ experiments are closed. Final plain port 8000 restoration/verification passed as
 
 ## Shipping service verification
 
-Ordinary Compose project `tensorfold-closeouts` runs healthy container
-`tensorfold-flash-next` on the preserved port 8000 binding. Immutable image
+Ordinary Compose project `providerone-closeouts` runs healthy container
+`providerone-flash-next` on the preserved port 8000 binding. Immutable image
 `1443fc46f8df311d72024b8444b97840302064b24ce18a2005fa9aa0745a2b8e`
 comes from shipping archive
 `174c6bcd216e19652b18529bca932577d785d09b915e5509a71c0dd4dbca8eb7`.
@@ -183,7 +183,7 @@ are not a causal estimate of observer removal. No other GPU job was active.
 Authoritative receipt: `task-artifacts/v100-optimize/FINAL-CLOSEOUT.json`;
 raw benchmark `final-service-live/`, plain concurrent proof `final-service-functional/`.
 The original C3 container/image is preserved stopped under
-`tensorfold-flash-next-c3-rollback-20261024`; original deployment files and
+`providerone-flash-next-c3-rollback-20261024`; original deployment files and
 private environment retain their permissions in the host rollback directory.
 Only the shipping service and existing Portainer remain running.
 
@@ -921,8 +921,8 @@ selection are separate pending qualification.
 
 The maintained code now retains DSpark, explicit launch method selection and
 shared State/graph ownership. Default kernel flags and the optional proposal
-graph flag are still unpromoted. Compose accepts `TF_DRAFT_METHOD`,
-`DRAFTER_DIRECTORY`, `TF_DRAFTS` and `TF_DRAFT_CONFIDENCE`; the legacy
+graph flag are still unpromoted. Compose accepts `P1_DRAFT_METHOD`,
+`DRAFTER_DIRECTORY`, `P1_DRAFTS` and `P1_DRAFT_CONFIDENCE`; the legacy
 `MTP_DIRECTORY` path remains a fallback.
 
 

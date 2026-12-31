@@ -12,8 +12,8 @@ import weakref
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-MODULE = 'tensorfold.families.qwen4_exp.cuda.hc_readout_graphs'
-WEIGHTS = 'tensorfold.families.qwen4_exp.cuda.gguf_weights'
+MODULE = 'providerone.families.qwen4_exp.cuda.hc_readout_graphs'
+WEIGHTS = 'providerone.families.qwen4_exp.cuda.gguf_weights'
 
 
 class Storage:
@@ -194,7 +194,7 @@ def setup(*, budget=100000, callback=None, rows=4, split=False):
     fake_weights = ModuleType(WEIGHTS)
     fake_weights.GGUFDense = Dense
     fake_weights.GGUFConcat = Concat
-    spec = importlib.util.spec_from_file_location(MODULE, ROOT/'src/tensorfold/families/qwen4_exp/cuda/hc_readout_graphs.py')
+    spec = importlib.util.spec_from_file_location(MODULE, ROOT/'src/providerone/families/qwen4_exp/cuda/hc_readout_graphs.py')
     module = importlib.util.module_from_spec(spec)
     with patch.dict(sys.modules, {MODULE: module, WEIGHTS: fake_weights}):
         spec.loader.exec_module(module)

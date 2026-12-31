@@ -7,8 +7,8 @@ import struct
 import numpy as np
 import pytest
 
-from tensorfold.gguf_file import GGUFCheckpoint, PackedTensor
-from tensorfold.families.qwen4_exp.gguf import decode_rows, open_checkpoint
+from providerone.gguf_file import GGUFCheckpoint, PackedTensor
+from providerone.families.qwen4_exp.gguf import decode_rows, open_checkpoint
 
 
 def string(text):

@@ -21,7 +21,7 @@ if __package__:
 else:
     import v100_rotorquant_quality as quality
 
-AUTHORITY_SCHEMA = 'tensorfold.target-window-teacher-authority-v1'
+AUTHORITY_SCHEMA = 'providerone.target-window-teacher-authority-v1'
 SHARD_LIMIT = 8 << 20
 ROW_LIMIT = 4096
 METRIC_SHARD_LIMIT = 1 << 20
@@ -203,7 +203,7 @@ def _canonical(value):
 
 def _window_record(value, plan, rank, pid, input_sha, progress, identities, previous, first_frame):
     _require(type(value) is dict and set(value) == WINDOW_KEYS
-             and value['schema'] == 'tensorfold.target-window-teacher-window-v1'
+             and value['schema'] == 'providerone.target-window-teacher-window-v1'
              and value['rank'] == rank and type(value['rank']) is int
              and value['worker_PID'] == pid and type(value['worker_PID']) is int
              and value['input_sha256'] == input_sha and type(value['window']) is int
@@ -263,7 +263,7 @@ def _window_record(value, plan, rank, pid, input_sha, progress, identities, prev
     _require(all(local[name] == lane['rows'] for name, lane in lanes.items()), 'target row catalogue incomplete')
     acceptance = value['acceptance']
     _require(type(acceptance) is list and len(acceptance) == 8, 'all eight original/forced acceptance records required')
-    from tensorfold.cuda.streams import accept
+    from providerone.cuda.streams import accept
     for name, row in zip(order, acceptance, strict=True):
         lane, case = lanes[name], cases[name]
         _require(type(row) is dict and set(row) == {'case_id', 'original_path', 'original_terminal', 'forced_path',
@@ -332,7 +332,7 @@ def _gold(case, start, count):
 def _phase_specs(plan):
     # Reuse the production method's cap contract. This metadata projection
     # does not implement target/MTP execution or sampling.
-    from tensorfold.families.qwen4_exp.cuda.speculation import MethodGeometry
+    from providerone.families.qwen4_exp.cuda.speculation import MethodGeometry
     method = MethodGeometry('mtp', 4)
     def cap(case, progress):
         return method.cap_proposals(4, reply_tokens=len(case['forced_ids'])-progress,
@@ -364,7 +364,7 @@ def _mtp_header(value, schema, rank, pid, input_sha, index_key, index, plan):
 def _mtp_stage_record(value, plan, rank, pid, input_sha, index, identities):
     _require(type(value) is dict and set(value) == {'schema', 'rank', 'worker_PID', 'input_sha256', 'stage_index',
                  'window', 'participants', 'rows', 'lanes', 'kind'}, 'closed low-level MTP stage record required')
-    _mtp_header(value, 'tensorfold.target-window-teacher-mtp-stage-v1', rank, pid, input_sha, 'stage_index', index, plan)
+    _mtp_header(value, 'providerone.target-window-teacher-mtp-stage-v1', rank, pid, input_sha, 'stage_index', index, plan)
     _require(value['kind'] in ('prefill', 'mtp') and type(value['lanes']) is list
              and type(value['participants']) is int and 1 <= value['participants'] <= 8
              and value['participants'] == len(value['lanes']) and _integer(value['rows'], minimum=1)
@@ -484,7 +484,7 @@ def _mtp_records(root, directory, summary, plan, rank, pid, input_sha, identitie
         value = _read(root, ref, 16384, control)
         _require(type(value) is dict and set(value) == {'schema', 'rank', 'worker_PID', 'input_sha256', 'pick_index',
                  'window', 'branch', 'source_kind', 'stage_index', 'rows'}, 'closed original/forced MTP pick record required')
-        _mtp_header(value, 'tensorfold.target-window-teacher-mtp-pick-v1', rank, pid, input_sha, 'pick_index', index, plan)
+        _mtp_header(value, 'providerone.target-window-teacher-mtp-pick-v1', rank, pid, input_sha, 'pick_index', index, plan)
         _require(_integer(value['stage_index']) and value['stage_index'] < len(stages)
                  and type(value['rows']) is list and 1 <= len(value['rows']) <= 8,
                  'MTP pick must bind its actual supplying stage and bounded source rows')
@@ -588,7 +588,7 @@ def _limits(plan, limits):
 
 def _positive_summary(summary, rank, input_sha, plan, limits):
     _require(type(summary) is dict and set(summary) == SUMMARY_KEYS
-             and summary['schema'] == 'tensorfold.target-window-teacher-rank-result-v1'
+             and summary['schema'] == 'providerone.target-window-teacher-rank-result-v1'
              and summary['rank'] == rank and type(summary['rank']) is int
              and _integer(summary['worker_PID'], minimum=2) and summary['input_sha256'] == input_sha
              and summary['closed'] is True and summary['failed'] is False
@@ -641,7 +641,7 @@ def _cohort(root, plan, input_sha, limits, control, *, freeze=False):
         _require(cohort_sources == summary['runtime_sources'], 'actual runtime/tool sources differ across ranks')
         startup_ref = _ref(root, _path(root, f'rank-{rank}.json'), SHARD_LIMIT, control, rank=rank, freeze=freeze)
         startup = _read(root, startup_ref, SHARD_LIMIT, control)
-        _require(startup.get('schema') == 'tensorfold.private-owned-qualification-v1'
+        _require(startup.get('schema') == 'providerone.private-owned-qualification-v1'
                  and startup.get('rank') == rank and type(startup.get('rank')) is int
                  and startup.get('world') == 8 and type(startup.get('world')) is int
                  and startup.get('target_banks') == 48 and type(startup.get('target_banks')) is int
@@ -654,7 +654,7 @@ def _cohort(root, plan, input_sha, limits, control, *, freeze=False):
         setup = _read(root, setup_ref, SHARD_LIMIT, control)
         _require(type(setup) is dict and set(setup) == {'schema', 'input_sha256', 'actual_profile', 'resources',
                     'writer', 'qualification', 'P3_valid', 'runtime_sources'}
-                 and setup['schema'] == 'tensorfold.target-window-teacher-setup-v1'
+                 and setup['schema'] == 'providerone.target-window-teacher-setup-v1'
                  and setup['input_sha256'] == input_sha and setup['actual_profile'] == summary['profile']
                  and setup['resources'] == limits and setup['runtime_sources'] == summary['runtime_sources']
                  and setup['writer'] == 'existing-owned-full-vocabulary-npy-writer'
@@ -670,7 +670,7 @@ def _cohort(root, plan, input_sha, limits, control, *, freeze=False):
             admission = _read(root, ref, 1 << 20, control)
             _require(type(admission) is dict and set(admission) == {'schema', 'index', 'case_id', 'worker_PID',
                      'rank', 'input_sha256', 'state'}
-                     and admission['schema'] == 'tensorfold.target-window-teacher-admission-v1'
+                     and admission['schema'] == 'providerone.target-window-teacher-admission-v1'
                      and admission['index'] == index and type(admission['index']) is int
                      and admission['case_id'] == case['case_id'] and admission['rank'] == rank
                      and type(admission['rank']) is int and admission['worker_PID'] == pid
@@ -980,7 +980,7 @@ def _compare_mtp(roots, authorities, control, output):
         left, right = _read(roots[0], left_ref, 16384, control), _read(roots[1], right_ref, 16384, control)
         _require(_stage_view(left) == _stage_view(right), 'MTP staging comparison key did not bind exact raw inputs')
         path = output/f'mtp-stage-{index:06d}-comparison.json'
-        quality._owned_teacher_json(path, {'schema': 'tensorfold.target-window-teacher-mtp-stage-comparison-v1',
+        quality._owned_teacher_json(path, {'schema': 'providerone.target-window-teacher-mtp-stage-comparison-v1',
             'reference': left_ref, 'candidate': right_ref, 'reference_record': left, 'candidate_record': right,
             'actual_gold_input_coordinates_equal': True, 'qualification': False, 'P3_valid': False}, METRIC_SHARD_LIMIT, control)
         path.chmod(0o444)
@@ -1010,7 +1010,7 @@ def _compare_mtp(roots, authorities, control, output):
             original_rows += 1
             original_differences += different
         path = output/f'mtp-pick-{index:06d}-comparison.json'
-        quality._owned_teacher_json(path, {'schema': 'tensorfold.target-window-teacher-mtp-pick-comparison-v1',
+        quality._owned_teacher_json(path, {'schema': 'providerone.target-window-teacher-mtp-pick-comparison-v1',
             'reference': left_ref, 'candidate': right_ref, 'reference_record': left, 'candidate_record': right,
             'rows': rows, 'qualification': False, 'P3_valid': False}, METRIC_SHARD_LIMIT, control)
         path.chmod(0o444)
@@ -1102,7 +1102,7 @@ def compare_rows(left_teacher_root, right_teacher_root, left_authority, right_au
             observed_rows += 1
         name = 'prefill-metrics.json' if index is None else f'window-{index:06d}-metrics.json'
         path = output/name
-        quality._owned_teacher_json(path, {'schema': 'tensorfold.target-window-teacher-metric-shard-v1',
+        quality._owned_teacher_json(path, {'schema': 'providerone.target-window-teacher-metric-shard-v1',
             'role': role, 'window': index, 'rows': rows,
             'reference_window': left_context, 'candidate_window': right_group[3],
             'qualification': False, 'P3_valid': False}, METRIC_SHARD_LIMIT, control)
@@ -1115,7 +1115,7 @@ def compare_rows(left_teacher_root, right_teacher_root, left_authority, right_au
     corpus = _aggregate(output, refs, control, unique=True)
     windows = _aggregate(output, refs, control)
     prefill = _aggregate(output, refs, control, prefill=True)
-    report = {'schema': 'tensorfold.target-window-teacher-row-comparison-v1', 'complete': True,
+    report = {'schema': 'providerone.target-window-teacher-row-comparison-v1', 'complete': True,
         'quality_acceptance': False, 'qualification': False, 'P3_valid': False,
         'authority_inputs': [{'root': str(root), **ref} for root, ref in zip(roots, actual_refs, strict=True)],
         'plan_identities': [a['identity'], b['identity']], 'metric_policy': a['metrics'],

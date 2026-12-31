@@ -1,5 +1,5 @@
 {
-  "schema": "tensorfold.execution-profile-manifest",
+  "schema": "providerone.execution-profile-manifest",
   "version": 1,
   "artifacts": {
     "draft/mtp-Qwen3.8-Flash-Next-shared-Q8_0.gguf": {

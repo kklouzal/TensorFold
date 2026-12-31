@@ -7,8 +7,8 @@ import threading
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.tp_scheduler import ERROR_AGREEMENT_S
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
 torch = pytest.importorskip("torch")
 
@@ -66,9 +66,9 @@ def test_every_follower_consumes_its_own_request_and_shutdown(world):
 
 
 def test_two_rank_store_key_is_backward_compatible():
-    assert engine(0, 2, Store())._key(11, 1) == "tensorfold/flashnext/request/11"
-    assert engine(1, 2, Store())._key(11) == "tensorfold/flashnext/request/11"
-    assert engine(7, 8, Store())._key(11) == "tensorfold/flashnext/request/11/rank/7"
+    assert engine(0, 2, Store())._key(11, 1) == "providerone/flashnext/request/11"
+    assert engine(1, 2, Store())._key(11) == "providerone/flashnext/request/11"
+    assert engine(7, 8, Store())._key(11) == "providerone/flashnext/request/11/rank/7"
 
 
 class CPUWords:
@@ -139,16 +139,16 @@ def test_copy_draft_policy_changes_the_concurrent_rank_handshake(monkeypatch):
         received.view(8, -1).copy_(mine.expand(8, -1))
 
     result.comm.all_gather = gather
-    monkeypatch.delenv("TENSORFOLD_MTP_COPY", raising=False)
+    monkeypatch.delenv("PROVIDERONE_MTP_COPY", raising=False)
     result._same_settings(CPUWords, None)
-    monkeypatch.setenv("TENSORFOLD_MTP_COPY", "1")
+    monkeypatch.setenv("PROVIDERONE_MTP_COPY", "1")
     result._same_settings(CPUWords, None)
     assert captured[0][9] != captured[1][9]
 
 
 def _half_status_state():
-    from tensorfold.families.qwen4_exp.cuda.state import State
-    from tensorfold.families.qwen4_exp.kv_formats import get_pair
+    from providerone.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.kv_formats import get_pair
 
     st = object.__new__(State)
     st.execution_dtype = torch.float16
@@ -163,8 +163,8 @@ def _half_status_state():
 
 
 def test_half_multi_segment_status_collectives_finish_before_remote_error_is_raised():
-    from tensorfold.families.qwen4_exp.cuda.forward import _kv_check
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.families.qwen4_exp.cuda.forward import _kv_check
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     calls = []
 
@@ -182,8 +182,8 @@ def test_half_multi_segment_status_collectives_finish_before_remote_error_is_rai
 
 
 def test_tp_concurrent_mtp_reports_peer_numeric_failure_before_publishing_logits(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import multi
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.families.qwen4_exp.cuda import multi
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     def gather(source, destination):
         destination.copy_(source.expand(8, -1))

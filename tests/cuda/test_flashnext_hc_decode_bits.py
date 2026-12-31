@@ -13,10 +13,10 @@ if not torch.cuda.is_available():
 import triton  # noqa: E402
 import triton.language as tl  # noqa: E402
 
-from tensorfold.cuda import pdl  # noqa: E402
-from tensorfold.cuda.pdl import wait as pdl_wait  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import glue, qmm  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.qmm import BN, GS, Q4  # noqa: E402
+from providerone.cuda import pdl  # noqa: E402
+from providerone.cuda.pdl import wait as pdl_wait  # noqa: E402
+from providerone.families.qwen4_exp.cuda import glue, qmm  # noqa: E402
+from providerone.families.qwen4_exp.cuda.qmm import BN, GS, Q4  # noqa: E402
 
 DEV = "cuda"
 S, D, LOW = 4, 2560, 320
@@ -388,8 +388,8 @@ def test_decode_readout_matches_the_former_fused_kernels(inject, adversarial):
 
     from types import SimpleNamespace
 
-    from tensorfold.families.qwen4_exp.cuda import forward as fwd
-    from tensorfold.families.qwen4_exp.cuda.weights import HC
+    from providerone.families.qwen4_exp.cuda import forward as fwd
+    from providerone.families.qwen4_exp.cuda.weights import HC
 
     gen = torch.Generator(device=DEV).manual_seed(41 + 2 * inject + adversarial)
     down = qmm.stack_q4([_weights(LOW, S * D, gen, adversarial)] + ([_weights(S, S * D, gen, adversarial)]

@@ -4,8 +4,8 @@ import time
 
 import pytest
 
-from tensorfold.engine.call_gate import ThinkBudget, generate_gated
-from tensorfold.engine.thought_loop import DEFAULT, RULES, LoopGuardConfig, NewlineTokens, ThoughtLoop, normalize
+from providerone.engine.call_gate import ThinkBudget, generate_gated
+from providerone.engine.thought_loop import DEFAULT, RULES, LoopGuardConfig, NewlineTokens, ThoughtLoop, normalize
 
 EOS, CHANNEL, END = 0, 1000, 1001                 # characters are their code points; markup is one token each
 MARKUP = {EOS: "", CHANNEL: "<|channel>", END: "<channel|>"}
@@ -240,7 +240,7 @@ def guard(budget=0, intent=None):
 
 
 def boundary(opened):
-    from tensorfold.engine.grammar import AnswerBoundary
+    from providerone.engine.grammar import AnswerBoundary
     return AnswerBoundary(None, think_end=END, think_starts=(CHANNEL,), thought_open=opened, decode=decode)
 
 

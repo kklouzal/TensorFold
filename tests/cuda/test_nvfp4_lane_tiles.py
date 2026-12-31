@@ -8,9 +8,9 @@ import torch
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("the block-scaled FP4 mma needs an SM 12.x GPU", allow_module_level=True)
 
-from tensorfold.cuda.kernels import qmm
-from tensorfold.cuda.nvfp4 import checkpoint
-from tensorfold.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
+from providerone.cuda.kernels import qmm
+from providerone.cuda.nvfp4 import checkpoint
+from providerone.cuda.nvfp4.linear import Fp4Linear, Fp8Linear
 
 A4, A8 = checkpoint.A4, checkpoint.A8
 # the 27B's projections (name, n, k, mode), and a width that ends mid 128-column block past its last 64-column tile

@@ -2,7 +2,7 @@
 import gc
 import unittest
 from unittest.mock import patch
-from tensorfold.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, validate_prefix_budget
+from providerone.engine.prefix_blocks import PrefixBlocks, PrefixCapacity, validate_prefix_budget
 
 
 class PrefixBlockTests(unittest.TestCase):
@@ -560,7 +560,7 @@ class PrefixBlockTests(unittest.TestCase):
                 store.close()
 
     def test_authoritative_positive_budget_helper_matches_constructor_without_allocation(self):
-        import tensorfold.engine.prefix_blocks as blocks
+        import providerone.engine.prefix_blocks as blocks
         empty = PrefixBlocks(100_000)
         minimum = empty.stats['charged_bytes']
         empty.close()

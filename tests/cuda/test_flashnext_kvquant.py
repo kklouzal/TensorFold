@@ -16,12 +16,12 @@ if not torch.cuda.is_available():
 
 from test_flashnext_forward import V, _model, _state  # noqa: E402
 
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import attention as attn_mod  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import glue  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.kvcache import (  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention as attn_mod  # noqa: E402
+from providerone.families.qwen4_exp.cuda import glue  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import Engine, mtp_decode, prefill, serial_decode  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import commit, forward  # noqa: E402
+from providerone.families.qwen4_exp.cuda.kvcache import (  # noqa: E402
     KVCache, R32, dequant_ref, h32_ref, pack_nibbles, quantize_ref, unpack_nibbles,
 )
 

@@ -118,7 +118,7 @@ def fake_np(events):
 
 
 def method(fallback, np):
-    tree = ast.parse((ROOT / 'src/tensorfold/vision/qwen_processing.py').read_text())
+    tree = ast.parse((ROOT / 'src/providerone/vision/qwen_processing.py').read_text())
     cls = next(n for n in tree.body if isinstance(n, ast.ClassDef) and n.name == 'QwenImageProcessor')
     node = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_video_patches')
     if fallback:

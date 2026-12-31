@@ -10,8 +10,8 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from tensorfold.vision import images
-from tensorfold.vision.images import (
+from providerone.vision import images
+from providerone.vision.images import (
     ImageInputError,
     ImageSource,
     iter_images,
@@ -120,7 +120,7 @@ def test_source_pixel_budget_refuses_before_decoding(monkeypatch):
 
 
 def test_deepseek_frontend_bounds_decode_work_by_source_pixels():
-    from tensorfold.families.deepseek_v4.cuda.vision import Frontend
+    from providerone.families.deepseek_v4.cuda.vision import Frontend
 
     own = Frontend.image_limits
     assert own.max_images is None and own.max_total_pixels is None

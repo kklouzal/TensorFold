@@ -6,8 +6,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda import media_numerics  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.media_numerics import MediaNumericScope  # noqa: E402
+from providerone.families.qwen4_exp.cuda import media_numerics  # noqa: E402
+from providerone.families.qwen4_exp.cuda.media_numerics import MediaNumericScope  # noqa: E402
 
 
 def _actual():
@@ -73,7 +73,7 @@ def test_actual_native_flags_are_strict_split_k_independent_and_exactly_restored
     assert record["arithmetic"]["linear_fp16_reduced_precision"] is False
     assert record["arithmetic"]["linear_fp16_split_k"] is initial[2]
     assert json.loads(json.dumps(record))["scope"] == "one-model-process-global-drained-lifecycle"
-    from tensorfold.engine.model_identity import canonical_runtime_json
+    from providerone.engine.model_identity import canonical_runtime_json
     canonical_runtime_json(record)
     assert _unrelated() == unrelated and torch.cuda.is_initialized() == initialized
     retired = []
@@ -159,7 +159,7 @@ def test_constructor_restoration_failure_retains_actual_owner_and_primary_for_re
         MediaNumericScope.create(register=journal.append)
     assert caught.value is primary and caught.value.__cause__ is cleanup
     owner = journal[0]
-    assert owner in primary._tensorfold_retained_owners
+    assert owner in primary._providerone_retained_owners
     assert owner.retired and owner.active and not owner.closed
     monkeypatch.setattr(torch._C, "_set_cublas_allow_fp16_accumulation", original_setter)
     owner.close(retire=lambda: pytest.fail("failed constructor had no model consumers"))

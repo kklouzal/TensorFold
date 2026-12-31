@@ -5,8 +5,8 @@ import json
 import pytest
 from cuda_27b_headers import _write
 
-from tensorfold.cuda import capacity
-from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+from providerone.cuda import capacity
+from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 from tests import test_qwen27_startup_metadata as startup_controls
 
 startup = startup_controls.startup
@@ -50,7 +50,7 @@ def test_automatic_admission_is_checked_before_any_target_payload(startup, monke
 
 @pytest.mark.parametrize("limit", [32, "absent"])
 def test_exact_bound_and_existing_custom_config_without_bound_remain_supported(startup, monkeypatch, limit):
-    from tensorfold.families.qwen3_5.cuda import dflash2
+    from providerone.families.qwen3_5.cuda import dflash2
 
     directory, _, _, options, _ = startup
     draft = companion(directory, limit)
@@ -74,8 +74,8 @@ def test_target_only_context_does_not_borrow_a_companion_bound(startup):
 
 @pytest.mark.parametrize("tp,tree_rows,expected_rows", [(1, None, 1), (2, 1, 8)])
 def test_companion_empty_chain_and_tp_width_keep_the_actual_target_workspace(startup, monkeypatch, tp, tree_rows, expected_rows):
-    from tensorfold.cuda import sampling
-    from tensorfold.families.qwen3_5.cuda import dflash2
+    from providerone.cuda import sampling
+    from providerone.families.qwen3_5.cuda import dflash2
 
     directory, _, _, _, _ = startup
     draft = companion(directory, 32)
@@ -106,7 +106,7 @@ def test_invalid_declared_training_block_refuses_before_device_or_weights(startu
 
 @pytest.mark.parametrize("value", [1, 2, 8, 257, 1 << 80])
 def test_training_block_has_no_invented_upper_limit_and_absent_keeps_original_default(value):
-    from tensorfold.families.qwen3_5.cuda.draft_tree import draft_block
+    from providerone.families.qwen3_5.cuda.draft_tree import draft_block
 
     assert draft_block({"dflash_config": {"block_size": value}}) == value
     assert draft_block({"dflash_config": {}}) == 8
@@ -116,8 +116,8 @@ def test_training_block_has_no_invented_upper_limit_and_absent_keeps_original_de
 def test_workspace_uses_reachable_fixed_stochastic_rows_and_preserves_map_loading_overlap(startup, monkeypatch, streams):
     import torch
 
-    from tensorfold.cuda import sampling, speculative
-    from tensorfold.families.qwen3_5.cuda import dflash2
+    from providerone.cuda import sampling, speculative
+    from providerone.families.qwen3_5.cuda import dflash2
 
     directory, _, _, _, _ = startup
     draft = companion(directory, 32)

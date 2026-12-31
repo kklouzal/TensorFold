@@ -7,20 +7,20 @@ from types import SimpleNamespace as NS
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.cuda.output_mailbox import OutputMailbox
-from tensorfold.cuda.scheduler import DeliveryOwner
-from tensorfold.cuda.streams import Stream
-from tensorfold.families.qwen4_exp.cuda import prefixes
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionCorrupt
-from tensorfold.families.qwen4_exp.cuda.retained_host import RetentionIntent
-from tensorfold.server.request_limits import RequestLimit
+from providerone.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.scheduler import DeliveryOwner
+from providerone.cuda.streams import Stream
+from providerone.families.qwen4_exp.cuda import prefixes
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.retained_catalog import LogicalReference, RetentionCorrupt
+from providerone.families.qwen4_exp.cuda.retained_host import RetentionIntent
+from providerone.server.request_limits import RequestLimit
 from test_dspark_taps_forward import cpu_weights
 from test_flashnext_mtp_inputs import family as _mtp_family  # noqa: F401 - fixture registration
 from test_retained_catalog import captured
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
 
 pytest_plugins = ("test_state_retention",)
 
@@ -39,7 +39,7 @@ def owner(state):
 def decoder_for(catalog, monkeypatch):
     # Real admission, prefix/reset and restore code; only unrelated buffer
     # construction uses maintained tiny CPU weights rather than CUDA startup.
-    from tensorfold.families.qwen4_exp.cuda.state import Buffers
+    from providerone.families.qwen4_exp.cuda.state import Buffers
 
     value = object.__new__(MultiDecoder)
     value.w = cpu_weights(monkeypatch)
@@ -221,9 +221,9 @@ def test_disposable_ram_prefix_consumer_retires_after_active_owner_is_removed(ma
 
 @pytest.mark.parametrize("marker_failure", [False, True], ids=["retained-marker", "marker-allocation-failed"])
 def test_real_failed_destination_cleanup_latches_tp_before_diagnostic_marker_allocation(materialized, monkeypatch, marker_failure):
-    import tensorfold.cleanup as cleanup
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import _unretired
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    import providerone.cleanup as cleanup
+    from providerone.families.qwen4_exp.cuda.execution_identity import _unretired
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
     catalog, future, _wake = owner(materialized)
     parent, handle = captured(catalog, materialized, future)
@@ -253,7 +253,7 @@ def test_real_failed_destination_cleanup_latches_tp_before_diagnostic_marker_all
         class FailedMarker(dict):
             @staticmethod
             def __setitem__(mapping, key, value):
-                if key == "_tensorfold_retained_owners":
+                if key == "_providerone_retained_owners":
                     raise MemoryError("injected diagnostic marker allocation failure")
                 dict.__setitem__(mapping, key, value)
         with monkeypatch.context() as fault:
@@ -283,8 +283,8 @@ def test_real_failed_destination_cleanup_latches_tp_before_diagnostic_marker_all
 
 
 def test_actual_multi_restored_text_hc_conditions_next_input_once(request, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import forward, mtp
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda import forward, mtp
+    from providerone.families.qwen4_exp.cuda.state import State
     from test_flashnext_mtp_inputs import buffers
 
     weights = request.getfixturevalue("_mtp_family")
@@ -339,7 +339,7 @@ def test_actual_multi_restored_text_hc_conditions_next_input_once(request, monke
 
 @pytest.mark.parametrize("boundary", ["stage_request", "request_blocked_reason", "retention_boundary", "retention_deadline"])
 def test_actual_catalog_failure_contains_each_public_tp_cpu_boundary_before_publication(materialized, monkeypatch, boundary):
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
     catalog, _future, _wake = owner(materialized)
     decoder = decoder_for(catalog, monkeypatch)

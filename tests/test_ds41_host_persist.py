@@ -10,7 +10,7 @@ from array import array
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.prefix_index import compact
+from providerone.families.qwen4_exp.cuda.prefix_index import compact
 from tests.test_deepseek_v41_prefix import _Engine, _fill, _rows, _target
 
 torch = pytest.importorskip("torch")
@@ -29,9 +29,9 @@ class _Rig:
 
     def __init__(self, monkeypatch, cap=32 * MIB, chunk=4 * MIB, persist=None, restored=None, allocate=_zeros,
                  arena=None, target=None, tables=None, votes=()):
-        from tensorfold.cuda import host_arena
-        from tensorfold.families.deepseek_v4.cuda import prefix
-        from tensorfold.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
+        from providerone.cuda import host_arena
+        from providerone.families.deepseek_v4.cuda import prefix
+        from providerone.families.gemma4.sm70.ops import OP_ATTACH, OP_DETACH
 
         monkeypatch.setattr(host_arena, "CHUNK_BYTES", chunk)
         self.target = target = target or _target(pages=200, rotorquant=True)
@@ -126,8 +126,8 @@ def test_startup_pins_the_whole_doubling_layout_and_the_tier_evicts_instead_of_g
 
 
 def test_arena_views_never_straddle_chunks_and_next_size_respects_the_cap(monkeypatch):
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
     arena = prefix.HostArena(14 * MIB, allocate=_zeros)
@@ -150,8 +150,8 @@ def test_host_slab_rounds_each_share_to_whole_blocks_and_reports_a_shortfall(mon
     share is smaller sets every rank's, reported as a shortfall; the experimental FP32 profile still gets 2 GiB."""
     from types import SimpleNamespace
 
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     class Agreed:
         def __init__(self):
@@ -186,7 +186,7 @@ def test_a_capacity_that_is_not_a_power_of_two_is_pinned_whole():
     of two that fits it, so every block of a whole-block capacity can be pinned."""
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.families.deepseek_v4.cuda import prefix
 
     for cap, tail in (((12 << 30), [4096]), ((12 << 30) + 6 * MIB, [4096, 4, 2])):
         arena = prefix.HostArena(cap, allocate=lambda n: SimpleNamespace(numel=lambda n=n: n))
@@ -231,7 +231,7 @@ def test_a_local_pin_failure_is_agreed_before_anyone_keeps_the_chunk(monkeypatch
 
 
 def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path):
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.families.deepseek_v4.cuda import prefix
 
     votes = []
     def gather(values):
@@ -254,8 +254,8 @@ def test_every_hgrow_and_hpersist_failure_reaches_the_vote(monkeypatch, tmp_path
 
 
 def test_pinning_is_refused_during_a_graph_capture_and_serving_never_pins(monkeypatch):
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     rig = _Rig(monkeypatch)
     layout = list(rig.arena.spans())
@@ -274,7 +274,7 @@ def test_pinning_is_refused_during_a_graph_capture_and_serving_never_pins(monkey
 
 
 def test_spill_and_restore_bytes_equal_in_a_later_chunk(monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.families.deepseek_v4.cuda import prefix
 
     arena = prefix.HostArena(32 * MIB, allocate=_zeros)
     arena.grow(2 * MIB)                                   # a small first chunk the run cannot fit (an image's)
@@ -343,13 +343,13 @@ _EMPTY = {"next_id": 0, "extents": [], "entries": []}
 
 
 def _persist(path, identity=IDENTITY, max_bytes=1 << 40):
-    from tensorfold.families.deepseek_v4.cuda.prefix import open_persist
+    from providerone.families.deepseek_v4.cuda.prefix import open_persist
     return open_persist(path, identity, 0, 1, max_bytes)
 
 
 def _restore_into(persist, state, gather):
     """``kv_persist.restore`` as the engine calls it for this lane (the rank's arena and tables)."""
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
     return kv_persist.restore(persist, state.slab, (state.host_layout, state.host_extents), gather,
                               state.decode_tables)
 
@@ -373,7 +373,7 @@ def _as_format_1(where):
     meta.json, no ids.bin."""
     import hashlib
 
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     def dump(name, value):
         data = json.dumps(value, separators=(",", ":"), allow_nan=False, default=list).encode()   # ids inline
@@ -393,8 +393,8 @@ def _as_format_1(where):
 
 
 def _restore(monkeypatch, path, identity=IDENTITY, allocate=_zeros):
-    from tensorfold.cuda import host_arena
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.cuda import host_arena
+    from providerone.families.deepseek_v4.cuda import prefix
 
     monkeypatch.setattr(host_arena, "CHUNK_BYTES", 4 * MIB)
     persist = _persist(path, identity)
@@ -427,7 +427,7 @@ def test_round_trip_restores_every_chain_bytes_and_logits(monkeypatch, tmp_path,
         k: v for k, v in rig.rank.host_extents.items() if k in state.host_extents}
 
     # a fresh owner over the restored rank adopts the table and restores each chain byte for byte
-    from tensorfold.families.gemma4.sm70 import prefix_host as gemma_host
+    from providerone.families.gemma4.sm70 import prefix_host as gemma_host
     monkeypatch.setattr(gemma_host.HostTier, "_snap", staticmethod(     # no device copy of the logits on CPU
         lambda meta, sid: {"sid": sid, "pos": meta["pos"], "mtp_len": meta["pos"]}))
     restored = _Rig(monkeypatch, restored=meta, arena=state.slab, target=state.target,
@@ -466,7 +466,7 @@ def test_restored_points_are_keyed_at_startup_not_by_the_first_lookup(monkeypatc
     """Production: the first admission after restoring 59 points (~700K-token chains) spent ~1 s hashing them in its
     lookup. The restore keys them (each entry's longest hashed once, the shorter points from its chain), so the
     first lookup hashes only its own prompt."""
-    from tensorfold.families.qwen4_exp.cuda import prefix_index
+    from providerone.families.qwen4_exp.cuda import prefix_index
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
     meta, state = _restore(monkeypatch, root)
@@ -532,7 +532,7 @@ def test_a_persist_killed_mid_write_leaves_the_restored_image(monkeypatch, tmp_p
 @pytest.mark.parametrize("legacy", [False, True])
 @pytest.mark.parametrize("name", ["rank-0.bin", "rank-0.json", "meta.json", "ids.bin"])
 def test_corruption_rejects_the_image(monkeypatch, tmp_path, name, legacy):
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)          # several pieces per run, each with its digest
     root = tmp_path / "kv"
@@ -574,7 +574,7 @@ def test_restore_reads_pinned_chunks_while_pinning_the_next(monkeypatch, tmp_pat
     rank alike), not after the whole image is pinned."""
     import threading
 
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
     root = tmp_path / "kv"
@@ -600,7 +600,7 @@ def test_a_pin_refused_mid_restore_discards_once_no_read_is_in_flight(monkeypatc
     import threading
     import time
 
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
     root = tmp_path / "kv"
@@ -628,7 +628,7 @@ def test_a_pin_refused_mid_restore_discards_once_no_read_is_in_flight(monkeypatc
 
 
 def test_a_failed_piece_write_publishes_nothing(monkeypatch, tmp_path):
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     monkeypatch.setattr(kv_persist, "PIECE", 2 * MIB)
     writes, real = [], kv_persist._pwrite
@@ -653,7 +653,7 @@ def test_a_filesystem_without_direct_io_keeps_buffered_io_and_the_image(monkeypa
     import errno
     import fcntl
 
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     real, refused = fcntl.fcntl, []
 
@@ -683,7 +683,7 @@ def test_the_image_directory_is_marked_no_copy_on_write_where_supported(monkeypa
     import fcntl
     import struct
 
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
@@ -707,7 +707,7 @@ def test_the_image_directory_is_marked_no_copy_on_write_where_supported(monkeypa
 
 def test_a_failed_table_write_publishes_nothing(monkeypatch, tmp_path):
     """Rank 0's table is packed and written on a thread beside the payload writes; its failure fails the publish."""
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     def broken(meta):
         raise ValueError("a host prefix token id does not fit the persisted KV image's int32 ids")
@@ -726,7 +726,7 @@ def test_a_failed_table_write_publishes_nothing(monkeypatch, tmp_path):
 
 
 def test_rank_0_decodes_its_table_beside_the_reads_and_a_failure_is_voted(monkeypatch, tmp_path):
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
@@ -745,7 +745,7 @@ def test_rank_0_decodes_its_table_beside_the_reads_and_a_failure_is_voted(monkey
 
 
 def test_token_ids_are_packed_once_per_entry_and_must_fit_int32():
-    from tensorfold.cuda import kv_persist
+    from providerone.cuda import kv_persist
 
     long, other = list(range(100, 160)), [7, 8, 9]
     meta = {"next_id": 3, "extents": [{"xid": 1, "ids": [5, 6]}],
@@ -770,7 +770,7 @@ def test_token_ids_are_packed_once_per_entry_and_must_fit_int32():
 
 
 def test_another_rank_refusing_discards_on_every_rank(monkeypatch, tmp_path):
-    from tensorfold.families.deepseek_v4.cuda import prefix
+    from providerone.families.deepseek_v4.cuda import prefix
 
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)
@@ -802,7 +802,7 @@ def test_the_size_bound_keeps_whole_recent_chains_first(monkeypatch, tmp_path):
 
 
 def test_the_directory_must_be_private_and_owned(tmp_path):
-    from tensorfold.cuda.kv_persist import open_root
+    from providerone.cuda.kv_persist import open_root
 
     loose = tmp_path / "loose"
     loose.mkdir(mode=0o755)
@@ -828,7 +828,7 @@ def test_the_options_are_deepseek_tp8_only(tmp_path):
     import argparse
     from types import SimpleNamespace
 
-    from tensorfold import serve_options
+    from providerone import serve_options
 
     ds41 = SimpleNamespace(model_type="deepseek_v41", package=SimpleNamespace(CUDA_TP8=True, KV_PERSIST_TP8=True))
     serve_options.check(argparse.Namespace(tp=8, master="127.0.0.1", kv_persist_dir=tmp_path,
@@ -848,8 +848,8 @@ def test_engine_identity_carries_the_kv_writer_format(monkeypatch):
 
     import torch
 
-    from tensorfold.families.deepseek_v4.cuda import target as target_module
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda import target as target_module
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     layout = SimpleNamespace(page_bytes=1, block_size=64, compressed_row_bytes=288, regions={2: (2, 0, 0, 0)})
     engine = SimpleNamespace(
@@ -870,8 +870,8 @@ def test_hpersist_does_not_restamp_the_identity_and_legacy_placement_images_rest
     written before this change (its identity carries a ``placement`` digest) still restores."""
     import json
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.prefix import OP_HPERSIST
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.prefix import OP_HPERSIST
 
     calls = []
     engine = object.__new__(DS41Engine)
@@ -890,7 +890,7 @@ def test_hpersist_does_not_restamp_the_identity_and_legacy_placement_images_rest
 
 
 def test_metrics_export_the_host_tier_pinned_bytes(monkeypatch):
-    from tensorfold.server import metrics, stats
+    from providerone.server import metrics, stats
 
     real = stats.snapshot
 
@@ -910,7 +910,7 @@ def test_metrics_export_the_host_tier_pinned_bytes(monkeypatch):
 def test_arena_chunks_pinned_in_inference_mode_accept_later_copies():
     import torch
 
-    from tensorfold.cuda.host_arena import pin
+    from providerone.cuda.host_arena import pin
 
     with torch.inference_mode():
         chunk = pin(4096) if torch.cuda.is_available() else None
@@ -953,7 +953,7 @@ def test_the_size_bound_keeps_the_most_recently_used_conversations(monkeypatch):
     now[0] += 100
     rig.owner.prefix_index.kept(max((k[0] for k in rig.owner.kept if k[1] is first), key=len))     # used again
     now[0] += 5
-    from tensorfold.families.qwen4_exp.cuda import prefixes
+    from providerone.families.qwen4_exp.cuda import prefixes
     prefixes._spill(rig.owner, list(rig.owner.kept))
     per = max(_cost(e) for e in rig.tier.entries)
     meta, runs, _keep = rig.tier.export(per * 2 * MIB)
@@ -976,8 +976,8 @@ def test_a_shared_preamble_used_by_others_does_not_make_a_conversation_recent(mo
 def test_recency_outranks_value_on_deepseek_and_value_rules_on_gemma(monkeypatch):
     """An older conversation worth more (longer, reused) against a newer, shorter one, under a bound for one: DeepSeek
     keeps the newer one; the base tier's order (Gemma 4) keeps the more valuable one."""
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.gemma4.sm70 import prefix_host
 
     assert prefix.HostTier.export_recent_first and not prefix_host.HostTier.export_recent_first
     rig = _Rig(monkeypatch)
@@ -999,7 +999,7 @@ def test_recency_outranks_value_on_deepseek_and_value_rules_on_gemma(monkeypatch
 
 
 def test_last_use_survives_a_restart_and_images_without_it_order_by_value(monkeypatch, tmp_path):
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.gemma4.sm70 import prefix_host
 
     root = tmp_path / "kv"
     _rig, _wants = _write_image(monkeypatch, root)
@@ -1033,8 +1033,8 @@ def test_last_use_survives_a_restart_and_images_without_it_order_by_value(monkey
 
 @pytest.mark.parametrize("bad", [-1, 1.5, "1", None, True])
 def test_a_malformed_last_use_discards_the_image_before_the_vote(monkeypatch, tmp_path, bad):
-    from tensorfold.families.deepseek_v4.cuda import prefix
-    from tensorfold.families.gemma4.sm70 import prefix_host
+    from providerone.families.deepseek_v4.cuda import prefix
+    from providerone.families.gemma4.sm70 import prefix_host
 
     root = tmp_path / "kv"
     _write_image(monkeypatch, root)

@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # SPDX-FileCopyrightText: Copyright contributors to the vLLM project
-# Test oracle: TensorFold 83d6126a src/tensorfold/families/deepseek_v4/cuda/kernels/mhc_fused.py, verbatim below the
+# Test oracle: ProviderOne 83d6126a src/tensorfold/families/deepseek_v4/cuda/kernels/mhc_fused.py, verbatim below the
 # imports, with band.HC_ROWS as it was there (16) (provenance there: 1Cat-vLLM 4d57473db67eb77a13018d179e4d95169e82044f
 # vllm/model_executor/kernels/mhc/deepseek_v41_fused.py, blob c38b06bf47b77240a20f65bcda1c5588e9631017).
 """The pre-2026-12-04 fused V4.1 HC transition (one token per V3 parts program, [4, 4] Sinkhorn in the chunk-0 finish
@@ -9,7 +9,7 @@ production path."""
 
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import jit, tl
 
 HC_ROWS = 16  # band.HC_ROWS at 83d6126a: V3 for 1..16 tokens, the windowed kernels above
 H = 5120

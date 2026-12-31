@@ -10,8 +10,8 @@ from types import SimpleNamespace
 import pytest
 from test_nvfp4_loader_phase_control import Value, fixture
 
-from tensorfold.cuda import precision
-from tensorfold.cuda.nvfp4 import format
+from providerone.cuda import precision
+from providerone.cuda.nvfp4 import format
 
 
 @pytest.mark.parametrize("mode,capable", [(precision.CHECKPOINT, True), (precision.CHECKPOINT, False),
@@ -20,7 +20,7 @@ def test_ct_original_input_global_scale_is_the_selected_native_quantizer_multipl
     original = struct.unpack("f", struct.pack("I", 0x3FB7F13D))[0]
     raw_weight = 1.5
     load, _, _, modules = fixture()
-    headers = modules["tensorfold.cuda.capacity"].headers(Path("opaque"))
+    headers = modules["providerone.cuda.capacity"].headers(Path("opaque"))
     for name in list(headers):
         if not ("_proj.weight" in name or name == "lm_head.weight"):
             continue
@@ -30,7 +30,7 @@ def test_ct_original_input_global_scale_is_the_selected_native_quantizer_multipl
                                     ("weight_global_scale", "F32", [1]),
                                     ("input_global_scale", "F32", [1])):
             headers[base + "." + field] = {"dtype": dtype, "shape": shape}
-    modules["tensorfold.cuda.capacity"].headers = lambda path: headers
+    modules["providerone.cuda.capacity"].headers = lambda path: headers
 
     class Scalar(Value):
         def __init__(self, value):
@@ -39,7 +39,7 @@ def test_ct_original_input_global_scale_is_the_selected_native_quantizer_multipl
         def __float__(self):
             return self.value
 
-    weights = modules["tensorfold.families.qwen3_5.cuda.weights"]
+    weights = modules["providerone.families.qwen3_5.cuda.weights"]
     original_reader = weights._Tensors
 
     class Reader(original_reader):
@@ -61,9 +61,9 @@ def test_ct_original_input_global_scale_is_the_selected_native_quantizer_multipl
         constructed.append((args[2], options["act"], options["act_inverse"]))
         return SimpleNamespace()
 
-    modules["tensorfold.cuda.nvfp4"].format = SimpleNamespace(
+    modules["providerone.cuda.nvfp4"].format = SimpleNamespace(
         LinearMetadata=format.LinearMetadata, calibration=format.calibration, native_calibration=admit)
-    modules["tensorfold.cuda.nvfp4.linear"].Fp4Linear = SimpleNamespace(from_checkpoint=packed)
+    modules["providerone.cuda.nvfp4.linear"].Fp4Linear = SimpleNamespace(from_checkpoint=packed)
     config = {"quantization_config": {"quant_method": "compressed-tensors", "config_groups": {
         "nv4": {"targets": ["Linear"], "weights": {"num_bits": 4, "type": "float", "group_size": 16},
                 "input_activations": {"num_bits": 4, "type": "float", "group_size": 16,

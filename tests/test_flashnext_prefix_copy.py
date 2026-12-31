@@ -7,9 +7,9 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 
-from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import State  # noqa: E402
-from tensorfold.families.qwen4_exp.kv_formats import get_pair  # noqa: E402
+from providerone.families.qwen4_exp.cuda.kvcache import KVCache  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import State  # noqa: E402
+from providerone.families.qwen4_exp.kv_formats import get_pair  # noqa: E402
 
 
 def slot(dtype, capacity, pos):

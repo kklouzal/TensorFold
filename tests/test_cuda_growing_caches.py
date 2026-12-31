@@ -6,7 +6,7 @@ from types import SimpleNamespace
 import pytest
 
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the module imports)
-from tensorfold.families.qwen4_exp.cuda.prefix_index import PrefixIndex
+from providerone.families.qwen4_exp.cuda.prefix_index import PrefixIndex
 
 pytestmark = pytest.mark.torch
 
@@ -33,7 +33,7 @@ def filled(state_mod, torch, kv_dtype: str, rows: int = 256):
 def test_a_state_grows_by_steps_and_keeps_every_committed_row(allocations, kv_dtype):  # noqa: F811
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
     st = filled(state, torch, kv_dtype)
     before = {"k": st.kc[0].k[:200].clone(), "ks": st.kc[1].ks[:200].clone(), "ikc": st.ikc[1][:200].clone(),
               "pooled": st.pooled[0][:50].clone(), "mtp": st.mtp_kc.v[:203].clone(),
@@ -64,7 +64,7 @@ def decoder(multi, state, torch, room: int):
     dec.controller, dec.retained, dec.retain_sessions = None, {}, False
     dec.prefix_index = PrefixIndex()
     dec.filling, dec.fills, dec.held = [], {}, {}
-    dec.memory_gate = importlib.import_module("tensorfold.cuda.memory_gate").MemoryGate(room, reserve=0)
+    dec.memory_gate = importlib.import_module("providerone.cuda.memory_gate").MemoryGate(room, reserve=0)
     return dec
 
 
@@ -78,8 +78,8 @@ def stream(multi, state, torch, sid: int, pos: int):
 def test_the_newest_waits_for_room_then_the_newest_ends_when_even_the_oldest_cannot_grow(allocations):  # noqa: F811
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     probe = state.State(weights(), 256, 4, "bf16", limit=65536)
     one = probe.cache_bytes(8192) - probe.cache_bytes(256) + probe.layer_bytes(8192)
     dec = decoder(multi, state, torch, room=one)                        # room for one stream's first step
@@ -97,8 +97,8 @@ def test_the_newest_waits_for_room_then_the_newest_ends_when_even_the_oldest_can
 def test_kept_prompt_ends_go_before_a_stream_waits(allocations):  # noqa: F811
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
     probe = state.State(weights(), 256, 4, "bf16", limit=65536)
     step = probe.cache_bytes(8192) - probe.cache_bytes(256) + probe.layer_bytes(8192)
     dec = decoder(multi, state, torch, room=step)
@@ -115,9 +115,9 @@ def test_kept_prompt_ends_go_before_a_stream_waits(allocations):  # noqa: F811
 def test_a_request_waits_while_a_stream_waits_and_starts_alone_regardless(allocations):  # noqa: F811
     import torch
 
-    state = importlib.import_module("tensorfold.families.qwen4_exp.cuda.state")
-    multi = importlib.import_module("tensorfold.families.qwen4_exp.cuda.multi")
-    gate = importlib.import_module("tensorfold.cuda.memory_gate")
+    state = importlib.import_module("providerone.families.qwen4_exp.cuda.state")
+    multi = importlib.import_module("providerone.families.qwen4_exp.cuda.multi")
+    gate = importlib.import_module("providerone.cuda.memory_gate")
     dec = decoder(multi, state, torch, room=0)                          # no room at all
     dec.capacity = 65536
     old = stream(multi, state, torch, 0, 254)

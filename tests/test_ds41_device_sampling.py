@@ -4,8 +4,8 @@ import pytest
 
 pytest.importorskip("torch")
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.cuda import device_sampling as ds
+from providerone.engine.exact_sampling import Sampling
+from providerone.cuda import device_sampling as ds
 
 
 def test_eligibility_and_words():
@@ -63,7 +63,7 @@ def test_startup_warm_draws_with_and_without_a_nucleus_cut_on_every_sampler():
     unaligned (the calls only: the kernels need CUDA)."""
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     calls = []
 

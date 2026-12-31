@@ -36,34 +36,34 @@ host), and an empty state folder outside the project.
 
 ```bash
 set -euo pipefail
-: "${TF_MEDIA_SDK_IMAGE:?Set the explicit immutable source SDK image}"
-: "${TF_MEDIA_PROJECT:?Set the immutable current producer snapshot path}"
-: "${TF_MEDIA_STATE:?Set a new owned external media state directory}"
-: "${TF_MEDIA_CPUS:?Set the actual CPU quota}"
-: "${TF_MEDIA_MEMORY:?Set the actual container memory limit}"
-mkdir -p "$TF_MEDIA_STATE/native"
+: "${P1_MEDIA_SDK_IMAGE:?Set the explicit immutable source SDK image}"
+: "${P1_MEDIA_PROJECT:?Set the immutable current producer snapshot path}"
+: "${P1_MEDIA_STATE:?Set a new owned external media state directory}"
+: "${P1_MEDIA_CPUS:?Set the actual CPU quota}"
+: "${P1_MEDIA_MEMORY:?Set the actual container memory limit}"
+mkdir -p "$P1_MEDIA_STATE/native"
 
-docker run -d --name tensorfold-v100-media-build --runtime runc \
-  --cpus "$TF_MEDIA_CPUS" --memory "$TF_MEDIA_MEMORY" --network bridge \
+docker run -d --name providerone-v100-media-build --runtime runc \
+  --cpus "$P1_MEDIA_CPUS" --memory "$P1_MEDIA_MEMORY" --network bridge \
   -e "MAX_JOBS=${MAX_JOBS:-4}" -e NVIDIA_VISIBLE_DEVICES=void \
   -e CUDA_VISIBLE_DEVICES=-1 --entrypoint sleep \
-  --mount type=bind,src="$TF_MEDIA_STATE",dst=/media \
-  --mount type=bind,src="$TF_MEDIA_PROJECT",dst=/src,readonly \
-  "$TF_MEDIA_SDK_IMAGE" infinity
-docker exec tensorfold-v100-media-build ln -s /media/native /opt/tensorfold-media
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh acquire
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh prepare
-docker network disconnect bridge tensorfold-v100-media-build
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh torchvision
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh dav1d
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh ffmpeg
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh pyav
-docker exec tensorfold-v100-media-build bash /src/deploy/v100/media_build.sh export
-docker build --network=none --build-arg "SOURCE_IMAGE=$TF_MEDIA_SDK_IMAGE" \
-  --build-context "media_artifacts=$TF_MEDIA_STATE" \
-  -f "$TF_MEDIA_PROJECT/deploy/v100/Dockerfile.media" \
-  -t tensorfold-v100:media "$TF_MEDIA_PROJECT"
-docker image inspect tensorfold-v100:media --format '{{.Id}}'
+  --mount type=bind,src="$P1_MEDIA_STATE",dst=/media \
+  --mount type=bind,src="$P1_MEDIA_PROJECT",dst=/src,readonly \
+  "$P1_MEDIA_SDK_IMAGE" infinity
+docker exec providerone-v100-media-build ln -s /media/native /opt/providerone-media
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh acquire
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh prepare
+docker network disconnect bridge providerone-v100-media-build
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh torchvision
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh dav1d
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh ffmpeg
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh pyav
+docker exec providerone-v100-media-build bash /src/deploy/v100/media_build.sh export
+docker build --network=none --build-arg "SOURCE_IMAGE=$P1_MEDIA_SDK_IMAGE" \
+  --build-context "media_artifacts=$P1_MEDIA_STATE" \
+  -f "$P1_MEDIA_PROJECT/deploy/v100/Dockerfile.media" \
+  -t providerone-v100:media "$P1_MEDIA_PROJECT"
+docker image inspect providerone-v100:media --format '{{.Id}}'
 ```
 
 | Stage | What it does |
@@ -93,19 +93,19 @@ docker image inspect tensorfold-v100:media --format '{{.Id}}'
 ## Installed identity and controls
 
 ```bash
-docker run --rm --network none tensorfold-v100:media \
-  /opt/tensorfold-pins/media_foundation.py audit \
-  --pins /opt/tensorfold-media-pins/media-pins.json
-docker run --rm --network none tensorfold-v100:media \
-  /opt/tensorfold-media-pins/media_probe.py --configs /opt/tensorfold-media-pins
+docker run --rm --network none providerone-v100:media \
+  /opt/providerone-pins/media_foundation.py audit \
+  --pins /opt/providerone-media-pins/media-pins.json
+docker run --rm --network none providerone-v100:media \
+  /opt/providerone-media-pins/media_probe.py --configs /opt/providerone-media-pins
 docker run --rm --network none --cpus 4 --memory 24g --entrypoint python \
-  --mount type=bind,src="$PWD",dst=/source,readonly tensorfold-v100:media \
+  --mount type=bind,src="$PWD",dst=/source,readonly providerone-v100:media \
   -m pytest -c /verification/pytest.ini -o 'pythonpath=/source/tests /source' \
   -p no:cacheprovider -q /source/tests/test_v100_media_foundation.py \
   /source/tests/test_v100_media_runtime.py
 ```
 
-1. **The audit** compares every added file with the record in `/opt/tensorfold-media-pins`. Like the
+1. **The audit** compares every added file with the record in `/opt/providerone-media-pins`. Like the
    [foundation's audit](source-foundation.md#portable-build-and-host-audit-policy) it says which software is there, not that a model
    works: `release_qualified` is false.
 2. **The probe** runs the processors with their real configurations, decodes a small video and a small AV1 file whose pixels are known,
@@ -131,6 +131,6 @@ A new foundation needs this too, because the media locks name its packages.
 - Not checked: that transparent, grey and rotated images give the same result as the reference, files of every format, and memory
   limits for decoding.
 - `test_sm70_media_software_binding_runtime.py` failed its four cases on the recorded images, because three files in
-  `/opt/tensorfold-pins` were writable for the group. The Dockerfile now sets them to 0444; no repeat of the test is recorded.
+  `/opt/providerone-pins` were writable for the group. The Dockerfile now sets them to 0444; no repeat of the test is recorded.
 - What a model accepts and how well it sees: [Gemma 4 recipe](../../docs/recipes/gemma-4.md),
   [Flash Next recipe](../../docs/recipes/qwen3.8-flash-next.md).

@@ -7,9 +7,9 @@ import json
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.families.gemma4.sparkulator_metadata import SparkulatorConfig  # noqa:E402
-from tensorfold.families.gemma4.cuda.sparkulator import decompress_int4_group128  # noqa:E402
-from tensorfold.families.gemma4.cuda.sparkulator_bridge import SparkulatorState, BridgeSnapshot  # noqa:E402
+from providerone.families.gemma4.sparkulator_metadata import SparkulatorConfig  # noqa:E402
+from providerone.families.gemma4.cuda.sparkulator import decompress_int4_group128  # noqa:E402
+from providerone.families.gemma4.cuda.sparkulator_bridge import SparkulatorState, BridgeSnapshot  # noqa:E402
 
 FIXTURE = Path(__file__).parent / "fixtures/gemma4_sparkulator_26b_config.json"
 
@@ -142,7 +142,7 @@ def test_stale_main_or_uncommitted_hidden_cannot_publish():
 
 
 def test_original_finite_validation_is_bounded_cpu_chunks(monkeypatch):
-    from tensorfold.families.gemma4.cuda.sparkulator import finite_cpu
+    from providerone.families.gemma4.cuda.sparkulator import finite_cpu
 
     real = torch.isfinite
     sizes = []
@@ -163,7 +163,7 @@ def test_original_finite_validation_is_bounded_cpu_chunks(monkeypatch):
 @pytest.mark.parametrize("transport_fails", [False, True])
 def test_unpublished_upload_survives_publication_and_retirement_failure(monkeypatch, tmp_path, transport_fails):
     import weakref
-    from tensorfold.families.gemma4.cuda import sparkulator as module
+    from providerone.families.gemma4.cuda import sparkulator as module
 
     raw = json.loads(FIXTURE.read_text())
     status = module.LoadStatus()
@@ -263,7 +263,7 @@ def test_same_position_restore_clone_failure_preserves_tuple_but_poisons_combine
 def test_finite_rejection_drops_owned_cpu_views_with_primary_retained():
     import gc
     import weakref
-    from tensorfold.families.gemma4.cuda.sparkulator import finite_cpu
+    from providerone.families.gemma4.cuda.sparkulator import finite_cpu
 
     value = torch.tensor([float("nan")], dtype=torch.bfloat16)
     ref = weakref.ref(value)
@@ -280,8 +280,8 @@ def test_finite_rejection_drops_owned_cpu_views_with_primary_retained():
 
 @pytest.mark.parametrize("target_k,proposal_k", [(0, 256), (1, 1), (64, 64), (256, 256), (512, 256)])
 def test_sampled_q_dispatch_preserves_target_policy_and_bounded_support(monkeypatch, target_k, proposal_k):
-    from tensorfold.engine.exact_sampling import Sampling
-    from tensorfold.families.gemma4.cuda import sparkulator, assistant_sampled
+    from providerone.engine.exact_sampling import Sampling
+    from providerone.families.gemma4.cuda import sparkulator, assistant_sampled
 
     head = object.__new__(sparkulator.Sparkulator)
     head._closed = False

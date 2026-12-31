@@ -5,7 +5,7 @@ import struct
 
 import pytest
 
-from tensorfold.families.gemma4.e2b_dflash_metadata import E2BDraftConfig, checked_headers
+from providerone.families.gemma4.e2b_dflash_metadata import E2BDraftConfig, checked_headers
 
 
 def config():

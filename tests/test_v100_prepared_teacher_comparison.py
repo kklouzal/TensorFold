@@ -7,7 +7,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+from providerone.families.qwen4_exp.cuda.execution_identity import digest
 from tests.test_v100_owned_teacher_comparison import _write
 from tests.test_v100_prepared_teacher_contract import data, result
 from tools import v100_onecat_combinations as prepared
@@ -19,8 +19,8 @@ def plan(selector):
     if selector['gu'] == 'incumbent':
         return value + ['grouped-gate-up', 4]
     selection = ['owned-onecat-gu-current-down-v1', selector['gu'], 117976064, 67108864, 'reference-grouped4']
-    for key, marker, default in [('down', 'down', 'tensorfold'), ('iq2_source', 'iq2-source', 'active-frame'),
-                                 ('prefill_method', 'prefill', 'tensorfold')]:
+    for key, marker, default in [('down', 'down', 'providerone'), ('iq2_source', 'iq2-source', 'active-frame'),
+                                 ('prefill_method', 'prefill', 'providerone')]:
         if selector[key] != default:
             selection += [marker, selector[key]]
     return value + ['owned-onecat-active-frame-current-down-v1', selection]
@@ -49,14 +49,14 @@ def side(root, mode, selector, reference=None, *, fault=None):
                            **{key: source['completion'][key] for key in ('bytes', 'sha256')}}}
     activation = ('8' if mode == 'capture' else '9') * 64
     family = operation['prepared_execution']
-    native = {'tf_gguf_fixture.so': '7'*64}
-    if selector['gu'] not in ('incumbent', 'tensorfold'):
-        native.update({'tf_onecat_gu_fixture.so': '5'*64, 'tf_onecat_pack_fixture.so': '6'*64})
-    if selector['down'] != 'tensorfold':
-        native['tf_onecat_down_fixture.so'] = '4'*64
+    native = {'p1_gguf_fixture.so': '7'*64}
+    if selector['gu'] not in ('incumbent', 'providerone'):
+        native.update({'p1_onecat_gu_fixture.so': '5'*64, 'p1_onecat_pack_fixture.so': '6'*64})
+    if selector['down'] != 'providerone':
+        native['p1_onecat_down_fixture.so'] = '4'*64
     # Hundreds of real-shaped source entries exercise complete registration
     # metadata and the existing prepaid JSON envelope, not a two-field toy.
-    contents = {f'source/tensorfold/families/fixture/module_{i:04d}.py': {
+    contents = {f'source/providerone/families/fixture/module_{i:04d}.py': {
         'size': 2048+i, 'sha256': hashlib.sha256(str(i).encode()).hexdigest()} for i in range(512)}
     contents.update({'library//native/'+name: {'size': 1, 'sha256': sha} for name, sha in native.items()})
     numbers = [{'execution_dtype': 'float16', 'qsa_selection': 'ordered-fixture', 'torch_deterministic': False,
@@ -96,7 +96,7 @@ def side(root, mode, selector, reference=None, *, fault=None):
         registration = {'binding': copy.deepcopy(binding), 'numerics': copy.deepcopy(numbers[r]), 'contents': contents}
         if fault:
             fault('registration', r, registration)
-        profile = {'schema': 'tensorfold.private-owned-qualification-v1', 'policy': 'owned-etp4-native-slots-v1',
+        profile = {'schema': 'providerone.private-owned-qualification-v1', 'policy': 'owned-etp4-native-slots-v1',
             'rank': r, 'world': 8, 'target_banks': 48, 'mtp_banks': 0, 'capability': [7, 0],
             'plan_identity': plan(selector), 'coordinate_profile_identity': activation,
             'teacher_execution_registration': registration, 'teacher_semantics': {'state_kv_identity': kv,
@@ -112,26 +112,26 @@ def side(root, mode, selector, reference=None, *, fault=None):
         if selector['gu'] == 'incumbent':
             startup['grouped_gate_up'] = {'requested_rows': 4, 'actual_rows': 4}
         else:
-            gu = selector['gu'] != 'tensorfold'
+            gu = selector['gu'] != 'providerone'
             p = {'policy': 'owned-onecat-active-frame-current-down-v1', 'method': selector['gu'],
                 'down_method': selector['down'], 'iq2_source': selector['iq2_source'], 'prefill_method': selector['prefill_method'],
                 'banks': 48, 'frame_slab_bytes': 117964800 if gu else 0, 'shared_lookup_bytes': 11264 if gu else 0,
                 'additional_device_bytes': 117976064 if gu else 0, 'original_raw_retained': True,
-                'baseline_grouped_gate_up_rows': 4, 'packer_workspace_bytes': 0, 'mtp_provider': 'tensorfold-fp32-mtp',
-                'down_format_policy': {'20': selector['down'], '42': 'tensorfold'}}
-            origins = {name: {'path': '/native/tf_gguf_fixture.so'} for name in ('gate_up', 'down')}
+                'baseline_grouped_gate_up_rows': 4, 'packer_workspace_bytes': 0, 'mtp_provider': 'providerone-fp32-mtp',
+                'down_format_policy': {'20': selector['down'], '42': 'providerone'}}
+            origins = {name: {'path': '/native/p1_gguf_fixture.so'} for name in ('gate_up', 'down')}
             if gu:
-                origins.update(gate_up={'path': '/native/tf_onecat_gu_fixture.so'}, packer={'path': '/native/tf_onecat_pack_fixture.so'})
-            if selector['down'] != 'tensorfold':
-                origins['q8_down'] = {'path': '/native/tf_onecat_down_fixture.so'}
+                origins.update(gate_up={'path': '/native/p1_onecat_gu_fixture.so'}, packer={'path': '/native/p1_onecat_pack_fixture.so'})
+            if selector['down'] != 'providerone':
+                origins['q8_down'] = {'path': '/native/p1_onecat_down_fixture.so'}
             if selector['iq2_source'] == 'raw':
                 origins['raw_iq2_gate_up'] = origins['gate_up']
-            startup['onecat_experts'] = {'schema': 'tensorfold.private-onecat-frame-binding-v1', 'rank': r, 'world': 8,
-                'status': 'prepared-execution-eligible', 'record': {'schema': 'tensorfold.onecat-active-frame-owner-v1',
+            startup['onecat_experts'] = {'schema': 'providerone.private-onecat-frame-binding-v1', 'rank': r, 'world': 8,
+                'status': 'prepared-execution-eligible', 'record': {'schema': 'providerone.onecat-active-frame-owner-v1',
                     'enabled': True, 'closed': False, 'profile': p, 'raw_bindings': [{}]*48}, 'origins': origins}
-        summary = {'schema': 'tensorfold.owned-teacher-result-v1', 'rank': r, 'mode': mode, 'closed': True, 'finished': True, 'failed': False,
+        summary = {'schema': 'providerone.owned-teacher-result-v1', 'rank': r, 'mode': mode, 'closed': True, 'finished': True, 'failed': False,
                    'teacher_ids': [1], 'runtime_sources': sources, 'actual_owned_profile': profile, 'frames': frames}
-        observed = {'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+        observed = {'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
             'rank': r, 'tag': 'teacher-closed', 'PID': 100+r, 'operation_limits': prepared.MODEL_OBSERVER_LIMITS,
             'missing_required_prefixes': [], 'observer': {'bytes': 3, 'sha256': 'd'*64},
             'access_precondition': {'uids': [1000]*4, 'gids': [1000]*4, 'NoNewPrivs': '0',
@@ -144,7 +144,7 @@ def side(root, mode, selector, reference=None, *, fault=None):
             if fault:
                 fault(name, r, record)
             groups[name].append({**_write(root, filename, record), 'rank': r})
-    authority = {'schema': 'tensorfold.owned-teacher-authority-v1', 'mode': mode, 'method': 'none',
+    authority = {'schema': 'providerone.owned-teacher-authority-v1', 'mode': mode, 'method': 'none',
         'closed': True, 'finished': True, 'failed': False, 'cohort_complete': True, 'launch_exit': 0,
         'input_sha256': operation['teacher_plan']['sha256'], 'reference_sha256': reference_sha,
         'input_ids': [1, 2, 3], 'vocab': 248320, 'widths': [31040]*8, 'teacher_ids': [1], 'frames': frames,
@@ -153,7 +153,7 @@ def side(root, mode, selector, reference=None, *, fault=None):
         **{key: [{**row, 'file': row['file'].removeprefix('teacher/')} for row in groups[key]]
            for key in ('rank_receipts', 'startup_receipts')}}
     authority_ref = _write(root, 'teacher/teacher-authority.json', authority)
-    client = {'schema': 'tensorfold.owned-teacher-client-report-v1', 'complete': True,
+    client = {'schema': 'providerone.owned-teacher-client-report-v1', 'complete': True,
         'quality_acceptance': False, 'P3_valid': False, 'completion_tokens': 1, 'prompt_tokens': 3,
         'client_protocol_passed': True, 'post_attempts': 1, 'mode': mode, 'token_ids': [1],
         'teacher_plan_sha256': operation['teacher_plan']['sha256'], 'teacher_client_sha256': operation['teacher_client']['sha256'],
@@ -169,7 +169,7 @@ def side(root, mode, selector, reference=None, *, fault=None):
         'source': {'tools/v100_native_contract_driver.py': {'bytes': 3, 'sha256': 'd'*64}},
         'image_id': host['inner']['image_id_declared']}
     host_ref = _write(root, 'host-result.json', host)
-    completion = {'schema': 'tensorfold.owned-teacher-completion-v1', 'host_result_sha256': host_ref['sha256'],
+    completion = {'schema': 'providerone.owned-teacher-completion-v1', 'host_result_sha256': host_ref['sha256'],
         'authority_sha256': authority_ref['sha256'], 'host_cli_exit': 0,
         **{k: 'e'*64 for k in ('operation_gate_sha256', 'review_sha256', 'terminal_observation_sha256')}}
     completion_ref = _write(root, 'completion.json', completion)

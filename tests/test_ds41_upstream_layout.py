@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 import torch
 from gguf_fixture import write
-from tensorfold.families.deepseek_v4.cuda.weights import (
+from providerone.families.deepseek_v4.cuda.weights import (
     ENGRAM_TABLE,
     IQ4_NL,
     Geometry,
@@ -16,7 +16,7 @@ from tensorfold.families.deepseek_v4.cuda.weights import (
     engram_split,
     upstream_engram_constants,
 )
-from tensorfold.gguf_file import GGUFCheckpoint
+from providerone.gguf_file import GGUFCheckpoint
 
 H, COLS, VOCAB = 64, 24, 50
 RNG = np.random.default_rng(7)

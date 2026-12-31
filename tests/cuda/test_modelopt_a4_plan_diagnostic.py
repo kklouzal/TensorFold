@@ -7,8 +7,8 @@ from modelopt_a4_inputs import PREFIX, Reader
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native activation FP4 requires SM12", allow_module_level=True)
 
-from tensorfold.cuda.nvfp4.grouped_a4 import _ext
-from tensorfold.cuda.nvfp4.modelopt_experts import load_modelopt_a4
+from providerone.cuda.nvfp4.grouped_a4 import _ext
+from providerone.cuda.nvfp4.modelopt_experts import load_modelopt_a4
 
 
 def test_native_item_refusal_keeps_shape_context_and_does_not_write_output():

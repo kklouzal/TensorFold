@@ -8,7 +8,7 @@ import unittest
 from unittest.mock import patch
 
 from snapshot_fd_transport import TransportOwner, substitute_owners
-from tensorfold.file_io import FileStreams
+from providerone.file_io import FileStreams
 
 
 class CoreControls(unittest.TestCase):
@@ -20,7 +20,7 @@ class CoreControls(unittest.TestCase):
             with self.assertRaises(ValueError):
                 FileStreams(max_files=count)
         scope = FileStreams(max_files=1)
-        with patch("tensorfold.file_io._owned_slot", side_effect=AssertionError("acquired")):
+        with patch("providerone.file_io._owned_slot", side_effect=AssertionError("acquired")):
             for minimum, maximum in ((True, None), (-1, None), (1.5, None), (8, 7), (0, True)):
                 with self.assertRaises(ValueError):
                     scope.open("unused", os.O_RDONLY, "rb", min_bytes=minimum, max_bytes=maximum)
@@ -33,8 +33,8 @@ class CoreControls(unittest.TestCase):
             path.write_bytes(contents)
             scope = FileStreams(max_files=1)
             with (
-                patch("tensorfold.file_io.io.FileIO", side_effect=AssertionError("raw allocated")),
-                patch("tensorfold.file_io._buffered", side_effect=AssertionError("buffer allocated")),
+                patch("providerone.file_io.io.FileIO", side_effect=AssertionError("raw allocated")),
+                patch("providerone.file_io._buffered", side_effect=AssertionError("buffer allocated")),
             ):
                 record, before = scope.open_descriptor(path, os.O_RDONLY, max_bytes=len(contents))
                 self.assertIsNone(record.raw)
@@ -68,7 +68,7 @@ class CoreControls(unittest.TestCase):
                     opened.append(self.fileno())
                     raise primary
 
-            with patch("tensorfold.file_io._owned_slot", Slot):
+            with patch("providerone.file_io._owned_slot", Slot):
                 with self.assertRaises(KeyboardInterrupt) as caught:
                     scope.open_descriptor(path, os.O_RDONLY)
             self.assertIs(caught.exception, primary)
@@ -87,7 +87,7 @@ class CoreControls(unittest.TestCase):
             record, _ = scope.open_descriptor(path, os.O_RDONLY, min_bytes=0, max_bytes=0)
             self.assertEqual(os.read(record.owner.fileno(), 1), b"")
             self.assertEqual(scope.close(record), [])
-            with patch("tensorfold.file_io._owned_slot", side_effect=AssertionError("second acquisition")):
+            with patch("providerone.file_io._owned_slot", side_effect=AssertionError("second acquisition")):
                 with self.assertRaises(RuntimeError):
                     scope.open_descriptor(path, os.O_RDONLY)
             other = FileStreams(max_files=1)

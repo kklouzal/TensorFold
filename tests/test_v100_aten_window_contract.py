@@ -157,9 +157,9 @@ def profile(operation):
     """
     import torch
 
-    from tensorfold.cuda.sm70 import attention_backends as backend
-    from tensorfold.cuda.sm70.paged_attention import rn_preparation_identity
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.cuda.sm70 import attention_backends as backend
+    from providerone.cuda.sm70.paged_attention import rn_preparation_identity
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     actual = window._preparation_owner(operation)
     operator = backend.operator_identity()
     operator['torch'] = str(operator['torch'])
@@ -203,7 +203,7 @@ def test_raw_retention_and_paid_rank_lists_preserved_for_declared_numeric_change
     assert window._attention_provider_comparison(a['teacher_profile'],reference,changes) == \
            window._attention_provider_comparison(b['teacher_profile'],candidate,changes)
     assert b == before
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     raw = b['teacher_profile']['numerical_trial_retention']
     raw['owner_preparation']['allocations']['mtp'][3]['unrelated']['logical_context'] -= 1
     b['teacher_profile']['teacher_execution_registration']['binding']['identity']['retention'] = digest(raw)
@@ -263,7 +263,7 @@ def test_actual_qualifier_routes_new_scope_through_window_preflight(monkeypatch)
 def test_runtime_provider_derives_real_sdk_paths_and_typed_retained_panels():
     import torch
 
-    from tensorfold.cuda.sm70 import attention_backends as backend
+    from providerone.cuda.sm70 import attention_backends as backend
 
     operation,*_ = inputs('fixed12-head-as-query-lse-v1')
     actual_profile = profile(operation)
@@ -290,7 +290,7 @@ def test_runtime_provider_derives_real_sdk_paths_and_typed_retained_panels():
 
 
 def test_paid_allocation_charge_is_checked_without_normalizing_raw_records():
-    from tensorfold.families.qwen4_exp.cuda.execution_identity import digest
+    from providerone.families.qwen4_exp.cuda.execution_identity import digest
     operation,*_ = inputs()
     value = profile(operation)
     raw = value['numerical_trial_retention']

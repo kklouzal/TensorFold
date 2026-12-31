@@ -4,7 +4,7 @@ from copy import deepcopy
 
 import pytest
 
-from tensorfold.families.gemma4.cuda.weights import Config, PREFIX, quant_spec, tensor_contract, validate_tensor_metadata
+from providerone.families.gemma4.cuda.weights import Config, PREFIX, quant_spec, tensor_contract, validate_tensor_metadata
 
 
 def tiny_config():

@@ -11,8 +11,8 @@ import unittest
 import weakref
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/cuda/kernels/gdn.py'
-FORWARD = ROOT / 'src/tensorfold/families/qwen3_5/cuda/forward.py'
+SOURCE = ROOT / 'src/providerone/cuda/kernels/gdn.py'
+FORWARD = ROOT / 'src/providerone/families/qwen3_5/cuda/forward.py'
 
 
 class Tensor:
@@ -182,7 +182,7 @@ class GDNBoundary(unittest.TestCase):
         self.assertEqual(calls[0], ('copy', [4096, 8192, 16384, 32768], 'i64'))
         self.assertEqual([table.shape for table in tables], [(2,), (2,)])
         for table, group in zip(tables, groups):
-            self.assertEqual(table._tensorfold_gdn_owners, tuple(group))
+            self.assertEqual(table._providerone_gdn_owners, tuple(group))
         ns, calls = namespace()
         with self.assertRaises(ValueError):
             ns['pointer_tables']([groups[0], groups[1][:1]], 'cuda:0')

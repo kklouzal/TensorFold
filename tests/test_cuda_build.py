@@ -11,7 +11,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda import build
+from providerone.cuda import build
 
 NGC_LIST = "8.0 8.6 9.0 10.0 11.0 12.0+PTX"
 HINT = "if no other build is running, a killed build left it: stop this start, delete the lock and start again"
@@ -26,7 +26,7 @@ def _gpu(monkeypatch, capability, name="GPU"):
 
 
 def test_every_cuda_extension_builds_through_the_helper():
-    src = Path(__file__).resolve().parents[1] / "src" / "tensorfold"
+    src = Path(__file__).resolve().parents[1] / "src" / "providerone"
     # This CPU-only pread reader has no GPU architecture or capability policy.
     cpu_reader = src / "families" / "qwen4_exp" / "native_ssd.py"
     assert "with_cuda=False" in cpu_reader.read_text()
@@ -46,14 +46,14 @@ def test_cpu_extension_uses_shared_build_policy_without_gpu_discovery(ext, monke
     monkeypatch.setattr(build, "_toolkit", forbidden)
     root = tmp_path / "host-build" if explicit else None
     options = {"build_directory": root} if explicit else {}
-    assert build.load_cpu("tf_host", ext.sources, extra_cflags=["-O2"], verbose=False, **options) == "module"
-    expected = {"name": "tf_host_cpu", "sources": ext.sources, "extra_cflags": ["-O2"],
+    assert build.load_cpu("p1_host", ext.sources, extra_cflags=["-O2"], verbose=False, **options) == "module"
+    expected = {"name": "p1_host_cpu", "sources": ext.sources, "extra_cflags": ["-O2"],
                 "verbose": False, "with_cuda": False}
     if explicit:
-        expected["build_directory"] = str(root / "tf_host_cpu")
-        assert (root / "tf_host_cpu").is_dir()
+        expected["build_directory"] = str(root / "p1_host_cpu")
+        assert (root / "p1_host_cpu").is_dir()
     assert ext.calls == [((), expected)]
-    assert ext.said == ["building CUDA extension tf_host_cpu (first start after an install or update; "
+    assert ext.said == ["building CUDA extension p1_host_cpu (first start after an install or update; "
                         "later starts reuse it)"]
 
 
@@ -61,17 +61,17 @@ def test_cpu_extension_uses_shared_build_policy_without_gpu_discovery(ext, monke
 @pytest.mark.parametrize("invalid", [True, None, 0, 1])
 def test_cpu_extension_refuses_cuda_policy_before_build(ext, invalid):
     with pytest.raises(ValueError, match="with_cuda=False"):
-        build.load_cpu("tf_host", ext.sources, with_cuda=invalid)
+        build.load_cpu("p1_host", ext.sources, with_cuda=invalid)
     assert ext.calls == []
 
 
 @pytest.mark.torch
 def test_cpu_extension_reports_the_actual_cpu_build_lock(ext):
-    directory = ext.dir.parent / "tf_host_cpu"
+    directory = ext.dir.parent / "p1_host_cpu"
     directory.mkdir()
     lock = directory / "lock"
     lock.write_text("")
-    assert build.load_cpu("tf_host", ext.sources) == "module"
+    assert build.load_cpu("p1_host", ext.sources) == "module"
     assert len(ext.said) == 1
     assert str(lock) in ext.said[0] and HINT in ext.said[0]
 
@@ -89,7 +89,7 @@ def test_cpu_extension_preserves_build_failure_and_stops_its_timer(ext, monkeypa
 
     monkeypatch.setattr(ext.torch, "load", fail)
     with pytest.raises(RuntimeError) as caught:
-        build.load_cpu("tf_host", ext.sources)
+        build.load_cpu("p1_host", ext.sources)
     assert caught.value is primary
     assert timer.daemon and calls == ["start", "cancel"]
 
@@ -138,9 +138,9 @@ def test_actual_architecture_and_instruction_target_have_distinct_modules_and_bu
     for capability, specific in [((8, 9), False), ((12, 0), False), ((12, 0), True)]:
         _gpu(monkeypatch, capability)
         options = {"build_directory": root} if explicit else {}
-        ext.build.load(name="tf_test", sources=ext.sources, arch_specific=specific, **options)
+        ext.build.load(name="p1_test", sources=ext.sources, arch_specific=specific, **options)
     records = [kwargs for _, kwargs in ext.calls]
-    assert [row["name"] for row in records] == ["tf_test_sm_89", "tf_test_sm_120", "tf_test_sm_120a"]
+    assert [row["name"] for row in records] == ["p1_test_sm_89", "p1_test_sm_120", "p1_test_sm_120a"]
     for row, target in zip(records, ("89", "120", "120a")):
         assert row["extra_cuda_cflags"] == [f"-gencode=arch=compute_{target},code=sm_{target}"]
         if explicit:
@@ -159,15 +159,15 @@ def test_one_device_observation_binds_flags_and_module_identity(ext, monkeypatch
         return (8, 9) if len(observations) == 1 else (12, 0)
 
     monkeypatch.setattr(torch.cuda, "get_device_capability", capability)
-    ext.build.load(name="tf_test", sources=ext.sources)
+    ext.build.load(name="p1_test", sources=ext.sources)
     assert observations == [True]
     kwargs = ext.calls[0][1]
-    assert kwargs["name"] == "tf_test_sm_89" and "code=sm_89" in kwargs["extra_cuda_cflags"][0]
+    assert kwargs["name"] == "p1_test_sm_89" and "code=sm_89" in kwargs["extra_cuda_cflags"][0]
 
 
 @pytest.fixture
 def ext(tmp_path, monkeypatch):
-    """Extension ``tf_test`` with its build directory under ``tmp_path`` and torch's build replaced by a recorder."""
+    """Extension ``p1_test`` with its build directory under ``tmp_path`` and torch's build replaced by a recorder."""
 
     import torch.utils.cpp_extension as cpp_extension
 
@@ -189,12 +189,12 @@ def ext(tmp_path, monkeypatch):
     monkeypatch.setattr(cpp_extension, "_jit_compile", lambda: cpp_extension.FileBaton)
     monkeypatch.setattr(build, "_say", said.append)
     monkeypatch.setattr(build, "_toolkit", lambda: [])               # the pip toolkit has tests of its own
-    return SimpleNamespace(build=build, torch=cpp_extension, dir=Path(directory("tf_test_sm_121", False)), sources=sources,
+    return SimpleNamespace(build=build, torch=cpp_extension, dir=Path(directory("p1_test_sm_121", False)), sources=sources,
                            calls=calls, said=said)
 
 
 def _built(ext, mtime=None):
-    module = ext.dir / f"tf_test_sm_121{getattr(ext.torch, 'LIB_EXT', '.so')}"
+    module = ext.dir / f"p1_test_sm_121{getattr(ext.torch, 'LIB_EXT', '.so')}"
     module.write_bytes(b"")
     stamp = time.time() + 60 if mtime is None else mtime
     os.utime(module, (stamp, stamp))
@@ -203,15 +203,15 @@ def _built(ext, mtime=None):
 @pytest.mark.torch
 def test_every_other_argument_reaches_torch_unchanged(ext):
     flags = {"extra_cuda_cflags": ["-O3", "--fmad=false"], "extra_include_paths": ["inc"], "verbose": False}
-    assert ext.build.load(name="tf_test", sources=ext.sources, **flags) == "module"
-    assert ext.calls == [((), {"name": "tf_test_sm_121", "sources": ext.sources, **flags,
+    assert ext.build.load(name="p1_test", sources=ext.sources, **flags) == "module"
+    assert ext.calls == [((), {"name": "p1_test_sm_121", "sources": ext.sources, **flags,
                                "extra_cuda_cflags": ["-O3", "--fmad=false", SM121]})]
 
 
 @pytest.mark.torch
 def test_a_first_build_says_so(ext):
-    ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
-    assert ext.said == ["building CUDA extension tf_test_sm_121 (first start after an install or update; "
+    ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
+    assert ext.said == ["building CUDA extension p1_test_sm_121 (first start after an install or update; "
                         "later starts reuse it)"]
     assert len(ext.calls) == 1
 
@@ -219,7 +219,7 @@ def test_a_first_build_says_so(ext):
 @pytest.mark.torch
 def test_a_built_extension_starts_quietly(ext):
     _built(ext)
-    ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
+    ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
     assert ext.said == []
     assert len(ext.calls) == 1
 
@@ -227,15 +227,15 @@ def test_a_built_extension_starts_quietly(ext):
 @pytest.mark.torch
 def test_a_source_newer_than_the_built_module_is_a_build(ext):
     _built(ext, mtime=1.0)
-    ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
-    assert [line.split(" (")[0] for line in ext.said] == ["building CUDA extension tf_test_sm_121"]
+    ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
+    assert [line.split(" (")[0] for line in ext.said] == ["building CUDA extension p1_test_sm_121"]
 
 
 @pytest.mark.torch
 def test_a_lock_is_named_with_the_fix(ext):
     lock = ext.dir / "lock"
     lock.write_text("")
-    ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
+    ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
     assert len(ext.said) == 1
     assert str(lock) in ext.said[0] and HINT in ext.said[0]
     assert "building" not in ext.said[0]
@@ -246,18 +246,18 @@ def test_a_lock_is_named_with_the_fix(ext):
 def test_a_build_directory_argument_is_the_one_checked(ext, tmp_path):
     other = tmp_path / "elsewhere"
     other.mkdir()
-    (other / "tf_test_sm_121").mkdir()
-    (other / "tf_test_sm_121" / "lock").write_text("")
-    ext.build.load(name="tf_test", sources=ext.sources, build_directory=str(other), verbose=False)
-    assert str(other / "tf_test_sm_121" / "lock") in ext.said[0]
-    assert ext.calls[0][1]["build_directory"] == str(other / "tf_test_sm_121")
+    (other / "p1_test_sm_121").mkdir()
+    (other / "p1_test_sm_121" / "lock").write_text("")
+    ext.build.load(name="p1_test", sources=ext.sources, build_directory=str(other), verbose=False)
+    assert str(other / "p1_test_sm_121" / "lock") in ext.said[0]
+    assert ext.calls[0][1]["build_directory"] == str(other / "p1_test_sm_121")
 
 
 @pytest.mark.torch
 def test_an_older_gpu_is_refused_before_any_line(ext, monkeypatch):
     _gpu(monkeypatch, (8, 6), "NVIDIA GeForce RTX 3090")
     with pytest.raises(RuntimeError, match="RTX 3090"):
-        ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
+        ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
     assert ext.said == [] and ext.calls == []
 
 
@@ -275,7 +275,7 @@ def test_a_wait_past_the_delay_repeats_the_hint(ext, monkeypatch):
     monkeypatch.setattr(ext.build, "_say", say)
     monkeypatch.setattr(ext.build, "LOCK_WAIT_SECONDS", 0.01)
     monkeypatch.setattr(ext.torch, "load", lambda **k: repeated.wait(5))
-    assert ext.build.load(name="tf_test", sources=ext.sources, verbose=False) is True
+    assert ext.build.load(name="p1_test", sources=ext.sources, verbose=False) is True
     assert len(ext.said) == 2
     assert str(lock) in ext.said[1] and HINT in ext.said[1]
 
@@ -284,7 +284,7 @@ def test_a_wait_past_the_delay_repeats_the_hint(ext, monkeypatch):
 def test_a_finished_load_does_not_repeat_the_hint(ext, monkeypatch):
     (ext.dir / "lock").write_text("")
     monkeypatch.setattr(ext.build, "LOCK_WAIT_SECONDS", 0.05)
-    ext.build.load(name="tf_test", sources=ext.sources, verbose=False)
+    ext.build.load(name="p1_test", sources=ext.sources, verbose=False)
     time.sleep(0.3)
     assert len(ext.said) == 1
 
@@ -313,7 +313,7 @@ def test_without_torchs_directory_lookup_the_build_goes_ahead_quietly(ext, monke
     else:
         monkeypatch.setattr(ext.torch, "_get_build_directory", lambda *a, **k: 1 / 0)
     (ext.dir / "lock").write_text("")
-    assert ext.build.load(name="tf_test", sources=ext.sources, verbose=False) == "module"
+    assert ext.build.load(name="p1_test", sources=ext.sources, verbose=False) == "module"
     assert ext.said == []
 
 
@@ -329,17 +329,17 @@ def test_the_lock_named_is_the_one_torch_waits_on(tmp_path, monkeypatch):
         return
     _gpu(monkeypatch, (12, 1))
     monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "extensions"))
-    lock = tmp_path / "extensions" / "tf_lock_probe_sm_121" / "lock"      # TORCH_EXTENSIONS_DIR/<name>/lock
+    lock = tmp_path / "extensions" / "p1_lock_probe_sm_121" / "lock"      # TORCH_EXTENSIONS_DIR/<name>/lock
     lock.parent.mkdir(parents=True)
     lock.write_text("")
-    source = tmp_path / "tf_lock_probe.cpp"
-    source.write_text("int tf_lock_probe() { return 0; }\n")
+    source = tmp_path / "p1_lock_probe.cpp"
+    source.write_text("int p1_lock_probe() { return 0; }\n")
     said, ended = [], []
     monkeypatch.setattr(build, "_say", said.append)
 
     def start():
         try:
-            ended.append(build.load(name="tf_lock_probe", sources=[str(source)], verbose=False))
+            ended.append(build.load(name="p1_lock_probe", sources=[str(source)], verbose=False))
         except Exception as error:  # noqa: BLE001 - nothing was built, so the import after the wait fails
             ended.append(error)
 
@@ -380,13 +380,13 @@ def test_advisory_lock_file_is_never_probed_for_wait_or_stale_advice(ext, monkey
     try:
         with monkeypatch.context() as patch:
             patch.setattr(build.os, "stat", no_lock_probe)
-            assert ext.build._announce(ext.torch, "tf_test_sm_121", ext.sources, None) is None
+            assert ext.build._announce(ext.torch, "p1_test_sm_121", ext.sources, None) is None
         after = os.stat(lock)
         assert (after.st_ino, after.st_mtime_ns) == (identity.st_ino, identity.st_mtime_ns)
         assert lock.read_bytes() == contents
         assert all("wait" not in line and "delete" not in line and HINT not in line for line in ext.said)
         assert ext.said == ([] if built else [
-            "building CUDA extension tf_test_sm_121 (first start after an install or update; later starts reuse it)"
+            "building CUDA extension p1_test_sm_121 (first start after an install or update; later starts reuse it)"
         ])
     finally:
         owner.release()
@@ -394,7 +394,7 @@ def test_advisory_lock_file_is_never_probed_for_wait_or_stale_advice(ext, monkey
 
 @pytest.mark.torch
 def test_active_advisory_build_waits_in_backend_without_obsolete_hint_or_timer(ext, monkeypatch):
-    """The backend owns the OS lock; TensorFold neither probes it nor advises unlinking it."""
+    """The backend owns the OS lock; ProviderOne neither probes it nor advises unlinking it."""
 
     FileLock = pytest.importorskip("filelock").FileLock
     monkeypatch.setattr(ext.torch, "_jit_compile", lambda: ext.torch.FileLock)
@@ -415,7 +415,7 @@ def test_active_advisory_build_waits_in_backend_without_obsolete_hint_or_timer(e
 
     def start():
         try:
-            assert ext.build.load(name="tf_test", sources=ext.sources, verbose=False) == "module"
+            assert ext.build.load(name="p1_test", sources=ext.sources, verbose=False) == "module"
             completed.set()
         except BaseException as error:
             failures.append(error)
@@ -443,7 +443,7 @@ def test_unknown_jit_lock_protocol_omits_file_baton_advice(ext, monkeypatch):
     monkeypatch.setattr(ext.torch, "_jit_compile", lambda: None)
     _built(ext)
     (ext.dir / "lock").write_text("")
-    assert ext.build.load(name="tf_test", sources=ext.sources, verbose=False) == "module"
+    assert ext.build.load(name="p1_test", sources=ext.sources, verbose=False) == "module"
     assert ext.said == [] and len(ext.calls) == 1
 
 
@@ -458,10 +458,10 @@ def test_real_advisory_torch_build_waits_without_file_baton_advice(tmp_path, mon
         pytest.skip("real advisory lock test requires the advisory-lock Torch runtime")
     _gpu(monkeypatch, (12, 1))
     monkeypatch.setenv("TORCH_EXTENSIONS_DIR", str(tmp_path / "extensions"))
-    lock = tmp_path / "extensions" / "tf_advisory_probe_sm_121" / "lock"
+    lock = tmp_path / "extensions" / "p1_advisory_probe_sm_121" / "lock"
     lock.parent.mkdir(parents=True)
-    source = tmp_path / "tf_advisory_probe.cpp"
-    source.write_text("int tf_advisory_probe() { return 0; }\n")
+    source = tmp_path / "p1_advisory_probe.cpp"
+    source.write_text("int p1_advisory_probe() { return 0; }\n")
     compiled, finished = threading.Event(), threading.Event()
     said, failures = [], []
     monkeypatch.setattr(build, "_say", said.append)
@@ -472,7 +472,7 @@ def test_real_advisory_torch_build_waits_without_file_baton_advice(tmp_path, mon
 
     def start():
         try:
-            assert build.load(name="tf_advisory_probe", sources=[str(source)], verbose=False) == "module"
+            assert build.load(name="p1_advisory_probe", sources=[str(source)], verbose=False) == "module"
             finished.set()
         except BaseException as error:
             failures.append(error)
@@ -509,12 +509,12 @@ def _pip_site(tmp_path, nvcc=True):
 
 
 def test_with_no_toolkit_the_pip_one_beside_torch_builds_and_links(tmp_path, monkeypatch, capsys):
-    monkeypatch.delenv("TF_FOUNDATION_STATE", raising=False)  # Unmanaged pip-toolkit capability.
+    monkeypatch.delenv("P1_FOUNDATION_STATE", raising=False)  # Unmanaged pip-toolkit capability.
     monkeypatch.delenv("CUDA_HOME", raising=False)
     monkeypatch.setenv("PATH", "/usr/bin")
     monkeypatch.delenv("TORCH_EXTENSIONS_DIR", raising=False)
     home, torch, ext = _pip_site(tmp_path)
-    links = tmp_path / "ext" / "tensorfold_cudart"
+    links = tmp_path / "ext" / "providerone_cudart"
     assert build.pip_toolkit(ext, torch) == [f"-L{links}"]
     assert ext.CUDA_HOME == str(home) == os.environ["CUDA_HOME"] and os.environ["PATH"].startswith(str(home / "bin"))
     assert (links / "libcudart.so").resolve() == (home / "lib" / "libcudart.so.13").resolve()
@@ -523,7 +523,7 @@ def test_with_no_toolkit_the_pip_one_beside_torch_builds_and_links(tmp_path, mon
 
 
 def test_a_toolkit_torch_found_or_no_pip_toolkit_changes_nothing(tmp_path, monkeypatch):
-    monkeypatch.delenv("TF_FOUNDATION_STATE", raising=False)  # Unmanaged toolkit discovery.
+    monkeypatch.delenv("P1_FOUNDATION_STATE", raising=False)  # Unmanaged toolkit discovery.
     monkeypatch.delenv("CUDA_HOME", raising=False)
     home, torch, ext = _pip_site(tmp_path)
     ext.CUDA_HOME = "/usr/local/cuda"
@@ -540,7 +540,7 @@ def _actual_advisory_lock(tmp_path, monkeypatch, cpp_extension):
     directory.mkdir()
     source = tmp_path / "advisory.cpp"
     source.write_text("int fixture() { return 0; }\n")
-    lock = directory / "tf_advisory_probe_sm_121" / "lock"
+    lock = directory / "p1_advisory_probe_sm_121" / "lock"
     lock.parent.mkdir()
     actual_lock = cpp_extension.FileLock
     reached_lock, finished = threading.Event(), threading.Event()
@@ -558,7 +558,7 @@ def _actual_advisory_lock(tmp_path, monkeypatch, cpp_extension):
 
     def run():
         try:
-            ended.append(build.load(name="tf_advisory_probe", sources=[str(source)],
+            ended.append(build.load(name="p1_advisory_probe", sources=[str(source)],
                                     build_directory=str(directory), verbose=False, with_cuda=False))
         except BaseException as error:
             ended.append(error)
@@ -655,7 +655,7 @@ def test_managed_success_has_no_new_transport_dependency(monkeypatch):
     original = builtins.__import__
 
     def guard(name, *args, **kwargs):
-        if name == "tensorfold.cleanup":
+        if name == "providerone.cleanup":
             pytest.fail("successful state read must not import failure transport")
         return original(name, *args, **kwargs)
 
@@ -670,7 +670,7 @@ def test_managed_transport_import_failure_still_keeps_read_primary(monkeypatch):
     allocation = MemoryError("transport import")
 
     def fail(name, *args, **kwargs):
-        if name == "tensorfold.cleanup":
+        if name == "providerone.cleanup":
             raise allocation
         return original(name, *args, **kwargs)
 
@@ -738,7 +738,7 @@ def test_managed_hostile_exception_getters_cannot_skip_close():
 def _managed_toolkit(monkeypatch, stream):
     original = build.Path
     selected = _ManagedPath(stream)
-    monkeypatch.setenv("TF_FOUNDATION_STATE", "selected-managed-state")
+    monkeypatch.setenv("P1_FOUNDATION_STATE", "selected-managed-state")
     monkeypatch.setattr(build, "Path", lambda value: selected if value == "selected-managed-state" else original(value))
     return selected
 
@@ -773,7 +773,7 @@ def test_managed_state_follows_the_same_path_open_symlink(tmp_path, monkeypatch)
     source.write_text(json.dumps({"toolchain": {"cuda_home": str(home)}}))
     selected = tmp_path / "state-link.json"
     selected.symlink_to(source)
-    monkeypatch.setenv("TF_FOUNDATION_STATE", str(selected))
+    monkeypatch.setenv("P1_FOUNDATION_STATE", str(selected))
     monkeypatch.setenv("CUDA_HOME", str(home))
     assert build.pip_toolkit(SimpleNamespace(CUDA_HOME=str(home)), None) == []
     assert selected.is_symlink()

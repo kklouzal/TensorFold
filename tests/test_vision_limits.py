@@ -8,11 +8,11 @@ from types import SimpleNamespace as NS
 
 import pytest
 
-from tensorfold import cli, serve_options
-from tensorfold.cuda.http import make_handler as cuda_handler
-from tensorfold.server.errors import RequestError
-from tensorfold.server.prompts import prepare_images
-from tensorfold.vision.images import ImageLimits
+from providerone import cli, serve_options
+from providerone.cuda.http import make_handler as cuda_handler
+from providerone.server.errors import RequestError
+from providerone.server.prompts import prepare_images
+from providerone.vision.images import ImageLimits
 from tests.cli_server_fixture import install_cli_server
 from tests.cuda_http_fixtures import post_json
 from tests.test_vision_server import Frontend, cuda_app, image_messages
@@ -90,7 +90,7 @@ def test_image_history_refusal_and_recovery_on_the_same_server(stream, limit, tm
                                                    ("-1", True, "positive integer"),
                                                    ("8", False, "needs --vision")])
 def test_bad_image_count_options_are_refused_before_checkpoint_reads(value, vision, message, monkeypatch):
-    from tensorfold import families
+    from providerone import families
 
     monkeypatch.setattr(families, "read_config", lambda *args: pytest.fail("read checkpoint before refusal"))
     args = cli.build_parser().parse_args(["serve", "owner/model", "--vision-max-images", value,
@@ -101,7 +101,7 @@ def test_bad_image_count_options_are_refused_before_checkpoint_reads(value, visi
 
 @pytest.mark.parametrize("flag, accepted", [([], 4), (["--vision-max-images", "8"], 8)])
 def test_cuda_cli_count_reaches_request_preparation(tmp_path, monkeypatch, request, flag, accepted):
-    from tensorfold.cuda import server
+    from providerone.cuda import server
     from tests.test_cuda_admission import model_dir as _model_dir
 
     # The real app reads a tiny local tokenizer/config, never model weights.

@@ -13,18 +13,18 @@ import torch
 
 from test_flashnext_sm70_family import _small_weights
 
-from tensorfold.families.qwen4_exp.cuda.decode import prefill
-from tensorfold.families.qwen4_exp.cuda.forward import commit, compute, stage
-from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
-from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
-from tensorfold.families.qwen4_exp.cuda.state import CAND, Buffers
+from providerone.families.qwen4_exp.cuda.decode import prefill
+from providerone.families.qwen4_exp.cuda.forward import commit, compute, stage
+from providerone.families.qwen4_exp.cuda.multi import MultiDecoder, _slot
+from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+from providerone.families.qwen4_exp.cuda.state import CAND, Buffers
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available(), reason="native CUDA graph state gate")
 
 
 @pytest.fixture(autouse=True)
 def native_provider(monkeypatch):
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
 
     monkeypatch.setattr(family_ops, "_NATIVE_FAMILY", True)
     # Keep this short-context ownership fixture on the original Torch operator.
@@ -113,7 +113,7 @@ def _qualify_six_lanes(w, kv_dtype, reference_context=None):
 
 
 def _qualify_mtp(w, cache, reference_context=None, *, slots=6):
-    from tensorfold.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage
+    from providerone.families.qwen4_exp.cuda.mtp import mtp_compute, mtp_stage
 
     _phase(w, "mtp:decoder")
     decoder = MultiDecoder(w, slots=slots, capacity=32, depth=2, prefill_rows=8, kv_dtype=cache, graphs=False)
@@ -180,7 +180,7 @@ def test_bound_mtp_live_last_rows_and_valid_cache_prefixes_reuse_width_keys(cach
 
 
 def _qualify_singleton_draft_protocol(w, cache):
-    from tensorfold.cuda.streams import Stream
+    from providerone.cuda.streams import Stream
 
     reference, decoder = [MultiDecoder(w, slots=1, capacity=64, depth=2, confidence=0,
                                        prefill_rows=8, kv_dtype=cache, graphs=False, keep=0) for _ in range(2)]
@@ -270,8 +270,8 @@ def test_bound_six_lane_graphs_match_logits_and_partial_commits_at_mixed_paritie
 
 
 def _distributed_graphs(rank, world, port, outcomes, reference_context=None):
-    from tensorfold.cuda.comm import NCCL
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.comm import NCCL
+    from providerone.cuda.sm70 import family_ops
 
     comm, failed = NCCL(), False
     faulthandler.dump_traceback_later(90)
@@ -279,7 +279,7 @@ def _distributed_graphs(rank, world, port, outcomes, reference_context=None):
         family_ops._NATIVE_FAMILY = True
         family_ops._NATIVE_ATTENTION = False
         torch.cuda.set_device(rank)
-        comm.open(rank, world, "127.0.0.1", port, timeout_s=60, key="tf_bound_graphs_uid")
+        comm.open(rank, world, "127.0.0.1", port, timeout_s=60, key="p1_bound_graphs_uid")
         print(f"[bound-gate rank={rank}] communicator-open", file=sys.stderr, flush=True)
         w = _small_weights(include_ple=True)
         width = w.cfg.vocab // world
@@ -317,7 +317,7 @@ def test_bound_six_lane_scores_and_state_match_on_real_tensor_parallel_ranks(wor
         pytest.skip("SM70 tensor-parallel graph gate")
     # Compile exact source identities before the bounded distributed lifecycle.
     # A fresh native build may exceed its 120s deadline without any rank stall.
-    from tensorfold.cuda.sm70 import attention_native, family_native, gdn_native
+    from providerone.cuda.sm70 import attention_native, family_native, gdn_native
 
     family_native.extension()
     gdn_native.extension()

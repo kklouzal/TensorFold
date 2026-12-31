@@ -7,14 +7,14 @@ from unittest.mock import patch
 
 import pytest
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.memory_gate import MemoryGate
-from tensorfold.families.qwen4_exp.cuda.hc_readout_graphs import HCGraphBudgetExceeded
-from tensorfold.families.qwen4_exp.cuda.service_memory import automatic_graph_bytes, context_reservation, future_service
+from providerone.cleanup import raise_failures
+from providerone.cuda.memory_gate import MemoryGate
+from providerone.families.qwen4_exp.cuda.hc_readout_graphs import HCGraphBudgetExceeded
+from providerone.families.qwen4_exp.cuda.service_memory import automatic_graph_bytes, context_reservation, future_service
 from tests.test_flashnext_graph_budget_host import Array, source_class
 
 ROOT = Path(__file__).resolve().parents[1]
-PACKAGE = 'tensorfold.families.qwen4_exp.cuda.hc_plans'
+PACKAGE = 'providerone.families.qwen4_exp.cuda.hc_plans'
 
 
 def decoder(*, request=2000, live_bytes=20000, behavior='success', peer=None, charge=300, residual=0):
@@ -35,7 +35,7 @@ def decoder(*, request=2000, live_bytes=20000, behavior='success', peer=None, ch
             peer(rows, packet)
         return rows
     cls = source_class('multi.py', 'MultiDecoder', {'capture_hc_graphs', '_capture_hc_graphs', '_resolve_graph_admission'},
-        {'__name__': 'tensorfold.families.qwen4_exp.cuda.multi', 'torch': runtime,
+        {'__name__': 'providerone.families.qwen4_exp.cuda.multi', 'torch': runtime,
          'multi_graphs': NS(prepare_capture=lambda: events.append('quiescent-floor'), live_bytes=lambda: live[0]),
          'gather_ints': votes, 'POINTS': 4, 'GIB': 1 << 30,
          'context_reservation': context_reservation, 'future_service': future_service,
@@ -203,7 +203,7 @@ def test_unmaterialized_or_busy_caller_refuses_before_native_effects(field, valu
 
 
 def test_readout_false_miss_continues_exact_original_but_none_is_legacy_handled():
-    path = ROOT/'src/tensorfold/families/qwen4_exp/cuda/forward.py'
+    path = ROOT/'src/providerone/families/qwen4_exp/cuda/forward.py'
     tree = ast.parse(path.read_bytes()).body
     fn = next(n for n in tree if isinstance(n, ast.FunctionDef) and n.name == '_readout_plain')
     family = next(n for n in tree if isinstance(n, ast.FunctionDef) and n.name == '_family')  # real: glue here
@@ -226,7 +226,7 @@ def test_readout_false_miss_continues_exact_original_but_none_is_legacy_handled(
 
 
 def engine_selection(*, requested=True, owned=True, depth=0, admin=False, dense='reference', concat='reference', **changes):
-    path = ROOT/'src/tensorfold/families/qwen4_exp/cuda/engine.py'
+    path = ROOT/'src/providerone/families/qwen4_exp/cuda/engine.py'
     cls = next(n for n in ast.parse(path.read_bytes()).body if isinstance(n, ast.ClassDef) and n.name == 'FlashNextEngine')
     init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '_initialize')
     selected = {name: next(n for n in init.body if isinstance(n, ast.Assign)
@@ -243,10 +243,10 @@ def engine_selection(*, requested=True, owned=True, depth=0, admin=False, dense=
     values['graphs'] = False  # Actual unique-history whole-round guard.
     selection_index = init.body.index(selected['hc_graphs'])
     guard = init.body[selection_index+1]
-    fake_weights = ModuleType('tensorfold.families.qwen4_exp.cuda.gguf_weights')
+    fake_weights = ModuleType('providerone.families.qwen4_exp.cuda.gguf_weights')
     fake_weights.GGUFDense, fake_weights.GGUFConcat = NS(implementation=dense), NS(implementation=concat)
-    values['__package__'] = 'tensorfold.families.qwen4_exp.cuda'
-    with patch.dict(sys.modules, {'tensorfold.families.qwen4_exp.cuda.gguf_weights': fake_weights}):
+    values['__package__'] = 'providerone.families.qwen4_exp.cuda'
+    with patch.dict(sys.modules, {'providerone.families.qwen4_exp.cuda.gguf_weights': fake_weights}):
         exec(compile(ast.Module(body=[selected['hc_graphs'], guard, selected['graph_request']], type_ignores=[]), str(path), 'exec'), values)
     return values
 
@@ -319,7 +319,7 @@ def test_foreign_or_incomplete_peer_proof_cannot_publish_local_plan(invalid):
 
 
 def test_constructor_uses_one_graph_request_authority_and_rejects_two_live_catalogues():
-    path = ROOT/'src/tensorfold/families/qwen4_exp/cuda/multi.py'
+    path = ROOT/'src/providerone/families/qwen4_exp/cuda/multi.py'
     cls = next(n for n in ast.parse(path.read_bytes()).body if isinstance(n, ast.ClassDef) and n.name == 'MultiDecoder')
     init = next(n for n in cls.body if isinstance(n, ast.FunctionDef) and n.name == '__init__')
     end = next(i for i, n in enumerate(init.body) if isinstance(n, ast.Assign)
@@ -327,7 +327,7 @@ def test_constructor_uses_one_graph_request_authority_and_rejects_two_live_catal
     probe = ast.parse('def call(w, graphs, hc_graphs, graph_budget=..., native_gdn_batch=False, native_gdn_capture=False, exact_graph_policy=None, gdn_value8_prepared=None):\n    pass').body[0]
     probe.body = init.body[:end+1]+[ast.Return(value=ast.Name(id='budget', ctx=ast.Load()))]
     namespace = {'multi_graphs': NS(budget_bytes=lambda: 42), 'self': NS(),
-                 '__package__': 'tensorfold.families.qwen4_exp.cuda'}
+                 '__package__': 'providerone.families.qwen4_exp.cuda'}
     exec(compile(ast.fix_missing_locations(ast.Module(body=[probe], type_ignores=[])), str(path), 'exec'), namespace)
     w = NS(comm=object(), meta={'execution_provider': 'sm70'})
     assert namespace['call'](w, False, True) == 42
@@ -384,20 +384,20 @@ def test_actual_poison_callback_precedes_engine_cleanup_and_preserves_notificati
     e.comm = NS(close=lambda *, abort: events.append(('comm-close', abort)))
     e._abort_comm = False
     dec.recover_failed_slots = lambda: None
-    from tensorfold.cuda.cohort import _exception_label
+    from providerone.cuda.cohort import _exception_label
     cls = source_class('tp_scheduler.py', 'TensorParallelDecoder', {'_poison_control', '_report_poison'},
                        {'raise_failures': raise_failures, 'sys': sys})
     control = cls()
     control.failure, control.engine, control.comm = None, e, NS(rank=0)
     dec.poison_control = control._poison_control
     notice = MemoryError('notification exhausted')
-    module = ModuleType('tensorfold.cuda.cohort')
+    module = ModuleType('providerone.cuda.cohort')
     def notify():
         events.append('cohort-notify')
         if notification_fails:
             raise notice
     module.notify_failure, module._exception_label = notify, _exception_label  # the real one-line poison label
-    with patch.dict(sys.modules, {'tensorfold.cuda.cohort': module}):
+    with patch.dict(sys.modules, {'providerone.cuda.cohort': module}):
         with pytest.raises(MemoryError, match='library') as raised:
             run()
     assert control.failure is raised.value and dec._memory_error is raised.value and e._abort_comm
@@ -417,7 +417,7 @@ def test_local_hc_is_only_a_fallback_when_whole_capture_was_declined(whole, expe
     import ast
     from pathlib import Path
     from types import SimpleNamespace
-    source = Path(__file__).resolve().parents[1] / 'src/tensorfold/families/qwen4_exp/cuda/engine.py'
+    source = Path(__file__).resolve().parents[1] / 'src/providerone/families/qwen4_exp/cuda/engine.py'
     tree = ast.parse(source.read_text())
     expression = next(node.value for node in ast.walk(tree) if isinstance(node, ast.Assign)
                       and any(isinstance(target, ast.Name) and target.id == 'hc_graphs' for target in node.targets)

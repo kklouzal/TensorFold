@@ -7,10 +7,10 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda import gdn  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.families.qwen4_exp.cuda.gguf_weights import ArrayPlan, _array  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.families.qwen4_exp.cuda.weight_types import GDNW  # noqa: E402 - optional backend guard precedes CUDA imports
-from tensorfold.gguf_file import PackedTensor
+from providerone.families.qwen4_exp.cuda import gdn  # noqa: E402 - optional backend guard precedes CUDA imports
+from providerone.families.qwen4_exp.cuda.gguf_weights import ArrayPlan, _array  # noqa: E402 - optional backend guard precedes CUDA imports
+from providerone.families.qwen4_exp.cuda.weight_types import GDNW  # noqa: E402 - optional backend guard precedes CUDA imports
+from providerone.gguf_file import PackedTensor
 from gguf_fixture import tiny_model  # noqa: E402 - optional backend guard precedes CUDA imports
 
 
@@ -99,7 +99,7 @@ def test_invalid_representation_cannot_enter_native_or_modern_extension():
 
 @pytest.mark.parametrize("world", (1, 2, 4, 8))
 def test_all_coupled_recurrent_parts_restore_three_value_heads_before_tp(tmp_path, world):
-    from tensorfold.families.qwen4_exp.cuda.gguf_weights import model_plan
+    from providerone.families.qwen4_exp.cuda.gguf_weights import model_plan
 
     path = tiny_model(tmp_path / "three.gguf", linear_heads=(16, 48), linear_head_dim=128)
     # Source order is [V subhead, K group], restored order [K group, V subhead].
@@ -126,7 +126,7 @@ def test_all_coupled_recurrent_parts_restore_three_value_heads_before_tp(tmp_pat
 
 
 def test_bf16_extension_identity_tracks_shared_recurrence_header(monkeypatch):
-    from tensorfold.cuda import build
+    from providerone.cuda import build
 
     header = Path(gdn.__file__).resolve().parents[3] / "cuda/kernels/gdn_recurrence.cuh"
     read_bytes = Path.read_bytes

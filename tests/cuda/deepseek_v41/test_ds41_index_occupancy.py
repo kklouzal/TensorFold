@@ -21,13 +21,13 @@ import pytest
 import torch
 from test_ds41_indexer_glue import candidate_rows, gather_operands, written_shards
 
-from tensorfold.cuda.sm70.ds41_index_select import Selection
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
+from providerone.cuda.sm70.ds41_index_select import Selection
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import index_topk as itk
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import INTERPRET
 
 DEVICE = "cpu" if INTERPRET else "cuda"
 pytestmark = pytest.mark.skipif(not INTERPRET and not torch.cuda.is_available(), reason="CUDA or TRITON_INTERPRET")

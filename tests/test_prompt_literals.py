@@ -3,9 +3,9 @@ import json
 
 import pytest
 
-from tensorfold.server.prompt_literals import (PromptEncodingError, PromptLiterals, RenderedPrompt,
+from providerone.server.prompt_literals import (PromptEncodingError, PromptLiterals, RenderedPrompt,
                                               append_trusted, bounded_render, repair_media_tokens, trusted_prompt_text)
-from tensorfold.server.prompt_origin import origin_environment
+from providerone.server.prompt_origin import origin_environment
 
 tokenizers = pytest.importorskip("tokenizers")
 jinja2 = pytest.importorskip("jinja2")
@@ -62,7 +62,7 @@ def test_normal_text_keeps_existing_encoder_and_protected_text_bypasses_plain_ca
             return [123]
     assert protection.encode(tokenizer, "normal", segments=Segments()) == [123]
     prompt = rendered(protection, "<|turn>")
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.server.segments import SegmentEncoder
     cache = SegmentEncoder(tokenizer, "<|turn>")
     protected = protection.encode(tokenizer, prompt, segments=cache)
     assert protected == protection.encode(tokenizer, prompt)
@@ -71,7 +71,7 @@ def test_normal_text_keeps_existing_encoder_and_protected_text_bypasses_plain_ca
 
 
 def test_json_semantic_arguments_and_replayed_reasoning_are_protected(tokenizer):
-    from tensorfold.server.messages import _normalize_tool_call_arguments
+    from providerone.server.messages import _normalize_tool_call_arguments
 
     protection = PromptLiterals(json.loads(tokenizer.to_str()), ["template"])
     messages = [{"role": "assistant", "reasoning_content": "<|channel>old",
@@ -121,7 +121,7 @@ def test_generated_decision_label_suffix_preserves_literal_encoding(tokenizer):
 
 
 def test_actual_chat_template_path_keeps_literal_text_and_trusted_delimiters(tokenizer, tmp_path):
-    from tensorfold.cuda.chat_template import ChatTemplate
+    from providerone.cuda.chat_template import ChatTemplate
 
     tokenizer.save(str(tmp_path / "tokenizer.json"))
     (tmp_path / "tokenizer_config.json").write_text(json.dumps({"bos_token": "<|turn>", "eos_token": "<turn|>"}))
@@ -147,8 +147,8 @@ def test_native_gemma_processor_keeps_quoted_image_separate_from_real_image(toke
     import numpy as np
     from transformers import GemmaTokenizer
     from test_gemma_cuda_vision_processor import standard_processor, get_aspect_ratio_preserving_size
-    from tensorfold.families.gemma4.cuda.vision import GemmaVisionProcessor
-    from tensorfold.vision.images import ImageInput
+    from providerone.families.gemma4.cuda.vision import GemmaVisionProcessor
+    from providerone.vision.images import ImageInput
 
     raw, processor = standard_processor()
     names = {"image_token": "<|image|>", "boi_token": "<|image>", "eoi_token": "<image|>",
@@ -165,7 +165,7 @@ def test_native_gemma_processor_keeps_quoted_image_separate_from_real_image(toke
     backend.add_special_tokens([AddedToken("<|image|>", special=True, normalized=True)])
     protection = PromptLiterals(json.loads(backend.to_str()), ["template"])
     value, _ = protection.protect(quoted)
-    from tensorfold.server.prompt_origin import origin_concat, trusted
+    from providerone.server.prompt_origin import origin_concat, trusted
 
     prompt = RenderedPrompt(origin_concat((value, trusted(" <|image|>"))), protection.literals)
     frontend = GemmaVisionProcessor(raw, processor, get_aspect_ratio_preserving_size)
@@ -227,7 +227,7 @@ def test_native_mixed_trusted_syntax_macros_capture_and_length_branches(tokenize
 
 
 def test_same_text_replace_changes_origin_and_partial_control_crossing_trusted_suffix(tokenizer):
-    from tensorfold.server.prompt_origin import OriginText, trusted
+    from providerone.server.prompt_origin import OriginText, trusted
 
     value = trusted("<|turn>").replace("<|turn>", OriginText("<|turn>"))
     protection = PromptLiterals(json.loads(tokenizer.to_str()), ["template"])
@@ -291,7 +291,7 @@ def test_unicode_normalization_control_id_uses_original_character_origin(tokeniz
 
 
 def test_default_join_of_model_tokens_does_not_invent_request_dependency(tokenizer):
-    from tensorfold.server.prompt_origin import trusted
+    from providerone.server.prompt_origin import trusted
 
     source = "{{ [bos, eos]|join|replace('turn', 'turn') }}"
     protection = PromptLiterals(json.loads(tokenizer.to_str()), [source])
@@ -302,8 +302,8 @@ def test_default_join_of_model_tokens_does_not_invent_request_dependency(tokeniz
 
 
 def test_segment_cache_reuses_native_offsets_without_caching_request_origin(tokenizer):
-    from tensorfold.server.prompt_origin import OriginText, origin_concat, trusted
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.server.prompt_origin import OriginText, origin_concat, trusted
+    from providerone.server.segments import SegmentEncoder
 
     protection = PromptLiterals(json.loads(tokenizer.to_str()), ["template"])
     cache = SegmentEncoder(tokenizer, "<|turn>", limit=4096)
@@ -322,7 +322,7 @@ def test_segment_cache_reuses_native_offsets_without_caching_request_origin(toke
 
 def test_app_owned_hf_preparation_reuses_two_bounded_routes_without_mutating_tokenizer(tokenizer, monkeypatch):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server import prompt_literals as literals
+    from providerone.server import prompt_literals as literals
 
     native = PreTrainedTokenizerFast(tokenizer_object=tokenizer,
                                     chat_template="<|turn>{{ messages[0].content }}<turn|>")
@@ -348,7 +348,7 @@ def test_app_owned_hf_preparation_reuses_two_bounded_routes_without_mutating_tok
 
 
 def test_ordinary_codec_append_reencodes_whole_prompt_and_checks_reserved_ids_without_rerender():
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     class Lexical:
         eos_token_id = 99
@@ -376,7 +376,7 @@ def test_ordinary_codec_append_reencodes_whole_prompt_and_checks_reserved_ids_wi
 
 def test_model_role_lists_are_trusted_but_request_override_is_literal(tokenizer):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     class ModelRoles(PreTrainedTokenizerFast):
         @property
@@ -404,7 +404,7 @@ def test_negative_percent_precision_matches_native_semantics(tokenizer, source):
 
 
 def test_percent_star_budget_precedes_native_field_materialization():
-    from tensorfold.server.prompt_origin import MAX_ORIGIN_CHARS, trusted
+    from providerone.server.prompt_origin import MAX_ORIGIN_CHARS, trusted
 
     calls = []
     class Field:
@@ -419,7 +419,7 @@ def test_percent_star_budget_precedes_native_field_materialization():
 @pytest.mark.parametrize("edge", ["closing_lstrip", "opening_rstrip"])
 def test_control_content_origin_excludes_native_stripped_request_whitespace(tokenizer, edge):
     from tokenizers import AddedToken
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.server.segments import SegmentEncoder
 
     token = (AddedToken("<turn|>", special=True, normalized=False, lstrip=True)
              if edge == "closing_lstrip"
@@ -438,7 +438,7 @@ def test_control_content_origin_excludes_native_stripped_request_whitespace(toke
 
 def test_validated_role_enum_builds_framing_but_nested_argument_role_stays_data(tokenizer):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     tokenizer.add_special_tokens(["<|assistant|>", "<|user|>"])
     native = PreTrainedTokenizerFast(tokenizer_object=tokenizer, chat_template=(
@@ -457,7 +457,7 @@ def test_validated_role_enum_builds_framing_but_nested_argument_role_stays_data(
 
 def test_resolved_policy_facts_keep_native_types_and_nested_primitive_arguments_stay_data(tokenizer):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     tokenizer.add_special_tokens(["<|think_True|>", "<|effort_high|>"])
     native = PreTrainedTokenizerFast(tokenizer_object=tokenizer, chat_template=(
@@ -486,7 +486,7 @@ def test_resolved_policy_facts_keep_native_types_and_nested_primitive_arguments_
 ])
 def test_shadowed_policy_binding_does_not_trust_equal_primitive_argument(tokenizer, body):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     tokenizer.add_special_tokens(["<|think_True|>"])
     native = PreTrainedTokenizerFast(tokenizer_object=tokenizer, chat_template=body)
@@ -504,7 +504,7 @@ def test_shadowed_policy_binding_does_not_trust_equal_primitive_argument(tokeniz
 ])
 def test_owned_policy_alias_and_template_constant_remain_native_framing(tokenizer, body):
     from transformers import PreTrainedTokenizerFast
-    from tensorfold.server.prompt_literals import encode_hf_prompt, render_hf_prompt
+    from providerone.server.prompt_literals import encode_hf_prompt, render_hf_prompt
 
     tokenizer.add_special_tokens(["<|think_True|>", "<|think_TRUE|>"])
     native = PreTrainedTokenizerFast(tokenizer_object=tokenizer, chat_template=body)
@@ -536,7 +536,7 @@ def test_plain_native_encoding_credit_precedes_python_ids_getter():
 
 
 def test_bounded_render_reserves_cumulative_parts_before_owned_wrapping(monkeypatch):
-    from tensorfold.server import prompt_literals as module
+    from providerone.server import prompt_literals as module
     class Template:
         def generate(self, **kwargs):
             yield 'é'
@@ -559,7 +559,7 @@ def test_bounded_render_reserves_cumulative_parts_before_owned_wrapping(monkeypa
 
 @pytest.mark.parametrize('segmented', [False, True])
 def test_credited_literal_output_matches_frozen_ids_and_does_not_lose_origin(tokenizer, segmented):
-    from tensorfold.server.segments import SegmentEncoder
+    from providerone.server.segments import SegmentEncoder
     source = '<|turn>{{ value }}<turn|>'
     protection = PromptLiterals(json.loads(tokenizer.to_str()), [source])
     text = rendered(protection, 'é🙂 quote <|turn> and <turn|>')
@@ -580,7 +580,7 @@ def test_credited_literal_output_matches_frozen_ids_and_does_not_lose_origin(tok
 
 
 def test_metadata_snapshot_credit_precedes_lazy_tokenizer_serialization(tokenizer):
-    from tensorfold.server.prompt_literals import LiteralEncoder
+    from providerone.server.prompt_literals import LiteralEncoder
     primary = RuntimeError('metadata credit')
     class Guarded:
         def to_str(self):
@@ -608,7 +608,7 @@ def test_credited_stripped_control_positions_preserve_ids(tokenizer):
 
 
 def test_literal_output_credit_uses_actual_control_hits_not_every_native_id(tokenizer):
-    from tensorfold.server.prompt_literals import LiteralEncoder
+    from providerone.server.prompt_literals import LiteralEncoder
     protection = PromptLiterals(json.loads(tokenizer.to_str()), ['template'])
     text = rendered(protection, 'ordinary text ' * 40 + '<|turn>')
     encoder = LiteralEncoder(tokenizer, protection.literals)

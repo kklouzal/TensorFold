@@ -8,9 +8,9 @@ import time
 
 import pytest
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import Stream
-from tensorfold.cuda.turns import Turns
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import Stream
+from providerone.cuda.turns import Turns
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the modules import)
 
 
@@ -89,7 +89,7 @@ class Keyed(Lanes):
     def _draw(s, context):
         import numpy as np
 
-        from tensorfold.engine.exact_sampling import choose
+        from providerone.engine.exact_sampling import choose
 
         ids = np.arange(32, dtype=np.int64)
         values = np.cos(ids * 0.7 + context[-1] * 1.3).astype(np.float32) * 3.0
@@ -119,7 +119,7 @@ class Keyed(Lanes):
 
 
 def test_a_yielded_sampled_background_reply_equals_its_uninterrupted_run():
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     sampling, prompt, count = Sampling(1234, 1.0, 0, 1.0, 0.0), [5] * 9, 40
 
@@ -276,7 +276,7 @@ def test_a_session_title_request_is_background(tmp_path):
 def test_the_engines_hand_background_to_their_scheduler_only_when_set(allocations, family):  # noqa: F811
     import inspect
 
-    mod = importlib.import_module(f"tensorfold.families.{family}.cuda.engine")
+    mod = importlib.import_module(f"providerone.families.{family}.cuda.engine")
     cls = next(c for c in vars(mod).values() if inspect.isclass(c) and c.__module__ == mod.__name__
                and "generate" in vars(c) and "background" in inspect.signature(c.generate).parameters)
     eng = cls.__new__(cls)
@@ -305,7 +305,7 @@ def test_a_foreground_prompt_prefills_before_a_background_one(allocations):  # n
 
     from tests.test_cuda_27b_ignore_eos import scripted_decoder
 
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = scripted_decoder(multi)
     back, front = Stream([1, 2, 3], 8, background=True), Stream([4, 5], 8)
     for s in (back, front):
@@ -324,7 +324,7 @@ def test_a_background_prompt_prefills_a_step_at_a_time(allocations, family):  # 
 
     from types import SimpleNamespace
 
-    multi = importlib.import_module(f"tensorfold.families.{family}.cuda.multi")
+    multi = importlib.import_module(f"providerone.families.{family}.cuda.multi")
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.streams, dec.filling, dec.eos, dec.world = {}, [], (0,), 1
     dec._send = lambda message: None
@@ -383,7 +383,7 @@ class Once:
 
 
 def test_a_yield_replays_from_the_same_prompt_and_sends_each_token_once():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
 
     alone, sent = Shifting(), []
     generate_gated(alone.generate, [7] * 5, 12, [], lambda new: sent.extend(new) or False)
@@ -394,7 +394,7 @@ def test_a_yield_replays_from_the_same_prompt_and_sends_each_token_once():
 
 
 def test_a_replay_that_differs_from_what_it_sent_fails():
-    from tensorfold.engine.call_gate import generate_gated
+    from providerone.engine.call_gate import generate_gated
 
     runs = []
 

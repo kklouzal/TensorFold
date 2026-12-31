@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import pytest
 
 torch = pytest.importorskip("torch")
-from tensorfold.offline_quantization import target_calibration as target  # noqa: E402
-from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
+from providerone.offline_quantization import target_calibration as target  # noqa: E402
+from providerone.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
 from test_gemma4_dense_loader import Tiny, geometry  # noqa: E402
 
 
@@ -110,7 +110,7 @@ def test_full_envelope_before_commit_but_no_second_full_envelope_afterwards(phas
 
 def test_no_resource_profile_lowering_or_cap_reset(phase, monkeypatch):
     _, admit = phase
-    monkeypatch.setenv("TF_DIAG_CUDA_BUDGET_BYTES", str(16 * target.GIB))
+    monkeypatch.setenv("P1_DIAG_CUDA_BUDGET_BYTES", str(16 * target.GIB))
     with pytest.raises(ValueError, match="cannot lower"):
         target._phase("before-native-load", admit)
 
@@ -374,7 +374,7 @@ def test_clean_physical_child_and_active_combined_runtime_namespaces(tmp_path, m
     import json
     import sys
     import types
-    from tensorfold.families.gemma4.cuda import e2b_runtime
+    from providerone.families.gemma4.cuda import e2b_runtime
 
     root = tmp_path / "role"
     tools = root / "tools"

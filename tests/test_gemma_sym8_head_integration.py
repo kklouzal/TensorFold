@@ -9,10 +9,10 @@ import torch
 
 from gemma_modelopt_metadata_fixture import fixture
 from test_gemma_modelopt_weights import fake_load
-from tensorfold.cuda import b16_sym8 as sym
-from tensorfold.cuda.b16_sym8_layout import header_bounds
-from tensorfold.families.gemma4.cuda import modelopt_weights as loader
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.cuda import b16_sym8 as sym
+from providerone.cuda.b16_sym8_layout import header_bounds
+from providerone.families.gemma4.cuda import modelopt_weights as loader
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
 
 
 @pytest.mark.parametrize('flag', [1, None, 'true'])
@@ -76,7 +76,7 @@ def prepare_fake_head(monkeypatch, *, transfer_failure=None):
 
 def test_loader_reads_head_cpu_only_one_table_for_embedding_and_projection(monkeypatch, tmp_path):
     module, status, retired = fake_load(monkeypatch, tmp_path)
-    from tensorfold.cuda import direct_read
+    from providerone.cuda import direct_read
     get = direct_read.SafeTensors.get
     reads = []
     def observed(self, name, device='cpu'):
@@ -117,7 +117,7 @@ def test_unsafe_nested_transfer_prevents_outer_drain_close_and_release(monkeypat
 
 def test_nonfinite_cpu_head_rejected_before_upload(monkeypatch, tmp_path):
     module, status, retired = fake_load(monkeypatch, tmp_path)
-    from tensorfold.cuda import direct_read
+    from providerone.cuda import direct_read
     get = direct_read.SafeTensors.get
     def corrupt(self, name, device='cpu'):
         value = None
@@ -144,7 +144,7 @@ def test_target_raw_embedding_scale_and_softcap_use_same_table(monkeypatch):
     model = target('modelopt_nvfp4')
     # Reconstruct the real constructor with a typed table; no .weight access.
     weights = SimpleNamespace(config=model.config, numerics='modelopt_nvfp4', norm=torch.ones(64), embed=table)
-    from tensorfold.families.gemma4.cuda.forward import Gemma4Target
+    from providerone.families.gemma4.cuda.forward import Gemma4Target
     model = Gemma4Target(weights)
     monkeypatch.setattr(sym, 'lookup', lambda ids, owned, **kw: torch.nn.functional.embedding(ids, raw))
     logits = torch.ones((1, 128), dtype=torch.bfloat16) * 2
@@ -158,10 +158,10 @@ def test_target_raw_embedding_scale_and_softcap_use_same_table(monkeypatch):
 
 
 def test_lossless_capacity_threads_exact_bounds_and_existing_host_gate(monkeypatch, tmp_path):
-    from tensorfold.cuda import capacity as common
-    from tensorfold.checkpoint_metadata import read_config
+    from providerone.cuda import capacity as common
+    from providerone.checkpoint_metadata import read_config
     import sys
-    from tensorfold.families.gemma4.cuda import capacity
+    from providerone.families.gemma4.cuda import capacity
     raw, headers = fixture()
     cfg = loader.validate_headers(raw, headers)
     bounds = loader.storage_bounds(cfg, headers, lossless_head=True)

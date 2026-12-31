@@ -9,7 +9,7 @@ from __future__ import annotations
 import os
 import sys
 
-if os.environ.get("TENSORFOLD_ROOT_REMOTE_QUALIFICATION") != "fd-owner-fault-v1":
+if os.environ.get("PROVIDERONE_ROOT_REMOTE_QUALIFICATION") != "fd-owner-fault-v1":
     raise SystemExit("ROOT remote FD qualification guard required before any native load")
 if sys.platform != "linux" or sys.implementation.name != "cpython" or sys.version_info < (3, 11):
     raise SystemExit("Linux CPython >=3.11 qualification required")
@@ -52,7 +52,7 @@ def raise_grouped(primary, causes):
     """
     try:
         dictionary = BaseException.__dict__['__dict__'].__get__(primary, type(primary))
-        dict.__setitem__(dictionary, '_tensorfold_retained_failures', causes)
+        dict.__setitem__(dictionary, '_providerone_retained_failures', causes)
     except BaseException as retention:
         if retention is primary:
             raise primary
@@ -63,7 +63,7 @@ def raise_grouped(primary, causes):
         if allocation is primary:
             raise primary
         raise primary from allocation
-    dict.__delitem__(dictionary, '_tensorfold_retained_failures')
+    dict.__delitem__(dictionary, '_providerone_retained_failures')
     raise primary from grouped
 
 
@@ -75,7 +75,7 @@ def _transport(primary, errors):
     previous = (BaseException.__cause__.__get__(primary), BaseException.__context__.__get__(primary))
     try:
         dictionary = BaseException.__dict__['__dict__'].__get__(primary, type(primary))
-        retained = dict.get(dictionary, '_tensorfold_retained_failures')
+        retained = dict.get(dictionary, '_providerone_retained_failures')
         if retained is not None and type(retained) is not list:
             raise ValueError('owned retained failure payload must remain a list')
         retained = () if retained is None else tuple(retained)
@@ -210,21 +210,21 @@ def load_suppliers(args, provider_module=None):
     if hasattr(sys, "_is_gil_enabled") and not sys._is_gil_enabled():
         raise ValueError("provider contract requires the declared GIL-enabled CPython runtime")
     library = ctypes.CDLL(str(shim), use_errno=True)
-    library.tf_fd_fault_arm.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
-    library.tf_fd_fault_arm.restype = ctypes.c_int
-    library.tf_fd_fault_snapshot.argtypes = [ctypes.POINTER(Stats)]
-    library.tf_fd_fault_snapshot.restype = ctypes.c_int
-    library.tf_fd_fault_reset.argtypes = []
-    library.tf_fd_fault_reset.restype = ctypes.c_int
-    library.tf_fd_fault_stats_size.argtypes = []
-    library.tf_fd_fault_stats_size.restype = ctypes.c_uint
-    if library.tf_fd_fault_stats_size() != ctypes.sizeof(Stats):
+    library.p1_fd_fault_arm.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_char_p]
+    library.p1_fd_fault_arm.restype = ctypes.c_int
+    library.p1_fd_fault_snapshot.argtypes = [ctypes.POINTER(Stats)]
+    library.p1_fd_fault_snapshot.restype = ctypes.c_int
+    library.p1_fd_fault_reset.argtypes = []
+    library.p1_fd_fault_reset.restype = ctypes.c_int
+    library.p1_fd_fault_stats_size.argtypes = []
+    library.p1_fd_fault_stats_size.restype = ctypes.c_uint
+    if library.p1_fd_fault_stats_size() != ctypes.sizeof(Stats):
         raise ValueError("shim stats protocol size mismatch")
     if ctypes.cast(ctypes.CDLL(None).close, ctypes.c_void_p).value != ctypes.cast(library.close, ctypes.c_void_p).value:
         raise ValueError("LD_PRELOAD close symbol is not the approved shim")
     module = provider_module
     if module is None:
-        module = sys.modules.get("tensorfold._fd_owner")
+        module = sys.modules.get("providerone._fd_owner")
     reused = module is not None
     if module is None:
         spec = importlib.util.spec_from_file_location("_fd_owner", provider)
@@ -250,7 +250,7 @@ class Controls(unittest.TestCase):
     witnesses = {}
 
     def setUp(self):
-        temporary = tempfile.TemporaryDirectory(prefix="tensorfold-fd-fault-")
+        temporary = tempfile.TemporaryDirectory(prefix="providerone-fd-fault-")
         self.addCleanup(temporary.cleanup)
         self.directory = Path(temporary.name)
         self.original, self.replacement, self.sentinel = [self.directory / name for name in ("original", "replacement", "sentinel")]
@@ -260,17 +260,17 @@ class Controls(unittest.TestCase):
         self.journal = []
         self.marker_reset_failed = False
         self.addCleanup(self.drain_journal)
-        self.assertEqual(self.shim.tf_fd_fault_reset(), 0)
+        self.assertEqual(self.shim.p1_fd_fault_reset(), 0)
         self.assertIs(threading.current_thread(), threading.main_thread())
 
     def snapshot(self):
         stats = Stats()
-        self.assertEqual(self.shim.tf_fd_fault_snapshot(ctypes.byref(stats)), 0)
+        self.assertEqual(self.shim.p1_fd_fault_snapshot(ctypes.byref(stats)), 0)
         self.assertEqual(stats.version, 1)
         return {name: getattr(stats, name) for name in STATS_FIELDS}
 
     def arm(self, descriptor, code):
-        self.assertEqual(self.shim.tf_fd_fault_arm(descriptor, code, os.fsencode(self.replacement)), 0)
+        self.assertEqual(self.shim.p1_fd_fault_arm(descriptor, code, os.fsencode(self.replacement)), 0)
 
     def new_slot(self):
         owner = self.api.OwnedFD()
@@ -311,7 +311,7 @@ class Controls(unittest.TestCase):
         except BaseException as error:
             errors.append(error)
         try:
-            self.assertEqual(self.shim.tf_fd_fault_reset(), 0)
+            self.assertEqual(self.shim.p1_fd_fault_reset(), 0)
             self.marker_reset_failed = False
         except BaseException as error:
             # A reset failure leaves dependent marked authority unusable. Keep
@@ -393,12 +393,12 @@ class Controls(unittest.TestCase):
 
     def test_arm_reset_and_unrelated_real_closes_are_scoped(self):
         with self.fixture(errno.EIO) as (owner, descriptor):
-            self.assertEqual(self.shim.tf_fd_fault_arm(descriptor, errno.EINTR, os.fsencode(self.replacement)), errno.EBUSY)
+            self.assertEqual(self.shim.p1_fd_fault_arm(descriptor, errno.EINTR, os.fsencode(self.replacement)), errno.EBUSY)
             others = [os.open(self.sentinel, os.O_RDONLY | os.O_CLOEXEC) for _ in range(64)]
             with ThreadPoolExecutor(max_workers=8) as executor:
                 futures = [executor.submit(os.close, fd) for fd in others]
                 self.assertTrue(all(future.result(timeout=5) is None for future in futures))
-                refusal = executor.submit(self.shim.tf_fd_fault_reset).result(timeout=5)
+                refusal = executor.submit(self.shim.p1_fd_fault_reset).result(timeout=5)
             self.assertEqual(refusal, errno.EPERM)
             stats = self.snapshot()
             self.assertEqual((stats["phase"], stats["underlying_calls"]), (1, 0))
@@ -485,7 +485,7 @@ class Controls(unittest.TestCase):
                     monitor = sys.monitoring
                     tool = next((i for i in range(6) if monitor.get_tool(i) is None), None)
                     self.assertIsNotNone(tool)
-                    monitor.use_tool_id(tool, "tensorfold-fd-actual-SIGINT-before-store")
+                    monitor.use_tool_id(tool, "providerone-fd-actual-SIGINT-before-store")
                     monitor_primary = None
                     try:
                         monitor.register_callback(tool, monitor.events.INSTRUCTION, witness)

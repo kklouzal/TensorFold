@@ -6,10 +6,10 @@ import weakref
 import pytest
 import torch
 
-from tensorfold.cuda import requant
-from tensorfold.cuda.nvfp4 import linear
-from tensorfold.families.gemma4.cuda import capacity, dflash
-from tensorfold.families.gemma4.cuda.engine import Gemma4Engine
+from providerone.cuda import requant
+from providerone.cuda.nvfp4 import linear
+from providerone.families.gemma4.cuda import capacity, dflash
+from providerone.families.gemma4.cuda.engine import Gemma4Engine
 
 
 def bridge(monkeypatch, tmp_path, *, fault=None, indexed=False):
@@ -184,7 +184,7 @@ def test_actual_engine_forward_expressions_preserve_false_kwargs_and_source(enab
 @pytest.mark.parametrize('enabled',[False,True])
 def test_actual_dflash_constructor_selects_only_head_and_prepares_existing_providers(monkeypatch,tmp_path,enabled):
     from tests.test_gemma_cuda_dflash import raw
-    from tensorfold.families.gemma4.dflash_metadata import DraftConfig
+    from providerone.families.gemma4.dflash_metadata import DraftConfig
     cfg=DraftConfig.from_dict(raw());arrays={name:torch.ones(shape,dtype=torch.bfloat16) for name,shape in cfg.shapes().items()}
     target=SimpleNamespace(device=torch.device('cpu'),tap_layers=cfg.tap_layers,
         config=SimpleNamespace(hidden=cfg.hidden,layers=cfg.target_layers,vocab=cfg.vocab,softcap=30.),

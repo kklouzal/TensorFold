@@ -40,7 +40,7 @@ this setup.
 
    ```text
    ... cuda_entrypoint.py python3 -u
-       /opt/tensorfold-test-tools/test_environment.py start --output /receipt/out/test39
+       /opt/providerone-test-tools/test_environment.py start --output /receipt/out/test39
        /receipt/qualified_gpu_bootstrap_v3_guarded.py RECORD OPERATOR ARGS...
    ```
 

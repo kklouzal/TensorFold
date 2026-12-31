@@ -23,11 +23,11 @@ def source_module(name, relative):
     return module
 
 
-LAYOUT = source_module("_numeric_arena_layout", "src/tensorfold/cuda/exl3/cache_layout.py")
-RAM = source_module("_numeric_arena_ram", "src/tensorfold/families/qwen4_exp/ram_experts.py")
+LAYOUT = source_module("_numeric_arena_layout", "src/providerone/cuda/exl3/cache_layout.py")
+RAM = source_module("_numeric_arena_ram", "src/providerone/families/qwen4_exp/ram_experts.py")
 ExpertSpec, arena_plan, Layout = LAYOUT.ExpertSpec, LAYOUT.plan, RAM.Layout
-from tensorfold.cuda.capacity import Weights  # noqa: E402 - stdlib-only source imports
-from tensorfold.families.qwen4_exp.ple_lifetime import PLETables  # noqa: E402 - actual stdlib owner
+from providerone.cuda.capacity import Weights  # noqa: E402 - stdlib-only source imports
+from providerone.families.qwen4_exp.ple_lifetime import PLETables  # noqa: E402 - actual stdlib owner
 
 
 def function(path, name, namespace):
@@ -51,7 +51,7 @@ class OpaqueFailure(BaseException):
 
 class NumericArenaControl(unittest.TestCase):
     def receipt(self, cache):
-        tree = ast.parse((ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py").read_bytes())
+        tree = ast.parse((ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py").read_bytes())
         cls = next(node for node in tree.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
         init = next(node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name == "_initialize")
         branch = next(node for node in ast.walk(init) if isinstance(node, ast.If)
@@ -63,7 +63,7 @@ class NumericArenaControl(unittest.TestCase):
         owner = SimpleNamespace(capacity_plan=deepcopy(initial))
         namespace = {"self": owner, "w": SimpleNamespace(meta={"expert_cache": cache}), "deepcopy": deepcopy,
                      "ram_layout": SimpleNamespace(format="exl3", entry_bytes=256)}
-        function("src/tensorfold/families/qwen4_exp/cuda/engine.py", "_expert_authority", namespace)
+        function("src/providerone/families/qwen4_exp/cuda/engine.py", "_expert_authority", namespace)
         with redirect_stdout(io.StringIO()):
             exec(compile(module, "numeric-engine-receipt", "exec"), namespace)
         return owner.capacity_plan, initial
@@ -90,7 +90,7 @@ class NumericArenaControl(unittest.TestCase):
                 self.receipt(cache)
 
     def test_estimator_covers_bootstrap_overlap_without_inventing_host_staging(self):
-        tree = ast.parse((ROOT / "src/tensorfold/families/qwen4_exp/cuda/engine.py").read_bytes())
+        tree = ast.parse((ROOT / "src/providerone/families/qwen4_exp/cuda/engine.py").read_bytes())
         function = next(node for node in ast.walk(tree)
                         if isinstance(node, ast.FunctionDef) and node.name == "numeric_weights")
         for staging in (32, 1024):
@@ -141,12 +141,12 @@ class NumericArenaControl(unittest.TestCase):
                 raise self.primary
             return weights
 
-        ram = ModuleType("tensorfold.families.qwen4_exp.ram_experts")
+        ram = ModuleType("providerone.families.qwen4_exp.ram_experts")
         ram.check = lambda *a, **k: None
         ram.layout = lambda *a, **k: plan
-        host = ModuleType("tensorfold.cuda.exl3.host_experts")
+        host = ModuleType("providerone.cuda.exl3.host_experts")
         host.Exl3HostExpertCache = create
-        types = ModuleType("tensorfold.families.qwen4_exp.cuda.weight_types")
+        types = ModuleType("providerone.families.qwen4_exp.cuda.weight_types")
         types.Config = SimpleNamespace(read=lambda *args, **kwargs: configuration)
 
         def selected_ids(request, vocab):
@@ -154,8 +154,8 @@ class NumericArenaControl(unittest.TestCase):
             return draft_ids
 
         types.draft_token_ids = selected_ids
-        load = function("src/tensorfold/families/qwen4_exp/cuda/exl3.py", "load",
-                        {"__package__": "tensorfold.families.qwen4_exp.cuda", "_load": loaded,
+        load = function("src/providerone/families/qwen4_exp/cuda/exl3.py", "load",
+                        {"__package__": "providerone.families.qwen4_exp.cuda", "_load": loaded,
                          "PLETables": PLETables,
                          "torch": SimpleNamespace(device=lambda device: SimpleNamespace(type=device),
                                                   cuda=SimpleNamespace(synchronize=lambda device: order.append("fence")))})
@@ -211,18 +211,18 @@ class NumericArenaControl(unittest.TestCase):
                     entries[f"{base}.{expert}.{name}.trellis"] = {
                         "shape": [1], "k": inputs, "n": outputs,
                         "bytes": 32 if expert == "shared_expert" else 16}
-        fmt = ModuleType("tensorfold.cuda.exl3.format")
+        fmt = ModuleType("providerone.cuda.exl3.format")
         fmt.PARTS = ("trellis",)
         fmt.parse_group = lambda prefix, parts: SimpleNamespace(
             k=parts["trellis"]["k"], n=parts["trellis"]["n"],
             bias=False, codebook="same", trellis_bytes=parts["trellis"]["bytes"])
         namespace = {"Layout": Layout, "headers": lambda _: entries, "math": math, "re": re, "GIB": 2**30,
                      "exl3_expert_tensor": lambda name: ".mlp.experts." in name or ".mlp.shared_expert." in name}
-        make = function("src/tensorfold/families/qwen4_exp/ram_experts.py", "_exl3_layout", namespace)
+        make = function("src/providerone/families/qwen4_exp/ram_experts.py", "_exl3_layout", namespace)
         specs = tuple(ExpertSpec(layer, expert, 96 if expert == 3 else 48, expert == 3)
                       for layer in range(3) for expert in range(4))
         for cells in (1, 2, 6, 8, 12):
-            with patch.dict(sys.modules, {fmt.__name__: fmt, "tensorfold.cuda.exl3.cache_layout": LAYOUT}):
+            with patch.dict(sys.modules, {fmt.__name__: fmt, "providerone.cuda.exl3.cache_layout": LAYOUT}):
                 actual = make("fixture", cells * 96 / 2**30, text, True)
             expected = arena_plan(specs, cells * 96, cells * 128)
             self.assertEqual(actual.control_host_bytes, expected.publication_host_bytes)

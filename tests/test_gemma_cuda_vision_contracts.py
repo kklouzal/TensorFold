@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from tensorfold.families.gemma4.cuda.vision import (
+from providerone.families.gemma4.cuda.vision import (
     GemmaVisionProcessor, PreparedGemmaVision, _frame, _video_batch, continued, media_blocks, processor_geometry, projector_spec,
     validate_vision_config, vision_shapes, vision_weight_bytes,
 )
@@ -227,7 +227,7 @@ def test_concatenated_video_frame_axis_preserves_exact_order_and_rejects_inconsi
 
 
 def test_processor_geometry_uses_checkpoint_fields_then_pinned_class_defaults_without_torch(tmp_path):
-    pytest.importorskip("tensorfold._fd_owner", reason="requires the packaged descriptor ownership extension")
+    pytest.importorskip("providerone._fd_owner", reason="requires the packaged descriptor ownership extension")
     raw = configuration()
     raw["vision_config"].update(patch_size=16, pooling_kernel_size=3)
     (tmp_path / "config.json").write_text(json.dumps(raw))

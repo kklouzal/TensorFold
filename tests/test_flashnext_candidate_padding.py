@@ -7,9 +7,9 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.decode import _validate_gathered_padding  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.forward import candidates  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda.state import CAND  # noqa: E402
+from providerone.families.qwen4_exp.cuda.decode import _validate_gathered_padding  # noqa: E402
+from providerone.families.qwen4_exp.cuda.forward import candidates  # noqa: E402
+from providerone.families.qwen4_exp.cuda.state import CAND  # noqa: E402
 
 
 def _packet(width, *, rows=3):

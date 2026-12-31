@@ -1,14 +1,14 @@
 """Real CUDA current-module witness controls, not full-model quality/P3."""
 import json
 
-from tensorfold.cleanup import raise_failures
+from providerone.cleanup import raise_failures
 from types import SimpleNamespace as NS
 
 import pytest
 import torch
 
 from tests.cuda.test_sm70_gdn_batch import setup
-from tensorfold.cuda.sm70 import gdn_native
+from providerone.cuda.sm70 import gdn_native
 from tools import v100_owned_qualification as owned
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),

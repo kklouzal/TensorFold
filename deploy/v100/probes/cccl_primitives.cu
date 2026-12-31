@@ -38,7 +38,7 @@ __global__ void block_primitives(int* output) {
 
 int main(int argc, char** argv) {
   if (argc == 2 && std::strcmp(argv[1], "--metadata-only") == 0) {
-    std::printf("{\"schema\":\"tensorfold.cccl-required-primitives\",\"version\":1,\"cccl\":%d,\"cub\":%d,\"thrust\":%d,\"cuda_headers\":%d,\"device_execution\":\"unrun\"}\n",
+    std::printf("{\"schema\":\"providerone.cccl-required-primitives\",\"version\":1,\"cccl\":%d,\"cub\":%d,\"thrust\":%d,\"cuda_headers\":%d,\"device_execution\":\"unrun\"}\n",
                 CCCL_VERSION, CUB_VERSION, THRUST_VERSION, CUDART_VERSION);
     return 0;
   }

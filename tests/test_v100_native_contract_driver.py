@@ -28,7 +28,7 @@ def _spawn_import_probe(path, queue):
     import builtins
     original = builtins.__import__
     def guarded(name, *args, **kwargs):
-        if name.split('.')[0] in ('torch', 'pytest', 'tensorfold'):
+        if name.split('.')[0] in ('torch', 'pytest', 'providerone'):
             raise AssertionError('runtime import during spawn module import: ' + name)
         return original(name, *args, **kwargs)
     with mock.patch('builtins.__import__', side_effect=guarded), mock.patch.object(Path, 'open', side_effect=AssertionError('spec IO')):
@@ -43,10 +43,10 @@ class DriverTests(unittest.TestCase):
         # injected runtime, but a new import DURING run remains observable to
         # the production origin guard. doCleanups also covers manual fixtures.
         before = {name: module for name, module in sys.modules.items()
-                  if name == 'tensorfold' or name.startswith('tensorfold.')}
+                  if name == 'providerone' or name.startswith('providerone.')}
         def restore_namespace():
             for name in tuple(sys.modules):
-                if name == 'tensorfold' or name.startswith('tensorfold.'):
+                if name == 'providerone' or name.startswith('providerone.'):
                     sys.modules.pop(name, None)
             sys.modules.update(before)
         self.addCleanup(restore_namespace)
@@ -99,7 +99,7 @@ class DriverTests(unittest.TestCase):
             pytest=types.SimpleNamespace(Module=object(), main=self.pytest_main))
 
     def test_fixture_isolates_preexisting_namespace_and_restores_manual_owner(self):
-        existing = types.ModuleType('tensorfold.preexisting_fixture')
+        existing = types.ModuleType('providerone.preexisting_fixture')
         existing.__file__ = str(self.root/'unrelated.py')
         sys.modules[existing.__name__] = existing
         nested = DriverTests()
@@ -112,7 +112,7 @@ class DriverTests(unittest.TestCase):
         self.assertIs(sys.modules[existing.__name__], existing)
 
     def test_unexpected_import_during_injected_run_still_trips_actual_origin_guard(self):
-        foreign = types.ModuleType('tensorfold.imported_during_run')
+        foreign = types.ModuleType('providerone.imported_during_run')
         foreign.__file__ = str(self.root/'outside-app.py')
         def load():
             sys.modules[foreign.__name__] = foreign
@@ -256,7 +256,7 @@ from pathlib import Path
 from unittest import mock
 original=builtins.__import__
 def guarded(name,*a,**k):
- if name.split('.')[0] in ('torch','pytest','tensorfold'): raise AssertionError(name)
+ if name.split('.')[0] in ('torch','pytest','providerone'): raise AssertionError(name)
  return original(name,*a,**k)
 with mock.patch('builtins.__import__',side_effect=guarded), mock.patch.object(Path,'open',side_effect=AssertionError('IO')):
  n=runpy.run_path(sys.argv[1],run_name='arbitrary_import_name')
@@ -276,7 +276,7 @@ with mock.patch('builtins.__import__',side_effect=guarded), mock.patch.object(Pa
         script = """import builtins,runpy,sys
 original=builtins.__import__
 def guarded(name,*args,**kwargs):
- if name.split('.')[0] in ('torch','pytest','tensorfold'):raise AssertionError('runtime import before schema')
+ if name.split('.')[0] in ('torch','pytest','providerone'):raise AssertionError('runtime import before schema')
  return original(name,*args,**kwargs)
 builtins.__import__=guarded
 sys.argv=sys.argv[1:]
@@ -344,7 +344,7 @@ except ValueError as error:
         self.assertEqual(self.execute(), 0)
         self.assertEqual(sys.path, old)
         result = self.outcome()
-        self.assertEqual(result['schema'], 'tensorfold.native-contract-result-v1')
+        self.assertEqual(result['schema'], 'providerone.native-contract-result-v1')
         self.assertTrue(result['source_after_match'])
         self.assertEqual(result['post_errors'], [])
         self.assertEqual(result['JUnit']['tests'], '1')
@@ -489,7 +489,7 @@ except ValueError as error:
         self.assertIsNotNone(primary.__cause__)
         self.assertFalse((self.evidence / 'named-suite-result.json').exists())
 
-    def native_library(self, name='tf_fixture.so'):
+    def native_library(self, name='p1_fixture.so'):
         path = self.root / name
         path.write_bytes(b'\x7fELFfixture mapped bytes')
         return path
@@ -541,7 +541,7 @@ except ValueError as error:
 
     def test_mapped_unregistered_elf_uses_held_vma_fd_instead_of_raw_device(self):
         library = self.native_library()
-        self.spec['required_native_elf_prefixes'] = ['tf_fixture']
+        self.spec['required_native_elf_prefixes'] = ['p1_fixture']
         with self.mapped_model(library) as state:
             self.assertEqual(self.execute(), 0)
         report = json.loads((self.evidence / 'actual-native-ELF.json').read_text())
@@ -562,25 +562,25 @@ except ValueError as error:
         text = self.mapping(library, device=format(os.major(info.st_dev), 'x') + ':' + format(os.minor(info.st_dev), 'x'))
         with self.mapped_model(library, text=text, denied=True) as state:
             with self.assertRaises(PermissionError):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
         self.assertEqual(state['path_calls'], 0)
 
     def test_python_registry_alone_cannot_satisfy_required_mapping(self):
         library = self.native_library()
-        module = types.ModuleType('tf_fixture')
+        module = types.ModuleType('p1_fixture')
         module.__file__ = str(library)
-        self.spec['required_native_elf_prefixes'] = ['tf_fixture']
-        with mock.patch.dict(sys.modules, {'tf_fixture': module}), self.assertRaisesRegex(RuntimeError, 'actually mapped'):
+        self.spec['required_native_elf_prefixes'] = ['p1_fixture']
+        with mock.patch.dict(sys.modules, {'p1_fixture': module}), self.assertRaisesRegex(RuntimeError, 'actually mapped'):
             self.execute()
         report = json.loads((self.evidence / 'actual-native-ELF.json').read_text())
-        self.assertEqual(report['python_registry']['tf_fixture'], str(library))
-        self.assertEqual(report['missing_required_parent_prefixes'], ['tf_fixture'])
+        self.assertEqual(report['python_registry']['p1_fixture'], str(library))
+        self.assertEqual(report['missing_required_parent_prefixes'], ['p1_fixture'])
 
     def test_segments_deduplicate_but_every_distinct_vma_is_bound(self):
-        library = self.native_library('tf_space name.so')
+        library = self.native_library('p1_space name.so')
         text = self.mapping(library) * 2 + self.mapping(library, extent='3000-4000')
         with self.mapped_model(library, text=text) as state:
-            report = driver.observe_native_elfs(['tf_space'])
+            report = driver.observe_native_elfs(['p1_space'])
         self.assertEqual(len(report['mapped_elfs']), 1)
         self.assertEqual(len(report['mapped_elfs'][0]['vmas']), 2)
         self.assertEqual(state['vma_calls'], 4)
@@ -602,19 +602,19 @@ except ValueError as error:
             with mock.patch.object(driver, '_file_stat', side_effect=domains), \
                  mock.patch.object(driver, '_hash_held_elf', side_effect=AssertionError('must not hash mismatched objects')):
                 with self.assertRaisesRegex(RuntimeError, 'pathname versus VMA FD'):
-                    driver.observe_native_elfs(['tf_fixture'])
+                    driver.observe_native_elfs(['p1_fixture'])
 
     def test_mapping_aba_same_text_and_address_rejects_replaced_backing_object(self):
         library, replacement = self.native_library(), self.native_library('replacement.so')
         with self.mapped_model(library, backing_paths=[library, replacement]):
             with self.assertRaisesRegex(RuntimeError, 'reopened VMA FD'):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
 
     def test_path_rename_to_equal_content_other_object_is_rejected(self):
         library, replacement = self.native_library(), self.native_library('replacement.so')
         with self.mapped_model(library, path_paths=[library, replacement]):
             with self.assertRaisesRegex(RuntimeError, 'reopened pathname FD'):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
 
     def test_file_mutation_and_mount_snapshot_or_alias_changes_are_rejected(self):
         library = self.native_library()
@@ -625,12 +625,12 @@ except ValueError as error:
             return result
         with self.mapped_model(library), mock.patch.object(driver, '_hash_held_elf', side_effect=mutate):
             with self.assertRaisesRegex(RuntimeError, 'retained pathname metadata'):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
         table = driver._mount_table()
         changed = {key: {**value, 'root': value['root'] + '-changed'} for key, value in table.items()}
         with self.mapped_model(library), mock.patch.object(driver, '_mount_table', side_effect=[table, changed]):
             with self.assertRaisesRegex(RuntimeError, 'mount namespace changed'):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
         mount = driver._fd_mount
         calls = []
         def alias(descriptor, rows):
@@ -639,7 +639,7 @@ except ValueError as error:
             return result if len(calls) == 1 else {**result, 'mount_id': result['mount_id'] + 1}
         with self.mapped_model(library), mock.patch.object(driver, '_fd_mount', side_effect=alias):
             with self.assertRaisesRegex(RuntimeError, 'pathname versus VMA mount'):
-                driver.observe_native_elfs(['tf_fixture'])
+                driver.observe_native_elfs(['p1_fixture'])
 
     def test_deleted_symlink_nonelf_and_changed_map_fail_without_fallback(self):
         library = self.native_library()
@@ -654,7 +654,7 @@ except ValueError as error:
         with self.mapped_model(library), mock.patch.object(driver, '_read_native_maps', side_effect=[self.mapping(library), '']):
             with self.assertRaisesRegex(RuntimeError, 'mappings changed'):
                 driver.observe_native_elfs([])
-        link = self.root / 'tf_link.so'
+        link = self.root / 'p1_link.so'
         link.symlink_to(library)
         with self.mapped_model(link, backing_paths=[library]):
             with self.assertRaises(OSError):
@@ -726,10 +726,10 @@ except ValueError as error:
     def test_child_record_is_durable_scoped_exclusive_and_source_identified(self):
         library = self.native_library()
         with self.mapped_model(library):
-            report = driver.record_native_elfs(['tf_fixture'], rank=7, tag='owner-head4-1', evidence_dir=self.evidence)
+            report = driver.record_native_elfs(['p1_fixture'], rank=7, tag='owner-head4-1', evidence_dir=self.evidence)
         with self.mapped_model(library):
             with self.assertRaises(FileExistsError):
-                driver.record_native_elfs(['tf_fixture'], rank=7, tag='owner-head4-1', evidence_dir=self.evidence)
+                driver.record_native_elfs(['p1_fixture'], rank=7, tag='owner-head4-1', evidence_dir=self.evidence)
         path = self.evidence / ('owner-head4-1-rank-7-pid-' + str(os.getpid()) + '.json')
         self.assertEqual(json.loads(path.read_text())['mapped_elfs'], json.loads(json.dumps(report['mapped_elfs'])))
         self.assertEqual(report['observer']['sha256'], driver.file_identity(driver.__file__)['sha256'])
@@ -749,7 +749,7 @@ except ValueError as error:
     def test_missing_child_mapping_is_published_before_owning_failure(self):
         with mock.patch.object(driver, '_read_native_maps', return_value=''):
             with self.assertRaisesRegex(RuntimeError, 'required child'):
-                driver.record_native_elfs(['tf_fixture'], rank=0, tag='missing', evidence_dir=self.evidence)
+                driver.record_native_elfs(['p1_fixture'], rank=0, tag='missing', evidence_dir=self.evidence)
         self.assertEqual(len(list(self.evidence.glob('missing-*.json'))), 1)
 
     def test_missing_required_builtin_provider_is_published_and_owning(self):
@@ -766,7 +766,7 @@ except ValueError as error:
         primary = OSError('durability failed')
         with self.mapped_model(library), mock.patch.object(driver.os, 'fsync', side_effect=primary):
             with self.assertRaises(OSError) as caught:
-                driver.record_native_elfs(['tf_fixture'], rank=0, tag='fault', evidence_dir=self.evidence)
+                driver.record_native_elfs(['p1_fixture'], rank=0, tag='fault', evidence_dir=self.evidence)
         self.assertIs(caught.exception, primary)
         # Use a fresh evidence root for driver-owned files after child record.
         for path in self.evidence.iterdir():
@@ -802,7 +802,7 @@ except ValueError as error:
         self.spec['verification_launcher'] = contract
         access = {'uids': [1000] * 4, 'gids': [1000] * 4, 'NoNewPrivs': '0',
                   'caps': {name: '0000010000000000' for name in ('CapInh', 'CapPrm', 'CapEff', 'CapBnd', 'CapAmb')}}
-        proof = {'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+        proof = {'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                  'mapped_elfs': [{'path': path, **record} for path, record in providers.items()],
                  'missing_required_provider_paths': [], 'missing_required_prefixes': []}
         return access, ({'path': contract['launcher']['path']}, {'path': contract['python']['path']}), proof
@@ -946,7 +946,7 @@ except ValueError as error:
 
     def teacher_client(self):
         c = driver.model_contract
-        return {'schema': 'tensorfold.owned-teacher-client-v1', 'teacher_plan_sha256': 'a'*64,
+        return {'schema': 'providerone.owned-teacher-client-v1', 'teacher_plan_sha256': 'a'*64,
                 'base': 'http://127.0.0.1:8000', 'model': 'diagnostic-fixture', 'expected_service': dict(c.SERVICE),
                 'readiness_timeout_s': 3600, 'whole_timeout_s': 3900, 'socket_timeout_s': 300, 'response_bytes': 1048576}
 
@@ -954,7 +954,7 @@ except ValueError as error:
         self.qualified_spec()
         self.spec.update(schema=driver.model_contract.SCHEMA, mode=driver.model_contract.MODE,
                          UUIDs=['GPU-' + format(i, '032x') for i in range(8)],
-                         required_native_elf_prefixes=['tf_gguf_'], operation=self.model_operation())
+                         required_native_elf_prefixes=['p1_gguf_'], operation=self.model_operation())
         del self.spec['modules'], self.spec['test_files']
         source_files = {}
         for name in driver.model_contract.REQUIRED_TOOLS:
@@ -1090,7 +1090,7 @@ except ValueError as error:
         patches.enter_context(mock.patch.object(driver, '_visible_devices', side_effect=AssertionError('CUDA device query')))
         patches.enter_context(mock.patch.object(driver, 'Guard', side_effect=AssertionError('pytest/Guard entered')))
         patches.enter_context(mock.patch.object(driver, '_call_owned_model', side_effect=lambda argv: calls.append(argv) or 0))
-        patches.enter_context(mock.patch.dict(os.environ, {'TF_GGUF_ASSETS_DIR': '/frontend'}))
+        patches.enter_context(mock.patch.dict(os.environ, {'P1_GGUF_ASSETS_DIR': '/frontend'}))
         self.addCleanup(patches.close)
         return calls
 
@@ -1296,15 +1296,15 @@ except ValueError as error:
                 'teacher_worker_PID': rank+10, 'teacher_server_instance_id': 'fresh-server-'+str(rank),
                 'teacher_observer': observer}, rank))
             native.append(publish(f'child-native/teacher-closed-rank-{rank}-pid-{rank+10}.json', {
-                'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+                'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                 'rank': rank, 'PID': rank+10, 'tag': 'teacher-closed', 'operation_limits': dict(c.MODEL_OBSERVER_LIMITS),
                 'observer': spec['source_files']['tools/v100_native_contract_driver.py'], 'access_precondition': access,
-                'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'tf_gguf_fixture'}]}, rank))
-        authority = publish('teacher/teacher-authority.json', {'schema': 'tensorfold.owned-teacher-authority-v1',
+                'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'p1_gguf_fixture'}]}, rank))
+        authority = publish('teacher/teacher-authority.json', {'schema': 'providerone.owned-teacher-authority-v1',
             'launch_exit': 0, 'cohort_complete': True, 'mode': 'capture', 'reference_sha256': None, 'teacher_ids': [7, 8],
             'rank_receipts': [{**row, 'file': row['file'].removeprefix('teacher/')} for row in ranks],
             'startup_receipts': [{**row, 'file': row['file'].removeprefix('teacher/')} for row in startups]})
-        report = publish('teacher/teacher-client-report.json', {'schema': 'tensorfold.owned-teacher-client-report-v1',
+        report = publish('teacher/teacher-client-report.json', {'schema': 'providerone.owned-teacher-client-report-v1',
             'complete': True, 'post_attempts': 1, 'mode': 'capture', 'teacher_plan_sha256': 'a'*64,
             'teacher_client_sha256': 'a'*64, 'server_instance_id': 'fresh-server-0', 'token_ids': [7, 8],
             'completion_tokens': 2, 'prompt_tokens': 52, 'cached_tokens': 0, 'drafts': False, 'drafted': 0, 'accepted': 0,
@@ -1357,7 +1357,7 @@ except ValueError as error:
                 'identity': {'profile_sha256': 'b'*64}}
         prepared = {'data': plan, 'input_sha256': operation['teacher_plan']['sha256'],
                     'reference_sha256': 'a'*64, 'teacher_ids': authority['teacher_ids']}
-        completion = {'schema': 'tensorfold.owned-teacher-completion-v1', 'host_result_sha256': 'c'*64,
+        completion = {'schema': 'providerone.owned-teacher-completion-v1', 'host_result_sha256': 'c'*64,
                       'authority_sha256': 'a'*64, 'host_cli_exit': 0, 'operation_gate_sha256': 'e'*64,
                       'review_sha256': 'f'*64, 'terminal_observation_sha256': '0'*64}
         return operation, plan, prepared, authority, completion
@@ -1609,7 +1609,7 @@ except ValueError as error:
         digest = hashlib.sha256(b'[1,2,2,2]').hexdigest()
         cohort = {'id': 7, 'warmup': False, 'level': 1, 'tokens': 2, 'input_tokens': 4,
                   'requests': [{'index': 0, 'prefix': [1], 'input_tokens': 4, 'prompt_sha256': digest}]}
-        plan = {'schema': 'tensorfold.phase-matrix-plan-v1', 'model': client['model'], 'profile': 'q8',
+        plan = {'schema': 'providerone.phase-matrix-plan-v1', 'model': client['model'], 'profile': 'q8',
                 'admin_cap': 24, 'context': 262144, 'levels': [1], 'reps': 1, 'excluded_levels': [],
                 'tokens': 2, 'inputs': [4], 'cohorts': [cohort], 'filler_ids': [2], 'run_identity': '1'*32}
         binding = c.validate_benchmark_operation_plan(operation, plan, client)
@@ -1647,7 +1647,7 @@ except ValueError as error:
                 'tool_sha256': self.spec['source_files']['tools/v100_owned_qualification.py']['sha256'],
                 'runtime_cli_sha256': self.spec['expected_app']['cli.py']['sha256']}, rank))
             ranks.append(publish(f'benchmark/benchmark-rank{rank}/summary.json', {
-                'schema': 'tensorfold.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
+                'schema': 'providerone.owned-benchmark-rank-result-v1', 'rank': rank, 'world': 8,
                 'closed': True, 'finished': True, 'failed': False, 'benchmark_plan_sha256': 'a'*64,
                 'benchmark_client_sha256': 'a'*64, 'run_identity': plan['run_identity'],
                 'server_instance_id': 'server-'+str(rank), 'actual_owned_profile': profile,
@@ -1658,18 +1658,18 @@ except ValueError as error:
                     'observer_tool': self.spec['source_files']['tools/v100_owned_qualification.py']['sha256']},
                 'cohorts': [{'id': 7, 'prompt_hashes': [binding['prompt_sha256']], 'completed': 1, 'level': 1}]}, rank))
             native.append(publish(f'child-native/benchmark-closed-rank-{rank}-pid-{rank+10}.json', {
-                'schema': 'tensorfold.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
+                'schema': 'providerone.native-elf-observation-v3', 'identity_method': 'kernel-vma-backed-fd-v1',
                 'rank': rank, 'PID': rank+10, 'tag': 'benchmark-closed', 'operation_limits': dict(c.MODEL_OBSERVER_LIMITS),
                 'observer': self.spec['source_files']['tools/v100_native_contract_driver.py'],
-                'access_precondition': access, 'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'tf_gguf_fixture'}]}, rank))
+                'access_precondition': access, 'missing_required_prefixes': [], 'mapped_elfs': [{'name': 'p1_gguf_fixture'}]}, rank))
         report = publish('benchmark/benchmark-client-report.json', {
-            'schema': 'tensorfold.owned-benchmark-client-report-v1', 'complete': True,
+            'schema': 'providerone.owned-benchmark-client-report-v1', 'complete': True,
             'client_protocol_passed': True, 'matrix_passed': True, 'observed_trace': True,
             'benchmark_plan_sha256': 'a'*64, 'benchmark_client_sha256': 'a'*64,
             'run_identity': plan['run_identity'], 'server_instance_id': 'server-0', 'request_count': 1,
             'matrix_tool_sha256': self.spec['source_files']['tools/bench_concurrent.py']['sha256'],
             'quality_acceptance': False, 'P3_valid': False})
-        matrix = publish('benchmark/matrix-results.json', {'schema': 'tensorfold.phase-matrix-result-v1',
+        matrix = publish('benchmark/matrix-results.json', {'schema': 'providerone.phase-matrix-result-v1',
             'passed': True, 'unrun_cohorts': [], 'plan': plan, 'instance_id': 'server-0',
             'cohorts': [{'cohort': 7, 'passed': True, 'status': 'measured', 'warmup': False}]})
         selection = {'status': 'OBSERVED', 'reason': None, 'run_identity': plan['run_identity'],

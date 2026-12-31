@@ -15,10 +15,10 @@ import triton.language as tl
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.families.qwen4_exp.cuda import attention as attn_mod  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import rotorquant_kernel as kernel  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import rotorquant_ref as ref  # noqa: E402
-from tensorfold.families.qwen4_exp.kv_formats import FORMATS  # noqa: E402
+from providerone.families.qwen4_exp.cuda import attention as attn_mod  # noqa: E402
+from providerone.families.qwen4_exp.cuda import rotorquant_kernel as kernel  # noqa: E402
+from providerone.families.qwen4_exp.cuda import rotorquant_ref as ref  # noqa: E402
+from providerone.families.qwen4_exp.kv_formats import FORMATS  # noqa: E402
 
 VARIANTS = ("planar", "isofast")
 WIDTHS = (3, 4)
@@ -485,7 +485,7 @@ def test_codec_graph_replays_changed_inputs_without_hidden_norm_or_pointer_state
 
 @pytest.mark.parametrize("format", FORMAT_CASES, ids=lambda item: item.name)
 def test_cache_growth_clone_and_accounting_preserve_payload_and_rms(format):
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache, row_bytes
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache, row_bytes
 
     cache = KVCache(17, 2, 256, "cuda", format.name)
     assert cache.format == format and cache.codec == format.codec and cache.bits == format.bits
@@ -512,8 +512,8 @@ def test_cache_growth_clone_and_accounting_preserve_payload_and_rms(format):
 @pytest.mark.parametrize("position", [0, 262143, 524284])
 def test_fused_prep_quantizes_post_rope_bf16_and_leaves_index_keys_unchanged(format, position):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda import glue
-    from tensorfold.families.qwen4_exp.cuda.kvcache import KVCache
+    from providerone.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda.kvcache import KVCache
 
     w = _model()
     c = w.cfg
@@ -577,7 +577,7 @@ def test_engine_windows_and_chunkings_keep_identical_format_semantics(format):
 @pytest.mark.parametrize("sampled", [False, True])
 def test_engine_mtp_and_graphs_emit_the_same_keyed_samples_as_serial(format, sampled):
     from test_flashnext_kvquant import test_drafted_equals_serial as draft_contract
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     sampling = Sampling(seed=1234, top_k=20, top_p=.95) if sampled else None
     draft_contract(format.name, format.bits, sampling)
@@ -607,7 +607,7 @@ def test_yarn2_mrope_mtp_graphs_and_concurrent_image_paths_match_serial(format):
 @pytest.mark.parametrize("format", FORMAT_CASES, ids=lambda item: item.name)
 def test_prefix_copy_keeps_format_identity_and_rejects_legacy_equal_bit_width(format):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
 
     w = _model()
     source = Engine(w, capacity=128, max_rows=8, prefill_rows=16, kv_dtype=format.name)
@@ -634,8 +634,8 @@ def test_actual_loss_harness_all_rows_match_fresh_public_prefill_endpoints():
     head instrumentation without incorrectly imposing decode bit identity.
     """
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
-    from tensorfold.families.qwen4_exp.cuda.forward import compute, stage
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.forward import compute, stage
 
     w = _model()
     prompt = ([5, 17, 99, 250, 1023, 7, 64, 300, 11, 12, 13] * 3) + [401, 33]
@@ -659,8 +659,8 @@ def test_actual_loss_harness_all_rows_match_fresh_public_prefill_endpoints():
                                           ("raw_v_range", 4), ("post_q_range", 1), ("index_nan", 16)])
 def test_fused_numeric_guard_reports_source_and_first_layer_without_publication(format, failure, bit):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda import glue
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError, State
+    from providerone.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError, State
 
     w = _model()
     c, a = w.cfg, w.layers[1].attn
@@ -706,9 +706,9 @@ def test_fused_numeric_guard_reports_source_and_first_layer_without_publication(
 @pytest.mark.parametrize("format", FORMAT_CASES, ids=lambda item: item.name)
 def test_poisoned_state_cannot_clone_grow_copy_restore_or_commit_and_reset_recovers(format):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
-    from tensorfold.families.qwen4_exp.cuda.forward import _kv_check, commit
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.forward import _kv_check, commit
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     w = _model()
     e = Engine(w, capacity=64, max_rows=4, prefill_rows=16, kv_dtype=format.name)
@@ -752,8 +752,8 @@ def test_poisoned_state_cannot_clone_grow_copy_restore_or_commit_and_reset_recov
 @pytest.mark.parametrize("mtp", [False, True])
 def test_graph_numeric_failure_is_checked_after_replay_and_recovers_on_reset(format, mtp):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     w = _model()
     e = Engine(w, capacity=64, max_rows=4, prefill_rows=16, graphs=True, kv_dtype=format.name)
@@ -781,10 +781,10 @@ def test_graph_numeric_failure_is_checked_after_replay_and_recovers_on_reset(for
 @pytest.mark.parametrize("format", FORMAT_CASES, ids=lambda item: item.name)
 def test_failed_packed_prompt_pass_publishes_nothing_and_reclaimed_slots_remain_usable(format, monkeypatch):
     from test_flashnext_forward import _model
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda import glue
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     w = _model()
     dec = MultiDecoder(w, slots=2, capacity=128, depth=1, kv_dtype=format.name, prefill_rows=32)
@@ -822,9 +822,9 @@ def test_failed_packed_prompt_pass_publishes_nothing_and_reclaimed_slots_remain_
 @pytest.mark.parametrize("format", FORMAT_CASES, ids=lambda item: item.name)
 def test_invalid_kept_prefix_is_rejected_removed_and_reset_before_reuse(format):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.decode import Engine, prefill
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
-    from tensorfold.families.qwen4_exp.cuda.state import KVNumericError
+    from providerone.families.qwen4_exp.cuda.decode import Engine, prefill
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.families.qwen4_exp.cuda.state import KVNumericError
 
     w = _model()
     dec = MultiDecoder(w, slots=2, capacity=128, depth=1, kv_dtype=format.name, prefill_rows=16)
@@ -848,7 +848,7 @@ def test_invalid_kept_prefix_is_rejected_removed_and_reset_before_reuse(format):
 @pytest.mark.parametrize("dtype", ["bf16", "int8", "int4"])
 def test_native_states_keep_no_numeric_status_allocation_and_snapshot_identity(dtype):
     from test_flashnext_forward import _model
-    from tensorfold.families.qwen4_exp.cuda.state import State
+    from providerone.families.qwen4_exp.cuda.state import State
 
     w = _model()
     st = State(w, 8, 4, dtype)

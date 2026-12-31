@@ -6,8 +6,8 @@ from types import SimpleNamespace
 import pytest
 import torch
 
-from tensorfold.cuda.geometry import layer_groups
-from tensorfold.families.qwen4_exp.cuda import multi as M
+from providerone.cuda.geometry import layer_groups
+from providerone.families.qwen4_exp.cuda import multi as M
 
 L = 8
 

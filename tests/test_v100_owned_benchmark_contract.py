@@ -86,7 +86,7 @@ def canonical_plan(tmp_path):
             }
         )
     value = {
-        "schema": "tensorfold.phase-matrix-plan-v1",
+        "schema": "providerone.phase-matrix-plan-v1",
         "run_identity": "c" * 32,
         "model": "SC117",
         "profile": "q8",
@@ -275,7 +275,7 @@ def test_canonical_loader_still_owns_full_prompt_hash_before_contract(tmp_path):
     from tools.bench_concurrent import load_matrix
 
     value = {
-        "schema": "tensorfold.phase-matrix-plan-v1",
+        "schema": "providerone.phase-matrix-plan-v1",
         "profile": "q8",
         "admin_cap": 24,
         "context": 262144,
@@ -414,7 +414,7 @@ def test_teacher_entrypoints_stay_teacher_only_and_keep_response_ceiling(operati
     with pytest.raises(ValueError):
         c.validate_operation(operation)
     teacher = {k: v for k, v in client.items() if k not in ("sse_line_bytes", "benchmark_plan_sha256")}
-    teacher.update(schema="tensorfold.owned-teacher-client-v1", teacher_plan_sha256="a" * 64)
+    teacher.update(schema="providerone.owned-teacher-client-v1", teacher_plan_sha256="a" * 64)
     with pytest.raises(ValueError):
         c.validate_teacher_client(teacher)
     teacher["response_bytes"] = 1 << 20
@@ -484,7 +484,7 @@ def test_benchmark_host_preserves_same_fixed_model_and_namespace_guards(operatio
             "ipc": "host",
         },
         "timeouts": {"run": 7800, "retire": 90},
-        "environment": {"TF_GGUF_ASSETS_DIR": "/frontend"},
+        "environment": {"P1_GGUF_ASSETS_DIR": "/frontend"},
         "mounts": [
             {"source": "/held/models", "target": "/models/hf/hub", "read_only": True},
             {"source": "/held/frontend", "target": "/frontend", "read_only": True},
@@ -496,7 +496,7 @@ def test_benchmark_host_preserves_same_fixed_model_and_namespace_guards(operatio
         if fault == "writable":
             wrong_host["mounts"][1]["read_only"] = False
         elif fault == "candidate":
-            wrong_host["environment"]["TENSORFOLD_PRIVATE_SM70_GROUPED_DOWN"] = "grouped-v1"
+            wrong_host["environment"]["PROVIDERONE_PRIVATE_SM70_GROUPED_DOWN"] = "grouped-v1"
         elif fault == "mode":
             wrong_inner["mode"] = c.MODE
         else:

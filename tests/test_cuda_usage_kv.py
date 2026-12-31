@@ -1,5 +1,5 @@
 """CUDA replies carry the engine's shared KV-pool reading in usage.kv."""
-from tensorfold.cuda.http import usage_of
+from providerone.cuda.http import usage_of
 
 
 def test_usage_carries_kv_reading_only_when_reported():
@@ -14,7 +14,7 @@ def test_usage_carries_kv_reading_only_when_reported():
 def test_reply_kv_reading_uses_the_narrow_kv_record():
     from types import SimpleNamespace
 
-    from tensorfold.cuda.server import App
+    from providerone.cuda.server import App
 
     kv = {"pool_tokens": 6400, "reserved_tokens": 64, "available_tokens": 6336, "max_request_tokens": 6336}
 

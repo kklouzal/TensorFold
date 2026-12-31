@@ -6,11 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.rank_protocol import MAX_MESSAGE_BYTES
-from tensorfold.families.qwen4_exp.cuda.media_wire import pack_media, unpack_media
-from tensorfold.families.qwen4_exp.media_plan import MediaPlanContract
-from tensorfold.vision.media_frontend import PreparedReplayMedia
-from tensorfold.vision.replay import MediaProbe
+from providerone.cuda.rank_protocol import MAX_MESSAGE_BYTES
+from providerone.families.qwen4_exp.cuda.media_wire import pack_media, unpack_media
+from providerone.families.qwen4_exp.media_plan import MediaPlanContract
+from providerone.vision.media_frontend import PreparedReplayMedia
+from providerone.vision.replay import MediaProbe
 from test_qwen4_exp_media_plan import NAMES, planner, probe
 from test_qwen4_exp_media_plan import tokenizer as tokenizer_source
 from test_media_replay import envelope as make_envelope

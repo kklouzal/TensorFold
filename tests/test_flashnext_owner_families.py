@@ -3,7 +3,7 @@
 import pytest
 from types import SimpleNamespace
 
-from tensorfold.families.qwen4_exp.cuda.owner_execution import GRAPH_FAMILY, KERNEL_FAMILY, REFERENCE, UNCAPTURED
+from providerone.families.qwen4_exp.cuda.owner_execution import GRAPH_FAMILY, KERNEL_FAMILY, REFERENCE, UNCAPTURED
 from test_flashnext_adaptive_controller import controller, profile_packet
 from test_flashnext_tp_scheduler import cohort  # noqa: F401 - reuse the real eight-thread control cohort fixture
 
@@ -113,9 +113,9 @@ def test_numeric_live_update_returns_to_static_family_until_an_eligible_plan_is_
 
 @pytest.mark.parametrize("trial", [False, True])
 def test_every_tp_rank_applies_the_selected_family_to_buffers_before_model_work(cohort, trial):  # noqa: F811
-    from tensorfold.cuda.streams import Stream
-    from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-    from tensorfold.families.qwen4_exp.cuda.multi import MultiDecoder
+    from providerone.cuda.streams import Stream
+    from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+    from providerone.families.qwen4_exp.cuda.multi import MultiDecoder
 
     family = {"kernel_family": KERNEL_FAMILY, "graph_family": GRAPH_FAMILY}
     work = None
@@ -160,7 +160,7 @@ def test_every_tp_rank_applies_the_selected_family_to_buffers_before_model_work(
 
 
 def test_tp_family_digest_ignores_mapping_insertion_order_across_processes():
-    from tensorfold.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
+    from providerone.families.qwen4_exp.cuda.tp_scheduler import TensorParallelDecoder
 
     values = []
     for family in (dict(REFERENCE), dict(reversed(tuple(REFERENCE.items())))):

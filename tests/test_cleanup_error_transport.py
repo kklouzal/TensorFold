@@ -4,7 +4,7 @@ from __future__ import annotations
 import unittest
 from unittest.mock import patch
 
-from tensorfold import cleanup
+from providerone import cleanup
 
 
 class CleanupTransportTests(unittest.TestCase):
@@ -79,7 +79,7 @@ class CleanupTransportTests(unittest.TestCase):
             cleanup.raise_failures(None, statuses)
         self.assertIs(caught.exception, first)
         self.assertIs(first.__cause__, allocation)
-        self.assertEqual(first.__dict__['_tensorfold_retained_failures'], [second, third])
+        self.assertEqual(first.__dict__['_providerone_retained_failures'], [second, third])
 
     def test_primary_and_distinct_native_roots_and_statuses_survive(self):
         primary, cause, context = KeyboardInterrupt(), ValueError(), EOFError()
@@ -116,7 +116,7 @@ class CleanupTransportTests(unittest.TestCase):
                 cleanup.raise_failures(primary, [first, second])
         self.assertIs(caught.exception, primary)
         self.assertIs(BaseException.__cause__.__get__(primary), allocation)
-        retained = BaseException.__dict__["__dict__"].__get__(primary)["_tensorfold_retained_failures"]
+        retained = BaseException.__dict__["__dict__"].__get__(primary)["_providerone_retained_failures"]
         self.assertEqual(retained, [previous, first, second])
 
     def test_same_identity_and_successful_empty_cleanup(self):
@@ -134,7 +134,7 @@ class CleanupTransportTests(unittest.TestCase):
             with self.assertRaises(KeyboardInterrupt) as caught:
                 cleanup.rollback(owner, primary, lambda error=failure: (_ for _ in ()).throw(error))
             self.assertIs(caught.exception, primary)
-        self.assertEqual(primary.__dict__["_tensorfold_retained_owners"], [first, second])
+        self.assertEqual(primary.__dict__["_providerone_retained_owners"], [first, second])
         cause, context = ValueError(), EOFError()
         primary = KeyboardInterrupt()
         primary.__cause__, primary.__context__, primary.__suppress_context__ = cause, context, False

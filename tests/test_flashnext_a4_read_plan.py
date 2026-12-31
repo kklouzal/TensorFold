@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 from test_modelopt_a4_control import PREFIX, block, infos
 
-from tensorfold.cuda.nvfp4.modelopt_layout import a4_bank, a4_read_plan, scalar_prefetch_host_bytes
+from providerone.cuda.nvfp4.modelopt_layout import a4_bank, a4_read_plan, scalar_prefetch_host_bytes
 
 
 def test_plan_omits_only_native_matrix_reads_and_keeps_original_scalars_on_cpu():
@@ -95,7 +95,7 @@ class Blocked(importlib.abc.MetaPathFinder):
         if fullname == "triton" or fullname.startswith("triton."):
             attempted.append(fullname)
             raise ModuleNotFoundError("controlled absent Triton", name=fullname)
-        if fullname.startswith(("tensorfold.", "safetensors")):
+        if fullname.startswith(("providerone.", "safetensors")):
             raise AssertionError("collection reached CUDA/payload code before the SDK guard")
 
 sys.meta_path.insert(0, Blocked())

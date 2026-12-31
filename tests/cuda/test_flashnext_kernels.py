@@ -7,9 +7,9 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda import experts as grouped  # noqa: E402
-from tensorfold.cuda import moe  # noqa: E402
-from tensorfold.families.qwen4_exp.cuda import gdn, qmm  # noqa: E402
+from providerone.cuda import experts as grouped  # noqa: E402
+from providerone.cuda import moe  # noqa: E402
+from providerone.families.qwen4_exp.cuda import gdn, qmm  # noqa: E402
 from kernel_inputs import gdn_inputs  # noqa: E402
 
 DEV = "cuda"
@@ -216,7 +216,7 @@ def test_qsa_selection_matches_a_plain_reference():
     """Sparse rows: pooled block keys, fp32 block scores, the 512 best blocks (lower ids among equal scores) in
     block order with 4 keys each, then the unfinished tail; dense rows keep their causal length."""
 
-    from tensorfold.families.qwen4_exp.cuda import attention as att
+    from providerone.families.qwen4_exp.cuda import attention as att
 
     torch.manual_seed(11)
     cap, rows, di, hi = 4096, 6, 128, 4
@@ -272,7 +272,7 @@ def test_qsa_ties_at_the_cut_and_rows_within_the_register_width_list_the_same_bl
 
     import triton
 
-    from tensorfold.families.qwen4_exp.cuda import attention as att
+    from providerone.families.qwen4_exp.cuda import attention as att
 
     torch.manual_seed(5)
     rows, cap = 7, 262151
@@ -316,7 +316,7 @@ def test_qsa_rows_past_the_register_width_list_the_same_blocks(rows):
 
     import triton
 
-    from tensorfold.families.qwen4_exp.cuda import attention as att
+    from providerone.families.qwen4_exp.cuda import attention as att
 
     torch.manual_seed(12)
     cap, di, hi = 262151, 128, 4
@@ -388,7 +388,7 @@ def test_gdn_at_a_tensor_parallel_ranks_head_counts():
 def test_rank_ordered_partials_write_back_like_their_rounded_sum():
     """Tensor parallel: streams take bf16(p0 + p1) (rank 0 first) exactly as a plain branch would."""
 
-    from tensorfold.families.qwen4_exp.cuda import glue
+    from providerone.families.qwen4_exp.cuda import glue
 
     torch.manual_seed(12)
     rows, d, s = 3, 2560, 4
@@ -412,7 +412,7 @@ def test_host_table_gathers_the_rows_across_shards_and_files(tmp_path):
 
     import numpy as np
 
-    from tensorfold.families.qwen4_exp.host_table import HostTable, read_header as _header
+    from providerone.families.qwen4_exp.host_table import HostTable, read_header as _header
 
     rng = np.random.default_rng(0)
     files, words, scales, biases = [], [], [], []
@@ -457,7 +457,7 @@ def test_the_packaged_draft_vocabulary():
 
     import numpy as np
 
-    from tensorfold.families.qwen4_exp.cuda.weights import draft_token_ids
+    from providerone.families.qwen4_exp.cuda.weights import draft_token_ids
 
     ids = draft_token_ids("default", 248_320)
     assert np.all(np.diff(ids) > 0) and ids[0] == 0 and ids[-1] < 248_320 and 65_536 < len(ids) < 100_000

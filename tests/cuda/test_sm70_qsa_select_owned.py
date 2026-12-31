@@ -13,7 +13,7 @@ STATUS, POSITION, LIVE_ROWS, ROW_OFFSET, INDEXER_OWNER, WORDS = 6, 7, 8, 13, 14,
 
 @pytest.fixture(scope='module')
 def native():
-    from tensorfold.cuda.sm70.family_native import extension
+    from providerone.cuda.sm70.family_native import extension
     return extension()
 
 
@@ -175,7 +175,7 @@ def test_graph_replay_reads_the_device_position(native):
 def test_scores_against_fp64_no_less_accurate_than_eager_long_context(native):
     """Above 4096 groups the eager owner scores with FP32 Torch matmuls; the captured scores must be no less
     accurate against an FP64 evaluation of the same expression (ReLU per head, sum over heads, / sqrt(dim))."""
-    from tensorfold.cuda.sm70 import family_ops
+    from providerone.cuda.sm70 import family_ops
 
     rows, groups = 5, 16384
     frame = Frame(rows, groups, seed=99)

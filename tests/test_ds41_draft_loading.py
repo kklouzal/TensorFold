@@ -7,8 +7,8 @@ import pytest
 
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.deepseek_v4.cuda import dspark_weights as draft
-from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+from providerone.families.deepseek_v4.cuda import dspark_weights as draft
+from providerone.families.deepseek_v4.cuda.weights import Geometry
 
 
 def test_ft_layout_matches_target_vocabulary_owner_and_trained_taps():

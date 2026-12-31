@@ -1,7 +1,7 @@
-# Universal EXL3 routed experts on CUDA (`tensorfold/cuda/exl3/experts.*`)
+# Universal EXL3 routed experts on CUDA (`providerone/cuda/exl3/experts.*`)
 
 For developers: how one kernel runs the EXL3 experts of any mixture-of-experts layer. It is the default path for EXL3 experts in Flash Next and
-GLM-5.3-Flash. The code is in `src/tensorfold/cuda/exl3/`: `experts.py`, `experts_grouped.cuh` and `experts_cb0.cu` to `experts_cb2.cu`.
+GLM-5.3-Flash. The code is in `src/providerone/cuda/exl3/`: `experts.py`, `experts_grouped.cuh` and `experts_cb0.cu` to `experts_cb2.cu`.
 
 One grouped trellis GEMV launch per projection runs a whole MoE layer's routed experts, where every expert
 matrix may have its own bit width (1 to 8 bits, half-bit widths included, e.g. 3.5) and the layer uses any of
@@ -11,7 +11,7 @@ the three EXL3 codebooks (`3inst`, `mcg`, `mul1`). Widths may differ inside one 
 [EXL3 weights](exl3.md) has the format and the dense linear layer.
 
 Speed of the experts of MiMo-V2.6-Flash-RL-EXL3 `2.50bpw` (`mul1`, experts at 2/3/4/5 bits) on one DGX Spark (GB10) without other work.
-Only these tensors were measured: TensorFold has no family that serves MiMo, and the measurement script was not kept. The two right columns are kernels
+Only these tensors were measured: ProviderOne has no family that serves MiMo, and the measurement script was not kept. The two right columns are kernels
 of ExLlamaV3, not of this repository. Medians of 5 reps x 30 iters x 2 sets, SM clock 2405-2489 MHz during the run. GB/s is over the
 distinct experts' trellis bytes actually read (gate + up + down) per call.
 

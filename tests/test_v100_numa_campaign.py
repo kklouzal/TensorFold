@@ -25,7 +25,7 @@ def inputs(monkeypatch, tmp_path):
     policy = root / 'seccomp'; policy.mkdir()
     data = {'baseline-seccomp.json': encode({'baseline': True}),
             'seccomp.json': encode({'defaultAction': 'SCMP_ACT_ERRNO'}),
-            'manifest.json': encode({'purpose': 'tensorfold-numa-local-rank-worker', 'provenance': {'captured': True}})}
+            'manifest.json': encode({'purpose': 'providerone-numa-local-rank-worker', 'provenance': {'captured': True}})}
     for name, value in data.items():
         (policy/name).write_bytes(value)
     calls = []
@@ -73,7 +73,7 @@ def test_numa_authority_mismatch_refuses_before_operator_creation(inputs, mutati
     elif mutation == 'extra-file':
         (Path(settings['numa']['seccomp_directory'])/'unexpected').write_bytes(b'bad')
     else:
-        data['manifest.json'] = encode({'purpose': 'tensorfold-numa-local-archive', 'provenance': {'captured': True}})
+        data['manifest.json'] = encode({'purpose': 'providerone-numa-local-archive', 'provenance': {'captured': True}})
         (Path(settings['numa']['seccomp_directory'])/'manifest.json').write_bytes(data['manifest.json'])
         settings['numa']['seccomp_manifest_sha256'] = hashlib.sha256(data['manifest.json']).hexdigest()
     with pytest.raises(ValueError):

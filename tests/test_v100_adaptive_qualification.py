@@ -11,7 +11,7 @@ from tools import v100_adaptive_qualification as qualification
 
 
 def stats(capacity=18, context=262144):
-    return {"object": "tensorfold.stats", "server": {"instance_id": "same-process"},
+    return {"object": "providerone.stats", "server": {"instance_id": "same-process"},
             "model": {"id": "target-revision", "context_length": context, "kv_dtype": "int8"},
             "capacity_plan": {"session_capacity": {"resident_capacity": capacity, "context_tokens": context,
                                                    "full_context_commitments": capacity},

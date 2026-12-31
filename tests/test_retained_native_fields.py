@@ -8,10 +8,10 @@ from types import SimpleNamespace
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.engine.model_identity import canonical_runtime_json
-from tensorfold.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog, RetentionError, RetainedCatalog
-from tensorfold.families.qwen4_exp.cuda.retained_parts import manifest_bound
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.engine.model_identity import canonical_runtime_json
+from providerone.families.qwen4_exp.cuda.retained_catalog import make_retention_catalog, RetentionError, RetainedCatalog
+from providerone.families.qwen4_exp.cuda.retained_parts import manifest_bound
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
 
 pytest_plugins = ("test_state_retention",)
 
@@ -77,7 +77,7 @@ def test_effective_chunk_drives_actual_bounded_copy_iteration(native_catalog):
 
 
 def test_manifest_source_slice_retires_before_next_slice_allocation(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retained_catalog
+    from providerone.families.qwen4_exp.cuda import retained_catalog
 
     class Slice(str):
         live = 0

@@ -18,7 +18,7 @@ class HCExportStagingTests(unittest.TestCase):
         from tests.test_bitblas_library import manifest
 
         frozen = root / "frozen"
-        relative = "src/tensorfold/cuda/sm70/bitblas_library.py"
+        relative = "src/providerone/cuda/sm70/bitblas_library.py"
         helper = frozen / "source" / relative
         helper.parent.mkdir(parents=True)
         helper.write_bytes((Path(campaign.__file__).parent.parent / relative).read_bytes())
@@ -36,7 +36,7 @@ class HCExportStagingTests(unittest.TestCase):
         return frozen, source, settings, profile
 
     def test_sealed_closure_uses_frozen_stdlib_validator_and_copies_readonly(self):
-        from tensorfold.cuda.sm70 import bitblas_library
+        from providerone.cuda.sm70 import bitblas_library
 
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -90,7 +90,7 @@ class HCExportStagingTests(unittest.TestCase):
                 elif defect == "seal":
                     profile["preparation"]["dense_projections"]["manifest_sha256"] = "0" * 64
                 else:
-                    helper = frozen / "source/src/tensorfold/cuda/sm70/bitblas_library.py"
+                    helper = frozen / "source/src/providerone/cuda/sm70/bitblas_library.py"
                     helper.chmod(0o644)
                     helper.write_text("raise AssertionError('changed validator executed')")
                 with self.assertRaises(ValueError):
@@ -192,7 +192,7 @@ class ApplicationWheelTests(unittest.TestCase):
     def test_application_wheel_refuses_a_retired_module(self):
         with tempfile.TemporaryDirectory() as temporary:
             source = Path(temporary)
-            python = source / "src/tensorfold/__init__.py"
+            python = source / "src/providerone/__init__.py"
             native = python.parent / "_fd_owner.c"
             python.parent.mkdir(parents=True)
             python.write_text('"""Current application source."""\n')
@@ -203,18 +203,18 @@ class ApplicationWheelTests(unittest.TestCase):
             for name in notices:
                 (source / name).write_text("Attribution fixture.\n")
 
-            wheel = source / "tensorfold-0.6.6-cp315-abi3-linux_x86_64.whl"
+            wheel = source / "providerone-0.6.6-cp315-abi3-linux_x86_64.whl"
             with ZipFile(wheel, "w") as archive:
-                archive.write(python, "tensorfold/__init__.py")
+                archive.write(python, "providerone/__init__.py")
                 archive.writestr(campaign._STABLE_FD_OWNER, b"native artifact fixture")
                 for name in notices:
-                    archive.write(source / name, f"tensorfold-0.6.6.dist-info/licenses/{name}")
+                    archive.write(source / name, f"providerone-0.6.6.dist-info/licenses/{name}")
             receipt = campaign.validate_wheel(wheel, source)
-            self.assertEqual(set(receipt["members"]), {"tensorfold/__init__.py", campaign._STABLE_FD_OWNER})
+            self.assertEqual(set(receipt["members"]), {"providerone/__init__.py", campaign._STABLE_FD_OWNER})
 
             with ZipFile(wheel, "a") as archive:
-                archive.writestr("tensorfold/control/launchd.py", '"""Retired entry point."""\n')
-            with self.assertRaisesRegex(ValueError, "differs from canonical source: tensorfold/control/launchd.py"):
+                archive.writestr("providerone/control/launchd.py", '"""Retired entry point."""\n')
+            with self.assertRaisesRegex(ValueError, "differs from canonical source: providerone/control/launchd.py"):
                 campaign.validate_wheel(wheel, source)
 
 
@@ -251,13 +251,13 @@ class ModelArmTests(unittest.TestCase):
     def settings(self):
         return {"gpus": [str(i) for i in range(8)], "models_root": "/models", "target": "target.gguf",
                 "mtp": "mtp.gguf", "profile_manifest": "/operator/profile.json", "matrix_plan": "/operator/matrix.json",
-                "cache": "/cache", "gu": "incumbent", "down": "tensorfold", "device_budget_bytes": 117976064,
+                "cache": "/cache", "gu": "incumbent", "down": "providerone", "device_budget_bytes": 117976064,
                 "global_host_bytes": 67108864, "max_waiting_input_bytes": 226493088,
                 "prefill_rows": 4096, "execution_rows": 120, "mtp_confidence": .7,
-                "graphs": True, "iq2_source": "active-frame", "prefill_method": "tensorfold"}
+                "graphs": True, "iq2_source": "active-frame", "prefill_method": "providerone"}
 
     def plan(self):
-        return {"schema": "tensorfold.phase-matrix-plan-v1", "profile": "q8", "admin_cap": 24,
+        return {"schema": "providerone.phase-matrix-plan-v1", "profile": "q8", "admin_cap": 24,
                 "context": 262144, "model": "comparison"}
 
     def test_complete_incumbent_uses_original_chain_and_requested_MTP4_graphs(self):
@@ -284,7 +284,7 @@ class ModelArmTests(unittest.TestCase):
             campaign.model_arguments({**settings, "unknown_setting": True}, self.plan())
 
     def test_raw_candidate_is_explicit_and_smoke_cannot_enter_timing_observer(self):
-        settings = {**self.settings(), "gu": "tensorfold-fp32-epilogue", "down": "onecat-q8-slots",
+        settings = {**self.settings(), "gu": "providerone-fp32-epilogue", "down": "onecat-q8-slots",
                     "iq2_source": "raw", "graphs": False, "prefill_method": "candidate"}
         argv = campaign.model_arguments(settings, self.plan(), smoke_only=True)
         self.assertNotIn("--benchmark-plan", argv)
@@ -294,13 +294,13 @@ class ModelArmTests(unittest.TestCase):
         self.assertEqual(argv[argv.index("--onecat-prefill-method") + 1], "candidate")
 
     def test_incumbent_cannot_silently_select_approximate_down(self):
-        with self.assertRaisesRegex(ValueError, "complete TensorFold"):
+        with self.assertRaisesRegex(ValueError, "complete ProviderOne"):
             campaign.model_arguments({**self.settings(), "down": "onecat-q8-slots"}, self.plan())
 
     def test_incumbent_prefill_stays_separate_from_explicit_candidate_prefill(self):
-        with self.assertRaisesRegex(ValueError, "retain TensorFold prefill"):
+        with self.assertRaisesRegex(ValueError, "retain ProviderOne prefill"):
             campaign.model_arguments({**self.settings(), "prefill_method": "candidate"}, self.plan())
-        argv = campaign.model_arguments({**self.settings(), "gu": "tensorfold", "prefill_method": "candidate"}, self.plan())
+        argv = campaign.model_arguments({**self.settings(), "gu": "providerone", "prefill_method": "candidate"}, self.plan())
         self.assertEqual(argv[argv.index("--onecat-prefill-method") + 1], "candidate")
 
 
@@ -308,11 +308,11 @@ class GraphUseTests(unittest.TestCase):
     def prepare(self, root, *, graphs=True):
         directory = root / "qualification"
         directory.mkdir()
-        files = {"engine": "src/tensorfold/families/qwen4_exp/cuda/engine.py",
+        files = {"engine": "src/providerone/families/qwen4_exp/cuda/engine.py",
                  "observer_tool": "tools/v100_owned_qualification.py"}
         if graphs:
-            files.update(graph_controller="src/tensorfold/families/qwen4_exp/cuda/multi_graphs.py",
-                         graph_policy="src/tensorfold/families/qwen4_exp/cuda/exact_graphs.py")
+            files.update(graph_controller="src/providerone/families/qwen4_exp/cuda/multi_graphs.py",
+                         graph_policy="src/providerone/families/qwen4_exp/cuda/exact_graphs.py")
         sources = {key: "a" * 64 for key in files}
         for rank in range(8):
             startup = directory / f"rank-{rank}.json"
@@ -321,15 +321,15 @@ class GraphUseTests(unittest.TestCase):
             if graphs:
                 use.update(capture_during_serving=False, serving_hits={"verify": 2, "mtp": 4},
                            serving_misses={"verify": 0, "mtp": 0})
-            record = {"schema": "tensorfold.graph-use-rank-v1", "rank": rank, "world": 8,
+            record = {"schema": "providerone.graph-use-rank-v1", "rank": rank, "world": 8,
                       "closed": True, "failed": False, "mtp_depth": 4, "mtp_active": True,
                       "primary_error_type": None, "snapshot_error_type": None, "runtime_sources": sources,
                       "startup_receipt_sha256": campaign.identity(startup)["sha256"], "graph_use": use,
                       "selector": {"gu": "incumbent", "grouped_gate_up_rows": 4,
-                                   "down": "tensorfold", "iq2_source": "not-applicable", "prefill_method": "tensorfold"}}
+                                   "down": "providerone", "iq2_source": "not-applicable", "prefill_method": "providerone"}}
             (directory / f"graph-use-rank-{rank}.json").write_text(json.dumps(record))
         return {"files": {name: {"sha256": "a" * 64} for name in files.values()}}, {
-            "graphs": graphs, "gu": "incumbent", "down": "tensorfold", "iq2_source": "active-frame", "prefill_method": "tensorfold"}
+            "graphs": graphs, "gu": "incumbent", "down": "providerone", "iq2_source": "active-frame", "prefill_method": "providerone"}
 
     def test_all_eight_actual_serving_roles_are_required_separately_from_startup(self):
         with tempfile.TemporaryDirectory() as temporary:
@@ -361,7 +361,7 @@ class GraphUseTests(unittest.TestCase):
 
 class BindingValidationTests(unittest.TestCase):
     def fixture(self):
-        manifest = {'schema': 'tensorfold.execution-profile-manifest', 'version': 1,
+        manifest = {'schema': 'providerone.execution-profile-manifest', 'version': 1,
                     'artifacts': {'target/a.gguf': {'size': 100, 'sha256': 'a' * 64},
                                   'metadata/tokenizer.json': {'size': 23, 'sha256': 'b' * 64}}}
         def digest(value):
@@ -468,7 +468,7 @@ class CommitDiagnosticTests(unittest.TestCase):
             root = Path(temporary)
             (root / 'qualification').mkdir()
             for rank in range(8):
-                record = {'schema': 'tensorfold.commit-batch-diagnostic-v1', 'rank': rank, 'world': 8,
+                record = {'schema': 'providerone.commit-batch-diagnostic-v1', 'rank': rank, 'world': 8,
                           'closed': True, 'complete': True, 'failure': None, 'engine_closed': True,
                           'engine_aborted': False, 'diagnostic_only': True, 'P3_valid': False,
                           'columns': list(COLUMNS), 'observer_source_sha256': 'a' * 64,
@@ -549,7 +549,7 @@ class FiniteSmokeCoverageTests(unittest.TestCase):
                 ids = list(range(2 if continuation_short else 16))
                 if continuation_drift and body['draft']:
                     ids[-1] += 1
-            payload = {'choices': [{'message': {'content': content}}], 'tensorfold': {'token_ids': ids}}
+            payload = {'choices': [{'message': {'content': content}}], 'providerone': {'token_ids': ids}}
             return io.BytesIO(json.dumps(payload).encode())
         with patch('urllib.request.urlopen', side_effect=respond), patch('sys.argv', ['python', 'fixture-model']), \
                 patch.object(Path, 'write_text', side_effect=lambda value: publications.append(json.loads(value))), \

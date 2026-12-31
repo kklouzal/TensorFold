@@ -7,9 +7,9 @@ import numpy as np
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import triton_driver
-from tensorfold.families.qwen4_exp.cuda import glue
-from tensorfold.families.qwen4_exp.cuda.engine import STARTUP_SECONDS
+from providerone.cuda.sm70 import triton_driver
+from providerone.families.qwen4_exp.cuda import glue
+from providerone.families.qwen4_exp.cuda.engine import STARTUP_SECONDS
 from test_flashnext_moe_partial import fused_partial, partial_case
 
 pytestmark = pytest.mark.skipif(

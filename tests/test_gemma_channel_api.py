@@ -126,7 +126,7 @@ def test_strict_final_parser_uses_routed_answer_even_without_sampler_grammar(tmp
 @pytest.mark.parametrize('headers', [(), ('<|tool_call>call:other{',), ('<|tool_call>call:echo{',)])
 @pytest.mark.parametrize('quoted', [False, True])
 def test_native_boundary_shields_only_quoted_tool_values_independent_of_names(headers, quoted):
-    from tensorfold.engine.grammar import AnswerBoundary
+    from providerone.engine.grammar import AnswerBoundary
     prefix = '<|tool_call>call:echo{x:' + ('<|"|>literal ' if quoted else '0,')
     pieces = {1: prefix, 101: '<channel|>'}
     boundary = AnswerBoundary(None, think_end=101, think_starts=(100,), thought_open=True,
@@ -153,7 +153,7 @@ def test_implicit_unknown_prompt_header_owns_the_generated_body(tmp_path, channe
     '<|tool_<|channel>thought\nR<channel|>call>hello',
 ])
 def test_partial_fragments_at_native_boundary_never_retract_streamed_fields(tmp_path, raw):
-    from tensorfold.server.gemma_values import split_gemma_thinking
+    from providerone.server.gemma_values import split_gemma_thinking
     expected_reason, expected_answer = split_gemma_thinking(raw, finished=True, allow_tool_calls=False)
     instance = replay(tmp_path, raw)
     deltas = []
@@ -209,7 +209,7 @@ def test_raw_completion_ending_inside_an_open_thought_keeps_the_holdback(tmp_pat
 
 
 def test_raw_prompt_channel_detection_uses_real_tokens_and_a_short_header():
-    from tensorfold.server.gemma_values import prompt_ids_open_thought
+    from providerone.server.gemma_values import prompt_ids_open_thought
     from tests.test_gemma_api_contract import GemmaTokenizer
 
     tok = GemmaTokenizer()

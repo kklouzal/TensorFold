@@ -1,4 +1,4 @@
-"""Test oracle: the decode index pipeline's kernels as they were before the 2026-12-05 occupancy changes (TensorFold
+"""Test oracle: the decode index pipeline's kernels as they were before the 2026-12-05 occupancy changes (ProviderOne
 python-0.6 af01a846, verbatim apart from the wrapper names below), kept to prove the replacements bit-exact.
 
 - ``_shard_scores`` / ``shard_scores``: index_shard's position-sharded scores, 4 key blocks per program;
@@ -12,11 +12,11 @@ python-0.6 af01a846, verbatim apart from the wrapper names below), kept to prove
 
 import torch
 
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels.attention_ops import _e2m1_bits
-from tensorfold.families.deepseek_v4.cuda.kernels.index_topk import index_topk_parallel, score_rows
-from tensorfold.families.deepseek_v4.cuda.kernels.mu_reindex import LOG, query_heads, select_ranked
-from tensorfold.families.deepseek_v4.cuda.kernels.triton_utils import fma_dot, jit, tl, triton
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels.attention_ops import _e2m1_bits
+from providerone.families.deepseek_v4.cuda.kernels.index_topk import index_topk_parallel, score_rows
+from providerone.families.deepseek_v4.cuda.kernels.mu_reindex import LOG, query_heads, select_ranked
+from providerone.families.deepseek_v4.cuda.kernels.triton_utils import fma_dot, jit, tl, triton
 
 WORLD = 8
 BN = 64
@@ -129,7 +129,7 @@ def _rx_scores(
     * CB + j % CB. Per key block: local_mu_packed._pk_index_scores' arithmetic
     verbatim (unscaled E2M1 FP16 keys, one dot per 32-group, FP32 power-of-two
     scaling, FP16 round, ReLU, x weight, FP16 round, head sum, FP16 store).
-    TensorFold: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
+    ProviderOne: head h's query row is q + t * Q_ROW + (h // HR) * Q_GROUP + (h % HR) * 128 (its weight likewise
     in w), so the all-gathered per-rank head groups are read in place; FILL stores -inf at every slot the
     scores do not cover (dead slots and dead rows) instead of leaving it unset."""
     t, part = tl.program_id(0), tl.program_id(1)

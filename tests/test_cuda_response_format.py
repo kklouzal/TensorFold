@@ -8,10 +8,10 @@ import threading
 
 import pytest
 
-from tensorfold.cuda import server
-from tensorfold.cuda.chat_template import ChatTemplate
-from tensorfold.engine import grammar
-from tensorfold.server.errors import RequestError
+from providerone.cuda import server
+from providerone.cuda.chat_template import ChatTemplate
+from providerone.engine import grammar
+from providerone.server.errors import RequestError
 from tests.test_cuda_admission import http_server, post
 from tests.test_cuda_request_policy import TextTokenizer
 
@@ -211,7 +211,7 @@ def _logits(path: tuple[int, ...]):
 def _choose(values, position: int, sampling) -> int:
     import numpy as np
 
-    from tensorfold.engine.exact_sampling import choose_rows
+    from providerone.engine.exact_sampling import choose_rows
 
     if sampling is None:
         return int(np.argmax(values))
@@ -281,7 +281,7 @@ def _drafted(c, prompt: tuple[int, ...], count: int, sampling, rng: random.Rando
 def test_drafted_constrained_replies_equal_serial_ones(grammars, seed):
     """Windows, masks and the accepted paths of random trees give the serial reply, token for token."""
 
-    from tensorfold.engine.exact_sampling import Sampling
+    from providerone.engine.exact_sampling import Sampling
 
     sampling = None if seed is None else Sampling(seed, 1.0, 20, 0.95)
     rng = random.Random(seed or 0)
@@ -439,7 +439,7 @@ def test_without_xgrammar_a_structured_request_is_refused_with_the_install_hint(
     app = _app(tmp_path, engine)
     with http_server(app) as port:
         status, text = post(port, _body(False, response_format={"type": "json_object"}), True)
-        assert status == 400 and "pip install 'tensorfold[grammar]'" in json.loads(text)["error"]["message"]
+        assert status == 400 and "pip install 'providerone[grammar]'" in json.loads(text)["error"]["message"]
         status, text = post(port, _body(False), True)            # plain requests are served as before
         assert status == 200
     assert [call["constraint"] for call in engine.calls] == [None]

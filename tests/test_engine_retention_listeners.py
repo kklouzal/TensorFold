@@ -13,9 +13,9 @@ from types import SimpleNamespace
 import pytest
 pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
-from tensorfold.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
-from tensorfold.server.api_records import ApiRecordStore
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.retention_policy import RetentionPolicy
+from providerone.server.api_records import ApiRecordStore
 from test_api_records import begin, limits, response
 
 
@@ -88,8 +88,8 @@ def commit(store, identifier):
 
 def construct_from_canonical_branch(engine, bind, *, native=None, native_host_bytes=0):
     """Execute the real post-warm catalog branch, without a fake model load."""
-    from tensorfold.families.qwen4_exp.cuda import engine as source
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import retention_header_resources
+    from providerone.families.qwen4_exp.cuda import engine as source
+    from providerone.families.qwen4_exp.cuda.retention_resources import retention_header_resources
 
     parsed = ast.parse(Path(source.__file__).read_text())
     cls = next(node for node in parsed.body if isinstance(node, ast.ClassDef) and node.name == "FlashNextEngine")
@@ -139,7 +139,7 @@ def test_one_real_store_binding_routes_a_b_unavailable_a_without_rebinding(engin
 
 
 def test_real_partial_factory_never_becomes_notification_target(engine, store, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda.retained_catalog import RetainedCatalog
+    from providerone.families.qwen4_exp.cuda.retained_catalog import RetainedCatalog
 
     first = Catalog()
     publish(engine, first)
@@ -170,7 +170,7 @@ def test_real_partial_factory_never_becomes_notification_target(engine, store, m
 
 
 def test_failed_decoder_binding_leaves_only_the_cleanup_journal(engine, store, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retained_catalog
+    from providerone.families.qwen4_exp.cuda import retained_catalog
 
     first = Catalog()
     publish(engine, first)
@@ -199,7 +199,7 @@ def test_failed_decoder_binding_leaves_only_the_cleanup_journal(engine, store, m
 
 
 def test_canonical_factory_publishes_only_after_decoder_binding(engine, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retained_catalog
+    from providerone.families.qwen4_exp.cuda import retained_catalog
 
     candidate, events = Catalog(), []
 
@@ -221,7 +221,7 @@ def test_canonical_factory_publishes_only_after_decoder_binding(engine, monkeypa
 
 
 def test_canonical_factory_preserves_paid_native_protocol_bounds(engine, monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import retained_catalog
+    from providerone.families.qwen4_exp.cuda import retained_catalog
 
     candidate = Catalog()
 

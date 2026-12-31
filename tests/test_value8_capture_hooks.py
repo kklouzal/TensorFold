@@ -6,8 +6,8 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cuda.sm70.gdn_value8 import Prepared, Workspace
-from tensorfold.families.qwen4_exp.cuda import exact_graphs, forward, gdn_multi, multi, owned_experts
+from providerone.cuda.sm70.gdn_value8 import Prepared, Workspace
+from providerone.families.qwen4_exp.cuda import exact_graphs, forward, gdn_multi, multi, owned_experts
 
 
 def weights():
@@ -135,7 +135,7 @@ def test_only_exact_target_capture_selects_value8_other_gdn_paths_stay_old(monke
 
 def test_value8_replay_uses_one_existing_frame_gate_not_one_per_layer(monkeypatch):
     from tests.test_flashnext_exact_graphs import owner
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     graph, (state, _) = owner()
     graph.native_gdn_capture, graph.value8_prepared = True, object()
@@ -157,7 +157,7 @@ def test_value8_replay_uses_one_existing_frame_gate_not_one_per_layer(monkeypatc
 
 
 def test_value8_actual_segments_must_match_staged_native_frame_before_entry_or_replay(monkeypatch):
-    from tensorfold.families.qwen4_exp.cuda import compact_indexer
+    from providerone.families.qwen4_exp.cuda import compact_indexer
 
     graph, b, states, _ = graph_fixture(monkeypatch)
     graph.preparing = True
@@ -175,7 +175,7 @@ def test_value8_actual_segments_must_match_staged_native_frame_before_entry_or_r
 
 def test_capture_failure_clears_value8_and_exact_flags_while_retaining_plan_owners(monkeypatch):
     from tests.test_flashnext_exact_graphs import owner
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
 
     graph, (state, _) = owner()
     graph.preparing, graph.value8_prepared = True, object()
@@ -210,7 +210,7 @@ def test_capture_failure_clears_value8_and_exact_flags_while_retaining_plan_owne
 @pytest.mark.parametrize('failure_stage', [None, 'pending', 'published'])
 def test_pending_and_published_graphs_retire_before_all_value8_bindings_release(monkeypatch, failure_stage):
     from tests.test_flashnext_exact_graphs import owner
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
 
     graph, _ = owner()
     outer = graph.owner
@@ -243,7 +243,7 @@ def test_pending_and_published_graphs_retire_before_all_value8_bindings_release(
 @pytest.mark.parametrize('fault', ['post-return-fence', 'binding-publication'])
 def test_returned_pieces_remain_in_explicit_close_journal_across_transfer_failures(monkeypatch, fault):
     from tests.test_flashnext_exact_graphs import owner
-    from tensorfold.families.qwen4_exp.cuda import multi_graphs
+    from providerone.families.qwen4_exp.cuda import multi_graphs
 
     graph, (state, _) = owner()
     outer, source = graph.owner, graph.dec.buf

@@ -17,15 +17,15 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from tensorfold.cuda.sm70 import ds41_dense as dense
-from tensorfold.families.deepseek_v4.cuda.staging import Staging
-from tensorfold.families.deepseek_v4.cuda.weights import TP, Loader, Shards
+from providerone.cuda.sm70 import ds41_dense as dense
+from providerone.families.deepseek_v4.cuda.staging import Staging
+from providerone.families.deepseek_v4.cuda.weights import TP, Loader, Shards
 
 sys.path.insert(0, str(Path(__file__).parent))
 from test_ds41_dense import ggml_fp32  # noqa: E402
 
 RANK, LAYERS = 3, 6
-MODEL = Path(os.environ.get("TENSORFOLD_DS41_MODEL", "")) / "config.json"       # the served model directory
+MODEL = Path(os.environ.get("PROVIDERONE_DS41_MODEL", "")) / "config.json"       # the served model directory
 DECODE = (1, 2, 3, 4, 5, 6, 7, 8, 16, 24, 32)
 PREFILL = (64, 128, 256, 512, 2048, 8192)
 # name -> (tensors, slice kind) ; same-input tensors form one group (one launch)
@@ -190,7 +190,7 @@ def main(out_path):
 
 def gate_check(loader, device):
     try:
-        from tensorfold.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
+        from providerone.families.deepseek_v4.cuda.kernels.mhc import fp32_projection
     except ImportError as error:
         return {"skipped": str(error)}
     result = {}

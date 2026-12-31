@@ -3,9 +3,9 @@ from copy import deepcopy
 
 import pytest
 
-from tensorfold.server import responses_translate as rt
-from tensorfold.server.errors import CapacityError, RequestError
-from tensorfold.server.messages import normalize_messages
+from providerone.server import responses_translate as rt
+from providerone.server.errors import CapacityError, RequestError
+from providerone.server.messages import normalize_messages
 
 
 CALL = {"id": "call_actual", "type": "function", "function": {"name": "lookup", "arguments": "{\"q\":1}"}}
@@ -116,8 +116,8 @@ def test_actual_missing_call_id_refuses_instead_of_uuid_fallback(monkeypatch):
 
 
 def test_stored_history_and_durable_normalizer_roundtrip_keep_identical_chat(tmp_path):
-    from tensorfold.server.responses import Store
-    from tensorfold.server.api_records import ApiRecordStore
+    from providerone.server.responses import Store
+    from providerone.server.api_records import ApiRecordStore
     from test_api_records import limits
     reply = interleaved_reply()
     final = reply.finish("stop", None)

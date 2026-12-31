@@ -1,5 +1,5 @@
 {
-  "schema": "tensorfold.v100-triton-runtime-profile-input",
+  "schema": "providerone.v100-triton-runtime-profile-input",
   "version": 2,
   "name": "sm70-triton32-v1",
   "from_triton": "3.9.0",

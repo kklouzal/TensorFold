@@ -2,7 +2,7 @@
 
 import pytest
 
-from tensorfold.cuda.sm70.attention_native import workspace_bytes
+from providerone.cuda.sm70.attention_native import workspace_bytes
 
 
 @pytest.mark.parametrize("geometry,expected", [

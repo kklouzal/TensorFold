@@ -4,8 +4,8 @@ from pathlib import Path
 
 import pytest
 
-from tensorfold import cli
-from tensorfold import offline_quantization
+from providerone import cli
+from providerone import offline_quantization
 
 
 def test_quantize_plan_prints_machine_readable_unexecuted_plan(monkeypatch, capsys):

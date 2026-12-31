@@ -12,15 +12,15 @@ import sys
 from pathlib import Path
 
 
-def create_capability(method, *, device_budget_bytes=None, global_host_bytes=None, down_method="tensorfold",
-                      iq2_source="active-frame", prefill_method="tensorfold"):
+def create_capability(method, *, device_budget_bytes=None, global_host_bytes=None, down_method="providerone",
+                      iq2_source="active-frame", prefill_method="providerone"):
     """Return the actual typed selector; old-image baseline imports nothing new."""
     if method is None:
-        if (device_budget_bytes is not None or global_host_bytes is not None or down_method != "tensorfold"
-                or iq2_source != "active-frame" or prefill_method != "tensorfold"):
+        if (device_budget_bytes is not None or global_host_bytes is not None or down_method != "providerone"
+                or iq2_source != "active-frame" or prefill_method != "providerone"):
             raise ValueError("1Cat budgets require an explicit method")
         return None
-    from tensorfold.families.qwen4_exp.cuda.onecat_experts import OneCatGU
+    from providerone.families.qwen4_exp.cuda.onecat_experts import OneCatGU
 
     return OneCatGU(method, device_budget_bytes, global_host_bytes, down_method=down_method,
                     iq2_source=iq2_source, prefill_method=prefill_method)
@@ -59,8 +59,8 @@ def _unrequested(engine):
     plans = (plan, meta.get("owned_expert_plan"))
     def selected(value):
         return type(value).__module__ in (
-            "tensorfold.families.qwen4_exp.cuda.onecat_experts",
-            "tensorfold.families.qwen4_exp.cuda.onecat_frame_experts")
+            "providerone.families.qwen4_exp.cuda.onecat_experts",
+            "providerone.families.qwen4_exp.cuda.onecat_frame_experts")
 
     if (getattr(engine, "_onecat_owner", None) is not None
             or meta.get("onecat_experts") is not None or "onecat_gu_weights" in capacity
@@ -78,8 +78,8 @@ def _unrequested(engine):
 
 
 def _down_scratch_receipt(engine, capability):
-    from tensorfold.cuda.sm70.onecat_moe_down import scratch_layout
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Arena
+    from providerone.cuda.sm70.onecat_moe_down import scratch_layout
+    from providerone.families.qwen4_exp.cuda.owned_experts import Arena
 
     roles = {"decode": engine.multi.buf, "prefill": engine.multi.pbuf}
     if engine.w.mtp is not None:
@@ -126,7 +126,7 @@ def _graph_receipt(engine):
         if requested:
             raise ValueError("requested candidate graphs were not prepared")
         return {"requested": False, "prepared": False}
-    from tensorfold.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
+    from providerone.families.qwen4_exp.cuda.multi_graphs import RoundGraphs
 
     if (type(graphs) is not RoundGraphs or graphs.dec is not engine.multi or graphs.admitted is not True
             or graphs.failure is not None):
@@ -159,11 +159,11 @@ def bound_receipt(engine, capability):
     """
     if capability is None:
         return _unrequested(engine)
-    from tensorfold.families.qwen4_exp.cuda import onecat_experts as api
-    from tensorfold.families.qwen4_exp.cuda import onecat_frame_experts as frame_api
-    from tensorfold.families.qwen4_exp.cuda.owned_experts import Plan
-    from tensorfold.families.qwen4_exp.expert_partition import ExpertPartition
-    from tensorfold.cuda.sm70.onecat_gpu_packing import layout
+    from providerone.families.qwen4_exp.cuda import onecat_experts as api
+    from providerone.families.qwen4_exp.cuda import onecat_frame_experts as frame_api
+    from providerone.families.qwen4_exp.cuda.owned_experts import Plan
+    from providerone.families.qwen4_exp.expert_partition import ExpertPartition
+    from providerone.cuda.sm70.onecat_gpu_packing import layout
 
     if type(capability) is not api.OneCatGU:
         raise TypeError("actual typed OneCatGU capability required")
@@ -185,17 +185,17 @@ def bound_receipt(engine, capability):
         raise ValueError("1Cat frame Engine/Plan/owner differs from its adopted request")
     mtp = None
     if w.mtp is not None:
-        from tensorfold.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
-        from tensorfold.families.qwen4_exp.cuda.owned_experts import POLICY as owned_policy
+        from providerone.families.qwen4_exp.cuda.gguf_weights import GGUFExperts
+        from providerone.families.qwen4_exp.cuda.owned_experts import POLICY as owned_policy
 
         bank = w.mtp.layer.moe.experts
         if (type(bank) is not GGUFExperts or bank.partition != plan.partition
                 or bank.implementation != owned_policy or bank._owned_expert_plan is not plan
-                or bank._owned_expert_role != "tensorfold-fp32-mtp"
+                or bank._owned_expert_role != "providerone-fp32-mtp"
                 or getattr(bank, "_onecat_provider", None) is not None
-                or engine.multi.owned_expert_resources.get("mtp_expert_implementation") != "tensorfold-fp32"):
-            raise ValueError("1Cat target selection altered the original TensorFold FP32 MTP provider")
-        mtp = {"banks": 1, "depth": engine.depth, "implementation": "tensorfold-fp32",
+                or engine.multi.owned_expert_resources.get("mtp_expert_implementation") != "providerone-fp32"):
+            raise ValueError("1Cat target selection altered the original ProviderOne FP32 MTP provider")
+        mtp = {"banks": 1, "depth": engine.depth, "implementation": "providerone-fp32",
                "role": bank._owned_expert_role, "target_selector_applies": False}
     if (len(w.layers) != 48 or len(owner.bound) != 48 or any(v is not True for v in owner.bound)
             or len(owner.descriptors) != 48 or set(owner.views) != {18, 21, 22, 23}
@@ -207,15 +207,15 @@ def bound_receipt(engine, capability):
             "loading_phase_before", "loading_phase_after", "phase_scope", "closed", "enabled"}:
         raise ValueError("1Cat frame requires its actual owner schema, not retained planes")
     profile = record["profile"]
-    onecat_gu = capability.method != "tensorfold"
+    onecat_gu = capability.method != "providerone"
     frame_bytes, lookup_bytes = (117964800, 11264) if onecat_gu else (0, 0)
     expected_tables = ["empty", "iq2", "iq3"] if onecat_gu else []
     expected = {"policy": frame_api.POLICY, "pin": api.PIN, "method": capability.method,
         "down_method": capability.down_method,
         "iq2_source": capability.iq2_source,
         "prefill_method": capability.prefill_method,
-        "down_format_policy": {"20": capability.down_method, "42": "tensorfold"},
-        "mtp_provider": "tensorfold-fp32-mtp",
+        "down_format_policy": {"20": capability.down_method, "42": "providerone"},
+        "mtp_provider": "providerone-fp32-mtp",
         "banks": 48, "decode_rows_limit": 32, "output_kind": "unweighted-slots",
         "additional_device_bytes": frame_bytes + lookup_bytes,
         "additional_device_scope": "persistent mutable execution frame; additive resident credit, not immutable weights",
@@ -233,7 +233,7 @@ def bound_receipt(engine, capability):
         "q8_down_module": None if owner.q8_down is None else owner.q8_down.module.__name__}
     if (not _same(profile, expected) or not _same(engine.capacity_plan.get("onecat_gu_weights"), profile)
             or not _same(engine.multi.owned_expert_resources.get("onecat_weight_residency"), profile)
-            or record["schema"] != "tensorfold.onecat-active-frame-owner-v1"
+            or record["schema"] != "providerone.onecat-active-frame-owner-v1"
             or record["partition"] != plan.partition.identity()
             or record["enabled"] is not True or record["closed"] is not False
             or record["phase_scope"] != "whole raw weight load/frame allocation, not exact allocator overhead"
@@ -258,7 +258,7 @@ def bound_receipt(engine, capability):
                 raise ValueError("1Cat requires its actual per-format frame views")
             if not onecat_gu:
                 if output.codes is not None or output.scales is not None:
-                    raise ValueError("TensorFold GU must not retain unrequested packed planes")
+                    raise ValueError("ProviderOne GU must not retain unrequested packed planes")
                 continue
             for tensor, shape in ((output.codes, facts["codes_shape"]), (output.scales, facts["scales_shape"])):
                 if (tuple(tensor.shape) != shape or str(tensor.dtype) != "torch.uint8"
@@ -272,7 +272,7 @@ def bound_receipt(engine, capability):
         table = owner.tables[group]
         if not onecat_gu:
             if table is not None:
-                raise ValueError("TensorFold GU must not retain unrequested lookup tables")
+                raise ValueError("ProviderOne GU must not retain unrequested lookup tables")
             continue
         if (table.numel() != size or table.device != owner.device or str(table.dtype) != "torch.uint8"
                 or not table.is_contiguous() or size and table.untyped_storage().data_ptr() == pointer):
@@ -326,18 +326,18 @@ def bound_receipt(engine, capability):
                "down": _origin(owner.down.module), "packer": _origin(owner.packer.module) if onecat_gu else None,
                "raw_iq2_gate_up": None if owner.raw_iq2_gu is None else _origin(owner.raw_iq2_gu.module),
                "q8_down": None if owner.q8_down is None else _origin(owner.q8_down.module)}
-    prefixes = [("gate_up", "tf_onecat_gu_" if onecat_gu else "tf_gguf_"), ("down", "tf_gguf_")]
+    prefixes = [("gate_up", "p1_onecat_gu_" if onecat_gu else "p1_gguf_"), ("down", "p1_gguf_")]
     if onecat_gu:
-        prefixes.append(("packer", "tf_onecat_pack_"))
+        prefixes.append(("packer", "p1_onecat_pack_"))
     if owner.q8_down is not None:
-        prefixes.append(("q8_down", "tf_onecat_down_"))
+        prefixes.append(("q8_down", "p1_onecat_down_"))
     if owner.raw_iq2_gu is not None:
-        prefixes.append(("raw_iq2_gate_up", "tf_onecat_gu_"))
+        prefixes.append(("raw_iq2_gate_up", "p1_onecat_gu_"))
     for field, prefix in prefixes:
         if not origins[field]["module"].startswith(prefix):
             raise ValueError("1Cat frame native module locator differs")
     down_scratch = _down_scratch_receipt(engine, capability)
-    return {"schema": "tensorfold.private-onecat-frame-binding-v1", "rank": engine.rank, "world": engine.tp,
+    return {"schema": "providerone.private-onecat-frame-binding-v1", "rank": engine.rank, "world": engine.tp,
             "status": "prepared-execution-eligible", "record": deepcopy(record), "origins": origins,
             "mtp": mtp,
             "down_scratch": down_scratch,

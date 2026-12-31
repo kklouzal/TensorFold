@@ -6,11 +6,11 @@ from collections import deque
 
 import pytest
 
-from tensorfold.cuda.output_mailbox import OutputMailbox
-from tensorfold.cuda.scheduler import Scheduler, Waiting
-from tensorfold.cuda.streams import Stream
-from tensorfold.server.errors import CapacityError
-from tensorfold.server.request_limits import RequestLimit
+from providerone.cuda.output_mailbox import OutputMailbox
+from providerone.cuda.scheduler import Scheduler, Waiting
+from providerone.cuda.streams import Stream
+from providerone.server.errors import CapacityError
+from providerone.server.request_limits import RequestLimit
 
 
 def test_full_reply_backlog_keeps_progress_and_terminal_in_reserved_cells():

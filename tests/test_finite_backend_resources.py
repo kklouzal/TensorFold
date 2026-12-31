@@ -8,9 +8,9 @@ import pytest
 pytest.importorskip("torch")
 pytest.importorskip("tokenizers")
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.server.request_limits import RequestLimit
-from tensorfold.families.qwen4_exp.cuda.retention_resources import (
+from providerone.cuda.scheduler import Scheduler
+from providerone.server.request_limits import RequestLimit
+from providerone.families.qwen4_exp.cuda.retention_resources import (
     FiniteBackendCaller, finalize_backend_resources,
 )
 from tests.test_cuda_retention_resources import catalog, selected_tokenizer
@@ -28,7 +28,7 @@ def owners():
 
 
 def test_finite_caller_has_distinct_real_admitted_role_without_http_zero_limits(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     selected, scheduler, limit, caller = owners()
     calls = []
     def admit(total, *, materialized_owned_bytes):
@@ -52,7 +52,7 @@ def test_finite_caller_has_distinct_real_admitted_role_without_http_zero_limits(
 
 @pytest.mark.parametrize("kind", ["already-submitted", "other-owner", "context-overflow", "multiple-callers"])
 def test_finite_caller_refuses_wrong_lifetime_or_geometry_before_physical_admission(monkeypatch, kind):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     selected, scheduler, limit, caller = owners()
     if kind == "already-submitted":
         scheduler._submitted = True
@@ -71,7 +71,7 @@ def test_finite_caller_refuses_wrong_lifetime_or_geometry_before_physical_admiss
 
 
 def test_finite_caller_keeps_the_real_physical_refusal_and_unpublished_catalog(monkeypatch):
-    from tensorfold.cuda import capacity
+    from providerone.cuda import capacity
     selected, scheduler, limit, caller = owners()
     monkeypatch.setattr(capacity, "_meminfo", lambda: {"MemTotal": 8 << 30, "MemAvailable": 2 << 30})
     monkeypatch.setattr(capacity, "host_cgroup_bytes", lambda **_kwargs: None)
@@ -88,8 +88,8 @@ def test_finite_contract_requires_actual_positive_caller_bounds(value):
 
 
 def test_json_runtime_authority_rejects_changed_captured_native_content(monkeypatch):
-    from tensorfold.engine import model_identity
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _json_payload_policy
+    from providerone.engine import model_identity
+    from providerone.families.qwen4_exp.cuda.retention_resources import _json_payload_policy
     capture = model_identity.capture_model_identity
     def altered(*args, **kwargs):
         receipt = capture(*args, **kwargs)
@@ -106,7 +106,7 @@ def test_json_runtime_authority_rejects_changed_captured_native_content(monkeypa
 
 @pytest.mark.parametrize("count", [0, 1, 5, 6, 10, 11, 21, 22, 85, 86, 170, 171])
 def test_selected_fresh_table_bound_covers_actual_unicode_and_general_tables(count):
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _fresh_dict_payload
+    from providerone.families.qwen4_exp.cuda.retention_resources import _fresh_dict_payload
     strings = {str(n): None for n in range(count)}
     integers = {n: None for n in range(count)}
     assert _fresh_dict_payload(count, 16)[0] >= sys.getsizeof(strings)
@@ -114,7 +114,7 @@ def test_selected_fresh_table_bound_covers_actual_unicode_and_general_tables(cou
 
 
 def test_selected_parser_has_separate_c_depth_codec_error_copy_and_complete_sum():
-    from tensorfold.families.qwen4_exp.cuda.retention_resources import _json_parse_payload, _json_payload_policy
+    from providerone.families.qwen4_exp.cuda.retention_resources import _json_parse_payload, _json_payload_policy
     policy = _json_payload_policy()
     encoded = 96 << 20
     projection = _json_parse_payload(encoded, policy, guarded=True)

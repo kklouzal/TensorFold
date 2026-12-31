@@ -8,11 +8,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
-from tensorfold.server import runtime, stats
-from tensorfold.server.auth_http import gated
-from tensorfold.server.errors import RequestError
+from providerone.cuda.scheduler import Scheduler
+from providerone.families.qwen4_exp.cuda.adaptive_controller import AdaptiveController
+from providerone.server import runtime, stats
+from providerone.server.auth_http import gated
+from providerone.server.errors import RequestError
 
 
 def app_for():
@@ -121,7 +121,7 @@ def test_http_runtime_round_trip_and_rejections():
 
 @pytest.mark.parametrize("method,body", [("GET", None), ("POST", '{"proposal_limit":0}')])
 def test_open_metrics_does_not_open_runtime_control(method, body):
-    from tensorfold.server.authentication import KeyStore
+    from providerone.server.authentication import KeyStore
     from tests.test_api_keys_http import request as http_request, serving
 
     with serving(KeyStore(["fixture-key"], metrics_open=True)) as (app, port):
@@ -140,7 +140,7 @@ def test_open_metrics_does_not_open_runtime_control(method, body):
     ([], [65, 0], [66, 67, 68], (2, True)),
 ])
 def test_precommit_stop_cut_matches_tokenwise_output_and_handles_exact_end(baseline, prefix, new, expected):
-    from tensorfold.cuda.reply_text import StopStrings, stop_prefix_limit
+    from providerone.cuda.reply_text import StopStrings, stop_prefix_limit
 
     class Characters:
         def decode(self, tokens, **kwargs):
@@ -153,7 +153,7 @@ def test_precommit_stop_cut_matches_tokenwise_output_and_handles_exact_end(basel
 
 
 def test_precommit_stop_storage_is_bounded_by_the_existing_tokenizer_tail():
-    from tensorfold.cuda.reply_text import StopStrings, stop_prefix_limit
+    from providerone.cuda.reply_text import StopStrings, stop_prefix_limit
 
     class Characters:
         def decode(self, tokens, **kwargs):
@@ -165,7 +165,7 @@ def test_precommit_stop_storage_is_bounded_by_the_existing_tokenizer_tail():
 
 
 def test_wake_markers_coalesce_and_are_not_counted_as_queued_requests():
-    from tensorfold.cuda.scheduler import Waiting
+    from providerone.cuda.scheduler import Waiting
 
     waiting = Waiting()
     request = (SimpleNamespace(background=False), object())

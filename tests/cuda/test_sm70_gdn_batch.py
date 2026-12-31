@@ -11,10 +11,10 @@ from types import SimpleNamespace as NS
 import pytest
 import torch
 
-from tensorfold.cleanup import raise_failures
-from tensorfold.cuda.sm70 import gdn_native
-from tensorfold.families.qwen4_exp.cuda.gdn import GDNScratch, widths
-from tensorfold.families.qwen4_exp.cuda.gdn_multi import RoundTables, NativeTables
+from providerone.cleanup import raise_failures
+from providerone.cuda.sm70 import gdn_native
+from providerone.families.qwen4_exp.cuda.gdn import GDNScratch, widths
+from providerone.families.qwen4_exp.cuda.gdn_multi import RoundTables, NativeTables
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason='actual SM70 and frozen incumbent GDN required')
@@ -22,8 +22,8 @@ pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_
 
 @pytest.fixture(scope='module')
 def pair():
-    path = Path(os.environ['TF_GDN_BATCH_INCUMBENT_BINARY']).resolve(strict=True)
-    digest = os.environ['TF_GDN_BATCH_INCUMBENT_SHA256']
+    path = Path(os.environ['P1_GDN_BATCH_INCUMBENT_BINARY']).resolve(strict=True)
+    digest = os.environ['P1_GDN_BATCH_INCUMBENT_SHA256']
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
     spec = importlib.util.spec_from_file_location(path.name.split('.', 1)[0], path)
     old = importlib.util.module_from_spec(spec)
@@ -43,15 +43,15 @@ def capture_component():
     Only the two new Python descriptor/submission modules are explicit readonly
     component inputs; all CUDA arithmetic and real commit use the genuine SDK.
     """
-    binary = Path(os.environ['TF_GDN_CAPTURE_BINARY']).resolve(strict=True)
-    digest = os.environ['TF_GDN_CAPTURE_SHA256']
+    binary = Path(os.environ['P1_GDN_CAPTURE_BINARY']).resolve(strict=True)
+    digest = os.environ['P1_GDN_CAPTURE_SHA256']
     assert hashlib.sha256(binary.read_bytes()).hexdigest() == digest
-    root = Path(os.environ['TF_GDN_CAPTURE_SOURCE_ROOT']).resolve(strict=True)
-    import tensorfold.cuda.sm70.gdn_native as installed_native
-    import tensorfold.families.qwen4_exp.cuda.forward as installed_forward
+    root = Path(os.environ['P1_GDN_CAPTURE_SOURCE_ROOT']).resolve(strict=True)
+    import providerone.cuda.sm70.gdn_native as installed_native
+    import providerone.families.qwen4_exp.cuda.forward as installed_forward
 
     native_root = Path(installed_native.__file__).parent
-    source_root = root/'src/tensorfold/cuda/sm70'
+    source_root = root/'src/providerone/cuda/sm70'
     for name in ('gdn.cu', 'gdn_bindings.cpp'):
         assert (native_root/name).read_bytes() == (source_root/name).read_bytes()
     assert (native_root.parent/'kernels/tensor_contracts.cuh').read_bytes() == (
@@ -61,16 +61,16 @@ def capture_component():
         node = next(node for node in ast.parse(text).body if isinstance(node, ast.FunctionDef) and node.name == 'commit')
         return ast.dump(node, include_attributes=False)
     assert commit_source(Path(installed_forward.__file__)) == commit_source(
-        root/'src/tensorfold/families/qwen4_exp/cuda/forward.py')
+        root/'src/providerone/families/qwen4_exp/cuda/forward.py')
     def component(name, path):
         spec = importlib.util.spec_from_file_location(name, path)
         module = importlib.util.module_from_spec(spec)
         sys.modules[name] = module
         spec.loader.exec_module(module)
         return module
-    tables = component('tensorfold.families.qwen4_exp.cuda.gdn_capture_component',
-                       root/'src/tensorfold/families/qwen4_exp/cuda/gdn_multi.py')
-    prepared = component('tensorfold.cuda.sm70.gdn_capture_component', source_root/'gdn_native.py')
+    tables = component('providerone.families.qwen4_exp.cuda.gdn_capture_component',
+                       root/'src/providerone/families/qwen4_exp/cuda/gdn_multi.py')
+    prepared = component('providerone.cuda.sm70.gdn_capture_component', source_root/'gdn_native.py')
     native = prepared.extension()
     assert hashlib.sha256(Path(native.__file__).read_bytes()).hexdigest() == digest
     assert hashlib.sha256(Path(installed_native.extension().__file__).read_bytes()).hexdigest() == digest
@@ -319,7 +319,7 @@ def test_output_in_unread_descriptor_gap_is_legal_and_matches_frozen_bits(pair):
 @pytest.mark.parametrize('keep', [1, 2, 3, 4, 5])
 def test_MTP4_width_captured_descriptor_views_keep_every_accepted_prefix(capture_component, count, keep, record_property):
     """Existing chain/commit arithmetic, with the new exact-owner submission boundary."""
-    from tensorfold.families.qwen4_exp.cuda.forward import commit
+    from providerone.families.qwen4_exp.cuda.forward import commit
 
     old = new = capture_component.raw
     new.prepare_batch(6)

@@ -1,6 +1,6 @@
 """Prompts admitted together on the real 27B with DFlash2: every stream's reply and every kept prompt entry (states,
 attention rows, drafter context) equal one-prompt-a-round admission's, resumed and long prompts included. Needs
-``TENSORFOLD_QWEN27_DRAFTER`` and ``TENSORFOLD_QWEN27_NVFP4`` and/or ``TENSORFOLD_MLX_MODEL``; skipped otherwise."""
+``PROVIDERONE_QWEN27_DRAFTER`` and ``PROVIDERONE_QWEN27_NVFP4`` and/or ``PROVIDERONE_MLX_MODEL``; skipped otherwise."""
 
 import gc
 import os
@@ -12,20 +12,20 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.streams import PrefixCache, Stream  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
-from tensorfold.families.qwen3_5.cuda import multi  # noqa: E402
+from providerone.cuda.streams import PrefixCache, Stream  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.families.qwen3_5.cuda import multi  # noqa: E402
 
-MODELS = {"nvfp4": os.environ.get("TENSORFOLD_QWEN27_NVFP4", ""), "mlx": os.environ.get("TENSORFOLD_MLX_MODEL", "")}
-DRAFTER = os.environ.get("TENSORFOLD_QWEN27_DRAFTER", "")
+MODELS = {"nvfp4": os.environ.get("PROVIDERONE_QWEN27_NVFP4", ""), "mlx": os.environ.get("PROVIDERONE_MLX_MODEL", "")}
+DRAFTER = os.environ.get("PROVIDERONE_QWEN27_DRAFTER", "")
 
 
 @pytest.fixture(scope="module", params=sorted(MODELS))
 def engine(request):
     path = MODELS[request.param]
     if not (path and Path(path).is_dir() and DRAFTER and Path(DRAFTER).is_dir()):
-        pytest.skip(f"needs TENSORFOLD_QWEN27_DRAFTER and the {request.param} checkpoint's variable")
-    from tensorfold.families.qwen3_5.cuda.engine import Qwen27Engine
+        pytest.skip(f"needs PROVIDERONE_QWEN27_DRAFTER and the {request.param} checkpoint's variable")
+    from providerone.families.qwen3_5.cuda.engine import Qwen27Engine
 
     gc.collect()                                              # the checkpoint before is gone now: its blocks go back,
     torch.cuda.empty_cache()                                  # so this one admits as a fresh process would

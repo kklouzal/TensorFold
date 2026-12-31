@@ -14,10 +14,10 @@ from safetensors.torch import save_file
 from torch.nn import functional as F
 from transformers.models.qwen3.modeling_qwen3 import Qwen3RMSNorm
 
-from tensorfold.engine.exact_sampling import Sampling
-from tensorfold.engine.rejection import draw, proposal_row
-from tensorfold.families.gemma4.cuda.e2b_draft import E2BChains, E2BDFlash2
-from tensorfold.families.gemma4.e2b_dflash_metadata import E2BDraftConfig
+from providerone.engine.exact_sampling import Sampling
+from providerone.engine.rejection import draw, proposal_row
+from providerone.families.gemma4.cuda.e2b_draft import E2BChains, E2BDFlash2
+from providerone.families.gemma4.e2b_dflash_metadata import E2BDraftConfig
 from test_gemma_e2b_dflash2_metadata import config
 
 

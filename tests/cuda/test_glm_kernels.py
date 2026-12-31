@@ -17,7 +17,7 @@ cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="needs CUDA")
 
 
 def _q4(n: int, k: int, gen: torch.Generator):
-    from tensorfold.families.glm5_next.cuda.qmm import make_q4
+    from providerone.families.glm5_next.cuda.qmm import make_q4
 
     words = torch.randint(-2**31, 2**31 - 1, (n, k // 8), generator=gen, dtype=torch.int64).to(torch.int32)
     scales = (torch.rand((n, k // 64), generator=gen) * 0.02 + 0.001).to(torch.bfloat16)
@@ -27,7 +27,7 @@ def _q4(n: int, k: int, gen: torch.Generator):
 
 @cuda
 def test_matmul_rows_invariant_and_close():
-    from tensorfold.families.glm5_next.cuda import qmm
+    from providerone.families.glm5_next.cuda import qmm
 
     gen = torch.Generator().manual_seed(0)
     for n, k in ((12576, 4096), (4096, 4096), (2048, 1536), (77440 // 20 * 1, 512)):
@@ -45,8 +45,8 @@ def test_matmul_rows_invariant_and_close():
 
 @cuda
 def test_moe_kernels_rows_invariant():
-    from tensorfold.cuda import experts as grouped
-    from tensorfold.families.glm5_next.cuda import glue
+    from providerone.cuda import experts as grouped
+    from providerone.families.glm5_next.cuda import glue
 
     gen = torch.Generator().manual_seed(1)
     E, NI, D, K = 9, 128, 256, 3
@@ -88,7 +88,7 @@ def test_moe_kernels_rows_invariant():
 
 @cuda
 def test_hc_pre_post_against_fp32():
-    from tensorfold.families.glm5_next.cuda import glue
+    from providerone.families.glm5_next.cuda import glue
 
     gen = torch.Generator().manual_seed(2)
     R, S, D = 5, 4, 4096
@@ -141,7 +141,7 @@ def test_hc_pre_post_against_fp32():
 
 @cuda
 def test_kda_chain_serial_window_and_reference():
-    from tensorfold.families.glm5_next.cuda import kda
+    from providerone.families.glm5_next.cuda import kda
 
     gen = torch.Generator().manual_seed(3)
     H, R = 2, 6
@@ -190,7 +190,7 @@ def test_kda_chain_serial_window_and_reference():
 
 @cuda
 def test_commit_kernels_match_per_layer_updates():
-    from tensorfold.families.glm5_next.cuda import kda
+    from providerone.families.glm5_next.cuda import kda
 
     gen = torch.Generator().manual_seed(5)
     L, H, R = 3, 2, 5
@@ -210,7 +210,7 @@ def test_commit_kernels_match_per_layer_updates():
 
 @cuda
 def test_sparse_selection_rows_invariant():
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     gen = torch.Generator().manual_seed(6)
     cap, pos, R = 2600, 2200, 5
@@ -234,7 +234,7 @@ def test_sparse_attention_of_a_prompt_chunk_keeps_each_rows_bits():
     bits; 0.3.5.1 aliased the per-head path's chunk partials of rows 128 and up, and GLM answered "!!!!" past 2,051
     tokens (#53). The latent kernel gets the same chunk shape."""
 
-    from tensorfold.families.glm5_next.cuda import latent, sparse
+    from providerone.families.glm5_next.cuda import latent, sparse
 
     gen = torch.Generator().manual_seed(53)
     pos, R, H, L = 2048, 300, 32, 512
@@ -264,8 +264,8 @@ def test_dflash2_attention_and_conv_against_torch():
 
     import torch.nn.functional as F
 
-    from tensorfold.cuda.dflash_prep import dconv
-    from tensorfold.families.glm5_next.cuda.dflash2 import _dattn_kernel
+    from providerone.cuda.dflash_prep import dconv
+    from providerone.families.glm5_next.cuda.dflash2 import _dattn_kernel
 
     gen = torch.Generator(device="cuda").manual_seed(0)
     H, KV, N, HD, CAP, window = 16, 4, 8, 128, 2568, 2047
@@ -307,7 +307,7 @@ def test_radix_top_pools_pick_the_sorted_top_k(np_):
     """The one-kernel top-512 (radix select) keeps exactly the pools a stable descending sort keeps first, ties to
     the lower pool: many equal scores, -inf past the visible pools, -0 beside +0, and rows with fewer than 512
     finite scores."""
-    from tensorfold.families.glm5_next.cuda import sparse
+    from providerone.families.glm5_next.cuda import sparse
 
     g = torch.Generator(device="cpu").manual_seed(np_)
     rows = []
@@ -337,7 +337,7 @@ def test_radix_top_pools_pick_the_sorted_top_k(np_):
 def test_kda_wide_chain_gives_the_fused_chains_bits(rows, heads):
     """Long windows run the KDA chain as three kernels (state-independent work for all rows, the delta rule row by
     row on every SM, the gated norm): outputs, saved replay rows and the final state equal the fused kernel's."""
-    from tensorfold.families.glm5_next.cuda import kda
+    from providerone.families.glm5_next.cuda import kda
 
     g = torch.Generator().manual_seed(rows + heads)
     C = 3 * heads * kda.DK

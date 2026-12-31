@@ -8,7 +8,7 @@ import torch
 if not torch.cuda.is_available():
     pytest.skip("CUDA only", allow_module_level=True)
 
-from tensorfold.cuda.kernels import gdn  # noqa: E402
+from providerone.cuda.kernels import gdn  # noqa: E402
 
 
 def _inputs(nodes: int, kh: int = 2, hv: int = 6, dv: int = 8, keys=torch.bfloat16, seed: int = 0):

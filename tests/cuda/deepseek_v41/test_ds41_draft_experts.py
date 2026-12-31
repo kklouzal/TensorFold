@@ -7,8 +7,8 @@ import sys
 import pytest
 import torch
 
-from tensorfold.cuda.sm70 import ds41_draft_experts as de
-from tensorfold.families.deepseek_v4.cuda import dspark_reference as ref
+from providerone.cuda.sm70 import ds41_draft_experts as de
+from providerone.families.deepseek_v4.cuda import dspark_reference as ref
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="needs a V100")

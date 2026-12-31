@@ -10,9 +10,9 @@ import pytest
 pytest.importorskip("tokenizers")
 pytest.importorskip("jinja2")
 
-from tensorfold.cuda import server
-from tensorfold.cuda.scheduler import Scheduler
-from tensorfold.cuda.streams import PrefixCache, Stream, accept
+from providerone.cuda import server
+from providerone.cuda.scheduler import Scheduler
+from providerone.cuda.streams import PrefixCache, Stream, accept
 from tests.test_cuda_admission import http_server
 from tests.test_cuda_geometry import allocations  # noqa: F401  (fixture: fake triton, so the modules import)
 from tests.test_cuda_stop_strings import END, Engine, ids, make_app, reply
@@ -76,7 +76,7 @@ def scripted_decoder(multi, script=SCRIPT, eos=(0,)):
     """The 27B's ``MultiDecoder`` with the model replaced by ``script``: a drafted stream's window drafts the next
     three tokens of it; a serial stream's window is one row. Acceptance and ``take`` are the decoder's own."""
 
-    from tensorfold.cuda.streams import PrefixCache
+    from providerone.cuda.streams import PrefixCache
 
     dec = multi.MultiDecoder.__new__(multi.MultiDecoder)
     dec.w, dec.draft, dec.max_rows, dec.allow_copy = None, None, 16, False
@@ -115,7 +115,7 @@ def scripted_decoder(multi, script=SCRIPT, eos=(0,)):
 @pytest.mark.parametrize("script", [SCRIPT, [0] + SCRIPT[1:]], ids=["end-later", "end-first"])
 @pytest.mark.parametrize("draft", [True, False])
 def test_concurrent_streams_each_stop_at_their_own_end_tokens(allocations, draft, script):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = scripted_decoder(multi, script)
     rounds: list[list[int]] = []
     stopping = Stream([1, 2], 12, draft=draft)
@@ -133,7 +133,7 @@ def test_concurrent_streams_each_stop_at_their_own_end_tokens(allocations, draft
 
 @pytest.mark.torch
 def test_the_scheduler_hands_stop_eos_to_its_stream(allocations):  # noqa: F811
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     sched = Scheduler(scripted_decoder(multi), max_streams=2)
     sched.start()
     got: dict[bool, list[int]] = {True: [], False: []}
@@ -160,8 +160,8 @@ def bare_engine(engine_mod, **attrs):
 @pytest.mark.parametrize("stop_eos", [None, True, False])
 @pytest.mark.parametrize("draft", [True, False])
 def test_the_engine_passes_stop_eos_to_the_one_gpu_decode(monkeypatch, allocations, stop_eos, draft):  # noqa: F811
-    engine_mod = importlib.import_module("tensorfold.families.qwen3_5.cuda.engine")
-    decode = importlib.import_module("tensorfold.families.qwen3_5.cuda.decode")
+    engine_mod = importlib.import_module("providerone.families.qwen3_5.cuda.engine")
+    decode = importlib.import_module("providerone.families.qwen3_5.cuda.decode")
     seen = {}
     monkeypatch.setattr(decode, "prefill", lambda w, prompt, sampling, drafter, state=None, keep_at=None, **kw:
                         (SimpleNamespace(pos=0), 5, (SimpleNamespace(pos=keep_at), None)))
@@ -176,8 +176,8 @@ def test_the_engine_passes_stop_eos_to_the_one_gpu_decode(monkeypatch, allocatio
 @pytest.mark.torch
 @pytest.mark.parametrize("stop_eos", [True, False])
 def test_the_engine_passes_stop_eos_to_rank_zero_of_two(monkeypatch, allocations, stop_eos):  # noqa: F811
-    engine_mod = importlib.import_module("tensorfold.families.qwen3_5.cuda.engine")
-    decode_tp = importlib.import_module("tensorfold.families.qwen3_5.cuda.decode_tp")
+    engine_mod = importlib.import_module("providerone.families.qwen3_5.cuda.engine")
+    decode_tp = importlib.import_module("providerone.families.qwen3_5.cuda.decode_tp")
     seen, shared = {}, []
     monkeypatch.setattr(decode_tp, "_share", lambda values, rank, device: shared.append(list(values)) or values)
     monkeypatch.setattr(decode_tp, "prefill_tp",
@@ -195,7 +195,7 @@ def test_the_engine_passes_stop_eos_to_rank_zero_of_two(monkeypatch, allocations
 @pytest.mark.torch
 @pytest.mark.parametrize("stop_eos", [True, False])
 def test_the_engine_passes_stop_eos_to_its_scheduler(allocations, stop_eos):  # noqa: F811
-    engine_mod = importlib.import_module("tensorfold.families.qwen3_5.cuda.engine")
+    engine_mod = importlib.import_module("providerone.families.qwen3_5.cuda.engine")
     calls = queue.Queue()
     sched = SimpleNamespace(submit=lambda *a, **kw: calls.put((a, kw)) or {})
     eng = bare_engine(engine_mod, scheduler=sched)
@@ -209,7 +209,7 @@ def test_the_admit_message_rank_one_reads_is_unchanged(allocations):  # noqa: F8
     """Rank 1 builds its streams from the ADMIT message alone and commits the paths rank 0 sends: end tokens are
     decided on rank 0 only, so the message carries no stop_eos field (after the sampling words, the image flag)."""
 
-    multi = importlib.import_module("tensorfold.families.qwen3_5.cuda.multi")
+    multi = importlib.import_module("providerone.families.qwen3_5.cuda.multi")
     dec = scripted_decoder(multi)
     sent = []
     dec.world, dec._send = 2, sent.append

@@ -5,7 +5,7 @@ import threading
 
 import pytest
 
-from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
 
 
 @pytest.mark.parametrize("draft", [False, True])

@@ -15,11 +15,11 @@ import unittest
 from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
-SOURCE = ROOT / 'src/tensorfold/families/qwen4_exp/cuda/engine.py'
+SOURCE = ROOT / 'src/providerone/families/qwen4_exp/cuda/engine.py'
 
 
 def cleanup():
-    p = ROOT / 'src/tensorfold/cleanup.py'
+    p = ROOT / 'src/providerone/cleanup.py'
     spec = importlib.util.spec_from_file_location('opaque_engine_owned_cleanup', p)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
@@ -28,10 +28,10 @@ def cleanup():
 
 def cohort():
     """Run the actual stdlib diagnostics, binding only its already-owned cleanup import."""
-    path = ROOT / 'src/tensorfold/cuda/cohort.py'
+    path = ROOT / 'src/providerone/cuda/cohort.py'
     tree = ast.parse(path.read_bytes())
     imports = [node for node in tree.body if isinstance(node, ast.ImportFrom)
-               and node.module == 'tensorfold.cleanup']
+               and node.module == 'providerone.cleanup']
     assert len(imports) == 1 and [(name.name, name.asname) for name in imports[0].names] == [('raise_failures', None)]
     tree.body.remove(imports[0])
     scope = {'__name__': 'opaque_engine_cohort', 'raise_failures': cleanup().raise_failures}
@@ -47,11 +47,11 @@ def subject():
                  DEPTH=4, CONFIDENCE=.5, MAX_DEPTH=15, KEEP=8, KEEP_SERIAL=4,
                  finish=helpers.finish, rollback=helpers.rollback, raise_failures=helpers.raise_failures,
                  chain_state=helpers.chain_state, restore_chain=helpers.restore_chain,
-                 __package__='tensorfold.families.qwen4_exp.cuda')
+                 __package__='providerone.families.qwen4_exp.cuda')
     # Execute the actual shared methods without importing accelerator-facing packages.
     for path, name, alias in (
-        (ROOT / 'src/tensorfold/families/qwen4_exp/kv_formats.py', 'kv_dtype', 'engine_kv_dtype'),
-        (ROOT / 'src/tensorfold/engine/prefix_lookup.py', '_resume', 'resume_prefix'),
+        (ROOT / 'src/providerone/families/qwen4_exp/kv_formats.py', 'kv_dtype', 'engine_kv_dtype'),
+        (ROOT / 'src/providerone/engine/prefix_lookup.py', '_resume', 'resume_prefix'),
     ):
         helper = next(node for node in ast.parse(path.read_bytes()).body
                       if isinstance(node, ast.FunctionDef) and node.name == name)
@@ -80,9 +80,9 @@ class Controls(unittest.TestCase):
         original = builtins.__import__
         diagnostics = cohort()
         def guard(name, *args, **kwargs):
-            if name == 'tensorfold.cuda.cohort':
+            if name == 'providerone.cuda.cohort':
                 return diagnostics
-            if name.split('.')[0] in {'torch', 'triton', 'numpy', 'mlx', 'tensorfold', 'cuda', 'cupy', 'ctypes'}:
+            if name.split('.')[0] in {'torch', 'triton', 'numpy', 'mlx', 'providerone', 'cuda', 'cupy', 'ctypes'}:
                 raise AssertionError('actual SDK/native imports forbidden: '+name)
             return original(name, *args, **kwargs)
         owner = patch.object(builtins, '__import__', guard)
@@ -166,7 +166,7 @@ class Controls(unittest.TestCase):
                 providers = {
                     # These pure preparation boundaries precede device/native
                     # ownership; their real behavior has separate metadata/KV controls.
-                    'tensorfold.cuda.chat_template': NS(prepare_chat_template=lambda *args, **kwargs: None),
+                    'providerone.cuda.chat_template': NS(prepare_chat_template=lambda *args, **kwargs: None),
                     'ram_experts': NS(check_kv_full_windows=lambda value, **kwargs: self.assertIsNone(value)),
                     '': NS(rope_parameters=lambda *args: rope),
                     'kv_formats': NS(get_pair=lambda *args: pair),
@@ -174,15 +174,15 @@ class Controls(unittest.TestCase):
                     'speculation': NS(MethodGeometry=method_geometry),
                     'torch': NS(cuda=NS(set_device=lambda value: None)),
                     'exl3_pack': NS(admission=lambda value: value, extra_files=lambda *args: (), is_exl3=lambda *args: False),
-                    'tensorfold.families': NS(quant_method=lambda value: None, read_config=lambda *args: {}),
+                    'providerone.families': NS(quant_method=lambda value: None, read_config=lambda *args: {}),
                     'decode': NS(Engine=object), 'prompt_plan': NS(choose=lambda *args, **kwargs: (16, 0), POINTS=4),
                     'weights': NS(draft_token_ids=lambda *args: self.fail('depth0 draft allocation'), load=loaded),
-                    'tensorfold.cuda.capacity': NS(admit=admitted, config=lambda *args: text, gather_ints=lambda *args: None),
-                    'tensorfold.cuda.geometry': NS(PREFILL_ROWS=128, indexed_prefill_rows=lambda *capability: 16,
+                    'providerone.cuda.capacity': NS(admit=admitted, config=lambda *args: text, gather_ints=lambda *args: None),
+                    'providerone.cuda.geometry': NS(PREFILL_ROWS=128, indexed_prefill_rows=lambda *capability: 16,
                         gdn_geometry=lambda *args, **kwargs: None, indexed_stream_geometry=lambda *args, **kwargs: None,
                         indexed_weights=lambda *args, **kwargs: None, multi_graph_request=lambda: 0),
-                    'tensorfold.cuda.comm': NS(open_comm=open_comm),
-                    'tensorfold.vision.qwen_cuda': NS(capacity_geometry=lambda value, *args: value,
+                    'providerone.cuda.comm': NS(open_comm=open_comm),
+                    'providerone.vision.qwen_cuda': NS(capacity_geometry=lambda value, *args: value,
                         weight_transform=lambda value, *args: value),
                 }
                 def imported(name, *args, **kwargs):
@@ -271,7 +271,7 @@ class Controls(unittest.TestCase):
             self.engine(Path('opaque-checkpoint'))
         except BaseException as error:
             self.assertIs(error, primary)
-            retained = error.__dict__['_tensorfold_retained_owners'][0]
+            retained = error.__dict__['_providerone_retained_owners'][0]
             self.assertEqual(retained._startup_reads, [read])
             self.assertIsNotNone(retained.comm)
             self.assertIn(id(interrupt), roots(error))
@@ -326,7 +326,7 @@ class Controls(unittest.TestCase):
             self.engine(Path('opaque-checkpoint'))
         except BaseException as error:
             self.assertIs(error, primary)
-            owner = error.__dict__['_tensorfold_retained_owners'][0]
+            owner = error.__dict__['_providerone_retained_owners'][0]
             self.assertIs(owner.comm, communicator)
             self.assertIsNotNone(owner.w)
             self.assertFalse(owner._closed)
@@ -372,7 +372,7 @@ class Controls(unittest.TestCase):
             pass
         class NetworkError(Exception):
             pass
-        p = ROOT / 'src/tensorfold/cuda/store_wait.py'
+        p = ROOT / 'src/providerone/cuda/store_wait.py'
         spec = importlib.util.spec_from_file_location('opaque_store_timeout', p)
         timeout = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(timeout)
@@ -380,7 +380,7 @@ class Controls(unittest.TestCase):
         def imports(name, *args, **kwargs):
             if name == 'torch.distributed':
                 return NS(DistNetworkError=NetworkError, DistStoreError=StoreError)
-            if name == 'tensorfold.cuda.store_wait':
+            if name == 'providerone.cuda.store_wait':
                 return timeout
             return ordinary(name, *args, **kwargs)
         engine = self.engine.__new__(self.engine)
@@ -436,7 +436,7 @@ class Controls(unittest.TestCase):
         def imports(name, *args, **kwargs):
             if name == 'torch.distributed':
                 return NS(DistNetworkError=type('Network', (Exception,), {}))
-            if name == 'tensorfold.cuda.store_wait':
+            if name == 'providerone.cuda.store_wait':
                 return NS(timed_out=lambda *args: False)
             return ordinary(name, *args, **kwargs)
         def follow():
@@ -485,7 +485,7 @@ class Controls(unittest.TestCase):
         def imports(name, *args, **kwargs):
             if name == 'torch.distributed':
                 return NS(DistNetworkError=type('Network', (Exception,), {}))
-            if name == 'tensorfold.cuda.store_wait':
+            if name == 'providerone.cuda.store_wait':
                 return NS(timed_out=lambda error, keys, duration: error is status and duration == timedelta(hours=1))
             return ordinary(name, *args, **kwargs)
         with patch.object(builtins, '__import__', imports):
@@ -496,7 +496,7 @@ class Controls(unittest.TestCase):
         entered, released = threading.Event(), threading.Event()
         events, failures = [], []
         def send(key, body):
-            self.assertEqual((key, body), ('tensorfold/flashnext/request/0', '{"stop": true}'))
+            self.assertEqual((key, body), ('providerone/flashnext/request/0', '{"stop": true}'))
             entered.set()
             if not released.wait(3):
                 raise AssertionError('shutdown fixture deadline')
@@ -542,7 +542,7 @@ class Controls(unittest.TestCase):
         self.engine._initialize = initialized
         engine = self.engine(Path('opaque-checkpoint'))
         engine.close()
-        self.assertEqual(events, [('stop', 'tensorfold/flashnext/request/7', '{"stop": true}'), ('close', False)])
+        self.assertEqual(events, [('stop', 'providerone/flashnext/request/7', '{"stop": true}'), ('close', False)])
         engine.close()
         self.assertEqual(len(events), 2)
 
@@ -553,7 +553,7 @@ class Controls(unittest.TestCase):
         def imports(name, *args, **kwargs):
             if name == 'torch.distributed':
                 return NS(DistNetworkError=NetworkError)
-            if name == 'tensorfold.cuda.store_wait':
+            if name == 'providerone.cuda.store_wait':
                 return NS(timed_out=lambda *args: False)
             return ordinary(name, *args, **kwargs)
         for phase, primary, wanted_abort in (('wait', OSError('structural store'), True),
@@ -605,9 +605,9 @@ class Controls(unittest.TestCase):
         def imports(name, *args, **kwargs):
             if name == 'torch.distributed':
                 return NS(DistNetworkError=type('Network', (Exception,), {}))
-            if name == 'tensorfold.cuda.store_wait':
+            if name == 'providerone.cuda.store_wait':
                 return NS(timed_out=lambda *args: False)
-            if name == 'tensorfold.engine.exact_sampling':
+            if name == 'providerone.engine.exact_sampling':
                 return NS(Sampling=object)
             return ordinary(name, *args, **kwargs)
         with patch.object(builtins, '__import__', imports):

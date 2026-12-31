@@ -6,8 +6,8 @@ import types
 import unittest
 
 REPO = Path(__file__).resolve().parents[1]
-SOURCE = REPO / "src/tensorfold/families/qwen3_5/cuda/qmm.py"
-TILES = REPO / "src/tensorfold/cuda/kernels/qmm_tiles.py"
+SOURCE = REPO / "src/providerone/families/qwen3_5/cuda/qmm.py"
+TILES = REPO / "src/providerone/cuda/kernels/qmm_tiles.py"
 
 
 class Tensor:

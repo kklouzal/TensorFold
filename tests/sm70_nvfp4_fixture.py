@@ -85,7 +85,7 @@ def write(directory, *, ple=None):
             "seed": 1234, "eos_token_id": 0, "output_gate_type": "sigmoid", "hidden_act": "silu",
             "rope_parameters": {"rope_theta": 10000000, "partial_rotary_factor": .25}}
     if ple:
-        from tensorfold.families.qwen4_exp.cuda.ngram import NGram
+        from providerone.families.qwen4_exp.cuda.ngram import NGram
 
         ng = NGram(vocab=vocab, ngram_size=3, heads_per_ngram=1, vocab_base=vocab, divisor=1,
                    seed=1234, eos=0, embed_dim=128, ple_index=0)

@@ -5,9 +5,9 @@ from types import SimpleNamespace as NS
 import pytest
 torch = pytest.importorskip("torch")
 
-from tensorfold.families.qwen4_exp.cuda.state import State
-from tensorfold.families.qwen4_exp.cuda.decode import Engine as DecodeEngine
-from tensorfold.families.qwen4_exp.cuda.state_retention import state_inventory, state_restore_plan
+from providerone.families.qwen4_exp.cuda.state import State
+from providerone.families.qwen4_exp.cuda.decode import Engine as DecodeEngine
+from providerone.families.qwen4_exp.cuda.state_retention import state_inventory, state_restore_plan
 from tests.test_sm70_rotorquant_state import model
 
 
@@ -107,7 +107,7 @@ def test_canonical_positions_and_retention_cannot_promote_guard_rows():
 
 @pytest.mark.parametrize("extra_storage", [3, 4, 9])
 def test_engine_uses_admitted_logical_window_without_inventing_fixed_guard_count(extra_storage):
-    from tensorfold.families.qwen4_exp.cuda.engine import FlashNextEngine
+    from providerone.families.qwen4_exp.cuda.engine import FlashNextEngine
     owner = object.__new__(FlashNextEngine)
     owner.max_len, owner.depth = 262144 + extra_storage, 2
     owner.capacity_plan = {"context_window": 262144, "cache_slots": owner.max_len}

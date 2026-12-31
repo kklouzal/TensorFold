@@ -9,7 +9,7 @@ import types
 
 import pytest
 
-from tensorfold.families.deepseek_v4.cuda.startup import Prebuild, Timeline
+from providerone.families.deepseek_v4.cuda.startup import Prebuild, Timeline
 
 
 def _fake(name, seconds, error=None, calls=None):
@@ -31,7 +31,7 @@ def test_timeline_phases_and_notes():
         note[0] = "fill 1.0"
     clock.add("graphs", time.perf_counter(), 2.0)
     line = clock.line()
-    assert line.startswith("[tensorfold] rank 3 startup (")
+    assert line.startswith("[providerone] rank 3 startup (")
     assert "engram (fill 1.0) @" in line and "graphs @" in line and "2.0s" in line
 
 
@@ -61,8 +61,8 @@ def test_prebuild_reraises_a_build_failure():
 
 @pytest.mark.parametrize("degree", [None, 1, 2, 4])
 def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
-    from tensorfold import cli, families
-    from tensorfold.families.deepseek_v4.cuda.weights import checked_etp
+    from providerone import cli, families
+    from providerone.families.deepseek_v4.cuda.weights import checked_etp
 
     (tmp_path / "config.json").write_text('{"model_type":"deepseek_v41","gguf_file":"backbone.gguf"}')
     (tmp_path / "backbone.gguf").touch()
@@ -80,7 +80,7 @@ def test_deepseek_serving_selects_expert_degree(tmp_path, degree):
 
 
 def test_deepseek_cli_full_windows_accepts_auto_or_guaranteed_count(tmp_path):
-    from tensorfold import cli, families
+    from providerone import cli, families
 
     (tmp_path / "config.json").write_text('{"model_type":"deepseek_v41","gguf_file":"backbone.gguf"}')
     (tmp_path / "backbone.gguf").touch()
@@ -98,8 +98,8 @@ def test_deepseek_cli_full_windows_accepts_auto_or_guaranteed_count(tmp_path):
 
 
 def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_path, monkeypatch):
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
-    from tensorfold.families.deepseek_v4.cuda.startup import ExpertStartup
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.startup import ExpertStartup
 
     options = []
     monkeypatch.setattr(DS41Engine, "_initialize", lambda self, model, **kw: options.append(kw))
@@ -116,7 +116,7 @@ def test_auto_full_windows_owns_startup_when_expert_balancing_is_disabled(tmp_pa
     (2, 96, 1152, (0, 128), 5),
 ])
 def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, offsets, blocks):
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
+    from providerone.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     geometry = Geometry()
     byte_width = 66
@@ -148,8 +148,8 @@ def test_deepseek_expert_carriers_match_rank_ownership(degree, experts, width, o
 
 @pytest.mark.parametrize("degree", (1, 2, 4))
 def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(monkeypatch, degree):
-    from tensorfold.cuda.sm70 import ds41_decode_moe
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
+    from providerone.cuda.sm70 import ds41_decode_moe
+    from providerone.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     geometry = Geometry()
     hidden, intermediate, experts = geometry.hidden, geometry.moe_inter, geometry.experts
@@ -204,7 +204,7 @@ def test_deepseek_permutation_keeps_gate_up_and_down_experts_in_the_same_slots(m
 
 def test_bound_deepseek_loader_reads_the_checkpoint_incarnation_it_parsed(tmp_path):
     from gguf_fixture import write
-    from tensorfold.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
+    from providerone.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
 
     original, replacement = (tmp_path / name for name in ("original.gguf", "replacement.gguf"))
     write(original, [("w", (1,), 0, [1, 2, 3, 4])], {})
@@ -241,7 +241,7 @@ def test_unbound_deepseek_checkpoint_identity_covers_every_shard(tmp_path):
     # changed non-entry shard must change it, or KV computed with the old weights would be restored.
     from gguf_fixture import write
 
-    from tensorfold.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
+    from providerone.families.deepseek_v4.cuda.weights import ENGRAM_TABLE, IQ4_NL, Shards
 
     first, second = (tmp_path / f"model-0000{i}-of-00002.gguf" for i in (1, 2))
     for index, (path, name) in enumerate(((first, "a"), (second, "b"))):
@@ -267,8 +267,8 @@ def test_unbound_deepseek_checkpoint_identity_covers_every_shard(tmp_path):
 
 @pytest.mark.parametrize("kind,block_bytes,packed_bytes", [(16, 66, 150), (17, 74, 168), (29, 56, 132)])
 def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, block_bytes, packed_bytes):
-    from tensorfold.cuda.sm70 import ds41_decode_moe
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry, Loader
+    from providerone.cuda.sm70 import ds41_decode_moe
+    from providerone.families.deepseek_v4.cuda.weights import Geometry, Loader
 
     calls = []
     ext = types.SimpleNamespace(compact_down_row_bytes=lambda codec: packed_bytes,
@@ -297,7 +297,7 @@ def test_compact_etp4_loader_selects_whole_rows_and_rank_cut(monkeypatch, kind, 
 
 def test_compact_staging_keeps_row_boundaries_across_buffer_reuse(tmp_path, monkeypatch):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.deepseek_v4.cuda.staging import Staging
+    from providerone.families.deepseek_v4.cuda.staging import Staging
 
     empty = torch.empty
     monkeypatch.setattr(torch, "empty", lambda *args, pin_memory=False, **kw: empty(*args, **kw))
@@ -335,9 +335,9 @@ def test_compact_staging_keeps_row_boundaries_across_buffer_reuse(tmp_path, monk
 
 
 def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
-    from tensorfold import cli, families
-    from tensorfold.families import deepseek_v4
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+    from providerone import cli, families
+    from providerone.families import deepseek_v4
+    from providerone.families.deepseek_v4.cuda.weights import Geometry
 
     (tmp_path / "config.json").write_text('{"model_type":"deepseek_v41"}')
     family = families.detect(tmp_path)
@@ -365,8 +365,8 @@ def test_deepseek_q4_and_yarn_flags_are_family_bound(tmp_path, monkeypatch):
 def test_deepseek_gguf_defaults_to_rotorquant_and_keeps_an_explicit_format(tmp_path, monkeypatch):
     import json
 
-    from tensorfold import cli
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+    from providerone import cli
+    from providerone.families.deepseek_v4.cuda.weights import Geometry
 
     config = {"model_type": "deepseek_v41", "quantization_config": {"quant_method": "gguf"},
               "gguf_file": "backbone.gguf", "engram_file": "engram.gguf", "max_position_embeddings": 1_048_576}
@@ -397,8 +397,8 @@ def test_deepseek_gguf_defaults_to_rotorquant_and_keeps_an_explicit_format(tmp_p
 @pytest.mark.parametrize("fault", [False, True])
 def test_rotorquant_follower_detects_device_fault_while_its_pipe_is_idle(monkeypatch, fault):
     torch = pytest.importorskip("torch")
-    from tensorfold.cuda import cohort
-    from tensorfold.families.deepseek_v4.cuda import engine
+    from providerone.cuda import cohort
+    from providerone.families.deepseek_v4.cuda import engine
 
     events = []
     frames = iter((engine._HEAD.pack(engine.OP_LAYERS, 1, 0, 0, 0), TimeoutError(), None))
@@ -435,7 +435,7 @@ def test_rotorquant_follower_detects_device_fault_while_its_pipe_is_idle(monkeyp
 @pytest.mark.parametrize("rank", [0, 1])
 def test_engram_unmaps_after_device_retirement(monkeypatch, rank):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     e = object.__new__(DS41Engine)
     e._closed, e.rank, e.graphs = False, rank, object()
@@ -457,7 +457,7 @@ def test_engram_unmaps_after_device_retirement(monkeypatch, rank):
 
 def test_engram_stays_mapped_if_device_retirement_fails(monkeypatch):
     torch = pytest.importorskip("torch")
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     e = object.__new__(DS41Engine)
     graph = object()
@@ -476,8 +476,8 @@ def test_engram_stays_mapped_if_device_retirement_fails(monkeypatch):
 def test_target_reuses_h64_current_window_in_qualified_shapes(monkeypatch):
     torch = pytest.importorskip("torch")
 
-    from tensorfold.cuda.sm70 import ds41_sparse_attention as fused
-    from tensorfold.families.deepseek_v4.cuda.target import Target
+    from providerone.cuda.sm70 import ds41_sparse_attention as fused
+    from providerone.families.deepseek_v4.cuda.target import Target
 
     def selected(*args, decode_window, **kwargs):
         return decode_window
@@ -506,7 +506,7 @@ def test_target_reuses_h64_current_window_in_qualified_shapes(monkeypatch):
 
 def test_constructor_options_match_initialize_parameters(tmp_path, monkeypatch):
     import inspect
-    from tensorfold.families.deepseek_v4.cuda.engine import DS41Engine
+    from providerone.families.deepseek_v4.cuda.engine import DS41Engine
 
     signature = inspect.signature(DS41Engine._initialize)
     accepted = {name for name in signature.parameters if name not in ("self", "model_dir")}
@@ -523,7 +523,7 @@ def test_constructor_options_match_initialize_parameters(tmp_path, monkeypatch):
 def test_v41_geometry_refuses_rope_and_sinkhorn_values_its_kernels_fix(field, value):
     # quant_rope, the KV row layout and the mHC/DSpark Sinkhorn kernels hard-code these; a checkpoint naming other
     # values is refused rather than computed with the fixed ones
-    from tensorfold.families.deepseek_v4.cuda.weights import Geometry
+    from providerone.families.deepseek_v4.cuda.weights import Geometry
 
     g = Geometry()
     config = {"model_type": "deepseek_v41_text", "hidden_size": g.hidden, "num_hidden_layers": g.layers,

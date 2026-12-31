@@ -28,7 +28,7 @@ sys.path[:0] = [HERE, HERE.rsplit("/", 1)[0]]  # tests/cuda (the oracle module),
 from test_sm70_ds41_decode_moe import ordered  # noqa: E402
 from test_sm70_onecat_ds41 import bank, checkpoint  # noqa: E402
 
-from tensorfold.cuda.sm70 import ds41_decode_moe as em, onecat_ds41 as dec  # noqa: E402
+from providerone.cuda.sm70 import ds41_decode_moe as em, onecat_ds41 as dec  # noqa: E402
 
 E, LOCAL, TOP, REPS = 384, 192, 6, 10
 MS = (1, 2, 3, 4, 6, 8, 12, 16, 24, 32, 48, 64)

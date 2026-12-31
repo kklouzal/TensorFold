@@ -13,11 +13,11 @@ torch = pytest.importorskip('torch')
 from transformers import Gemma4TextConfig  # noqa: E402
 from transformers.initialization import no_init_weights  # noqa: E402
 from transformers.models.gemma4.modeling_gemma4 import Gemma4TextModel  # noqa: E402
-from tensorfold.cuda.capacity import headers  # noqa: E402
-from tensorfold.cuda.nvfp4.format import LinearMetadata  # noqa: E402
-from tensorfold.families.gemma4.cuda.dense_loader import _bind_native, _VerifiedTensors, _manifest  # noqa: E402
-from tensorfold.families.gemma4.cuda.dense_packed import PackedProjectionSpec  # noqa: E402
-from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
+from providerone.cuda.capacity import headers  # noqa: E402
+from providerone.cuda.nvfp4.format import LinearMetadata  # noqa: E402
+from providerone.families.gemma4.cuda.dense_loader import _bind_native, _VerifiedTensors, _manifest  # noqa: E402
+from providerone.families.gemma4.cuda.dense_packed import PackedProjectionSpec  # noqa: E402
+from providerone.families.gemma4.dense_tensor_contract import text_tensor_contract  # noqa: E402
 
 
 class Tiny(torch.nn.Module):
@@ -160,8 +160,10 @@ def test_manifest_metadata_identity_must_match_before_any_binding(tmp_path):
     (tmp_path/'config.json').write_bytes(config)
     manifest={'schema_version':1,'tensor_sha256':{'weight':hashlib.sha256(body).hexdigest()},
               'metadata_sha256':{'config.json':hashlib.sha256(config).hexdigest()},'unused_shared_kv_policy':'omitted'}
-    path=tmp_path/'tensorfold_quantization_manifest.json'
+    path=tmp_path/'tensorfold_quantization_manifest.json'      # an export from before 2026-12-31
     path.write_text(json.dumps(manifest))
+    assert _manifest(tmp_path,inventory)==manifest
+    path.rename(tmp_path/'providerone_quantization_manifest.json')
     assert _manifest(tmp_path,inventory)==manifest
     (tmp_path/'config.json').write_text('{"model_type":"changed"}')
     with pytest.raises(ValueError,match='metadata hash mismatch'):
@@ -192,7 +194,7 @@ def test_no_init_context_preserves_real_native_audio_vision_and_embedding_buffer
 
 
 def test_metadata_hashing_enforces_existing_owned_size_bound(tmp_path, monkeypatch):
-    from tensorfold.families.gemma4.cuda import dense_loader
+    from providerone.families.gemma4.cuda import dense_loader
     path = tmp_path/'metadata'
     path.write_bytes(b'abc')
     monkeypatch.setattr(dense_loader,'MAX_HEADER_BYTES',3)
@@ -213,7 +215,7 @@ def test_manual_manifest_must_bind_each_present_supported_quantization_sidecar(t
     (tmp_path/filename).write_bytes(sidecar)
     manifest={'schema_version':1,'tensor_sha256':{'weight':hashlib.sha256(body).hexdigest()},
               'metadata_sha256':{'config.json':hashlib.sha256(config).hexdigest()},'unused_shared_kv_policy':'omitted'}
-    path=tmp_path/'tensorfold_quantization_manifest.json'
+    path=tmp_path/'providerone_quantization_manifest.json'
     path.write_text(json.dumps(manifest))
     with pytest.raises(ValueError,match=filename):
         _manifest(tmp_path,inventory)
@@ -227,7 +229,7 @@ def test_manual_manifest_must_bind_each_present_supported_quantization_sidecar(t
 
 def test_sidecar_binding_uses_same_finite_inventory_before_topology_and_at_manifest_check():
     import ast
-    from tensorfold.families.gemma4.cuda import dense_loader
+    from providerone.families.gemma4.cuda import dense_loader
     assert dense_loader.BINDING_METADATA == ('config.json','hf_quant_config.json','quantization_config.json',
                                             'quant_config.json','model.safetensors.index.json')
     # Execute the actual pre-topology comprehension without importing/allocating
@@ -300,7 +302,7 @@ def test_manifest_absence_does_not_allow_arbitrary_publisher_config(tmp_path):
 
 def test_real_native_meta_skeleton_initializes_only_small_buffer_values():
     from transformers import Gemma4Config
-    from tensorfold.families.gemma4.cuda.dense_loader import _native_skeleton
+    from providerone.families.gemma4.cuda.dense_loader import _native_skeleton
     text = Gemma4TextConfig(hidden_size=64, intermediate_size=128, num_hidden_layers=4,
                            num_attention_heads=4, num_key_value_heads=2, head_dim=16,
                            global_head_dim=32, num_kv_shared_layers=2, sliding_window=8,
@@ -348,7 +350,7 @@ def test_meta_skeleton_media_buffer_branches_match_public_native_cpu_components(
         Gemma4AudioRelPositionalEncoding, Gemma4AudioAttention,
         Gemma4TextRotaryEmbedding, Gemma4VisionRotaryEmbedding,
     )
-    from tensorfold.families.gemma4.cuda.dense_loader import _native_skeleton
+    from providerone.families.gemma4.cuda.dense_loader import _native_skeleton
     text = Gemma4TextConfig(hidden_size=64,intermediate_size=128,num_hidden_layers=2,
                            num_attention_heads=4,num_key_value_heads=2,head_dim=16,global_head_dim=32,
                            num_kv_shared_layers=0,sliding_window=8,hidden_size_per_layer_input=0,
@@ -396,7 +398,7 @@ def test_meta_skeleton_media_buffer_branches_match_public_native_cpu_components(
 
 
 def test_owned_manifest_extra_publisher_fields_cannot_override_tensor_sha(tmp_path):
-    from tensorfold.families.gemma4.cuda.dense_loader import _verified_source
+    from providerone.families.gemma4.cuda.dense_loader import _verified_source
     _, _, inventory = checkpoint(tmp_path)
     path = tmp_path/'model.safetensors'
     manifest = {'source_kind':'publisher-pinned','tensor_sha256':{'weight':'0'*64},
@@ -413,7 +415,7 @@ def test_owned_manifest_extra_publisher_fields_cannot_override_tensor_sha(tmp_pa
 
 def test_owned_manifest_appearing_after_initial_absence_cannot_bypass_publisher_pins(tmp_path,monkeypatch):
     from pathlib import Path
-    from tensorfold.families.gemma4.cuda import dense_loader as loader
+    from providerone.families.gemma4.cuda import dense_loader as loader
     raw = json.loads((Path(__file__).parent/'fixtures/gemma4_e4b_quant_plan_config.json').read_text())
     raw['quantization_config'] = {'quant_method':'modelopt','quant_algo':'NVFP4','group_size':16}
     _, _, inventory = checkpoint(tmp_path)
@@ -427,14 +429,14 @@ def test_owned_manifest_appearing_after_initial_absence_cannot_bypass_publisher_
              'file_sha256':{model_file.name:hashlib.sha256(model_file.read_bytes()).hexdigest()},
              'file_sizes':{model_file.name:model_file.stat().st_size}}
     def observe_headers(_):
-        # This occurs after the loader snapshots absent MANIFEST authority.
-        (tmp_path/loader.MANIFEST).write_text(json.dumps(owned))
+        # This occurs after the loader snapshots absent MANIFESTS authority.
+        (tmp_path/loader.MANIFESTS[0]).write_text(json.dumps(owned))
         return inventory
     monkeypatch.setattr(loader,'read_config',lambda _:raw)
     monkeypatch.setattr(loader,'headers',observe_headers)
     status = loader.DenseLoadStatus()
-    assert not (tmp_path/loader.MANIFEST).exists()
+    assert not (tmp_path/loader.MANIFESTS[0]).exists()
     with pytest.raises(ValueError,match='authorized publisher metadata pin'):
         loader.load_dense_quantized(tmp_path,device='cuda:0',prompt_policy=None,status=status)
-    assert (tmp_path/loader.MANIFEST).exists()
+    assert (tmp_path/loader.MANIFESTS[0]).exists()
     assert status.safe_to_release and status.model is status.source is None

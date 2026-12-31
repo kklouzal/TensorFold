@@ -7,8 +7,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from tensorfold.families.gemma4.cuda.e2b_metadata import E2BConfig, is_dense_gemma, is_31b
-from tensorfold.families.gemma4.dense_tensor_contract import text_tensor_contract
+from providerone.families.gemma4.cuda.e2b_metadata import E2BConfig, is_dense_gemma, is_31b
+from providerone.families.gemma4.dense_tensor_contract import text_tensor_contract
 
 FIXTURE = Path(__file__).parent/'fixtures/gemma4_31b_aeon_config.json'
 
@@ -77,7 +77,7 @@ def test_31b_has_no_audio_or_fabricated_ple_inventory():
 
 def test_visual_partition_never_splits_native_bidir_blocks():
     pytest.importorskip('torch')
-    from tensorfold.families.gemma4.cuda.e2b_engine import prefill_boundaries
+    from providerone.families.gemma4.cuda.e2b_engine import prefill_boundaries
     ids = [2]*1400
     assert prefill_boundaries(ids,None) == (512,1024,1400)
     assert prefill_boundaries(ids,None,blocks=((400,680),)) == (400,912,1400)
@@ -94,8 +94,8 @@ def test_owned_attention_matches_native_raw_k_equals_v_glue(monkeypatch,layer_in
     torch = pytest.importorskip('torch')
     from transformers import Gemma4TextConfig
     from transformers.models.gemma4 import modeling_gemma4 as hf
-    from tensorfold.families.gemma4.cuda import e2b_attention as owned
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda import e2b_attention as owned
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
 
     cfg = Gemma4TextConfig(hidden_size=64,intermediate_size=128,num_hidden_layers=6,
                           num_attention_heads=32,num_key_value_heads=16,num_global_key_value_heads=4,
@@ -131,8 +131,8 @@ def test_owned_attention_matches_native_raw_k_equals_v_glue(monkeypatch,layer_in
 
 def test_large_visual_chunk_admission_checks_actual_remaining_quota(monkeypatch):
     torch = pytest.importorskip('torch')
-    from tensorfold.cuda import capacity
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget
+    from providerone.cuda import capacity
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget
     target = object.__new__(E2BTarget)
     target.config = E2BConfig.from_architecture(config31())
     target._packed_storage = SimpleNamespace(workspace=lambda _: 1)
@@ -147,8 +147,8 @@ def test_large_visual_chunk_admission_checks_actual_remaining_quota(monkeypatch)
 def test_no_ple_encoded_forward_uses_native_vision_mask_builder():
     torch = pytest.importorskip('torch')
     from transformers import Gemma4Config,Gemma4ForConditionalGeneration,Gemma4TextConfig
-    from tensorfold.families.gemma4.cuda.e2b_target import E2BTarget,E2BState,E2BEncodedMedia
-    from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy
+    from providerone.families.gemma4.cuda.e2b_target import E2BTarget,E2BState,E2BEncodedMedia
+    from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy
 
     text = Gemma4TextConfig(hidden_size=64,intermediate_size=128,num_hidden_layers=2,
                            num_attention_heads=4,num_key_value_heads=2,num_global_key_value_heads=1,

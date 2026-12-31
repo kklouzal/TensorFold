@@ -4,8 +4,8 @@ import pytest
 torch = pytest.importorskip("torch")
 pytest.importorskip("triton")
 from transformers.models.gemma4.modeling_gemma4 import Gemma4RMSNorm  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_norm import E2BRowRMSNorm, install_row_norms  # noqa: E402 - optional runtime admitted above
-from tensorfold.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_norm import E2BRowRMSNorm, install_row_norms  # noqa: E402 - optional runtime admitted above
+from providerone.families.gemma4.cuda.e2b_rows import E2BRowPolicy  # noqa: E402 - optional runtime admitted above
 
 
 @pytest.mark.parametrize("weighted", [False, True])
@@ -25,7 +25,7 @@ def test_native_prompt_norm_is_unchanged_and_parameters_are_borrowed(weighted):
 
 @pytest.mark.parametrize("weighted", [False, True])
 def test_decode_reuses_unrounded_fp32_ct_norm_contract(monkeypatch, weighted):
-    from tensorfold.families.gemma4.cuda import forward
+    from providerone.families.gemma4.cuda import forward
     native = Gemma4RMSNorm(32, eps=1e-6, with_scale=weighted).to(torch.bfloat16)
     policy = E2BRowPolicy()
     policy.prompt = False
@@ -55,7 +55,7 @@ def test_unsupported_activation_precision_is_not_silently_reduced():
 @pytest.mark.parametrize("fuse", [False, True])
 @pytest.mark.parametrize("prompt", [False, True])
 def test_prompt_fusion_is_opt_in_and_decode_routing_preserved(monkeypatch, fuse, prompt):
-    from tensorfold.families.gemma4.cuda import forward
+    from providerone.families.gemma4.cuda import forward
     native = Gemma4RMSNorm(32).to(torch.bfloat16)
     policy = E2BRowPolicy(fuse_prompt_norms=fuse)
     policy.prompt = prompt
@@ -73,7 +73,7 @@ def test_prompt_fusion_is_opt_in_and_decode_routing_preserved(monkeypatch, fuse,
 
 
 def test_reference_override_keeps_enabled_prompt_fusion_native(monkeypatch):
-    from tensorfold.families.gemma4.cuda import forward
+    from providerone.families.gemma4.cuda import forward
     native = Gemma4RMSNorm(32).to(torch.bfloat16)
     policy = E2BRowPolicy(fuse_prompt_norms=True)
     owned = E2BRowRMSNorm(native, policy)
@@ -85,7 +85,7 @@ def test_reference_override_keeps_enabled_prompt_fusion_native(monkeypatch):
 
 
 def test_decode_fast_path_does_not_read_new_reference_or_fusion_fields(monkeypatch):
-    from tensorfold.families.gemma4.cuda import forward
+    from providerone.families.gemma4.cuda import forward
     accesses = []
 
     class DecodePolicy:

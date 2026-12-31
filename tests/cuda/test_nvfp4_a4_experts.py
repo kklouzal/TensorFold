@@ -10,13 +10,13 @@ from nvfp4_a4_inputs import PREFIX, Context, ct_quant_reference, individual_refe
 if not torch.cuda.is_available() or torch.cuda.get_device_capability()[0] != 12:
     pytest.skip("native activation FP4 requires SM12", allow_module_level=True)
 
-from tensorfold.cuda.expert_cache import entry_bytes_for
-from tensorfold.cuda.expert_pin import ExpertPinPolicy
-from tensorfold.cuda.nvfp4 import cache_a4, checkpoint
-from tensorfold.cuda.nvfp4.cache_a4 import A4ExpertCache
-from tensorfold.cuda.nvfp4.grouped_a4 import _ext
-from tensorfold.cuda.nvfp4.host_experts import load_host_experts_a4
-from tensorfold.cuda.nvfp4.host_layout import authority_fields_a4, entry_layout_a4
+from providerone.cuda.expert_cache import entry_bytes_for
+from providerone.cuda.expert_pin import ExpertPinPolicy
+from providerone.cuda.nvfp4 import cache_a4, checkpoint
+from providerone.cuda.nvfp4.cache_a4 import A4ExpertCache
+from providerone.cuda.nvfp4.grouped_a4 import _ext
+from providerone.cuda.nvfp4.host_experts import load_host_experts_a4
+from providerone.cuda.nvfp4.host_layout import authority_fields_a4, entry_layout_a4
 
 
 @pytest.mark.parametrize("prefill,rows", [(False, 1), (False, 17), (True, 133)])
@@ -187,7 +187,7 @@ def test_grouped_native_boundary_refuses_empty_extreme_strides_before_launch():
     output reaches its own boundary check. Immediate refusal plus a following
     successful quantizer proves no deferred trap/context poisoning was hidden.
     """
-    from tensorfold.cuda.nvfp4.grouped_a4 import _ext
+    from providerone.cuda.nvfp4.grouped_a4 import _ext
 
     ext = _ext()
     n = k = 64

@@ -1,8 +1,8 @@
 """Neutral GGUF inventory and explicit family admission use the same bytes."""
 import pytest
 
-from tensorfold import checkpoint_metadata, gguf_file
-from tensorfold.families.qwen4_exp.gguf import metadata_config, metadata_config_from_checkpoint, open_checkpoint
+from providerone import checkpoint_metadata, gguf_file
+from providerone.families.qwen4_exp.gguf import metadata_config, metadata_config_from_checkpoint, open_checkpoint
 from gguf_fixture import tiny_model, write
 from test_flashnext_gguf import fixture
 
@@ -46,8 +46,8 @@ def test_discovery_reuses_inventory_once_and_preserves_second_shard(tmp_path, mo
     assert reads == []  # Unchanged shards: the parsed inventory is reused.
     # Any change to a shard's parsed header bytes reparses the complete set.
     write(second, [("token_embd.weight", (32, 1), 0, [0] * 128)],
-          {**common, "split.no": 1, "tensorfold.test.marker": 1})
-    assert gguf_file.GGUFCheckpoint.open(second).metadata["tensorfold.test.marker"] == 1
+          {**common, "split.no": 1, "providerone.test.marker": 1})
+    assert gguf_file.GGUFCheckpoint.open(second).metadata["providerone.test.marker"] == 1
     assert reads == [first, second]
 
 
@@ -59,7 +59,7 @@ def test_header_digest_binds_metadata_and_directory_not_payload(tmp_path):
     base = gguf_file.header_sha256(path)
     write(path, [("token_embd.weight", (32, 1), 0, [1] * 128)], fields)
     assert gguf_file.header_sha256(path) == base  # Payload bytes are not part of the header identity.
-    write(path, [("token_embd.weight", (32, 1), 0, [0] * 128)], {**fields, "tensorfold.test.marker": 1})
+    write(path, [("token_embd.weight", (32, 1), 0, [0] * 128)], {**fields, "providerone.test.marker": 1})
     assert gguf_file.header_sha256(path) != base
 
 

@@ -1,4 +1,4 @@
-"""Keyed device sampling (``tensorfold.cuda.device_sampling``, top_k off) against the host sampler, on CPU under the
+"""Keyed device sampling (``providerone.cuda.device_sampling``, top_k off) against the host sampler, on CPU under the
 Triton interpreter, with vocabulary shards on simulated ranks (threads in lockstep at each all-gather). The native
 top-k draw is checked on the GPU (tests/cuda/test_device_top_k_cuda.py).
 
@@ -28,9 +28,9 @@ from v41_interpreter import install  # noqa: E402  (interpreter harness fixes be
 
 install()
 
-from tensorfold.cuda import device_sampling as ds  # noqa: E402
-from tensorfold.cuda import sampling as host  # noqa: E402
-from tensorfold.engine.exact_sampling import Sampling  # noqa: E402
+from providerone.cuda import device_sampling as ds  # noqa: E402
+from providerone.cuda import sampling as host  # noqa: E402
+from providerone.engine.exact_sampling import Sampling  # noqa: E402
 
 
 @pytest.fixture(autouse=True)
@@ -143,7 +143,7 @@ def test_first_tokens_and_masked_rows_draw_and_fail_as_the_host(seed, monkeypatc
     policy the device cannot draw (top_p far below 2**-51) and a top-k one stay on the host."""
     from types import SimpleNamespace
 
-    from tensorfold.families.deepseek_v4.cuda import engine, round_sampling
+    from providerone.families.deepseek_v4.cuda import engine, round_sampling
 
     monkeypatch.setattr(round_sampling, "validate_rows", host.validate_rows)
     vocab = 1200

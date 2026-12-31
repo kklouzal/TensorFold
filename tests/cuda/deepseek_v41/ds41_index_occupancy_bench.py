@@ -24,11 +24,11 @@ import torch
 sys.path.insert(0, __file__.rsplit("/", 1)[0])
 import ds41_index_oracle as oracle
 
-from tensorfold.families.deepseek_v4.cuda.kernels import index_shard as ish
-from tensorfold.families.deepseek_v4.cuda.kernels import index_topk as itk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_packed as pk
-from tensorfold.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
-from tensorfold.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
+from providerone.families.deepseek_v4.cuda.kernels import index_shard as ish
+from providerone.families.deepseek_v4.cuda.kernels import index_topk as itk
+from providerone.families.deepseek_v4.cuda.kernels import mu_packed as pk
+from providerone.families.deepseek_v4.cuda.kernels import mu_reindex, mu_topk
+from providerone.families.deepseek_v4.cuda.kernels.quant_rope import attention_qdq
 
 DEV = "cuda"
 WORLD, BN, PAGE, POOL, CB = 8, 64, 64, 2048, 8

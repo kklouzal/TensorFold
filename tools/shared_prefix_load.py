@@ -51,7 +51,7 @@ def one(base: str, model: str, item: dict, max_tokens: int, temperature: float, 
                 if usage:
                     out["tokens"] = int(usage.get("completion_tokens", 0))
                     out["prompt_tokens"] = usage.get("prompt_tokens")
-                stats = chunk.get("tensorfold")
+                stats = chunk.get("providerone")
                 if stats:
                     out["token_sha"] = stats.get("token_sha")
                     out["stats"] = stats
