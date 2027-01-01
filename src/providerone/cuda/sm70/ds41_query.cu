@@ -11,13 +11,15 @@
 // every GPU of the half, its own too. A GPU by itself has all the shares. low and kv stay in these lines. A sum is of one
 // GPU's products and in the same order whoever computes it: the values do not depend on the sharing.
 // low_t's RMS is one factor of its token, so W multiplies FP16(w * low_t) and the factor follows. W streams likewise (8 tiles
-// x 256 columns a CTA), its first columns' weights sent for before the CTA waits for its lines of low; its products and
-// the rows' factors go to `work`, and the CTAs meet. Then warps take the outputs in blocks of 64 values, the
-// basis' width: the query blocks sum their products over W's columns, in order; the window rows' half groups follow them.
-// RoPE turns the last 64 values of a head and of a window row. No value after low and kv is rounded to FP16 before the result.
+// x 256 columns a CTA), its first columns' weights sent for before the CTA waits for its lines of low; its products go to
+// `work`, and the CTAs meet again. The outputs are parts of 512 values, a CTA's eight warps a block of 64 each, the basis'
+// width: first the queries' heads, whose blocks sum their products over W's columns, in order, then the window rows. RoPE
+// turns the last block of either. No value after low and kv is rounded to FP16 before the result.
+// What needs the lines only is done while the other CTAs come to that second meeting: the window rows, at most one a CTA, and
+// the factors of the rows whose heads the CTA has. A CTA without a head then leaves, but in an indexer layer.
 //
 // An indexer layer's rows also give its operands, whose two FP16 projections ride along as tiles of 32 outputs, a CTA each
-// (matrix_tile), and whose 64-value blocks follow the window's:
+// (matrix_tile), and whose parts follow the window's:
 //   index[t, h] = FP4(RoPE((I (w * low_t))_h * r_t)),  head[t, h] = FP16((P x_t)_h / 64)
 // A token's result is a fixed function of its own rows. Values that are not finite, and scales a window row cannot hold,
 // are reported in `status` and trap, as in rotorquant_q4.cu.
@@ -50,8 +52,6 @@ using providerone::small_gather::load16;
 using providerone::small_gather::store16;
 
 // Where the parts of `work` begin.
-template <int MT>
-constexpr int64_t kFactors = factor_floats(MT);
 template <int MT>
 constexpr int64_t kHeadProducts = head_floats(MT);
 template <int MT>
@@ -99,24 +99,29 @@ __device__ __forceinline__ void await_lines(const Args& a, const Lines& lines, i
   }
 }
 
-// The cosine and sine of the token's RoPE pair i.
-__device__ __forceinline__ float2 turned(const Args& a, int token, int i) {
-  const float* const row = a.rope + token * 64;
-  return make_float2(row[i], row[32 + i]);
-}
+// What a block takes of its token, sent for at once: whether it is live (a dead one's values are zeros) and, for the last 64
+// values of a head or of a window row, the cosine and sine of the lane's RoPE pair.
+struct Token {
+  bool live, last;
+  float2 turn;
+
+  __device__ __forceinline__ Token(const Args& a, int token, bool last_) : last(last_) {
+    const float* const row = a.rope + token * 64 + (threadIdx.x & 31);
+    live = a.valid[token];
+    turn = last ? make_float2(row[0], row[32]) : make_float2(1.f, 0.f);
+  }
+  __device__ __forceinline__ float2 turned(float2 v) const {
+    if (last) v = rope(turn, v);
+    return live ? v : make_float2(0.f, 0.f);
+  }
+};
 
 // Block (token, b): query values [64 b, 64 b + 64) of the token's 8 x 512.
 template <int MT>
-__device__ __forceinline__ void query_block(const Args& a, int token, int b, float* x) {
+__device__ __forceinline__ void query_block(const Args& a, int token, int b, float factor, float* x) {
   const int lane = threadIdx.x & 31;
-  float2 v = sum_products<MT, kChunks, kTiles>(a.work, token, b);
-  if (a.valid[token]) {
-    const float factor = __ldcs(a.work + kFactors<MT> + token);
-    v = times(v, factor);
-    if (b % 8 == 7) v = rope(turned(a, token, lane), v);
-  } else {
-    v = make_float2(0.f, 0.f);
-  }
+  const Token own(a, token, b % 8 == 7);
+  float2 v = own.turned(times(sum_products<MT, kChunks, kTiles>(a.work, token, b), factor));
   v = basis(x, lane, v);
   const __half lo = __float2half_rn(v.x), hi = __float2half_rn(v.y);
   if (__any_sync(kAll, !isfinite(__half2float(lo)) || !isfinite(__half2float(hi)))) fail(a.status, a.layer, 1);
@@ -131,49 +136,41 @@ __device__ __forceinline__ void put_codes(uint8_t* row, int g, int lane, uint16_
   if (lane == 0) reinterpret_cast<__half*>(row + kWindow)[g] = scale;
 }
 
-// Half group g (64 values) of the token's window row.
-template <int MT>
+// Half group g (64 values) of the token's window row, from its lines alone; the loads behind them are sent for at once.
 __device__ __forceinline__ void window_block(const Args& a, const Lines& lines, int token, int g, float* x) {
   const int lane = threadIdx.x & 31, column = g * kHalfGroup + 2 * lane;
-  float2 v = make_float2(0.f, 0.f);
-  if (a.valid[token]) {
-    const float factor = __ldcs(a.work + kFactors<MT> + kMaxTokens + token);
-    const uint4 eight = load_eight(lines.at(token, shared_eight(kLowEights + column / 8)));
-    const uint32_t pair = dmvns::word(eight, lane & 3);
-    v = __half22float2(*reinterpret_cast<const __half2*>(&pair));
-    v = make_float2(__fmul_rn(__fmul_rn(v.x, factor), a.kv_weight[column]),
-                    __fmul_rn(__fmul_rn(v.y, factor), a.kv_weight[column + 1]));
-    if (g == 7) v = rope(turned(a, token, lane), v);
-  }
+  const auto eight_of = [&](int i) { return load_eight(lines.at(token, shared_eight(kLowEights + i))); };
+  await_lines(a, lines, token, lane);
+  const Token own(a, token, g == 7);
+  const float2 weight = make_float2(a.kv_weight[column], a.kv_weight[column + 1]);
+  const int64_t position = a.positions[token];
+  const int slot = a.ring ? a.slot[token] : -1;
+  const uint4 eight = eight_of(column / 8);
+  const float factor = rms_factor<kWindow>(a.eps, eight_of);
+  const uint32_t pair = dmvns::word(eight, lane & 3);
+  const float2 kv = times(__half22float2(*reinterpret_cast<const __half2*>(&pair)), factor);
+  const float2 v = own.turned(make_float2(__fmul_rn(kv.x, weight.x), __fmul_rn(kv.y, weight.y)));
   uint16_t codes;
   __half scale;
   if (const int errors = encode_window(x, lane, v, codes, scale)) fail(a.status, a.layer, errors);
   put_codes(a.window + static_cast<int64_t>(token) * kRowBytes, g, lane, codes, scale);
-  if (a.ring && a.valid[token] && a.positions[token] >= 0 && a.slot[token] >= 0 && a.slot[token] < a.slots)
-    put_codes(a.ring + (static_cast<int64_t>(a.slot[token]) * kRing + a.positions[token] % kRing) * kRowBytes, g, lane, codes,
-              scale);
+  if (own.live && position >= 0 && slot >= 0 && slot < a.slots)
+    put_codes(a.ring + (static_cast<int64_t>(slot) * kRing + position % kRing) * kRowBytes, g, lane, codes, scale);
 }
 
 // Block (token, b): index query values [64 b, 64 b + 64) of the token's 4 x 128, in groups of 32 at one scale; with the
 // first, the token's head weights.
 template <int MT>
-__device__ __forceinline__ void index_block(const Args& a, int token, int b) {
+__device__ __forceinline__ void index_block(const Args& a, int token, int b, float factor) {
   const int lane = threadIdx.x & 31;
-  const bool live = a.valid[token];
+  const Token own(a, token, b & 1);
   __half2* const out = reinterpret_cast<__half2*>(a.index + static_cast<int64_t>(token) * (kIndex + kIndexHeads));
-  float2 v = sum_products<MT, kChunks, kIndexTiles>(a.work + kIndexProducts<MT>, token, b);
-  if (live) {
-    const float factor = __ldcs(a.work + kFactors<MT> + token);
-    v = times(v, factor);
-    if (b & 1) v = rope(turned(a, token, lane), v);
-  } else {
-    v = make_float2(0.f, 0.f);
-  }
+  float2 v = own.turned(times(sum_products<MT, kChunks, kIndexTiles>(a.work + kIndexProducts<MT>, token, b), factor));
   const float scale = __uint_as_float(fp4_exponent(v) << 23);
   out[b * 32 + lane] = __floats2half2_rn(fp4_value(v.x, scale), fp4_value(v.y, scale));
   if (b == 0 && lane < kIndexHeads / 2) {
     v = sum_products<MT, kRowChunks, 1>(a.work + kHeadProducts<MT>, token, 0);
-    out[kIndex / 2 + lane] = live ? __floats2half2_rn(__fmul_rn(v.x, 1.f / 64), __fmul_rn(v.y, 1.f / 64)) : __floats2half2_rn(0.f, 0.f);
+    out[kIndex / 2 + lane] = own.live ? __floats2half2_rn(__fmul_rn(v.x, 1.f / 64), __fmul_rn(v.y, 1.f / 64)) : __floats2half2_rn(0.f, 0.f);
   }
 }
 
@@ -282,12 +279,14 @@ __device__ __forceinline__ void send_rows(const Args& a, const Lines& lines) {
     }
   }
 }
-static_assert(kStage * 128 * 16 >= kSpread * kHalfGroup * int(sizeof(float)), "the blocks' values fit at one row tile");
+constexpr int kPart = kSpread * kHalfGroup;        // values of an output part, a CTA's
+static_assert(kPart == kDim && kPart == kWindow && kPart == kIndex && kMaxTokens * (kHeads + 2) <= kBlocks * kSpread);
+static_assert(kStage * 128 * 16 >= (kPart + kSpread) * int(sizeof(float)), "a part's values and the factors fit at one row tile");
 static_assert(kRowStage * 128 * 16 >= kSpread * 256 * int(sizeof(float)), "matrix_tile's sums fit at each row tile");
 
 template <int FMT, int MT>
 __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg qa, dmvns::Seg kv, dmvns::Seg planes) {
-  extern __shared__ uint4 staged[];  // shared_bytes(MT): the activations of a CTA's K-groups, then its blocks' values
+  extern __shared__ uint4 staged[];  // shared_bytes(MT): the activations of a CTA's K-groups, then its parts' values and factors
   const uint64_t before = *const_cast<const volatile uint64_t*>(a.call.state);   // early: it may come from DRAM
   project_rows<MT>(a, qa, kv, staged);
   ds41_meeting::meet(a.meeting);
@@ -309,26 +308,26 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   if (a.index)
     matrix_tile<MT, kStage>(a.index_weight + blockIdx.x * 32 * kLow, kLow, 32, chunk * kStage, staged,
                             a.work + kIndexProducts<MT> + (chunk * kIndexTiles + blockIdx.x) * MT * 256);
-  const int unit = index * kSpread + warp;
-  if (unit < 2 * a.tokens) {
-    const int token = unit >> 1;
-    const bool window = unit & 1;      // the row's low, or its kv
-    await_lines(a, lines, token, lane);
-    const float factor = rms_factor<kLow>(window ? kWindow : kLow, a.eps, [&](int i) {
-      return load_eight(lines.at(token, shared_eight(window ? kLowEights + i : i)));
-    });
-    if (lane == 0) __stcs(a.work + kFactors<MT> + window * kMaxTokens + token, window ? factor : __fmul_rn(factor, a.low_scale));
-  }
-  ds41_meeting::meet(a.meeting);
-  if (index == 0 && threadIdx.x == 0) *a.call.state = lines.generation;      // every CTA has read the one before
+  const unsigned long long all = ds41_meeting::arrive(a.meeting, kBlocks, index == 0);
+  // The output parts: a query head each, a window row each and an index query each. A CTA has every kBlocks-th.
+  const int heads = a.tokens * kHeads, windows = heads + a.tokens, parts = windows + (a.index ? a.tokens : 0);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
-  constexpr int queries = kOut / kHalfGroup, windows = kWindow / kHalfGroup, eights = queries / windows;
-  static_assert(kIndex / kHalfGroup == windows && queries % windows == 0);
-  for (int u = unit; u < a.tokens * (queries + windows + (a.index ? windows : 0)); u += kBlocks * kSpread) {
-    const int row = u / windows - a.tokens * eights;    // of the window blocks, then of the index blocks
-    if (row < 0) query_block<MT>(a, u / queries, u % queries, x);
-    else if (row < a.tokens) window_block<MT>(a, lines, row, u % windows, x);
-    else index_block<MT>(a, row - a.tokens, u % windows);
+  float* const factors = reinterpret_cast<float*>(staged) + kPart;       // of the CTA's parts
+  const int row = (index + (kHeads * kMaxTokens / kBlocks + 1) * kBlocks - heads) % kBlocks;      // the window row among its parts
+  if (row < a.tokens) window_block(a, lines, row, warp, x);
+  if (index >= heads && !a.index) return;
+  const int nth = kSpread - 1 - warp, of = index + nth * kBlocks;      // the part whose factor the warp makes, the last for warp 0
+  if (of < heads || (of >= windows && of < parts)) {
+    const int token = of < heads ? of / kHeads : of - windows;
+    await_lines(a, lines, token, lane);
+    const float factor = rms_factor<kLow>(a.eps, [&](int i) { return load_eight(lines.at(token, shared_eight(i))); });
+    if (lane == 0) factors[nth] = __fmul_rn(factor, a.low_scale);
+  }
+  ds41_meeting::await(a.meeting, all);
+  if (index == 0 && threadIdx.x == 0) *a.call.state = lines.generation;      // every CTA has read the one before
+  for (int part = index, i = 0; part < parts; part += kBlocks, ++i) {
+    if (part < heads) query_block<MT>(a, part / kHeads, part % kHeads * kSpread + warp, factors[i], x);
+    else if (part >= windows) index_block<MT>(a, part - windows, warp, factors[i]);
     __syncwarp();
   }
 }
