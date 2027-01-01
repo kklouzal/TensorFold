@@ -169,8 +169,16 @@ launches for this, scores and values (`ds41_sparse_attention`), then two dense l
     first reads of `ds41_draft_attention` (`8ecf99e1` (a)): 0.3 to 1.1 us faster up to 8 rows, but 1.3 us slower at 16.
   * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's
     token blocks behind the sums (4 to 10 us), the draft tokens' first step (1 to 3 us), the staging of the draft experts' inputs (1 to 2 us).
-  * **Open:** the pages' 4-bit codes by byte permutes instead of the shared-memory table, whose reads are most of what is left in `split_values` (64 a warp).
-    Codec 11's 16 values are symmetric, so eight of them and a sign do. Modeled, not built: 1 us a launch at 6 rows, 2 at 16.
+* **The same permutes in the two decode launches** (`ea5ebf80`), **and their waits side by side** (`b7c6770f`). Built, **not yet timed**. `split_scores` and
+  `split_values` filled a table of 256 value pairs in shared memory in every block and read it 64 times a warp, with conflicts between its 32 banks. Now four constant
+  words hold the eight magnitudes, and `rotor_values` picks eight values of a word of codes at a time. Shared-memory reads in the machine code: 113 to 49 in
+  `split_values`, 114 to 50 in `split_scores`. The second change is about waits. ptxas had moved some of `split_scores`' read-only loads behind the
+  block's first barrier, so that a tile went to memory twice, one after the other; and a warp's two maxima and two sums ran one behind the other, five shuffles each.
+  64 registers at most, as before, and no spill any more. Model of the machine code, not a measurement: 0.6 to 1.0 us less a layer at 6 rows by the first
+  change, 1.3 to 1.6 by both.
+  * Compiled for the CPU, both kernels give the same bits before and after: requests of 1 to 9 rows, with and without pages, unused keys of every kind, zero scales.
+  * **Rejected** before any run, as they need more than 64 registers and spill: the scale and code reads of `split_values` before its softmax; plain loads of the
+    window's codes, or all eight of them before the barrier, in `split_scores`.
 
 ### Merged launches: five attempts, none in the product
 
