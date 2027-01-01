@@ -456,7 +456,8 @@ More detail: [Rows by confidence](../records/deepseek-v41-v100-diary.md#rows-by-
 - **Turns.** `schedule.PromptTurns` picks the next prompt: the shortest rest first, with a fair share for the prompts
   that were passed over, and a small share for background requests. Up to `PAUSED_MAX` chunks can wait paused.
 - **Prompt rows of layers 20-39.** A row needs the 127 rows before it in each layer. So the last layer needs 128 rows
-  before a position that will be read, and each earlier layer needs 127 more. `target.prompt_rows` computes the rows,
+  before a position that will be read, and each earlier layer needs 127 more. They run fewer: 640 to layer 35 and 509 in the last four
+  (loss +0.0001 [-0.0000, +0.0003] nats a token). `target.prompt_rows` computes the rows,
   `Target._trim` drops the others. A chunk far before the next kept position stops after layer 20. `HALO_STEP` (rows a
   layer) and `HALO_MOST` (rows at most) set the number. Lower ones compute less and give up what rows further back had
   after layer 20. The chunk behind such a chunk says so to all ranks (`F_GAP`, `Step.gap`): its rows then leave the ring's

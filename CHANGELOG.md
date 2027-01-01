@@ -18,6 +18,10 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: the first token comes 25 to 96 ms sooner after about 1,000 or more new tokens.** The last 20 layers compute at most 640
+  of a prompt's rows and leave out those that reach the reply only over several layers. 1,045 new tokens 248 to 223 ms, 2,400 new tokens 390 to
+  323 ms, 8,300 new tokens 925 to 852 ms (behind a 20K chat); 800 new tokens 10 ms less, 450 the same. Replies change a little; on 365,696 tokens of
+  known texts the loss changed by +0.0001 nats a token (95% interval 0.0000 to +0.0003). [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

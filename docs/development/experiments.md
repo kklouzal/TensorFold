@@ -60,7 +60,7 @@ branch names.
 | verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
 | copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
-| run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
+| run fewer prompt rows through layers 20 to 39 | 128 to 512 rows rejected (quality); at most 640 rows adopted | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
 | load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
 
@@ -593,11 +593,23 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 
   By prompt size the same run says more. 512 rows: +0.0021 [+0.0007, +0.0035] at prompts of 1,000 to 3,000 tokens, -0.0003 [-0.0014, +0.0008]
   at 3,000 to 9,000. 1,024 rows: +0.0009 [-0.0002, +0.0020] and +0.0003. That is 15,500 and 22,700 tokens, too few to judge a size alone.
-* **A shorter halo, judged by prompt size** (`HALO_STEP`, `HALO_MOST` in `target.py`). **Open, not yet measured.** Most of the rows that layers 20
-  to 39 run serve windows of windows: a row reads 127 rows back in each layer, so what a row 640 before the end had after layer 20 reaches
-  the last row over six layers' windows at least. All rows stay in the compressed KV, which every one of these layers reads. To be compared in
-  one engine with the exact number: at most 1,024 rows, at most 640, and 128 + 24 rows a layer, each alone at 1,160 to 3,000, 3,000 to
-  9,000 and more new rows and in the later turns of a chat.
+* **A shorter halo, judged by prompt size** (`99fffee1` and the next commit; `HALO_STEP`, `HALO_MOST` in `target.py`). **Adopted:** at most 640 rows
+  (2027-01-01); output changes a little. Most of the rows that layers 20 to 39 run serve windows of windows: a row reads 127 rows back in each layer,
+  so what a row 640 before the end had after layer 20 reaches the last row over six layers' windows at least. All rows stay in the compressed KV,
+  which every one of these layers reads. Known text after prompts in one engine, 314,624, 365,696 and 391,424 tokens in the three arms, loss against the exact number of rows in nats a token
+  (95% intervals; limits set before the run: +0.002, first 64 tokens +0.010):
+
+  | rows kept in layers 20 to 39 | all | first 64 tokens | 330 to 1,150 rows | 1,160 to 3,000 | 3,000 to 9,000 | more than 9,000 | later turns of a chat | verdict |
+  |---|---|---|---|---|---|---|---|---|
+  | at most 1,024 rows | -0.0001 [-0.0002, +0.0001] | -0.0004 [-0.0009, +0.0000] | same rows | -0.0001 [-0.0004, +0.0001] | -0.0001 [-0.0004, +0.0003] | -0.0001 [-0.0004, +0.0002] | +0.0000 [-0.0002, +0.0003] | holds |
+  | at most 640 rows | +0.0001 [-0.0000, +0.0003] | +0.0006 [+0.0002, +0.0010] | +0.0004 [+0.0001, +0.0008] | +0.0000 [-0.0003, +0.0003] | +0.0000 [-0.0003, +0.0004] | -0.0000 [-0.0004, +0.0004] | +0.0002 [-0.0000, +0.0005] | holds |
+  | 128 + 24 rows a layer | +0.0012 [+0.0010, +0.0014] | +0.0029 [+0.0023, +0.0035] | +0.0011 [+0.0008, +0.0015] | +0.0010 [+0.0006, +0.0014] | +0.0013 [+0.0009, +0.0018] | +0.0010 [+0.0006, +0.0015] | +0.0016 [+0.0012, +0.0020] | fails |
+
+  Change of that difference with each turn of a chat: at most 1,024 rows +0.00004 [-0.00013, +0.00023], at most 640 rows +0.00001 [-0.00014,
+  +0.00017], 128 + 24 rows a layer +0.00010 [-0.00020, +0.00037]. First token of new rows behind a 20K chat, prompt by prompt in one server, ms, exact
+  / at most 1,024 rows / at most 640 rows: 450 rows 176 / 177 / 176, 800 rows 218 / 220 / 208, 1,045 rows 248 / 251 / 223, 1,500 rows 300 / 277 / 254,
+  2,400 rows 390 / 344 / 323, 4,000 rows 519 / 467 / 443, 8,300 rows 925 / 872 / 852, 16,000 rows 1458 / 1385 / 1349. Mean gain over 1,045 to 16,000
+  rows: at most 1,024 rows 38.1 ms (standard error 1.9), at most 640 rows 64.0 ms (standard error 2.5).
 
 * **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
