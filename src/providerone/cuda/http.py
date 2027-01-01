@@ -222,7 +222,7 @@ def make_handler(app: App):
                 return self._json(404, {"error": unknown_route("POST", self.path)})
             try:
                 limit = DETOKENIZE_BODY_LIMIT if path.endswith("/detokenize") else GENERATION_BODY_LIMIT
-                body = loads(read_body(self, limit=limit) or b"{}")
+                body = getattr(app, "chat_body", loads)(read_body(self, limit=limit) or b"{}")
                 model = requested_model(app, body)          # an id this endpoint does not serve: 404
                 session = self.headers.get("X-Session-Id")
                 if session and isinstance(body, dict):      # the session the prefix cache pins (``user``'s role)

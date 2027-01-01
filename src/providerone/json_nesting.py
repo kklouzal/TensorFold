@@ -152,6 +152,12 @@ def _refuse_deep(text, kw):
         strings += 1
 
 
+def check(text, kw=None):
+    """Refuse ``text`` as ``loads`` does where it nests deeper than NESTING_LIMIT: for a caller that parses it itself."""
+    if text.count("[") + text.count("{") > NESTING_LIMIT:
+        _refuse_deep(text, kw or {})
+
+
 def loads(raw, **kw):
     """``json.loads`` refusing input nested deeper than NESTING_LIMIT.
 
@@ -168,8 +174,7 @@ def loads(raw, **kw):
             return json.loads(raw, **kw)
     else:
         return json.loads(raw, **kw)  # json's own TypeError.
-    if text.count("[") + text.count("{") > NESTING_LIMIT:
-        _refuse_deep(text, kw)
+    check(text, kw)
     return json.loads(text, **kw)
 
 

@@ -84,8 +84,10 @@ A slow client fills only its own mailbox. It never blocks the scheduler thread.
 The steps below name the DeepSeek-V4.1 parts where a family has its own.
 
 1. **HTTP.** `Handler.do_POST` in `cuda/http.py` counts the request for the shutdown drain, then `_post` reads the
-   bounded body. The Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) translate their
-   request and run the same chat path.
+   bounded body and parses it (`App.chat_body`). Of a long chat that came before only the new end is parsed
+   (`server/long_chats.py`): requests then share message objects, so nothing may write into a request's messages. The
+   Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) translate their request and run the
+   same chat path.
 2. **Checks and options.** `App.prepare` in `cuda/server.py` validates the fields: sampling, penalties, stop strings,
    tools, thinking, structured output. A bad field raises `RequestError` (HTTP 4xx) before any stream opens.
    The result is a `PreparedRequest`.

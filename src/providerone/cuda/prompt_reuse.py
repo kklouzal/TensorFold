@@ -23,6 +23,8 @@ from collections import OrderedDict
 from dataclasses import dataclass
 from typing import Any
 
+from providerone.server.long_chats import LongChats
+
 ENTRIES = 4                     # tokenize -> chat pairs in flight at once; each keeps one prompt's ids
 STARTS = 64                     # conversations that can be continued, and the tokens they may hold (4 bytes each)
 START_TOKENS = 32 << 20
@@ -70,12 +72,14 @@ class PromptReuse:
         self._held = 0
         self._tuples: OrderedDict[bytes, tuple[int, ...]] = OrderedDict()      # by the digest of a kept start
         self._lock = threading.Lock()
+        self.chats = LongChats()                # the parsed messages of bodies that send a long chat again
         self.hits = self.misses = self.continued = 0
 
     @staticmethod
-    def key(template, *, messages, tools, thinking, kwargs, add_generation_prompt, max_render_bytes):
+    def key(template, *, messages, tools, thinking, kwargs, add_generation_prompt, max_render_bytes, chats=None):
         """The render's ``Key``, with the template's state token; None when the template's render is not a pure
-        function of these (no ``render_state``, or it reports None)."""
+        function of these (no ``render_state``, or it reports None). ``chats`` (``long_chats.LongChats``): where
+        these very messages are kept, the digest goes on behind those it was made of before, and is left there."""
         state = getattr(template, "render_state", None)
         state = state() if callable(state) else None
         if state is None:
@@ -88,24 +92,31 @@ class PromptReuse:
             # A message is digested as its ``marshal`` bytes (version 2: no references, so equal values of equal types
             # have equal bytes), in 35 to 50% of the time its JSON takes; one that has none, as JSON.
             text = _dumps([tools, bool(thinking), kwargs, max_render_bytes]).encode()
-            chain, size, marks, before = hashlib.sha256(text), len(text), [], None
-            packed = 0
             tasks = any(isinstance(m, dict) and m.get("task") is not None for m in messages)      # no reply prefix
-            for n, message in enumerate(messages):
+            chat = None if chats is None else chats.holding(messages)
+            known = None if chat is None else chat.digest
+            if known is not None and known[0] == (text, tasks):
+                _, done, chain, marks, size, packed, before = known
+                chain, marks = chain.copy(), list(marks)
+            else:
+                done, chain, marks, size, packed, before = 0, hashlib.sha256(text), [], len(text), 0, None
+            for n, message in enumerate(messages[done:], done):
                 role = message.get("role") if isinstance(message, dict) and not tasks else None
                 if role == "assistant" and before in ("user", "tool"):
                     marks.append((n, chain.digest()))
                 before = role
                 try:
-                    text = marshal.dumps(message, 2)
-                    if b"\xed" in text and _SURROGATE(text):
+                    data = marshal.dumps(message, 2)
+                    if b"\xed" in data and _SURROGATE(data):
                         _dumps(message).encode()             # (or a length's bytes that read like one)
-                    chain.update(text)           # it holds its own length
-                    packed += len(text)
+                    chain.update(data)           # it holds its own length
+                    packed += len(data)
                 except ValueError:
-                    text = _dumps(message).encode()
-                    chain.update(b"\n" + text)   # no JSON text holds a line break, and no marshal type is one
-                    size += len(text)
+                    data = _dumps(message).encode()
+                    chain.update(b"\n" + data)   # no JSON text holds a line break, and no marshal type is one
+                    size += len(data)
+            if chat is not None:
+                chat.digest = (text, tasks), len(messages), chain.copy(), tuple(marks), size, packed, before
             if before in ("user", "tool"):
                 marks.append((len(messages), chain.digest()))
             chain.update(_dumps([add_generation_prompt, repr(state)]).encode())
