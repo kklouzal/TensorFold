@@ -61,6 +61,8 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: replies are 5 to 8% faster with two or more streams.** The four linked GPUs of a half share the running state between the layers of a reply's steps: each keeps and
   updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight; with one 0.9%, which is within the noise. The last bits of the results
   change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
+- **DeepSeek-V4.1 on V100: a faster kernel between two layer halves for steps of up to 12 rows.** By itself it took 2.1 us less than the one before it with 3 rows, 1.5 with 6 and 2.0 with 12 (of 17 to 22 us).
+  Larger steps, prompts and ETP1 and ETP2 keep their kernels, whose mixing factors now need half as many exchanges between threads. Same results bit for bit. Whole rounds are not yet measured.
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.
