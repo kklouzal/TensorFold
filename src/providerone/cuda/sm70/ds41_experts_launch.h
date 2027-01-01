@@ -40,7 +40,8 @@ struct Args {
   int32_t* count;          // [3]: units, and the tickets handed out for gate / up tiles and down items
   int32_t* done;           // [kMaxRoutes]: a unit's finished gate / up blocks
   uint32_t* tiles;         // [kMaxRoutes][kBlocks]: finished tiles, 8 a block and launch, never reset; 0 before the first
-  uint64_t *arrived, *word;  // [kThreads / 32] and [1]: counts of arrivals and of finished tasks (experts); never reset, 0 before the first
+  uint64_t* arrived;       // [kThreads / 32]: arrivals of a CTA's warp; never reset, 0 before the first launch
+  uint64_t* word;          // finished tasks of what comes before the tiles; the same
   uint4* xq;               // [kMaxTokens][10][2][16]: INT8 activations, 16 groups' low halves, then their high ones
   float* xd;               // [kMaxTokens][160]: their scales / 8
   float* projection;       // [kMaxRoutes][kBlocks][2][kBlockRows]: gate and up sums

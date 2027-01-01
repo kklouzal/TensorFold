@@ -21,7 +21,8 @@ struct Scratch {
     return at;
   }
   const int64_t units = take(3 * kMaxRoutes * 4), order = take(kMaxRoutes * 4), count = take(3 * 4);
-  const int64_t done = take(kMaxRoutes * 4), tiles = take(int64_t(kMaxRoutes) * kBlocks * 4), arrived = take(kThreads / 32 * 8), word = take(8);
+  const int64_t done = take(kMaxRoutes * 4), tiles = take(int64_t(kMaxRoutes) * kBlocks * 4);
+  const int64_t arrived = take(kThreads / 32 * 8), word = take(8);
   const int64_t xq = take(int64_t(kMaxTokens) * kHidden), xd = take(int64_t(kMaxTokens) * (kHidden / 32) * 4);
   const int64_t projection = take(int64_t(kMaxRoutes) * 2 * kRows * 4), down_q = take(int64_t(kMaxRoutes) * kRows);
   const int64_t down_d = take(int64_t(kMaxRoutes) * kScaleStride * 4);

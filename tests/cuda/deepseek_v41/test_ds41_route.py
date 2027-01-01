@@ -106,6 +106,21 @@ def test_local_ids_and_counts_are_the_separate_kernels_in_a_replayed_graph(place
     assert meeting.item() % 1024 == 0
 
 
+@pytest.mark.parametrize("tokens", [1, 8, 9, 31, 33, 41, 80])
+def test_tokens_that_share_a_block_keep_their_routes_and_counts(tokens):
+    """However many tokens a block routes: each has the routes it has alone, and is counted if its request's slot is."""
+    x, gate, bias = operands(tokens, 100 + tokens)
+    slots = torch.tensor([4, 0, 5, 2], dtype=torch.int32, device="cuda")          # 5 is the scratch slot
+    rows = torch.arange(tokens, dtype=torch.int32, device="cuda") * 7 % 5 - 1     # -1: no request
+    counts, flag = torch.zeros(2, E, dtype=torch.int64, device="cuda"), torch.tensor([2], dtype=torch.int64, device="cuda")
+    ids, weights = fused(x, gate, bias, expert_counts=counts, expert_sample=flag, req_slot=slots, token_req=rows, scratch_slot=5)
+    for t in range(tokens):
+        alone = fused(x[t:t + 1].contiguous(), gate, bias)
+        assert torch.equal(alone[0][0], ids[t]) and torch.equal(alone[1][0], weights[t])
+    counted = ids[(rows >= 0) & (rows != 2)].flatten().long()
+    assert torch.equal(counts[1], torch.bincount(counted, minlength=E)) and not counts[0].any()
+
+
 def test_refuses_what_it_cannot_serve():
     x, gate, bias = operands(2)
     with pytest.raises(RuntimeError, match="BFloat16"):

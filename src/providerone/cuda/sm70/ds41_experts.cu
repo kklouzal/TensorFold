@@ -669,7 +669,8 @@ template <int G, int D>
 __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, others = gridDim.x - 1, warps = gridDim.x * kWarps, tasks = a.tokens * 10;
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int others = gridDim.x - 1, warps = gridDim.x * kWarps, tasks = a.tokens * 10;
   unsigned long long before = 0;
   if (lane == 0)
     before = atomicAdd(reinterpret_cast<unsigned long long*>(a.arrived + warp), blockIdx.x ? 1ull : ds41_meeting::kTurn - others);
@@ -681,7 +682,8 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   stage<S, G, D>(a, shared);
   int me = others * kWarps + warp;
   if (blockIdx.x) {
-    const int count = static_cast<int>(before % ds41_meeting::kTurn), plan_in = static_cast<int>(ds41_meeting::kTurn) - others;
+    const int count = static_cast<int>(before % ds41_meeting::kTurn);
+    const int plan_in = static_cast<int>(ds41_meeting::kTurn) - others;  // from here on CTA 0 is among them
     me = __shfl_sync(kAll, count < plan_in ? count : count - plan_in, 0) * kWarps + warp;
     int mine = 0;
 #pragma unroll 1

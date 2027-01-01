@@ -7,8 +7,8 @@
 // The gate's 3.9 MB from DRAM take most of the time, so everything else hides behind them: one CTA per 48 experts x 512
 // columns (80, one per SM); each of its warps keeps 8 experts x 256 columns in registers and multiplies all tokens with
 // them on the tensor cores, 8 at a time, with no barrier. When all have stored their sums (ds41_meeting.cuh), a few CTAs route
-// the tokens from the twenty column parts of each. The others do not wait for that and leave. The next launch of the other
-// stream, the shared expert's first, has 72 CTAs of up to 32 rows, one an SM: with 8 SMs held here it starts as a whole.
+// the tokens from the twenty column parts of each. The others leave without waiting for that: the other stream's next launch,
+// the shared expert's first, has 72 CTAs for up to 32 rows, one an SM, and the routed experts start when those have ended.
 //
 // The gate is BF16; times 2^shift (ds41_gate.fp16_shift) it is exactly FP16, so every product is exact. The tensor cores'
 // FP32 accumulation truncates (ds41_gate.cu), so a fresh accumulator takes 32 columns and those sums add up rounded, in a
@@ -42,13 +42,12 @@ __device__ __forceinline__ int order(float key) {
 }
 
 // The CTA's tokens (kTogether at most): t, t + step, ... A thread has an expert of each and counts those that come before it:
-// among the 32 of its warp, then, if it is one of their first `picks`, among the 12 warps' first ones. The experts with fewer than
-// `picks` before them are the picks, in the order of these counts. (The largest of 384, taken out `picks` times by one warp: 2 us.)
-// tally: warp q's for token q, where its routes are counted, or null.
+// among the 32 of its warp, then, if it is one of their first `picks`, among the 12 warps' first ones. The experts with fewer
+// than `picks` before them are the picks, in the order of these counts. tally: where warp q counts token q's routes, or null.
 __device__ __forceinline__ void route(const Args& a, int t, int step, int64_t* tally) {
   __shared__ float score[kTogether][kExperts];
   constexpr int kFirst = kWarps * kMaxPicks;  // of a token: the warps' first ones, `picks` a warp
-  static_assert(kThreads == kExperts && kTogether * kFirst <= kThreads && kTogether == 4, "a thread an expert, and one a candidate");
+  static_assert(kThreads == kExperts && kTogether * kFirst <= kThreads && kTogether == 4, "a thread an expert or a candidate");
   __shared__ int first[kTogether][kFirst], keys[kTogether][kFirst];
   __shared__ int picked[kTogether][kMaxPicks];
   const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5;
