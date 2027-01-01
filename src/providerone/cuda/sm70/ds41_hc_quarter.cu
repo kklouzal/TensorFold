@@ -704,10 +704,10 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     if (own.live && own.tail) ds41_meeting::store_release(reinterpret_cast<uint64_t*>(at + 8), v.y);
     if (kFew) break;
   }
-  // Every CTA has read both generations once all have counted. After an abort there are no more calls.
+  // Every CTA has read both generations once all have counted, which the last one acquires. After an abort there are no more calls.
   if (warp == kWarps - 2 && lane == 0) {
     const unsigned long long one = block ? 1ull : kTurn - (kBlocks - 1);
-    if ((ds41_meeting::add_release(a.gate, one) + one) % kTurn == 0 && !aborted) {
+    if ((ds41_meeting::add_acq_rel(a.gate, one) + one) % kTurn == 0 && !aborted) {
       q.state[0] = generation;
       q.state[2] = taken + 1;
     }

@@ -56,6 +56,12 @@ __device__ __forceinline__ unsigned add_release(Counter* at, unsigned v) {
                : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
 }
+__device__ __forceinline__ unsigned long long add_acq_rel(uint64_t* at, unsigned long long v) {
+  unsigned long long before;
+  asm volatile("atom.add.acq_rel.gpu.global.u64 %0, [%1], %2;"
+               : "=l"(before) : "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
+  return before;
+}
 template <class Counter>
 __device__ __forceinline__ unsigned add_acq_rel(Counter* at, unsigned v) {
   static_assert(sizeof(Counter) == 4, "a 32-bit counter");
