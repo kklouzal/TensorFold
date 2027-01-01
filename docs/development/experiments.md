@@ -102,6 +102,13 @@ parts.
 | a sum's lines leave L2 when read (`1403b96a`) | 8 streams 30.85 to 30.51 ms (one visit each) | [recipe][r-full] |
 | gathers on 128-byte lines | part of release #121 | [recipe][r-light] |
 
+* **Four linked GPUs share the query launch's input projections** (`ca9d9051`, `05bb0586`). **Adopted** (2026-12-31, same bits). Every GPU used to
+  compute all 56 tiles of QA and KV in all 40 layers. Now each computes 14, writes its sums as 128-byte lines into its three peers and goes on
+  in the same launch as theirs arrive. Alone on eight GPUs, cold: 44.2 to 41.1 us at 6 rows, 54.6 to 50.4 at 12, 77.9 to 71.8 at 32; one GPU
+  starting 10 us late changes nothing. Servers old, new, old, new, time of a round, greedy / sampled: x0.988 / 0.982 at 1 stream, 0.985 / 0.979 at 2,
+  0.985 / 0.947 at 4, 0.992 / 0.971 at 8 (sampled rounds of one version differ by up to 5% between starts at 4 and 8 streams). Why it won
+  where the attention's hop lost: it replaces the instance the layers run, and its exchange takes the place of a meeting of all blocks.
+
 ### Did not work
 
 * **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
@@ -260,6 +267,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * In the last row the small blocks probably did not fit after all: an SM's registers are four banks, and a warp lives
   in one.
 * Try again only if the experts' launch gets free registers, or if the shared expert becomes the last part to finish.
+* **Join the shared expert by a flag in memory instead of a graph edge.** **Rejected** (2026-12-31, bench on two GPUs). The edge costs only 1.4 us a
+  layer more than the flag. And the transition would hold every SM while it waits: if the shared expert's last launch starts late it finds no
+  room, and the GPU would hang. That happened even at 6 rows; the bench had a time limit in its kernel.
 
 ### Other attempts inside the experts' kernel
 
@@ -504,6 +514,27 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   request.
 * **A 4-bit or cut-down output matrix for the drafter.** **Not pursued.** Estimate: at most 0.4% at one stream, and it
   would lose accepted drafts.
+* **Search the next round's copy behind the drafts that are still being verified** (`eb9976e7`, not in the product). **Not adopted** (2026-12-31, one
+  server by turns). The next launch waited 0.6 ms on average for those drafts, never too long. Rounds fell by 1.2%, but a round took 1.0%
+  longer, because more of them carried 16 rows. Tokens/s: greedy agent turns x1.0024 (0.0030), sampled x1.0031 (0.0030), essays x1.0006
+  (0.0006), rewrites of files x1.016 (0.009).
+* **Drop the rows behind a lost draft halfway through the layers.** **Ruled out by numbers** (2026-12-31, offline). In 45,000 streams'
+  parts of verify rounds, 24% of 102,000 drafts were lost. How well a lost draft is recognized (area under the curve): by the drafter's
+  confidence alone 0.915, with the state before layer 20 0.926, with the last layer's state 0.939. At the best threshold the halfway state
+  adds 0.1 to 0.25% tokens, and choosing the rows in the middle of a recorded graph costs about as much.
+* **Copied drafts from other recent chats.** **Rejected** (2026-12-31, replay of 216 recorded replies of this model with its drafter). With the
+  last 1 / 4 / 16 other chats as sources, rounds fall by 0.01 / 0.04 / 0.10%, and by 0.07 / 0.19 / 0.23% if the chats work on the same project.
+  The time stays the same. Only stock phrases and tool tags match, and the drafter already knows them. A shared pool would also let one
+  user's reply speed tell what another user's chat contains.
+* **Text that a grammar forces, as copied drafts.** **Rejected** (2026-12-31). With tools that are not strict the longest forced run is five
+  tokens, which is what the drafter drafts anyway, and it is right at 99.8% of them: 0% fewer rounds. If every tool were strict: 1.3% fewer
+  rounds on recorded replies with a call, x1.007.
+* **Copied drafts at five to eight streams.** **Not pursued.** By arithmetic +1.3% on agent text and about 0 on new text, for 40 to 80 MiB a GPU of
+  recorded graphs.
+* **Block verification under a grammar.** **Not pursued.** Replies with strict tools mostly run at temperature 0, where the test is plain
+  equality, and the test would have to wait for the mask of every row.
+* **The drafter's context rows behind the end of the round.** **Not pursued.** The graph still ends with them, so only the finishing launch is
+  hidden: about 8 us of a round of 10 ms.
 * **Turn the drafter off, or replace it.** Drafter kept, project decision.
 
 ## Scheduling and prompts
@@ -552,7 +583,11 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   sessions took 459.3 against 461.8 s, but a first token took 6.5 instead of 3.7 s. At 13 the prompt lost 22 to 24% of
   its speed beside 8 streams. **Tried again at 13** (2026-12-31, the turns described under [the drafter](#drafter-and-draft-depth)): tokens/s +1.97% (0.54), but the first
   token of a prompt of 1,500 to 12,000 tokens comes 101 ms later (6). Against ordinary rounds that store the drafter's rows it gains 0.42% (0.52), so those were adopted instead.
-* **The 99th percentile gap beside prompts.** **Closed.** It sits at the scheduler's own limit of 160 ms.
+* **The 99th percentile gap beside prompts.** **Fixed** (`db34b9f5`, 2026-12-31; same bits). With 16 agent sessions it was 252 ms, over the budget of
+  200. Since #132 every trim of a prompt chunk built two numbers from a Python list, which is a blocking copy to the GPU: the main thread of
+  each rank waited for all queued work, and finished rounds lay uncollected. The numbers are now made on the GPU. One server by turns, four
+  runs each: p99 252.0 (1.1) to 180.2 (0.2) ms, gaps above 200 ms from 2.8 to 0.3%, a trim's time on the host from 28 to 1.6 ms (median), and
+  the whole test as long as before. Look for such copies with PyTorch's `torch.cuda.set_sync_debug_mode`.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
   700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
   the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not
@@ -564,12 +599,46 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
+* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in
+  `target.py`). **Adopted** (2026-12-31). Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real
+  weights, us a layer, one block a token and the native turn / split:
+
+  | rows | 65 | 80 | 96 | 127 | 160 | 240 | 320 |
+  |---|---|---|---|---|---|---|---|
+  | layers 20 to 39 | 215 / 130 | 219 / 148 | 242 / 176 | 284 / 219 | 286 / 266 | 389 / 386 | 482 / 509 |
+  | layers 0 and 1 | 44 / 37 | 44 / 42 | 46 / 47 | 49 / 59 | 50 / 69 | | |
+
+  In a server, switched from prompt to prompt: the first token of 66 to 127 new tokens comes 2.2 ms (0.2) sooner, no size later. Last bits
+  change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
+  the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
+* **The native turn of prompt rows from 65 rows instead of 256** (`PROMPT_ROWS` in `kernels/rotor_rope.py`). **Adopted** (2026-12-31, same bits).
+  One query launch, Triton / native, us: 65 rows 15.4 / 12.3, 127 23.5 / 11.8, 255 38.9 / 13.8. From these times, not measured in a server:
+  0.1 to 0.5 ms of a prompt with 65 to 127 new tokens (one launch a layer) and 1 to 2 ms with 128 to 255 (two).
 * **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
   Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
   34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
   chunk); decode a chunk's rows in pieces (72 MiB a GPU).
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
+* **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
+  prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
+  446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
+  -0.4% (0.7). At most one group runs between two rounds, as before.
+* **Grouped experts from about 100 prompt rows instead of 128.** **Rejected** (2026-12-31, one GPU, a real layer a format). At 96 to 127 rows they are
+  2 to 10% faster only with IQ2_XXS experts; with IQ1_M they are 8 to 20% slower and with IQ2_XS 4 to 14%.
+* **Dense products of 96 to 450 prompt rows straight from the packed weights.** **Rejected** before a kernel was written: restoring the weights takes
+  147 us a layer, of 391 to 666 us for the whole products. The limit set before was 250.
+* **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
+  7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
+  sums 9%, the transitions 4%. No single operation stands out.
+* **Chunks of 12,288 or 16,384 rows.** **Not pursued.** At most 5.1% faster on long prompts, by a straight line nobody measured above 8,192 rows,
+  for about 16% of the KV pool. Turns with fewer new rows gain nothing.
+* **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so
+  at most 0.8 to 2.0% of a prompt. Copies chosen by the decode load might reach half of it.
+* **Send the first token before the bookkeeping at a prompt's end.** **Not pursued.** From the last layer to the token it takes 7 to 9 ms at every
+  chat length; about a third of that could move.
+* **Fill bypass by decoding replies instead of admitted requests.** **Not pursued.** First tokens would come 1 to 3% later in a simulation, the
+  reason why widths 7 and 13 were refused.
 * **Prepare very long chats faster.** **Not pursued.** Only a chat's new messages are rendered and tokenized. The next turn takes
   8 ms of CPU time at 56K tokens, 17 at 335K, 25 at 519K, of a first token after 240 ms or more.
 

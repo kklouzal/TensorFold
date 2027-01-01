@@ -45,6 +45,14 @@ KV_FORMAT = 2
 # 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
+# RotorQuant rings: most step tokens whose attention spreads each token over several blocks and turns the output back
+# in the same launch (``ds41_sparse_attention.attend``'s ``split`` and ``turn``), decode rows included; with more, one
+# block a token and then a launch that turns the output back. The split form turns FP32 sums, not their FP16 rounding,
+# so some FP8 values of the output differ by a step. One V100, 200 W, 2026-12-31, real weights, us a layer, one block and
+# the native turn / split: compressed layers (ratio 1) 65 rows 215 / 130, 80 219 / 148, 96 242 / 176, 127 284 / 219, 160
+# 286 / 266, 240 389 / 386, 320 482 / 509; window-only layers 65 rows 44 / 37, 80 44 / 42, 96 46 / 47, 127 49 / 59.
+SPLIT_MAX_COMPRESSED = 127
+SPLIT_MAX_WINDOW = 80
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
 # FP32_GRID_ROWS, ds41_gate's projection up to FP32_TREE_ROWS, ds41_gate.rows up to its ROWS_MAX, cuBLAS above.
 # One V100, 185 W, CUDA graphs of the three layers' calls, median us per layer call (both projections), 4 mirrored
@@ -273,13 +281,15 @@ class Target:
         # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
         self.native_hc = w.layers[0].engram_wkv is None
-        # layer index -> its decode rows' attention up to the scores' operands, in one launch
+        # layer index -> its decode rows' attention up to the scores' operands, in one launch, whose projections the linked
+        # GPUs share
         self.decode_query = {}
         if layout.rotorquant:
-            from providerone.cuda.sm70.ds41_query import QueryRows
+            from providerone.cuda.sm70.ds41_query import QueryRows, Shares
+            shares = Shares(device, comm.world)
             self.decode_query = {
                 ly.index: QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
-                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
+                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None, shares) for ly in w.layers}
         from providerone.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -434,6 +444,9 @@ class Target:
         # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
+        # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
+        turned = (fused_rotor and not step.window_from
+                  and tokens <= (SPLIT_MAX_COMPRESSED if ly.ratio else SPLIT_MAX_WINDOW))
         rope_cs = None
         if fused is not None:
             # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
@@ -443,14 +456,16 @@ class Target:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
         elif fused_rotor:
-            # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
-            # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
+            # Prompt rows: the split attention and the native chains of every layer with this table take one rope_cs
+            # (positions are fixed for the forward), kept in ``shared`` with the table it was computed from, like the
+            # compressed-live rows. The Triton chains evaluate it in place.
             from .kernels import rotor_rope
 
-            entry = shared.get(("rope_cs", id(table)))
-            if entry is None or entry[0] is not table:
-                entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
-            rope_cs = entry[1]
+            if turned or tokens >= rotor_rope.PROMPT_ROWS:
+                entry = shared.get(("rope_cs", id(table)))
+                if entry is None or entry[0] is not table:
+                    entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
+                rope_cs = entry[1]
         if not fused_rotor:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
@@ -511,7 +526,7 @@ class Target:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
         if cold is None:
-            if fused is not None:
+            if turned:
                 extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
@@ -526,8 +541,8 @@ class Target:
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused is not None:
-            pass                        # turned in the attention's launch
+        if turned:
+            pass                        # in the attention's launch
         elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
@@ -623,10 +638,12 @@ class Target:
             if name in kept:
                 kept[name] = kept[name][cut:]
         last = step.prefill[0][3]
+        # [0, left], made on the device: a copy from the host would wait for everything launched before it
+        qsl = torch.arange(0, 2 * left, left, dtype=step.qsl.dtype, device=step.qsl.device)
         st["skipped"] += cut
         st["shared"] = kept
         st["step"] = replace(step, ids=step.ids[cut:], positions=step.positions[cut:], valid=step.valid[cut:],
-                             token_req=step.token_req[cut:], qsl=step.qsl.new_tensor([0, left]), qsl_cpu=[0, left],
+                             token_req=step.token_req[cut:], qsl=qsl, qsl_cpu=[0, left],
                              prefill=[(0, 0, left, last)], kv_stored=True, image_rows=None, features=None,
                              image=None if step.image is None else step.image[cut:])
         st["image"], st["shard"] = st["step"].image, after

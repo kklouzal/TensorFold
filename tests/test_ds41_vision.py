@@ -271,7 +271,7 @@ def test_decoder_encodes_frames_in_groups_and_feeds_each_chunk_its_rows():
         rounds, before = 0, len(d.e.groups)
         while not d._encode(s, start, stop):
             rounds += 1
-            assert d.groups[-1] == d.e.groups[-1]
+            assert d.groups[-1] == d.e.groups[-1] and d.grouped
         assert rounds == len(d.e.groups) - before
         return rounds
 

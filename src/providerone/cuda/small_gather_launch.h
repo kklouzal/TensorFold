@@ -99,6 +99,16 @@ struct Gather128Params {
   int order[kMaxWorld];
 };
 
+// A mailbox of 128-byte lines among the half-members alone (sm70/ds41_query.cu, whose header has its ordering): two parities
+// of `slot` lines, each line written by one member, the same one in every member's mailbox.
+struct Half128Params {
+  unsigned char* box[kMaxWorld / 2];  // the mapped mailbox of every half-member, this rank's own too
+  uint64_t* state;                    // [0] last generation of this mailbox
+  const volatile int* abort;
+  long long slot;
+  int member, members, rank;          // this rank's place in its half, the half's ranks, this rank
+};
+
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).
 struct BulkParams {
   const float* send;
