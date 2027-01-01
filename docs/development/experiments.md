@@ -603,6 +603,21 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   drafter predicts that text by itself.
 * **24 or 32 rows at 9 to 11 streams** (`24/32@.50`). **Rejected.** 10 streams x0.993 (0.009) sampled, x1.006 (0.009) greedy.
 * **8, 16 or 24 rows at three streams** (`@.32`). **Rejected.** x0.990 greedy, x1.028 sampled (0.012 each); `8/14/16` stays.
+* **Other row counts and prices for the shared residual.** **Open, not yet measured** (2027-01-01). The residual shared by four
+  GPUs made rounds of 8 to 24 rows 4 to 9% shorter, rounds of 32 rows 5%, and rounds of 3 to 5 rows no shorter, so the table above
+  may no longer be the best. What there is so far is a calculation: recorded confidences and kept counts of agent turns, essays
+  and questions, with round times that are partly derived and not measured. Counts and prices were chosen on one half of the texts
+  and judged on the other. Tokens/s, standard error in brackets: one stream +0.7% (0.2), two +0.8% (0.3), three +1.0% (0.2), four
+  +1.5% (0.3), five +0.4% (0.1), nine +4.5% (0.8), ten +2.7% (0.5); nothing that stands out at six, seven, eight, eleven and
+  twelve. The number at ten streams contradicts the measurement of `24/32@.50` above, which was made with the older round times.
+  First the times of up to eight row counts at each number of streams are measured, then the table is calculated again, then it
+  runs against the present one by turns in one server. A row is taken above 3 standard errors, if no kind of text loses more than
+  .3%.
+  Any row table keeps the output law: its counts and prices are constants. Whether a stream's next draft is verified depends on
+  how likely the drafter thinks it, which reads only the drafts before it, and on confidences that no draft of the round moves. So
+  nothing has looked at a draft when it is taken or left out. A verified draft then passes the rejection test, one that is left
+  out is drafted anew, and streams under the keyed rule get the target's own token whatever is verified. Another table changes how
+  many tokens a round brings and how long it takes, never their distribution.
 * **Rounds of two rows at one stream.** **Ruled out.** They take longer than three (11.8 against 10.1 ms), and would not pay at
   9.6 ms either: x0.997.
 * **One switch node instead of a conditional node per row count.** **Not adopted.** A further count costs 7.5 us, a further branch of a
