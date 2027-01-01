@@ -266,7 +266,7 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded, skipped):
     local = shard.rows if sharded else tokens
     target.c = SimpleNamespace(world=SimpleNamespace(all_gather=lambda tap, out: out.copy_(tap.expand_as(out))))
     hidden = torch.randint(-64, 64, (local, 4, h), device=DEVICE).float()
-    st = {"next": 70, "hidden": hidden.clone(), "shard": shard, "skipped": skipped}
+    st = {"next": 70, "hidden": hidden.clone(), "residual": None, "shard": shard, "skipped": skipped}
     rows = torch.tensor([5, 0, 3], device=DEVICE)
     out = torch.full((3, len(DRAFT_TAP_LAYERS) * h), float("nan"), dtype=torch.float16, device=DEVICE)
     target.layers_with_draft_taps(st, 80, rows + skipped, out)
