@@ -67,9 +67,8 @@ constexpr int kLineBytes = 128, kPairColumns = 60, kUnitPairs = 4;  // a warp's 
 constexpr int kTerms = 6;          // the FP16 rows a weighted send sums into each row
 struct Hier128Params {
   const void* send;                // FP32 [rows, dims] partials, or with an addend FP16 rows (as HierParams)
-  const float* weights;            // null, or [rows, kTerms], 8-byte aligned: send is FP16 [rows * kTerms, dims], and row
-                                   // t's partial the FP32 sum of its rows with a nonzero weight, then the addend (FP16
-                                   // sums only)
+  const float* weights;            // null, or [rows, kTerms]: send is FP16 [rows * kTerms, dims], and row t's partial the
+                                   // FP32 sum of its rows with a nonzero weight, then the addend (FP16 sums only)
   const __half* addend;            // non-null: send and addend are FP16 rows whose FP32 sums are the partials
   void* recv;                      // FP16 [rows, dims] sums, or FP32 (hier128_kernel<true>); null: they stay in stage 3's
                                    // lines (sum_unit's kLand false)

@@ -65,10 +65,11 @@ __device__ __forceinline__ bool wait_line(const uint4* address, uint32_t generat
   return true;
 }
 
-// The call's generation: state[0] + 1, skipping 0 and keeping parity alternating (small_gather.cu).
+// The call's generation: state[0] + 1, skipping 0 and keeping parity alternating (small_gather.cu). `none`: 0, or a 0 that is
+// only known later (small_gather_lines128.cuh, behind).
 template <class T>
-__device__ __forceinline__ T next_generation(const T* state) {
-  const T next = *reinterpret_cast<const volatile T*>(state) + 1u;
+__device__ __forceinline__ T next_generation(const T* state, uint32_t none = 0u) {
+  const T next = (*reinterpret_cast<const volatile T*>(state) | none) + 1u;
   return next == 0u ? 2u : next;
 }
 

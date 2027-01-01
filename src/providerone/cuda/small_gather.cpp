@@ -411,13 +411,13 @@ class SmallGather {
   }
 
   // One call of the hierarchical all-reduce over 128-byte lines: allreduce_hier's sums; send 16-byte aligned (FP16 rows
-  // with an addend: 8), recv FP16 8-byte or, with f32, FP32 16-byte aligned. weights: 0, or FP32 [rows, kTerms], 8-byte
-  // aligned, for a send of kTerms FP16 rows per row (Hier128Params; FP16 recv and an addend). Caller checked hier128_units.
+  // with an addend: 8), recv FP16 8-byte or, with f32, FP32 16-byte aligned. weights: 0, or FP32 [rows, kTerms] for a
+  // send of kTerms FP16 rows per row (Hier128Params; FP16 recv and an addend). Caller checked hier128_units.
   Hier128Params hier128_params(int64_t send, int64_t recv, int64_t rows, int64_t dims, bool f32, int64_t addend,
                                int64_t weights) const {
     const long long units = hier128_units(rows, dims, f32);
     TORCH_CHECK(connected_ && !released_ && units > 0 && send % (addend ? 8 : 16) == 0 && addend % 8 == 0
-                    && recv % (f32 ? 16 : 8) == 0 && (weights == 0 || (weights % 8 == 0 && addend != 0 && !f32)),
+                    && recv % (f32 ? 16 : 8) == 0 && (weights == 0 || (weights % 4 == 0 && addend != 0 && !f32)),
                 "hierarchical 128-byte-line all-reduce shape or alignment is not admitted");
     Hier128Params q{};
     q.send = reinterpret_cast<const void*>(send);

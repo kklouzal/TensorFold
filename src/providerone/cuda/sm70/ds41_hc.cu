@@ -19,7 +19,10 @@
 // other warps solve the mixes in the meantime. Each warp then takes its token's columns from the lines of the last hop as
 // they arrive: no rows are stored, and the CTAs need not meet for them. The sums are hier128_kernel's bits.
 // An SM's loads come back in the order of their issue, and a CTA's weights are 48 KB: requested first, they hold the
-// partials up, and with them every rank. So up to kFirstUnits units a CTA asks for them when its units' first lines are sent.
+// partials up, and with them every rank. So a CTA with a unit asks for them when the unit's second-hop lines are sent; with
+// more than a unit a CTA when the first-hop lines are, since the GPU's weights then need two hops to arrive; with more than
+// kFirstUnits units each warp behind its own lines. Warps that solve for a CTA with one unit do not wait for it: they ask
+// ahead of solving, which takes longer than the hops of a few rows.
 //
 // Every sum is a fixed tree over columns and CTAs, with fused multiply-adds inside a lane: a token's values do not
 // depend on the tokens beside it.
@@ -254,37 +257,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
     norm = *reinterpret_cast<const float2*>(a.norm + col);
     load_residual(a, kOwn * warp, col, own);
   };
-  bool aborted = false;
-  uint32_t released = 0u;
-  if constexpr (kSum) {
-    const auto next = [&] { return generation = providerone::small_gather::next_generation(q.state); };
-    const long long unit = static_cast<long long>(split ? 0 : warp) * kBlocks + block;
-    const auto load_after_lines = [&] {
-      if (q.units <= kFirstUnits) __syncthreads();
-      load_operands();
-    };
-    if (unit < q.units && (!split || warp == 0)) {
-      aborted = !providerone::small_gather::sum_unit<false, providerone::small_gather::kAnyTerms, false>(q, unit, next, released, load_after_lines, split);
-    } else {
-      using namespace providerone::small_gather;
-      const int to = (q.rank + warp) % half;
-      if (unit >= q.units || warp >= half) next();
-      else if (q.weights) send_partial<kTerms>(q, unit, to, next);
-      else send_partial<0>(q, unit, to, next);
-      load_after_lines();
-    }
-  } else {
-    load_operands();
-    load_y(a, kOwn * warp, col, own);
-  }
-  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one,
-  // two for each of the warp's tokens.
-  providerone::small_gather::SumPlace mine{};
-  const auto load_sums = [&](int first) {
-    static_assert(kOwn == 1);
-    if (first < a.tokens) own.y[0] = providerone::small_gather::load_sums(q, mine, first);
-  };
-  if (solves)
+  const auto solve_mixes = [&] {
+    if (!solves) return;
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
       if (k != solver) logits = load_logits(a, 8 * k);
@@ -294,21 +268,52 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
         mixes[t].comb[r] = comb;
       });
     }
+  };
+  bool aborted = false;
+  uint32_t released = 0u;
+  if constexpr (kSum) {
+    const auto next = [&](uint32_t none) { return generation = providerone::small_gather::next_generation(q.state, none); };
+    const long long unit = static_cast<long long>(split ? 0 : warp) * kBlocks + block;
+    // The warps of a CTA with units meet here when its stage-1 lines (split: its stage-2 lines) are sent; split: all but the
+    // solving ones.
+    const bool solving = split && solves && 8 * solver < a.tokens;
+    const int others = kWarps - (split && a.mix ? min(solvers, (a.tokens + 7) / 8) : 0);
+    const auto load_after_lines = [&] {
+      if (block < q.units && q.units <= kFirstUnits && !solving) __barrier_sync_count(1u, 32u * others);
+      load_operands();
+    };
+    if (unit < q.units && (!split || warp == 0)) {
+      aborted = !providerone::small_gather::sum_unit<false, providerone::small_gather::kAnyTerms, false>(q, unit, next, released, load_after_lines, split);
+    } else {
+      using namespace providerone::small_gather;
+      const int to = (q.rank + warp) % half;
+      if (unit >= q.units || warp >= half) next(0u);
+      else if (q.weights) send_partial<kTerms>(q, unit, to, next);
+      else send_partial<0>(q, unit, to, next);
+      load_after_lines();
+      solve_mixes();  // none of the warps above
+    }
+  } else {
+    load_operands();
+    load_y(a, kOwn * warp, col, own);
+    solve_mixes();
+  }
+  // A lane's y with a sum: `mine` in the last hop's lines. Until the warp's lines are in, each of its lanes watches one,
+  // two for each of the warp's tokens.
+  providerone::small_gather::SumPlace mine{};
+  const auto load_sums = [&](int first) {
+    static_assert(kOwn == 1);
+    if (first < a.tokens) own.y[0] = providerone::small_gather::load_sums(q, mine, first);
+  };
   if constexpr (kSum) {
     const int t = warp + kTile * (lane >> 1);
+    const bool awaited = t < a.tokens;
     const unsigned char* const flag =
         providerone::small_gather::sum_place(q, generation, block * kColumns + (lane & 1) * (kColumns - 1)).line +
-        int64_t(t) * q.row_pairs * kLineBytes + (kLineBytes - 8);
+        int64_t(awaited ? t : 0) * q.row_pairs * kLineBytes + (kLineBytes - 8);
     const int source = q.rank - q.rank % (q.world / 2) + block * kColumns / q.part;
     mine = providerone::small_gather::sum_place(q, generation, col);
-    unsigned long long since = 0ull;
-    for (uint32_t spins = 1; !aborted; ++spins) {
-      const bool missing = t < a.tokens && *reinterpret_cast<const volatile unsigned long long*>(flag) != generation;
-      if (!__any_sync(0xffffffffu, missing)) break;
-      if ((spins & 1023u) == 0u)
-        aborted = __any_sync(0xffffffffu, missing && !providerone::small_gather::keep_spinning(q.abort, since, q.rank, source,
-                                                                                                uint32_t(generation)));
-    }
+    aborted = aborted || !providerone::small_gather::wait_flags(flag, awaited, generation, q.abort, q.rank, source);
     load_sums(kOwn * warp);
   }
   __syncthreads();
