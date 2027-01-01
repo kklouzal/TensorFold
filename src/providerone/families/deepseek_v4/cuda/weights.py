@@ -762,7 +762,8 @@ def _load(L, shards, geometry, rank, device, layers, expert_placement=None, cano
             held = {expert: slot for slot, expert in enumerate(ids or range(L.g * group_slots, (L.g + 1) * group_slots))}
             ly.exp_place = placed(held, twice=(*copies[0], *copies[1])).to(device)
         sh_gate, sh_up = L.column_planes(p + "ffn_gate_shexp.weight"), L.column_planes(p + "ffn_up_shexp.weight")
-        ly.sh_gate, ly.sh_up, ly.sh_gu = group(sh_gate), group(sh_up), group(sh_gate, sh_up)
+        ly.sh_gate, ly.sh_up = group(sh_gate), group(sh_up)
+        ly.sh_gu = dense.Group((sh_gate, sh_up), scratch, joined=True)   # for shared_swiglu, which takes a row stride
         ly.sh_down = group(L.row_planes(p + "ffn_down_shexp.weight"))
         for branch in ("attn", "ffn"):
             for part in ("fn", "base", "scale"):

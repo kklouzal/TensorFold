@@ -118,18 +118,19 @@ void ds41_swiglu_q8(torch::Tensor out, const torch::Tensor& projection,
 void ds41_shared_swiglu(torch::Tensor out, const torch::Tensor& gate,
                         const torch::Tensor& up) {
   require_sm70(gate);
-  TORCH_CHECK(gate.is_contiguous() && gate.dim() == 2 &&
+  TORCH_CHECK(gate.dim() == 2 && gate.stride(1) == 1 &&
                   gate.scalar_type() == torch::kFloat16 &&
-                  up.device() == gate.device() && up.is_contiguous() &&
+                  up.device() == gate.device() &&
                   up.scalar_type() == torch::kFloat16 &&
-                  up.sizes() == gate.sizes() && out.device() == gate.device() &&
+                  up.sizes() == gate.sizes() && up.strides() == gate.strides() &&
+                  out.device() == gate.device() &&
                   out.is_contiguous() && out.scalar_type() == torch::kFloat16 &&
-                  out.sizes() == gate.sizes(),
-              "V4.1 shared SwiGLU requires matching contiguous FP16 matrices");
+                  out.sizes() == gate.sizes() && gate.size(0) <= 65535,
+              "V4.1 shared SwiGLU requires FP16 matrices of one shape and row stride");
   if (!gate.numel()) return;
   const c10::cuda::CUDAGuard guard(gate.device());
-  C10_CUDA_CHECK(launch::launch_shared_swiglu(out.data_ptr(), gate.data_ptr(), up.data_ptr(), gate.numel(),
-                                              at::cuda::getCurrentCUDAStream()));
+  C10_CUDA_CHECK(launch::launch_shared_swiglu(out.data_ptr(), gate.data_ptr(), up.data_ptr(), int(gate.size(0)),
+                                              int(gate.size(1)), gate.stride(0), at::cuda::getCurrentCUDAStream()));
 }
 
 void ds41_gate_up(torch::Tensor out, const torch::Tensor& activation,

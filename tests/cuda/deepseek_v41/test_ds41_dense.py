@@ -278,6 +278,24 @@ def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
     assert float(err.max()) <= float((group(x, max_rows=0)[0].double() - exact).abs().max())
 
 
+@pytest.mark.parametrize("rows", (65, 128, 450, 1024))
+def test_joined_group_is_one_product_of_both_members(rows):
+    """The shared expert's gate and up above the row band: one cuBLAS product of the stacked weights, in views of one
+    matrix, no farther from the exact products than two; rows of the band as without the flag."""
+    from providerone.cuda.sm70 import ds41_dense as dense
+    group, _, weights = _group([(13, 288, 5120), (13, 288, 5120)], 17)
+    joined = dense.Group(group.members, group.scratch, joined=True)
+    torch.manual_seed(rows)
+    x = torch.randn(rows, 5120, dtype=torch.float16, device="cuda")
+    outs = joined(x)
+    assert [tuple(o.shape) for o in outs] == [(rows, 288)] * 2 and {o.stride() for o in outs} == {(576, 1)}
+    assert outs[1].data_ptr() - outs[0].data_ptr() == 2 * 288
+    assert torch.equal(torch.cat(outs, dim=-1), torch.matmul(x, torch.cat(weights).t()))
+    got, two = _accuracy(outs, x, weights), _accuracy(group(x), x, weights)
+    assert got[0] <= 1.05 * two[0], (got, two)
+    assert all(torch.equal(a, b) for a, b in zip(joined(x[:16]), group(x[:16])))
+
+
 def test_borrowed_restore_chunk_serves_the_gemm_band():
     """The engine's Scratch borrows its restore chunk (Target: its scratch's head): same outputs as an own one."""
     from providerone.cuda.sm70 import ds41_dense as dense
