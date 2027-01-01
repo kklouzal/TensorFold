@@ -126,31 +126,32 @@ __device__ __forceinline__ void decode_step(const uint4& codes, uint32_t scale, 
   }
 }
 
-struct Group {  // four steps of one tile
-  uint4 codes[4];
-  uint32_t scales;
+// The weights of ``Steps`` consecutive steps of a tile, which a warp asks for together.
+template <int Steps>
+struct Group {
+  uint4 codes[Steps];
+  uint32_t scales;  // kScaleBits a step
 };
-// Whole: every group has four steps, so that the reads have no condition: where ptxas has to merge two values of a register it
-// waits for the read at once, and the products that should run meanwhile wait too.
-template <bool Whole>
-__device__ __forceinline__ void load_group(Group& g, const uint4* __restrict__ codes,
-                                           const uint32_t* __restrict__ scales, int group, int steps, int lane) {
+// Every read goes to a register of its own, without a condition: where ptxas has to merge two values of a register it waits
+// for the read at once, and the products that should run meanwhile wait too.
+template <int Steps>
+__device__ __forceinline__ Group<Steps> load_group(const uint4* __restrict__ codes, const uint32_t* __restrict__ scales,
+                                                   int group, int lane) {
+  Group<Steps> g;
   g.scales = __ldcs(scales + group * 32 + lane);
 #pragma unroll
-  for (int st = 0; st < 4; ++st)
-    if (Whole || 4 * group + st < steps) g.codes[st] = __ldcs(codes + (4 * group + st) * 32 + lane);
+  for (int st = 0; st < Steps; ++st) g.codes[st] = __ldcs(codes + (Steps * group + st) * 32 + lane);
+  return g;
 }
 
 // acc += the staged activations [step][4 x 8 inputs][8 rows] of ``group`` times its weights.
-template <bool Whole>
-__device__ __forceinline__ void multiply(float (&acc)[8], const Group& g, const uint4* staged, int group, int steps,
-                                         int lane) {
+template <int Steps>
+__device__ __forceinline__ void multiply(float (&acc)[8], const Group<Steps>& g, const uint4* staged, int group, int lane) {
 #pragma unroll
-  for (int st = 0; st < 4; ++st) {
-    if (!Whole && 4 * group + st >= steps) break;
+  for (int st = 0; st < Steps; ++st) {
     uint32_t w[16];
-    decode_step(g.codes[st], (g.scales >> (8 * st)) & 255u, w);
-    const uint4* a = staged + (4 * group + st) * 32 + act_row(lane);
+    decode_step(g.codes[st], (g.scales >> (kScaleBits * st)) & ((1u << kScaleBits) - 1), w);
+    const uint4* a = staged + (Steps * group + st) * 32 + act_row(lane);
 #pragma unroll
     for (int j = 0; j < 4; ++j) {
       const uint4 v = a[j * 8];
@@ -208,16 +209,15 @@ __global__ void __launch_bounds__(kThreads, 1)
     const int tile = u.expert * kGateUpTiles + (warp >> 2) * (kInner / 32) + pair * kPairTiles + ((warp >> 1) & 1);
     const uint4* c = reinterpret_cast<const uint4*>(codes) + int64_t(tile) * kGateUpSteps * 32;
     const uint32_t* s = reinterpret_cast<const uint32_t*>(scales) + int64_t(tile) * kGateUpGroups * 32;
-    Group g;
-    load_group<true>(g, c, s, warp & 1, kGateUpSteps, lane);
+    auto g = load_group<kGateUpGroupSteps>(c, s, warp & 1, lane);
     stage<true>(staged, x, kHidden, plan, u);
     __syncthreads();
     float acc[8] = {};
     for (int at = warp & 1;; at += 2) {
       const bool last = at + 2 >= kGateUpGroups;
-      Group next;  // on its way while the products of g run
-      if (!last) load_group<true>(next, c, s, at + 2, kGateUpSteps, lane);
-      multiply<true>(acc, g, staged, at, kGateUpSteps, lane);
+      decltype(g) next;  // on its way while the products of g run
+      if (!last) next = load_group<kGateUpGroupSteps>(c, s, at + 2, lane);
+      multiply(acc, g, staged, at, lane);
       if (last) break;
       g = next;
     }
@@ -236,7 +236,7 @@ __global__ void __launch_bounds__(kThreads, 1)
     __syncthreads();
   }
 }
-static_assert(kPairTiles == 2 && kWarps == 8 && kGateUpSteps % 4 == 0);
+static_assert(kPairTiles == 2 && kWarps == 8);
 
 // rows [routes, 5120] FP16 = down . inner for this rank's routes; other rows are not written.
 __global__ void __launch_bounds__(kThreads, 2)
@@ -251,21 +251,21 @@ __global__ void __launch_bounds__(kThreads, 2)
   for (int item = blockIdx.x; item < items; item += gridDim.x) {
     const Unit u = unit_of(plan, item / kDownItems);
     const int first = item % kDownItems * kWarps * kDownPasses + warp;  // this warp's tiles: first, first + kWarps
-    const auto load = [&](Group& g, int at) {
+    const auto load = [&](int at) {
       const int64_t tile = int64_t(u.expert) * kDownTiles + first + at / kDownGroups * kWarps;
-      load_group<false>(g, reinterpret_cast<const uint4*>(codes) + tile * kDownSteps * 32,
-                        reinterpret_cast<const uint32_t*>(scales) + tile * kDownGroups * 32, at % kDownGroups, kDownSteps, lane);
+      return load_group<kDownGroupSteps>(reinterpret_cast<const uint4*>(codes + tile * (kDownCodes / kDownTiles)),
+                                         reinterpret_cast<const uint32_t*>(scales + tile * (kDownScales / kDownTiles)),
+                                         at % kDownGroups, lane);
     };
-    Group g;
-    load(g, 0);
+    auto g = load(0);
     stage<false>(staged, inner, kInner, plan, u);
     __syncthreads();
     float acc[8] = {};
-    for (int at = 0; at < kDownPasses * kDownGroups; ++at) {
-      Group next;
-      if (at + 1 < kDownPasses * kDownGroups) load(next, at + 1);
-      multiply<false>(acc, g, staged, at % kDownGroups, kDownSteps, lane);
-      g = next;
+    for (int at = 0;; ++at) {
+      const bool last = at + 1 == kDownPasses * kDownGroups;
+      decltype(g) next;
+      if (!last) next = load(at + 1);
+      multiply(acc, g, staged, at % kDownGroups, lane);
       if (at % kDownGroups == kDownGroups - 1) {
         const int tile = first + at / kDownGroups * kWarps;
 #pragma unroll
@@ -277,6 +277,8 @@ __global__ void __launch_bounds__(kThreads, 2)
           acc[e] = 0.f;
         }
       }
+      if (last) break;
+      g = next;
     }
     __syncthreads();
   }

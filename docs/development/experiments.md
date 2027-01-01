@@ -590,15 +590,19 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   21.5% of the time. Try again only with a drafter trained for longer blocks.
 * **The drafter's experts multiply while the next weights are on their way** (2027-01-01). **Built, not yet measured on a GPU.** Same bits. The kernels of
   `ds41_draft_experts` read a group of weights, multiply it and read the next. The source asked for the next group first, but the machine code waited for a part of
-  it at once: in the gate / up loop two of five reads had no product between the read and the wait for it and the others 80 of 128. Now 112 of 128 products stand
-  there for every read.
+  it at once: in the gate / up loop two of five reads had no product between the read and the wait for it and the others 80 of 128, in the down loop one of five had
+  none. Now 112 of 128 products stand there for every read of the first, and all 192 in the down loop.
   * *Why.* A read inside an `if` of its own, or into a register that another path fills too, makes ptxas join two values, and it waits for the read first. So a group
-    is now read as a whole, without a condition.
+    is now read as a whole, without a condition. The down kernel's 18 steps are three groups of six for that, not four groups of four and a rest of two. A group's
+    scale fields share one word, 5 bits a step: 7.5 MiB less a GPU.
   * *On paper.* A model of a quarter of an SM (stall counts and waits of the machine code, a read of 800 cycles) gives 2,500 to 1,480 cycles for a group of the gate
-    / up loop. At one stream, where a GPU has about 7 units of routes, that is 12 to 18 us of about 50 a stage. From 4 streams on the reads themselves (3.1 MB a
-    unit) take most of the kernel's time, so little is left to gain there.
+    / up loop and 12,200 to 7,000 for a tile of the down loop. At one stream, where a GPU has about 7 units of routes, that is 12 to 18 us of about 50 and 6 to 9 of
+    about 27 a stage, 0.6% of a round at best. From 4 streams on the reads themselves (3.1 and 1.6 MB a unit) take most of both kernels' time, so little is left to
+    gain there.
   * *Tried in the machine code only.* Two sets of registers that take turns: ptxas gives both the same wait flags, and half of the reads wait at once again. Groups
     of eight steps: no gain in the model, 180 registers.
+  * *Checked without a GPU.* Both kernels, compiled for the CPU, give the old ones' bits in 16 launches of 1 to 40 draft rows with 371 routes. To be compared on a
+    GPU: one down tile a warp instead of two, which fills more SMs at one stream.
   * *Loops of this kind elsewhere*, read in the machine code at 3 to 32 rows, with the most that the wait can cost in a round. **Ruled out**: each is below 0.15% of
     a round, or was measured before. The router waits for every further 32 experts from 9 rows on: 10 us (the version that routes on 8 blocks has no such wait). The
     compressor asks two steps ahead up to 32 rows, but at few rows the products are done sooner than the read: 7 us. The split attention's launches have no loop over
