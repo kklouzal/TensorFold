@@ -18,6 +18,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: long prompts take slightly less time.** Four layers of a prompt choose among candidates that a layer before them
+  published, and take 23 to 31% less time for it. Layers that search very long contexts score their best finds with the same kernel. Together that
+  is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
+  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
+  [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

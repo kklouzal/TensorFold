@@ -313,7 +313,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX_*` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
-| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
+| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
 | `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |

@@ -238,6 +238,7 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 |---|---|---|
 | scores on the tensor cores, same bits | time x0.163 (geometric mean of 292 cells) | [recipe][r-scores] |
 | candidate-pool layers score only the pool (`8d900150`) | 262K keys: 81.5 to 7.7 ms a chunk | [recipe][r-scan] |
+| the pool's scores with the keys in registers, same bits | a layer that reads the pool: 23 to 31% less time; 0.13 to 0.40% of a chunk | below |
 | whole decode indexer in one launch, `ds41_indexer` | rounds x0.982 at 1 to 8 streams | [recipe][r-indexer] |
 | index classes 131,072 and 262,144, up to 4 streams (until 2026-12-30: the next row serves their rows) | ~100K chat -1.55% (0.16) at 1 stream | [recipe][r-class] |
 | rows too long for the kernel's shared memory in one launch too: the GPUs exchange their own best 512 keys | 6 rows of 300,000 keys that make the pool: 209 to 105 us; 6 of 150,000: 99 to 63 | below |
@@ -267,6 +268,37 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   candidates tied and fell to one part, which made six rows look 40 us slower than they are.
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
   adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
+* **The pool's scores with the keys in registers** (`350f5079` (a), here without the scan's change below). **Adopted** (2027-01-01, one V100, same bits). The
+  kernel staged its keys and its products in shared memory: 256 rows of a rank took 1.97 ms to choose in pools of 16,384 keys, and 1.01 with the scan among
+  16,384 keys that lie in order. Now 32 threads load eight blocks of a pool into registers and wait for no others, and a program is longer the more rows there are.
+  One rank's whole selection in a layer that reads the pool, ms, by the rows of the chunk in that layer (behind 192K tokens; 66 rows behind 120K, 399 behind 25K; random keys
+  in the indexer's format, neighboring rows alike, the gathers as copies, L2 emptied before each call, 24 rounds by turns):
+
+  | rows | 66 | 399 | 509 | 1,017 | 1,525 | 2,033 |
+  |---|---|---|---|---|---|---|
+  | before | 0.198 | 0.499 | 0.631 | 1.036 | 1.465 | 1.972 |
+  | after | 0.148 | 0.367 | 0.471 | 0.777 | 1.098 | 1.459 |
+
+  Layers that rank block maxima score their best 512 blocks with it too: 1.7 to 4.6% less. Added up over a chunk's layers, and as a share of its time in a
+  profile: 0.53 to 2.04 ms of a prompt's last chunk of 399 to 6,777 rows (0.13 to 0.40%), 1.5 ms of a full chunk that ends at 123K or 172K tokens (0.2%). Four short last
+  chunks behind a long context, 66 to 1,360 rows, gain 0.20 to 1.32 ms. Chunks that do not call it stay within two standard errors. Not
+  measured in a server.
+* **The first run of that bench was wrong, and its rule was changed.** It gave rows the pools of later rows, which breaks the kernels' contract: even two copies of
+  the same kernels selected different keys. Its figures for the pool's scores are void; those for the scan are not touched by it. The second run gave every row its own
+  pool and left the scan as it was. Its rule was written after the first run and before the second: every selection equal in every bit, faster by more than
+  two standard errors in every chunk that reads a pool, and no kind of layer slower by more than two. The first two held; the script tested the third for whole chunks,
+  where it held too. Of the single layers one missed it, by 0.007 ms (2.1 standard errors), and it does not call the scores: both arms ran the same kernels
+  there. The equal copies missed it nine times. The first rule had asked for 1% of a chunk, which this does not reach.
+* **A prompt's index scan with fewer waits** (`a2f80e45` (a)). **Rejected** (2026-12-31, one V100, same bits). Products that add to the same sums
+  stand two apart in `ds41_index_scan`, and its machine code waits for a product 64 times a row; by its time the scan uses 40 to 51% of the tensor cores' speed. A model of one
+  quarter of an SM expected x0.79 with eight products between two that depend on each other. Measured, the scan got slower: a layer that ranks every score takes 2.7 to
+  3.1% longer in a full chunk, one that ranks block maxima 0.5 to 0.7%. Every chunk of the profile lost, 0.01 to 0.95 ms (0.01 to 0.12%). Why is not known; the
+  model left out the keys' way from memory. What else that model judged was not built: the heads of a row combined beside the next row's products
+  (244 to 254 registers, x0.96), queries loaded 64 bits at a time (x1.2).
+* **Where block maxima begin** (`block_rank_min`). **Open.** With the former kernels 1,024 rows of a rank take 6.66 ms by all scores and 7.41 by block maxima at 32,768
+  keys, 10.26 and 10.16 at 49,152, the limit today (2027-01-01). The new pool scores take about 0.5 ms from the second way, so by calculation the two are level near 38,000
+  keys. That is worth at most 0.6 ms a layer, for three layers of the chunks that end between 75,000 and 98,000 tokens. At 256 rows of a rank and fewer the limits stay
+  right. First step: the same table with the new pool scores.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
   an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
   fix, none after. The abort was not tested on hardware.
@@ -693,6 +725,12 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
   7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
   sums 9%, the transitions 4%. No single operation stands out.
+* **One gather for the drafter's three taps of a prompt, or only the owners' rows.** **Ruled out by numbers while `SP_MIN` is 576** (2027-01-01, from a stored
+  profile). Three times every GPU sends 128 rows, of which at most 80 are its own. But only a last chunk of 576 to 636 rows gathers them at all: from 637 rows on, layers 36 to
+  39 run at most 509 rows (`prompt_rows`), which every GPU holds whole, and the taps are read in place. In the profile's chunk of 576 rows a gather of 72 rows of the
+  same width takes 80 us and one of 72 rows of 512 values 19, so the three take about 0.4 ms. The owners' rows alone would save about 0.16 ms, in one gather 0.18, of 204.
+  **Open again if that limit falls to 509 rows or fewer:** then every longer prompt gathers them, at most 64 of the 128 rows are a GPU's own, and the same numbers give
+  0.18 ms, in one gather 0.2, a prompt.
 * **Chunks of 12,288 or 16,384 rows.** **Not pursued.** At most 5.1% faster on long prompts, by a straight line nobody measured above 8,192 rows,
   for about 16% of the KV pool. Turns with fewer new rows gain nothing.
 * **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so
