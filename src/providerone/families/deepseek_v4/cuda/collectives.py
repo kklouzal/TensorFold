@@ -293,7 +293,9 @@ class Collectives:
         ``PendingSum``."""
         from providerone.cuda.sm70.ds41_hc_quarter import HIDDEN, MAX_TOKENS, Residual
 
-        if self.residuals is None or rows > MAX_TOKENS or dims != HIDDEN or not self.sums_terms(rows, dims):
+        from . import ab    # experiment only
+
+        if ab.whole() or self.residuals is None or rows > MAX_TOKENS or dims != HIDDEN or not self.sums_terms(rows, dims):
             return None
         return Residual(rows, self.residuals)
 
