@@ -746,6 +746,13 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   step of 65 to 127 rows, 2.9% at 300 to 419, 0.5% at 8,192. They already run at the speed of the GPU's memory. Keeping the restored weights
   takes about 55 MB a layer, 2.2 GB for 40. Restoring the next layer's beside the experts needs a second buffer of that size and shares the memory's speed with
   them. Products from the packed weights change bits and were rejected before.
+* **The gather of the experts' inputs beside the router** (`Collectives.gather_ahead`, `Target.moe`). **Built, not yet measured on the GPUs**; same bits. In chunks of
+  576 rows and more every GPU gathers the experts' inputs, 0.16, 0.20, 0.42 and 0.80 ms a layer at 879, 1,436, 3,500 and 8,192 rows, and then routes its own
+  rows, which needs nothing of the gather: 0.13, 0.15, 0.22 and 0.28 ms. The gather now runs on the second stream that replies use for the shared expert, and the
+  chunk waits for it before it gathers the routes. Both streams meet again inside the half layer, so a chunk still pauses anywhere. NCCL's kernel has one block for each of
+  its 12 rings, so 68 of the 80 SMs are free beside it; two kernels that each fill the GPU, like decoding beside a prompt, overlapped only by
+  11%. Bound: 11 ms of a full chunk, 0.9%, and 5 to 6 ms at 879 and 1,436 rows, 1.5 to 2%. At 8,192 rows the GPUs run at their power limit, so less is likely.
+  Limit set before: more than half of the router hidden on eight GPUs at each of these sizes, otherwise only from the size where it is.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
