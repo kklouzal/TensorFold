@@ -6,7 +6,7 @@ inverse basis + inverse RoPE + FP8 QDQ.
 row's RoPE cosines and sines (``rotor_rope._rope_cs``). Holes, the error contract (latch status, trap before the
 failed group's store) and every output bit are the Triton kernels'. Allocation-free, no host synchronization:
 graph-capturable once the extension is built (``prepare`` before capture). The caller retains operands until
-current-stream completion.
+current-stream completion. ``turn``: a prompt's RoPE without the basis, in one launch as well.
 """
 
 from functools import lru_cache
@@ -46,4 +46,14 @@ def rows(x, cs, valid, out, status, *, output, layer, scalar=False):
     """``scalar`` forces scalar loads (tests)."""
     load = LOAD_SCALAR if scalar or not vector_rows(x) else LOAD_STAGED
     extension().rows(x, cs, valid, out, status, output, layer, load)
+    return out
+
+
+def turn(x, cs, valid, *, layer, back=False, fp8=None):
+    """One launch over contiguous FP16 ``x`` [T, H, 512] or [T, 512]: the bits of ``quant_rope.apply_rope(x)``, whose FP8
+    (``rope_qdq(x, group=32)``) goes to ``fp8`` if given; with ``back`` the bits of ``rope_qdq(x, inverse=True, group=32)``.
+    Rows that are not ``valid`` (bool [T]) are rows of zeros. A turned value that is not finite, or with ``back`` such a
+    value of ``x``, fails a device-side assertion that names ``layer``."""
+    out = torch.empty_like(x)
+    extension().turn(x, cs, valid, out, fp8, back, layer)
     return out

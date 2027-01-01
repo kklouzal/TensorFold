@@ -237,12 +237,12 @@ def test_h64_packed_writer_fault_on_replay_with_changed_validity(rows, fault):
     assert f"H64 {rows} rejected a replayed live {fault}" in child.stdout
 
 
-def _cold_fault(boundary):
+def _cold_fault(boundary, bad, row):
     from providerone.families.deepseek_v4.cuda.kernels.mu_packed import RING
     from providerone.families.deepseek_v4.cuda.kernels.quant_rope import rope_table
     from providerone.families.deepseek_v4.cuda.target import Step, Target
 
-    tokens = 9
+    tokens, row = 9, int(row)
     rows = torch.zeros((tokens, 512), device="cuda", dtype=torch.float16)
     query = torch.zeros((tokens, 8 * 512), device="cuda", dtype=torch.float16)
     sink = torch.zeros(8, device="cuda", dtype=torch.float32)
@@ -270,7 +270,9 @@ def _cold_fault(boundary):
             torch.cuda.synchronize()
             raise AssertionError("nonfinite query reached the attention reader")
         if poisoned and boundary == "output":
-            return torch.full_like(q, float("inf"))
+            output = torch.zeros_like(q)
+            output[row, 7, 511] = float(bad)
+            return output
         return torch.zeros_like(q)
 
     target._attend = read_attention
@@ -279,7 +281,7 @@ def _cold_fault(boundary):
     assert torch.count_nonzero(result) == 0
     poisoned = True
     if boundary == "query":
-        query[0, 0] = float("nan")
+        query[row, 0] = float(bad)
     try:
         target.attention(layer, rows, step, rope, shared)
         torch.cuda.synchronize()
@@ -290,10 +292,14 @@ def _cold_fault(boundary):
         raise AssertionError(f"nonfinite cold attention {boundary} completed")
 
 
+@pytest.mark.parametrize("row", ["0", "8"])
+@pytest.mark.parametrize("bad", ["nan", "inf"])
 @pytest.mark.parametrize("boundary", ["query", "output"])
-def test_rotorquant_cold_attention_traps_nonfinite_operands(boundary):
-    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_cold_fault'](sys.argv[2])"
-    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, boundary),
+def test_rotorquant_cold_attention_traps_nonfinite_operands(boundary, bad, row):
+    """One value that is not finite, in the first or the last row, fails a cold prompt by a device-side assertion."""
+    invoke = "import runpy, sys; runpy.run_path(sys.argv[1])['_cold_fault'](*sys.argv[2:])"
+    child = subprocess.run((sys.executable, "-B", "-c", invoke, __file__, boundary, bad, row),
                            capture_output=True, text=True, timeout=90)
     assert child.returncode == 0, child.stdout + child.stderr
     assert f"cold {boundary} assertion trapped" in child.stdout
+    assert f"finite attention {boundary}" in child.stderr               # the message names the operand

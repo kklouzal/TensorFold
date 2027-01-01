@@ -167,11 +167,15 @@ def _step(tokens):
                        prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
 
 
-def _cold(t, ly, tokens, record):
+def _cold(monkeypatch, t, ly, tokens, record):
     """``t`` with RotorQuant rows, and the shared state ``begin`` makes for a cold prompt below ``COLD_MAX`` rows, whose
     attention reads an FP8 window and its own pages of FP16 latents."""
+    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+
+    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
     t.rotor_cache = SimpleNamespace(status=None, pack_window=lambda x, *_, **__: record("packed", x) or x,
-                                    pack=lambda x, *_: record("pages", x) or x)
+                                    pack=lambda x, *_: record("pages", x) or x, turn_back=lambda output, *_: output,
+                                    turn=lambda x, *_, fp8=None: x if fp8 is None else record("window", x) or x)
     t.pool.layout = SimpleNamespace(block_size=64)
     shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool), "rotor_cold_legacy": {
         "table": torch.arange(-(-tokens // 64))[None], "ring": None, "source": (ly.source, None, None)}}
@@ -200,7 +204,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         sums = SimpleNamespace(part_dtype=lambda *_: torch.float16, sum_parts=lambda partial, dtype: partial.clone(),
                                world=SimpleNamespace(all_gather=None))
         owner = _owner(ly, rank, record, sums)
-        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
+        shared = _cold(monkeypatch, owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, x, step, "table", shared)
         return seen.local.log, out
 
@@ -209,7 +213,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         shard = target.Shard.of(tokens, rank, WORLD)
         c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
         owner = _owner(ly, rank, record, c)
-        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
+        shared = _cold(monkeypatch, owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, shard.take(x), step, "table", shared, shard)
         return shard, seen.local.log, out
 
@@ -246,8 +250,8 @@ class _NoHostCopies(torch.overrides.TorchFunctionMode):
 @pytest.mark.parametrize("kind", ("window", "compressed", "ratio 2"))
 def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind):
     """H64 prompt rows up to ``SPLIT_MAX``: the split attention turns the output, by the operand of the query's
-    turn. More rows, window rows left out before them, and a cold prompt's operands: no split, the output turns after, by
-    the same operand."""
+    turn. More rows, and window rows left out before them: no split, the output turns after, by the same operand. So does a
+    cold prompt's, whose launches around the attention check that the query and the output are finite."""
     from dataclasses import replace
 
     from providerone.families.deepseek_v4.cuda import target
@@ -268,17 +272,21 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
                                                       sum_parts=lambda partial, dtype: partial))
         shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
         if cold:
-            shared = _cold(owner, ly, tokens, record)
+            shared = _cold(monkeypatch, owner, ly, tokens, record)
         owner.rotor_cache = SimpleNamespace(
             status="status", pack_window=lambda x, *_, **__: x,
             rope_rotate=lambda query, *more: calls.append(("query", more[-1])) or query,
-            unrotate_rope_qdq=lambda output, *more: calls.append(("output", more[-1])) or output)
+            unrotate_rope_qdq=lambda output, *more: calls.append(("output", more[-1])) or output,
+            turn=lambda x, cs, valid, index, fp8=None: calls.append(("window" if x.ndim == 2 else "cold query", cs)) or x,
+            turn_back=lambda output, cs, valid, index: calls.append(("cold output", cs)) or output)
         owner._attend = lambda query, *_, turn=None, **__: calls.append(("attention", turn)) or query / 512
         step = replace(_step(tokens), window_from=first)
         assert target.Target.attention(owner, ly, torch.ones(tokens, HIDDEN).half(), step, "table", shared) is not None
         cs = ("table", tokens)
-        assert calls == ([("attention", None)] if cold else [("query", cs), ("attention", (cs, "status", ly.index))]
-                         if split else [("query", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
+        assert calls == (
+            [("cold query", cs), ("window", cs), ("attention", None), ("cold output", cs)] if cold else
+            [("query", cs), ("window", cs), ("attention", (cs, "status", ly.index))] if split else
+            [("query", cs), ("window", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
 
 
 @pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),

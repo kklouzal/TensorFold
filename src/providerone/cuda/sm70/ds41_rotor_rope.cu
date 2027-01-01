@@ -10,12 +10,20 @@
 //
 // cs [T, 64] holds each row's RoPE cosines (0..31) and sines (32..63) as _rope_pairs reads or computes them
 // (rotor_rope._rope_cs, the same Triton expression), so no libdevice transcendental runs here.
+//
+// turn_kernel is the RoPE without the basis, for what stays in the model's own coordinates: a prompt's window rows on their
+// way to the packing, and the query, the window operand and the output of a cold prompt's attention. Bit for bit
+// quant_rope.apply_rope and rope_qdq.rope_qdq (FP8, groups of 32).
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cstdint>
 #include <type_traits>
 #include "ds41_rotor_rope.cuh"
 #include "ds41_rotor_rope_launch.h"
+
+// The system call behind assert() (PTX Writer's Guide to Interoperability), also where NDEBUG takes assert() away.
+extern "C" __host__ __device__ void __assertfail(const char* message, const char* file, unsigned line, const char* function,
+                                                 size_t char_size);
 
 namespace {
 using namespace ds41_rotor;
@@ -42,8 +50,16 @@ __device__ __forceinline__ unsigned pack(__half a, __half b) {
     return unsigned(__half_as_ushort(a)) | (unsigned(__half_as_ushort(b)) << 16);
 }
 
-// _rope_pairs on the block of head columns 448..511 (32 pairs (2k, 2k+1) in words k): a = x[2k], b = x[2k+1];
-// even = a*c - b*s, odd = a*s + b*c, each rounded to FP16; INVERSE uses s' = 0 - s (Triton's unary minus).
+// _rope_pairs on one pair (a, b) = (x[2k], x[2k+1]): even = a*c - b*s, odd = a*s + b*c, each rounded to FP16; INVERSE uses
+// s' = 0 - s (Triton's unary minus).
+template<bool INVERSE>
+__device__ __forceinline__ unsigned turned(unsigned word, float c, float sine) {
+    const float s = INVERSE ? __fsub_rn(0.0f, sine) : sine, a = low(word), b = high(word);
+    return pack(__float2half_rn(__fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s))),
+                __float2half_rn(__fadd_rn(__fmul_rn(a, s), __fmul_rn(b, c))));
+}
+
+// The block of head columns 448..511 turned, whose word k is pair k.
 template<bool INVERSE>
 __device__ __forceinline__ void rope(unsigned (&w)[32], const float* cs) {
     #pragma unroll
@@ -52,14 +68,7 @@ __device__ __forceinline__ void rope(unsigned (&w)[32], const float* cs) {
         const float4 s4 = reinterpret_cast<const float4*>(cs)[8 + k4];
         const float cv[4] = {c4.x, c4.y, c4.z, c4.w}, sv[4] = {s4.x, s4.y, s4.z, s4.w};
         #pragma unroll
-        for (int j = 0; j < 4; ++j) {
-            const float c = cv[j], s = INVERSE ? __fsub_rn(0.0f, sv[j]) : sv[j];
-            const unsigned word = w[k4 * 4 + j];
-            const float a = low(word), b = high(word);
-            const __half even = __float2half_rn(__fsub_rn(__fmul_rn(a, c), __fmul_rn(b, s)));
-            const __half odd = __float2half_rn(__fadd_rn(__fmul_rn(a, s), __fmul_rn(b, c)));
-            w[k4 * 4 + j] = pack(even, odd);
-        }
+        for (int j = 0; j < 4; ++j) w[k4 * 4 + j] = turned<INVERSE>(w[k4 * 4 + j], cv[j], sv[j]);
     }
 }
 
@@ -161,6 +170,42 @@ __global__ void __launch_bounds__(WARPS * 32) rotor_rows_kernel(
     }
 }
 
+// ---- without the basis
+
+// FP8 of a lane's four values, in groups of 32 (eight lanes) at one scale.
+__device__ __forceinline__ uint2 quantized(uint2 v) {
+    float amax = fmaxf(fmaxf(fabsf(low(v.x)), fabsf(high(v.x))), fmaxf(fabsf(low(v.y)), fabsf(high(v.y))));
+    #pragma unroll
+    for (int bit = 4; bit; bit >>= 1) amax = fmaxf(amax, __shfl_xor_sync(0xFFFFFFFFu, amax, bit));
+    const float scale = qdq_scale(amax), inverse = qdq_inverse(scale);
+    return make_uint2(pack(qdq_value(low(v.x), scale, inverse), qdq_value(high(v.x), scale, inverse)),
+                      pack(qdq_value(low(v.y), scale, inverse), qdq_value(high(v.y), scale, inverse)));
+}
+
+// One CTA per (row, head), one thread per four of its 512 values. Forward: out = the turned values, and if asked for `fp8` =
+// their FP8. BACK: out = the FP8 of the values turned back. A value that is not finite, turned or before it is turned back,
+// ends the kernel as an assertion, whose message names the layer in the place of the line.
+template<bool BACK>
+__global__ void __launch_bounds__(TURN_THREADS) turn_kernel(const uint2* x, const float2* cs, const bool* valid, uint2* out,
+                                                           uint2* fp8, int heads, int layer) {
+    const int column = threadIdx.x, row = blockIdx.x / heads, pairs = column - (TURN_THREADS - 16);
+    const int64_t at = int64_t(blockIdx.x) * TURN_THREADS + column;
+    float2 c = make_float2(1.0f, 1.0f), s = make_float2(0.0f, 0.0f);
+    if (pairs >= 0) c = cs[int64_t(row) * 32 + pairs], s = cs[int64_t(row) * 32 + 16 + pairs];
+    uint2 v = x[at];
+    if (!valid[row]) v = make_uint2(0u, 0u);
+    const auto turn = [&] {
+        if (pairs >= 0) v = make_uint2(turned<BACK>(v.x, c.x, s.x), turned<BACK>(v.y, c.y, s.y));
+    };
+    if constexpr (!BACK) turn();
+    if (nonfinite2(v.x) | nonfinite2(v.y))
+        __assertfail(BACK ? "finite attention output" : heads == 1 ? "finite window row" : "finite attention query",
+                     "DeepSeek layer", layer, "turn_kernel", sizeof(char));
+    if constexpr (BACK) turn();
+    out[at] = BACK ? quantized(v) : v;
+    if (!BACK && fp8) fp8[at] = quantized(v);
+}
+
 template<bool OUTPUT, int LOAD>
 void launch(const __half* x, const float* cs, const bool* valid, __half* out, int* status, int blocks, int heads,
             int64_t x_row, int64_t x_head, int64_t x_col, int64_t valid_stride, int layer, cudaStream_t stream) {
@@ -181,5 +226,13 @@ cudaError_t ds41_rotor::rows_launch(bool output, int load, const __half* x, cons
                                 stream);
     };
     if (output) by_output(std::true_type{}); else by_output(std::false_type{});
+    return cudaGetLastError();
+}
+
+cudaError_t ds41_rotor::turn_launch(bool back, const __half* x, const float* cs, const bool* valid, __half* out, __half* fp8,
+                                    int rows, int heads, int layer, cudaStream_t stream) {
+    (back ? turn_kernel<true> : turn_kernel<false>)<<<rows * heads, TURN_THREADS, 0, stream>>>(
+        reinterpret_cast<const uint2*>(x), reinterpret_cast<const float2*>(cs), valid, reinterpret_cast<uint2*>(out),
+        reinterpret_cast<uint2*>(fp8), heads, layer);
     return cudaGetLastError();
 }

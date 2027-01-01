@@ -202,6 +202,42 @@ def test_prompt_chains_replay_in_a_graph():
     assert status.tolist() == [0, -2]
 
 
+# ------------------------------------------------------------------------------------------------ without the basis
+@pytest.mark.parametrize("rows", (9, 66, 217, 900, 1023, 4096))
+@pytest.mark.parametrize("heads", (1, 8))
+@pytest.mark.parametrize("compressed", (False, True))
+def test_turns_match_the_separate_triton_kernels(rows, heads, compressed):
+    """``turn``: the bits of ``apply_rope`` and of ``rope_qdq`` in groups of 32, both ways, for the window's rows (no head
+    axis) and eight heads, with rows left out and with pairs that leave FP16 when they are turned back."""
+    from providerone.cuda.sm70.ds41_rotor_rope import turn
+    from providerone.families.deepseek_v4.cuda.kernels.quant_rope import apply_rope
+    from providerone.families.deepseek_v4.cuda.kernels.rope_qdq import rope_qdq
+
+    table = rope_table(16384, compressed=compressed, device=DEVICE)
+    every = torch.ones(rows, dtype=torch.bool, device=DEVICE)
+    x = _values(rows, heads, 900 + rows + heads)
+    loud = x.clone()
+    loud[1::2, :, 448::18] = 60000.0
+    loud[1::2, :, 449::18] = -60000.0
+    holed = x.clone()
+    some = _holes(rows, holed)
+    zeroed = torch.where(some[:, None, None], holed, 0.0)
+    if heads == 1:
+        x, loud, holed, zeroed = (value[:, 0].contiguous() for value in (x, loud, holed, zeroed))
+    for start in STARTS:
+        positions = (torch.arange(rows, dtype=torch.int64) + start).to(DEVICE)
+        cs = rotor_rope.rope_cs(positions, table)
+        for value, valid, whole in ((x, every, x), (holed, some, zeroed)):
+            fp8 = torch.empty_like(value)
+            _same(turn(value, cs, valid, layer=3, fp8=fp8), apply_rope(whole, positions, table))
+            _same(fp8, rope_qdq(whole, positions, table, group=32))
+            _same(turn(value, cs, valid, layer=3), apply_rope(whole, positions, table))
+            _same(turn(value, cs, valid, layer=3, back=True), rope_qdq(whole, positions, table, inverse=True, group=32))
+        expected = rope_qdq(loud, positions, table, inverse=True, group=32)
+        assert bool((~torch.isfinite(expected)).any())
+        _same(turn(loud, cs, every, layer=3, back=True), expected)
+
+
 # ------------------------------------------------------------------------------------------------ exhaustive QDQ
 _ORACLE = r"""
 #include <torch/extension.h>

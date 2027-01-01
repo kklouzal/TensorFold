@@ -215,7 +215,7 @@ def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
 
 
 def rope_cs(positions, table):
-    """The RoPE operand of the native prompt chains and of the split attention's ``turn`` for these rows: FP32 [T, 64]
+    """The RoPE operand of the native prompt launches and of the split attention's ``turn`` for these rows: FP32 [T, 64]
     cosines and sines of ``_rope_pairs`` (``_rope_cs``). One result serves every chain of the same positions and table (a
     forward's layers of one table)."""
     rows = positions.shape[0]

@@ -38,6 +38,15 @@ class RotorCache:
         """The window's rows of normalized, turned latents [T, 512], in ``out`` when given."""
         return ds41_query.pack_window(values, valid, status=self.status, layer=layer, out=out)
 
+    # Prompt rows in the model's own coordinates: the bits of the separate RoPE / QDQ calls, whose values must be finite.
+    def turn(self, rows, cs, valid, layer, *, fp8=None):
+        """``apply_rope(rows, positions, table)`` of FP16 [T, 512] or [T, H, 512], ``cs`` as below; ``fp8``: gets its FP8."""
+        return prompt_native.turn(rows, cs, valid, layer=layer, fp8=fp8)
+
+    def turn_back(self, output, cs, valid, layer):
+        """``rope_qdq(output, positions, table, inverse=True, group=32)``."""
+        return prompt_native.turn(output, cs, valid, layer=layer, back=True)
+
     # One-launch chains (kernels/rotor_rope.py): the bits of the separate RoPE / QDQ and native rotate_h64 calls.
     def rope_rotate(self, query, positions, table, valid, layer, cs=None):
         """``native.rotate_h64(apply_rope(query, positions, table), valid)`` with this cache's status (``cs``:

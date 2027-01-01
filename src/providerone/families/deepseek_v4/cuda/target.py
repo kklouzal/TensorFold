@@ -451,11 +451,8 @@ class Target:
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
         cold = shared.get("rotor_cold_legacy")
-        # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
-        # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
-        fused_rotor = rotor is not None and cold is None
         # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
-        turned = fused_rotor and not step.window_from and tokens <= SPLIT_MAX
+        turned = rotor is not None and cold is None and not step.window_from and tokens <= SPLIT_MAX
         rope_cs = None
         if fused is not None:
             # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
@@ -464,17 +461,17 @@ class Target:
             if "rope_rows" not in shared:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
-        elif fused_rotor:
-            # Prompt rows, at least ``rotor_rope.PROMPT_ROWS``: the split attention and the native chains of every layer
-            # with this table take one rope_cs (positions are fixed for the forward), kept in ``shared`` with the table
-            # it was computed from, like the compressed-live rows.
+        elif rotor is not None:
+            # Prompt rows, at least ``rotor_rope.PROMPT_ROWS`` or a cold prompt's: the split attention and the native
+            # launches of every layer with this table take one rope_cs (positions are fixed for the forward), kept in
+            # ``shared`` with the table it was computed from, like the compressed-live rows.
             from .kernels import rotor_rope
 
             entry = shared.get(("rope_cs", id(table)))
             if entry is None or entry[0] is not table:
                 entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
             rope_cs = entry[1]
-        if not fused_rotor:
+        if rotor is None:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid
         # A one-row request reads the current value from window; the prior
@@ -497,11 +494,14 @@ class Target:
                                   index=index_query[0] if ly.has_indexer else None)
         elif rotor is not None:
             valid = shared["rotor_valid"]
-            if fused_rotor:
-                query = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs)
             if normalized_window is None:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
-            window = rotor.pack_window(qr_ops.apply_rope(normalized_window, positions, table), valid, ly.index, out=kept)
+            if cold is None:
+                query, fp8_window = rotor.rope_rotate(query, positions, table, valid, ly.index, rope_cs), None
+            else:       # its attention reads the query and an FP8 window in the model's own coordinates
+                query, fp8_window = rotor.turn(query, rope_cs, valid, ly.index), torch.empty_like(normalized_window)
+            window = rotor.pack_window(rotor.turn(normalized_window, rope_cs, valid, ly.index, fp8=fp8_window),
+                                       valid, ly.index, out=kept)
         elif decode_ring is not None and 1 <= tokens <= 64:
             window = rope_qdq(kv_low, positions, table, group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring,
                               decode_norm=(ly.kv_norm, self.g.eps))
@@ -539,12 +539,8 @@ class Target:
             if turned:
                 extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
-        else:
-            # This cold path uses an FP8 window and E2M1 compact attention operands.
-            window_operand = rope_qdq(normalized_window, positions, table, group=qr_ops.ATTENTION_FP8_GROUP)
-            torch._assert_async(torch.isfinite(query).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention query")
-            output = self._attend(query, step, cold["ring"], window_operand, ly.sink, **extra)
-            torch._assert_async(torch.isfinite(output).all(), f"DeepSeek layer {ly.index}: nonfinite cold attention output")
+        else:       # the FP8 window and E2M1 compact rows
+            output = self._attend(query, step, cold["ring"], fp8_window, ly.sink, **extra)
         if kept is not None:
             if rotor is None:
                 kept.copy_(window)
@@ -553,7 +549,9 @@ class Target:
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
         if turned:
             pass                        # in the attention's launch
-        elif fused_rotor:
+        elif cold is not None:
+            output = rotor.turn_back(output, rope_cs, valid, ly.index)
+        elif rotor is not None:     # H64: the output's basis, RoPE and FP8 in one launch
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
             output = rope_qdq(output, positions, table, inverse=True, group=qr_ops.ATTENTION_FP8_GROUP)
