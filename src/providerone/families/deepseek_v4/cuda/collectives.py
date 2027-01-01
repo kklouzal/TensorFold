@@ -102,8 +102,8 @@ HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce:
 HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
 # Most prompt rows whose FP16 parts cross the links in 128-byte lines; they set the size of that mailbox (12.9 MB a GPU, 6.4
 # for hier128 alone). Eager, cold, 200 W, 2027-01-01, us per call at 81 / 129 / 216 / 312 / 320 rows, against NCCL: sum_parts 56 /
-# 77 / 91 / 120 / 122 against 83 / 105 / 121 / 152 / 157, sum_parts_pair 55 / 81 / 89 / 116 / 122 against 90 / 119 / 132 / 164 /
-# 169. More rows would gain too (450: 155 against 208), but take more of the mailbox; not built.
+# 77 / 91 / 120 / 122 against 84 / 105 / 121 / 152 / 157, sum_parts_pair 55 / 81 / 89 / 116 / 122 against 90 / 119 / 132 / 164 /
+# 169. More rows would gain too (450: 152 against 208), but take more of the mailbox; not built.
 MIDDLE_ROWS = 320
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
