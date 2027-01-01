@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
-// The HC transition of a shared residual (ds41_hc_quarter.cu) for more than kFewTokens rows: the same arithmetic, bits and lines.
+// The HC transition of a shared residual (ds41_hc_quarter.cu) for more than kFewTokens rows: the same arithmetic, but for FP16 lines in
+// the sum's first two hops as well, whose bytes hold up this many rows.
 //
 // The CTAs. kPairs x kGroups of them have a line pair (60 columns) of every kGroups-th row, as in ds41_query's shares: a warp
 // takes four rows' pairs through the two hops and expands them. The other warps make partials for it, and the last ones solve the
 // CTA's mixes meanwhile. Then all threads form the 24 dots of the CTA's rows from shared memory, a warp three fn rows; the last
 // CTA of a row group adds them up and sends the lines of logits, and before that, where an Engram layer follows, those of gates.
 // All kBlocks CTAs finish rows: a CTA a part of one row, whose lines it takes as they arrive.
+//
+// Numbers. A line of any hop is a pair's 60 values in FP16 (half_line), scaled by their own squares, because a sum of experts may
+// be beyond FP16's range. These lines lie densely in hier128_kernel's slots. A GPU adds its own partial as it is, and the other
+// three of its half as the lines hold them; then both halves' sums as the lines hold them, its own half's too, so that both halves
+// get the same bits. So y has the error of eight roundings to FP16, each of a part of it, and its bits are not those of the kernels
+// for fewer rows.
 //
 // Progress: a CTA waits for lines of logits, sent by launches that are over or wait for no later one; then for its units' peers, whose
 // units wait for no CTA of their own GPU; then, before an Engram layer, for gates, which a row group's last CTA sends when all of the
@@ -60,20 +67,32 @@ __device__ __forceinline__ bool last_of_group(const Args& a, int group, int pair
 
 // ---- the sum's first two hops
 
-// A thread's place in unit u of a CTA: group g of eight threads has the pair of the unit's row g.
+// A thread's place in unit u of a CTA: group g of eight threads has the pair of the unit's row g, a line in every hop.
 __device__ __forceinline__ UnitPlace row_pairs(int tokens, int group, int pair, int u) {
   const int g = threadIdx.x >> 3 & 3, t = threadIdx.x & 7, token = group + kGroups * (kUnitRows * u + g);
   const int c0 = pair * kPairColumns + 4 * t, c1 = c0 + 32;
   const bool tail = t == 7, live = token < tokens;
-  const long long index = token * kPairs + pair;
-  return {t, tail, live, live && c0 < kPart, live && !tail && c1 < kPart, 2 * index, 2 * index + 1, index, token, c0, c1};
+  const long long line = token * kPairs + pair;
+  return {t, tail, live, live && c0 < kPart, live && !tail && c1 < kPart, line, line, line, token, c0, c1};
+}
+
+// A thread's columns of a line pair: quad `low` and, but for the tail, `high`.
+struct Columns {
+  float4 low, high;
+};
+
+// Half-lines as their receiver reads them: added to `sum`, or without one by themselves.
+__device__ __forceinline__ Columns add_line(const Columns* sum, const ulonglong2& v, bool tail) {
+  const float back = line_scale(__uint_as_float(__shfl_sync(kAll, uint32_t(v.y >> 32), threadIdx.x & 31 | 7)), true);
+  const float4 low = widened4(v.x), high = tail ? make_float4(0.f, 0.f, 0.f, 0.f) : widened4(v.y);
+  return sum ? Columns{madd(sum->low, low, back), madd(sum->high, high, back)} : Columns{times(low, back), times(high, back)};
 }
 
 // This rank's partials of a unit's rows for the members `first` .. `last` - 1 behind it, loaded all at once and sent as stage-1 lines;
-// its own (0) is kept in sa, sb.
+// its own (0) is kept.
 template <int Terms, class Generation>
 __device__ __forceinline__ void send_partials(const Hier128Params& q, const UnitPlace& here, int first, int last, Generation next,
-                                              float4& sa, float4& sb) {
+                                              Columns& own) {
   const int member = member_of(q);
   const unsigned used = used_terms<Terms>(q, here);
   Partial<Terms> parts[kMembers];
@@ -85,57 +104,51 @@ __device__ __forceinline__ void send_partials(const Hier128Params& q, const Unit
 #pragma unroll
   for (int j = 0; j < kMembers; ++j) {
     if (j < first || j >= last) continue;
-    float4 x, y;
-    partial_value<Terms>(q, here, parts[j], used, x, y);
-    if (!j) sa = x, sb = y;
-    else if (here.live) send_pair(q, here, generation, q.rank - member + (member + j & kMembers - 1), slot, x, y);
+    const Columns part = {quad_value<Terms>(q, parts[j].low, used, here.in0), quad_value<Terms>(q, parts[j].high, used, here.in1)};
+    if (!j) own = part;
+    else {
+      const ulonglong2 v = half_line(generation, here.tail, part.low, part.high);
+      if (here.live) store16(line_at(q, here, q.rank - member + (member + j & kMembers - 1), slot + here.l3), v.x, v.y);
+    }
   }
 }
 
-// This rank's columns of the unit's rows, summed over the ranks: sum_unit's first two hops and their sums, from this rank's own
-// partial (sa, sb). False once the communicator aborts.
-__device__ __forceinline__ bool take_sums(const Hier128Params& q, const UnitPlace& here, uint64_t generation, float4& sa, float4& sb,
+// This rank's columns of the unit's rows, summed over the ranks, from its own partial: each hop's lines and their sums. False once the
+// communicator aborts.
+__device__ __forceinline__ bool take_sums(const Hier128Params& q, const UnitPlace& here, uint64_t generation, Columns& sum,
                                           uint32_t& released) {
   const int member = member_of(q), partner = (q.rank + kMembers) % q.world, t = here.t;
   const unsigned char* const box = q.box[q.rank];
-  const long long first = parity_line(q, generation), second = first + kMembers * q.slot;
-  // Stage 1. Lane t of a pair's eight watches line t % 2 of the peer t / 2 after this rank.
-  const auto peer = [&](int i) { return (member + 1 + i) % kMembers; };
-  const int watched = t < 6 ? t : 0;
-  const unsigned char* flag = box + (first + peer(watched >> 1) * q.slot + here.l0 + (watched & 1)) * kLineBytes + kLineBytes - 8;
-  if (!await_flag(q, flag, load8(flag), here.live && t < 6, generation, q.rank - member + peer(watched >> 1))) return false;
-  ulonglong2 v[kMembers][2] = {}, w[2] = {};
+  const long long first = parity_line(q, generation) + here.l3, second = first + kMembers * q.slot;
+  // Stage 1. Lane t of a line's eight watches that of the peer t after this rank.
+  const int peer = (member + 1 + (t < kMembers - 1 ? t : 0)) % kMembers;
+  const unsigned char* flag = box + (first + peer * q.slot) * kLineBytes + kLineBytes - 8;
+  if (!await_flag(q, flag, load8(flag), here.live && t < kMembers - 1, generation, q.rank - member + peer, kLow)) return false;
+  ulonglong2 v[kMembers] = {}, w = {};
 #pragma unroll
   for (int j = 0; j < kMembers; ++j)
-#pragma unroll
-    for (int l = 0; l < 2; ++l)
-      if (here.live && j != member) v[j][l] = load16(box + (first + j * q.slot + here.l0 + l) * kLineBytes + t * 16);
-  const float4 a = sa, b = sb;
+    if (here.live && j != member) v[j] = load16(box + (first + j * q.slot) * kLineBytes + t * 16);
+  const Columns own = sum;
 #pragma unroll
   for (int j = 0; j < kMembers; ++j) {  // member order
-    const float4 x = j == member ? a : quad_of(v[j][0]), y = j == member ? b : quad_of(v[j][1]);
-    sa = j ? plus(sa, x) : x;
-    sb = j ? plus(sb, y) : y;
+    if (j == member) sum = j ? Columns{added(sum.low, own.low), added(sum.high, own.high)} : own;
+    else sum = add_line(j ? &sum : nullptr, v[j], here.tail);
   }
-  // Stage 2; half 0 first
-  if (here.live) send_pair(q, here, generation, partner, second, sa, sb);
-  flag = box + (second + here.l0 + (t & 1)) * kLineBytes + kLineBytes - 8;
-  if (!await_flag(q, flag, load8(flag), here.live && t < 2, generation, partner)) return false;
+  // Stage 2. Both ranks add what the lines hold, so that they get the same bits.
+  const ulonglong2 mine = half_line(generation, here.tail, sum.low, sum.high);
+  if (here.live) store16(line_at(q, here, partner, second), mine.x, mine.y);
+  flag = box + second * kLineBytes + kLineBytes - 8;
+  if (!await_flag(q, flag, load8(flag), here.live && t == 0, generation, partner, kLow)) return false;
+  if (here.live) w = load16(box + second * kLineBytes + t * 16);
+  const bool low = q.rank < kMembers;      // half 0 first. By value: a choice between the two lines themselves would put them on the stack
+  sum = add_line(nullptr, {low ? mine.x : w.x, low ? mine.y : w.y}, here.tail);
+  sum = add_line(&sum, {low ? w.x : mine.x, low ? w.y : mine.y}, here.tail);
+  if (here.live && here.tail) {
+    released |= release_line(box + second * kLineBytes);
 #pragma unroll
-  for (int l = 0; l < 2; ++l)
-    if (here.live) w[l] = load16(box + (second + here.l0 + l) * kLineBytes + t * 16);
-  const bool low = q.rank < kMembers;
-  const float4 x = quad_of(w[0]), y = quad_of(w[1]);
-  sa = low ? plus(sa, x) : plus(x, sa);
-  sb = low ? plus(sb, y) : plus(y, sb);
-  if (here.live && here.tail)
-#pragma unroll
-    for (int l = 0; l < 2; ++l) {
-      released |= release_line(box + (second + here.l0 + l) * kLineBytes);
-#pragma unroll
-      for (int j = 0; j < kMembers; ++j)
-        if (j != member) released |= release_line(box + (first + j * q.slot + here.l0 + l) * kLineBytes);
-    }
+    for (int j = 0; j < kMembers; ++j)
+      if (j != member) released |= release_line(box + (first + j * q.slot) * kLineBytes);
+  }
   return true;
 }
 
@@ -209,10 +222,10 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
 
   const UnitPlace here = row_pairs(a.tokens, group, pair, warp - turn * units);
   const int first = turn * each, last = !turn && units + warp >= kWarps ? kMembers : first + each;
-  float4 sa = {}, sb = {};
+  Columns y = {};
   if (warp >= busy) next();
-  else if (q.weights) send_partials<kTerms>(q, here, first, last, next, sa, sb);
-  else send_partials<0>(q, here, first, last, next, sa, sb);
+  else if (q.weights) send_partials<kTerms>(q, here, first, last, next, y);
+  else send_partials<0>(q, here, first, last, next, y);
   __syncthreads();  // the CTA's first lines are sent: its weights would hold up their partials, and with them every rank
 
   if (solves && !early) aborted = !load_logits(a, q, taken, group, rows, 8 * solver, logits);
@@ -246,19 +259,18 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
         ds41_hc::store_mixes(local.mixes[t], r, pre, post, comb);
       });
     }
-  if (warp < units) aborted = aborted || !take_sums(q, here, generation, sa, sb, released);
+  if (warp < units) aborted = aborted || !take_sums(q, here, generation, y, released);
   __syncthreads();
 
   Mixes m = {make_float4(1.f, 0.f, 0.f, 0.f), make_float4(1.f, 1.f, 1.f, 1.f), {}};
   const int unit_row = kUnitRows * warp + (lane >> 3);
   if (warp < units && a.base && here.live) m = local.mixes[unit_row];
-  const float4 y[2] = {here.tail ? make_float4(sa.x, sa.y, sb.x, sb.y) : sa, sb};
   const auto updated = [&](int h, int o) {      // stream o of the thread's quad h
     const float4* const from = h ? r.high : r.low;
     float4 n = times(from[0], at(m.comb[0], o));
 #pragma unroll
     for (int s = 1; s < kStreams; ++s) n = madd(n, from[s], at(m.comb[s], o));
-    n = madd(n, y[h], at(m.post, o));
+    n = madd(n, h ? y.high : y.low, at(m.post, o));
     return (h ? here.in1 : here.in0) ? n : make_float4(0.f, 0.f, 0.f, 0.f);
   };
   float4 gated[2][kStreams];
@@ -305,7 +317,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   if (warp < units) {     // the new residual of the unit's rows, and their stage-3 lines
     const int row = unit_row, t = here.t;
     float4 c[2];
-    float squares = 0.f, all = 0.f;
+    float all = 0.f;
 #pragma unroll
     for (int h = 0; h < 2; ++h) {
       const bool in = h ? here.in1 : here.in0;
@@ -321,23 +333,15 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
           *reinterpret_cast<float4*>(local.states + (row * kStreams + o) * kPairColumns + 4 * t + 32 * h) = n;
       }
       if (a.tap && in) leave_tap(a, int(here.token), h ? here.c1 : here.c0, streams);
-      squares = add_squares(squares, c[h]);
     }
-#pragma unroll
-    for (int step = 1; step < kLineEights; step <<= 1) {
-      squares = __fadd_rn(squares, __shfl_xor_sync(kAll, squares, step));
-      all = __fadd_rn(all, __shfl_xor_sync(kAll, all, step));
-    }
-    const float scale = line_scale(squares, false);
-    const unsigned long long x0 = halves(times(c[0], scale));
-    const unsigned long long x1 = here.tail ? uint32_t(generation) | (unsigned long long)__float_as_uint(squares) << 32
-                                            : halves(times(c[1], scale));
+    all = line_sum(all);
+    const ulonglong2 v = half_line(generation, here.tail, c[0], c[1]);
     if (here.live) {
       const int line = row_line(q, generation, member, int(here.token), pair);
 #pragma unroll
       for (int j = 1; j < kMembers; ++j)
-        store16(part_of(q.box[q.rank - member + (member + j) % kMembers], line, t), x0, x1);
-      local.lines[row * kLineEights + t] = {x0, x1};
+        store16(part_of(q.box[q.rank - member + (member + j) % kMembers], line, t), v.x, v.y);
+      local.lines[row * kLineEights + t] = v;
       if (!kLast && t == 0) a.dots[(here.token * kPairs + pair) * kWords + kFnRows] = all;
     }
   }

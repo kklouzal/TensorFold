@@ -70,6 +70,15 @@ __device__ __forceinline__ float4 widened4(unsigned long long v) {
   return make_float4(a.x, a.y, b.x, b.y);
 }
 
+// A thread's 16 bytes of a line of 60 values in FP16, scaled by a power of two: its columns 4 t .. + 3 (`low`) and 32 + 4 t .. + 3
+// (`high`). The tail, which has no `high`, has in its place the low half of the generation and the line's squares, from which the
+// receiver takes the scale.
+__device__ __forceinline__ ulonglong2 half_line(uint64_t generation, bool tail, const float4& low, const float4& high) {
+  const float squares = line_sum(add_squares(add_squares(0.f, low), high)), scale = line_scale(squares, false);
+  return {halves(times(low, scale)),
+          tail ? uint32_t(generation) | (unsigned long long)__float_as_uint(squares) << 32 : halves(times(high, scale))};
+}
+
 __device__ __forceinline__ float4 quad_of(const ulonglong2& v) {
   const float2 a = floats(v.x), b = floats(v.y);
   return make_float4(a.x, a.y, b.x, b.y);

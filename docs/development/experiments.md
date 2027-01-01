@@ -169,10 +169,24 @@ parts.
     * *On paper.* A queue model of the links and blocks, fitted to the run above, gives 0 us up to 24 rows and 0.7 to 2 us from 28 to 48, depending on how fast it takes the links to be. Handing the partial sums to idle
       warps, alone, gives 0.3 and would not have been worth it.
     * *Rule, fixed before its run:* at least 1 us less at 32 rows and not more than 0.2 us more at 16 and at 24, the same bits.
+    * *Checked on eight emulated GPUs,* beside the kernel before it and with both kinds in one sum: the same bits at 13, 16, 20, 24, 25, 28, 32, 37, 41, 45, 48, 49, 56, 61 and 64 rows, and with lines in the worst order.
+      Real GPUs are still to come.
     * *Left out, by the same model.* The next launch adds up the rows' dots at its start: 0.4 to 0.7 us up to 24 rows, but only if the links do not set the pace, and the solver would start about 1.3 us later. Groups
       of rows that do not wait for each other inside a block: no more than the form above.
+  * *From 13 rows on, the sum's first two hops in FP16 with a scale a line.* **In the source, not yet measured** (2027-01-01). Until now they carried FP32, two 128-byte lines for 60 values, and only the third hop FP16.
+    Now all three have one line of 60 FP16 values, which a power of two scales. The receiver takes that power from the line's own sum of squares, which it carries beside the flag. Without a scale the experts' sums would not fit: they
+    reach 2.9 times FP16's largest value. With fewer rows the bytes do not hold up a transition, and the same change was rejected for 1 to 4 streams; that stands.
+    * *On paper.* In the sum's own launch a hop in FP32 instead of FP16 took 2.1 us more at 16 rows, 2.6 at 24 and 3.6 at 32. This change halves two hops and adds 0.4 to 0.5 us of conversions. So at least some 2.2 us at 24
+      rows and 3.1 at 32 if the two hops overlap fully, and up to twice that: about 1% of a round of 32 rows or more.
+    * *Numbers.* A GPU adds its own part exactly and the seven others with eight roundings to FP16 among them, each of a part of the sum. That makes 1.3 times the error of rounding the sum once, which whole
+      residuals do. The two halves each also add their own half's sum as rounded for the other, so that all GPUs get the same bits. The bits differ from before, and between steps of up to 12 rows and larger ones.
+    * *Rule, fixed before its run:* on top of the change above, at least 1 us less at 24 rows and 2 at 32, at no row count from 13 on more than 0.2 us more; then the loss of known texts, within +0.002 nats a token
+      and +0.010 on the first 64 tokens (upper ends of the 95% ranges).
+    * *Checked on eight emulated GPUs:* all GPUs get the same rows, both halves the same residuals, and a second schedule the same bits at 11 counts from 13 to 64 rows, also with lines in the worst order, halted warps
+      and a launch that never comes. After the last transition the residual is 0.029% (rms) off the exact one; in FP32 it was 0.00004%. Real GPUs are still to come.
+    * *Left out.* Whole numbers with a scale a line instead of FP16: up to 4 more bits for a line's largest values, but fewer for those below a sixteenth of them, and one outlier would cost the other 59 values theirs.
   * *Registers and code.* Up to 12 rows 140 registers and 4,236 instructions (first kernel: 179 and 6,899), before an Engram layer 192 and 6,078 (218 and 8,502), the last one 110 and 3,241 (164 and 6,418). From 13 rows
-    on 176, 220 and 168 registers and 6,960, 8,374 and 6,492 instructions, about as before. Together 563 KB of code instead of 351, of which a step of up to 12 rows runs 222 and a larger one 351.
+    on 177, 220 and 172 registers and 7,056, 8,389 and 6,844 instructions, about as before. Together 570 KB of code instead of 351, of which a step of up to 12 rows runs 222 and a larger one 358.
   * *What could cost time in whole rounds and does not show alone.* More code in all: a server that changes between steps of up to 12 rows and larger ones keeps two sets of kernels in the instruction caches. And the
     order of loads: the new kernel asks for its weights when it has sent the second hop, the first one right behind its first lines. In the transition of whole residuals a similar change (`c045b43d`) won alone at every
     row count and then lost in whole rounds at 16 rows and 4 streams; at 3 and 6 rows it won there too.
