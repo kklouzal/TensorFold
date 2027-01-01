@@ -317,15 +317,32 @@ def test_join_ranges_adds_in_order_and_rounds_once(ranges, rows):
         assert torch.equal(got[:, :n], whole.half()) and bool((got[:, n:] == 7).all())
 
 
+@pytest.fixture
+def engine_sums():
+    """cuBLAS adds no partial sums in FP16, as the engine sets it (the property takes no monkeypatch)."""
+    matmul = torch.backends.cuda.matmul
+    was = matmul.allow_fp16_reduced_precision_reduction
+    matmul.allow_fp16_reduced_precision_reduction = False
+    yield
+    matmul.allow_fp16_reduced_precision_reduction = was
+
+
+def _peak(call):
+    """What a call returns, and the most bytes that it had allocated at once."""
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    return call(), torch.cuda.max_memory_allocated() - before
+
+
 @pytest.mark.parametrize("specs,joined,rows", [
     *((specs, joined, rows) for specs, joined in (([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 288, 5120)] * 2, True),
                                                   ([(13, 1024, 4096)], False)) for rows in (72, 216, 450)),
     *(([(13, 3200, 6144)], False, rows) for rows in (65, 96))])        # Engram: the chunk has no room for more rows
-def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows):
+def test_split_k_is_as_exact_as_whole_products(engine_sums, specs, joined, rows):
     """The model's products that the GEMM band splits by K: no farther from the exact products than whole ones, the same bits
-    again, every output a matrix of its own, and nothing allocated beside them (cuBLAS reads the operands in place)."""
+    again, every output a matrix of its own, and nothing allocated beside them but the workspace that PyTorch lends cuBLAS
+    for every product (the operands are read in place)."""
     from providerone.cuda.sm70 import ds41_dense as dense
-    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)     # as the engine
     made, _, weights = _group(specs, 19)
     bank = dense.Scratch("cuda")
     full = dense.Scratch("cuda", restore_bytes=2 * sum(w.numel() for w in weights))
@@ -333,11 +350,10 @@ def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows)
     assert split._ranges(rows) > 1 and whole._ranges(rows) == 1
     torch.manual_seed(rows)
     x = torch.randn(rows, specs[0][2], dtype=torch.float16, device="cuda")
-    split(x)
-    before = torch.cuda.memory_allocated()
-    torch.cuda.reset_peak_memory_stats()
-    outs = split(x)
-    assert torch.cuda.max_memory_allocated() - before <= sum(2 * o.numel() for o in outs) + 4096
+    small = torch.ones(8, 8, dtype=torch.float16, device="cuda")
+    split(x), small @ small
+    (_, workspace), (outs, taken) = _peak(lambda: small @ small), _peak(lambda: split(x))
+    assert taken <= workspace + sum(2 * o.numel() for o in outs) + 4096
     assert all(o.is_contiguous() for o in outs) and all(torch.equal(a, b) for a, b in zip(outs, split(x)))
     got, one = _accuracy(outs, x, weights), _accuracy(whole(x), x, weights)
     assert got[0] <= 1.05 * one[0], (got, one)
