@@ -668,9 +668,12 @@ GPUs.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
-  three rows on the shared expert runs beside the router and the routed experts, and up to 64 rows the Engram rows are projected
-  beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Rows that every GPU reads itself are read there
-  too, the second table's beside layer 8 (`target.ENGRAM_AHEAD`).
+  three rows on the shared expert runs beside the router and the routed experts. In steps of 3 to 6 and of 24 to 64 rows the Engram rows
+  are projected beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Up to 6 rows every GPU reads them
+  itself, there or beside layer 8 (`target.ENGRAM_AHEAD`).
+- **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
+  four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
+  (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
@@ -681,7 +684,9 @@ GPUs.
 ### Prompts
 
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
-  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens.
+  continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. A prompt that arrives beside
+  replies has its first group launched before their next round, unless another prompt's group just ran; there is one group at most
+  between two rounds.
 - **The last 20 layers** run only the rows that a later forward reads
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
@@ -689,7 +694,10 @@ GPUs.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. ProviderOne's
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.
-- **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients.
+- **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
+  step of up to 127 rows, such as a short message behind a chat, spreads each token over several blocks and turns the output in the
+  same launch, as decode rows do; a step of more rows gives each token one block and turns the output in a launch of its own. A new
+  chat of fewer than 1,024 tokens never takes the first form: its attention reads other formats.
 
 ### Order of prompts
 

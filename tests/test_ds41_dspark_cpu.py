@@ -101,7 +101,7 @@ def test_decode_layers_read_their_keys_places_until_the_next_selection():
     query = torch.empty(rows, 8, 512)
     target.decode_query = {ly.index: lambda *_args, **_more: (query, None) for ly in layers}
     step = SimpleNamespace(positions=torch.arange(rows), valid=None, single_token_slots=True, spec=None,
-                           pack_window_ring=True, req_slot=None, block_table=None)
+                           pack_window_ring=True, req_slot=None, block_table=None, window_from=0)
     tables = []
     for _ in range(2):
         shared = {"topk": None, "rope_rows": (None, None), "rotor_valid": None}

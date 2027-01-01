@@ -66,7 +66,7 @@ def new_hashes(rows, seed):
     return torch.stack([ids_of(rows, n, seed + n) for n in TABLES], 1).cuda()
 
 
-@pytest.mark.parametrize("rows", [3, 6, 8, 9, 16, 17, 32, 64])
+@pytest.mark.parametrize("rows", [3, 6, 24, 32, 64])
 def test_parts_made_ahead_have_the_bits_of_the_forwards_own_stream(target, rows):
     hashes = new_hashes(rows, 0)
     x = torch.randn(rows, WIDTH, device="cuda").half()

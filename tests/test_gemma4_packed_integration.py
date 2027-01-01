@@ -281,7 +281,7 @@ def test_actual_loader_status_records_retirement_without_exception_annotations(m
     from providerone.families.gemma4.cuda import e2b_runtime
     raw, _ = packed_fixture()
     # This status test models the owned-manifest protocol, not publisher input.
-    (tmp_path/dense_loader.MANIFEST).write_text('{}')
+    (tmp_path/dense_loader.MANIFESTS[0]).write_text('{}')
     cfg = E2BConfig.from_checkpoint(raw)
     status = dense_loader.DenseLoadStatus()
     primary = RuntimeError('bind failed')
