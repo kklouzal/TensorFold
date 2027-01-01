@@ -626,7 +626,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
 class _Stream:
     def __init__(self, sid, rows, count, clock):
         self.sid, self.slot, self.prompt, self.count, self.bounds, self.clock = sid, sid, [1] * rows, count, [], clock
-        self.whole = ()
+        self.whole, self.cached = (), 0
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
@@ -722,6 +722,25 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
 
     _serve(d, [])
     assert decoding.out == [7] * decoding.count and cancelled.out == []
+
+
+def test_a_chunk_behind_one_that_left_rows_out_says_so(monkeypatch):
+    from providerone.families.deepseek_v4.cuda import engine as E
+
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0)
+    step, seen = d.e.step, []
+
+    def chunk(entries, ids, logits_rows, flags=0, *, sample=None, after=None):
+        if not flags & E.F_COMPACT:
+            seen.append((entries[0][1], after, bool(flags & E.F_GAP)))
+        return step(entries, ids, logits_rows, flags, after=after)
+
+    d.e.step = chunk
+    s = _Stream(0, 2300, 1, clock)
+    s.pos = s.cached = 300                                    # resumed: whole rings
+    s.bounds, s.whole = [800, 1300, 1700], (1300,)            # the state serves at 1,300 and at the end
+    _serve(d, [s])
+    assert seen == [(300, 500, False), (800, 0, True), (1300, 600, False), (1700, 0, True)]
 
 
 def test_a_prompt_reports_its_whole_gpu_time_and_wall_span_when_its_first_token_is_taken(monkeypatch):
