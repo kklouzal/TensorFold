@@ -798,8 +798,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 
   Now the launch that turns the query checks the turned values, the launch that turns the output back checks it first, and the window's turn writes the FP8 copy too. All
   three are one small kernel. A value that is not finite still fails the request by a device-side assertion, as before; its message names the operand and the
-  layer. The window's turn is the same kernel in resumed chats. Expected from the profile: 4 to 5 ms of GPU time a chunk at 400 rows, 7 to 8 at 900, and 7 ms or more
-  of host time. Stop limits set before: 1.5 ms at 400 rows, 3 at 900. The second copy of the compressed rows stays: about 0.16 ms a chunk. *Checked without a GPU:* the
+  layer. The window's turn is the same kernel in resumed chats. Expected from the profile: 4 to 5 ms of GPU time a chunk at 400 rows, 6 to 7 at 900 (layers 20 to 39 run 640
+  of them), and 7 ms or more of host time. Stop limits set before: 1.5 ms at 400 rows, 3 at 900. The second copy of the compressed rows stays: about 0.16 ms a chunk. *Checked without a GPU:* the
   kernel's text, run on the CPU, gives the bits of the separate kernels in 216 launches, and fails for NaN and both infinities at every place tried (451 of 451).
   **Open**, from the same profile: the launches that also change to the RotorQuant basis, which resumed chats use, take about 10 us (399 rows) to 25 to 30 us (1,413)
   longer than a plain turn of the same rows. Their machine code is 26 to 48 KB, against 3.5 KB here; whether that is the reason is not known.
