@@ -38,9 +38,9 @@ def _pool(g, positions, ratio):
 
 
 @pytest.mark.parametrize("ratio", [1, 2])
-@pytest.mark.parametrize("seed", [0, 1])
-def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed):
-    g = torch.Generator().manual_seed(seed)
+@pytest.mark.parametrize("rounds", [1, 4, 16])
+def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, rounds):
+    g = torch.Generator().manual_seed(rounds)
     rows, n = 70, 40_003
     q, keys = _fp4(g, rows, HEADS, 128), _fp4(g, n, 128)
     w = (torch.randn(rows, HEADS, generator=g) * 0.3).half().cuda()
@@ -49,7 +49,7 @@ def test_live_slots_equal_the_full_scan_and_dead_slots_are_untouched(ratio, seed
     positions[:4] = torch.tensor([0, 5 * ratio, 9_000 * ratio + 1, n * ratio - 1])
     pool, positions = _pool(g, positions, ratio), positions.cuda()
     out = torch.full((rows, BLOCKS * BLOCK), 0x7E57, dtype=torch.int16, device="cuda").view(torch.float16)
-    ds41_pool_scores.extension().scores(q, w, keys, pool, BLOCK, positions, ratio, out)
+    ds41_pool_scores.extension().scores(q, w, keys, pool, BLOCK, positions, ratio, rounds, out)
     slot = torch.arange(BLOCKS * BLOCK, device="cuda")
     block = pool.long()[:, slot // BLOCK]
     at = block * BLOCK + slot % BLOCK

@@ -461,7 +461,9 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
 full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
-scan's scores bit for bit on the indexer's FP4 operands.
+scan's scores bit for bit on the indexer's FP4 operands. It holds eight blocks of a row's pool in the registers of 32 threads and
+multiplies them with the row's 32 query heads on the tensor cores. Each of the eight GPUs spends 1.46 ms on the selection of such a
+layer when 2,033 rows of the prompt run there, and 0.47 ms when 509 do, gathers between the GPUs not counted (one V100, 2027-01-01).
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
