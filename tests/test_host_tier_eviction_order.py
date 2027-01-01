@@ -1,8 +1,9 @@
-"""Host prefix tier placement (Gemma 4 SM70 and DeepSeek-V4.1): a spill that must evict orders its victims once
-(``_order``) and scans for a free run in C (``bytearray.find``). Differential: on randomized tiers (chunks, shared
-row extents, partial/whole entries, pins, stale entries, tied values, a restoring entry) it evicts exactly the
-victims, in the same order, with the same pin overrides, counters, freed ids and resulting run as the per-eviction
-rescan it replaced (kept here as the oracle)."""
+"""Host prefix tier placement: a spill that must evict, on randomized tiers (chunks, shared row extents, partial/whole
+entries, pins, stale entries, tied values, a restoring entry). Gemma 4 SM70 orders its victims once (``_order``) and
+scans for a free run in C (``bytearray.find``); it evicts exactly the victims, in the same order, with the same pin
+overrides, counters, freed ids and resulting run as the per-eviction rescan it replaced (kept here as the oracle).
+DeepSeek-V4.1 walks its own order and evicts only what lies in the run it takes: checked against its rule written out
+over sets of blocks."""
 
 import random
 from types import SimpleNamespace
@@ -15,10 +16,12 @@ from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
 
 class _Index:
-    """``prefix_index``: keys are token tuples; host weights drawn from a few values (ties)."""
+    """``prefix_index``: keys are token tuples; host weights (Gemma) and last uses (DeepSeek-V4.1) drawn from a few
+    values (ties)."""
 
     def __init__(self, weights):
         self.weights, self.held = weights, {}         # held: DeepSeek-V4.1's (``tier_index.TierIndex``)
+        self.nodes, self.clock = {}, lambda: 0.0
 
     @staticmethod
     def key(ids):
@@ -90,19 +93,59 @@ def _old_run_ds(tier, k):
     return None
 
 
-def _old_place_ds(tier, k):
-    start = _old_run_ds(tier, k)
-    largest = max((blocks for _, blocks in tier.arena.spans()), default=0)
-    while start is None and k <= largest:
-        entries = tier._evictable(tier.entries)
-        victims = [x for x in entries if tier._partial(x)] or (entries if tier._whole else [
-            x for x in prefix_host.HostTier._unpinned(tier, entries) if tier._value(x) < tier._incoming])
-        if not victims:
-            return None
-        tier._drop(_old_victim(tier, victims))
-        tier.counters["evictions"] += 1
-        start = _old_run_ds(tier, k)
-    return start
+def _blocks(part):
+    return set(range(part["start"], part["start"] + part["blocks"]))
+
+
+def _reached(entries):
+    """The blocks of ``entries`` and of every row extent one of them references."""
+    out = set()
+    for entry in entries:
+        out |= _blocks(entry)
+        extent = entry["extent"]
+        while extent is not None:
+            out |= _blocks(extent)
+            extent = extent["parent"]
+    return out
+
+
+def _ds_order(tier):
+    """DeepSeek-V4.1's order of eviction, class by class."""
+    by_worth = sorted(tier._evictable(tier.entries),
+                      key=lambda x: len(tier._top(x)) / max(1.0, -tier.owner.prefix_index.nodes[tuple(tier._top(x))].last))
+    free = {x["hid"] for x in prefix_host.HostTier._unpinned(tier, by_worth)}
+    older = [x for x in by_worth if x["hid"] in free and x["superseded"] is not None]
+    rest = [x for x in by_worth if x not in older]
+    resident = [x for x in rest if x["stale"] or tier._partial(x)]
+    only = [x for x in rest if x not in resident]
+    order = older + [x for x in resident if x["hid"] in free] + [x for x in resident if x["hid"] not in free]
+    if tier._whole:
+        return order + [x for x in only if x["hid"] in free] + [x for x in only if x["hid"] not in free]
+    return order + [x for x in only if x["hid"] in free and tier._worth(x) < tier._incoming]
+
+
+def _check_ds(tier, k):
+    """``_place`` by its rule: the shortest head of the order whose going frees a run of ``k`` blocks in one chunk; of
+    it, the entries with blocks in the run go, the others and everything behind it stay. Returns the evictions."""
+    entries, order, was = list(tier.entries), _ds_order(tier), bytes(tier.taken)
+    pinned = {x["hid"] for x in entries} - {x["hid"] for x in prefix_host.HostTier._unpinned(tier, entries)}
+
+    def runs(head):
+        used = _reached([x for x in entries if x not in order[:head]])
+        return [at for lo, n in tier.arena.spans() for at in range(lo, lo + n - k + 1)
+                if not used & set(range(at, at + k))]
+    head = next((n for n in range(len(order) + 1) if runs(n)), None)
+    start = tier._place(k)
+    if head is None:
+        assert start is None and tier.entries == entries and bytes(tier.taken) == was and not tier._gone
+        return 0
+    assert start in runs(head)
+    gone = [x for x in order[:head] if _reached([x]) & set(range(start, start + k))]
+    assert tier.entries == [x for x in entries if x not in gone]
+    assert {i for i, used in enumerate(tier.taken) if used} == _reached(tier.entries)
+    assert tier.counters["evictions"] == len(gone)
+    assert tier.owner.prefix_pins.overrides == sum(x["hid"] in pinned for x in gone)
+    return len(gone)
 
 
 # ------------------------------------------------------------------------------------------- random tiers
@@ -159,6 +202,7 @@ def _tier(seed, ds):
         for j in range(rng.randint(1, 3)):
             ids = [rng.randint(0, 5), length + j]     # distinct lists, some sharing a key's weight draw
             weights.setdefault(tuple(ids), rng.choice((0.5, 1.0, 1.0, 2.0, 3.5)))
+            owner.prefix_index.nodes.setdefault(tuple(ids), SimpleNamespace(last=-rng.choice((0.0, 1.0, 1.0, 2.0, 30.0))))
             points.append((ids, {}))
             if rng.random() < 0.15:
                 pinned.add(tuple(ids))
@@ -199,17 +243,21 @@ def _state(tier, start):
             tier.owner.prefix_pins.overrides, tier.extents)
 
 
-@pytest.mark.parametrize("ds", [False, True], ids=["gemma", "deepseek"])
-def test_one_ordering_evicts_exactly_what_the_per_eviction_rescan_did(ds):
+def test_one_ordering_evicts_exactly_what_the_per_eviction_rescan_did():
     evicting = 0
     for seed in range(1500):
-        old, k = _tier(seed, ds)
-        new, k2 = _tier(seed, ds)
+        old, k = _tier(seed, False)
+        new, k2 = _tier(seed, False)
         assert k == k2 and bytes(old.taken) == bytes(new.taken)
-        expected = _state(old, (_old_place_ds if ds else _old_place_gemma)(old, k))
+        expected = _state(old, _old_place_gemma(old, k))
         assert _state(new, new._place(k)) == expected, seed
         evicting += bool(expected[4]["evictions"])
     assert evicting > 300                             # most scenarios had to evict
+
+
+def test_deepseek_evicts_what_lies_in_the_run_its_order_frees_first():
+    evicted = [_check_ds(*_tier(seed, True)) for seed in range(1500)]
+    assert sum(map(bool, evicted)) > 300 and max(evicted) > 8
 
 
 @pytest.mark.parametrize("ds", [False, True], ids=["gemma", "deepseek"])

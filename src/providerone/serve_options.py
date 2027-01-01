@@ -336,15 +336,6 @@ def check(args: argparse.Namespace, family: Any, config_dir: Any = None) -> None
         if not gemma_tp8:
             raise ValueError("--prefix-pin-ttl/--prefix-pin-slots/--prefix-pin-fraction require Gemma 4 or "
                              "DeepSeek-V4.1 on eight V100s (--tp 8)")
-    retain = [getattr(args, name, None) for name in ("prefix_host_retain", "prefix_host_retain_tokens")]
-    if any(value is not None for value in retain):
-        from providerone.families.deepseek_v4 import checked_retain
-        seconds, _tokens = checked_retain(*retain)
-        if getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", 1) != 8:
-            raise ValueError("--prefix-host-retain/--prefix-host-retain-tokens require DeepSeek-V4.1 on eight V100s "
-                             "(--tp 8)")
-        if seconds and host_bytes == 0:
-            raise ValueError("--prefix-host-retain needs the host prefix tier (--prefix-host-bytes is 0)")
     if getattr(args, "prefix_host_shared", False) and (
             getattr(family, "model_type", "") != "deepseek_v41" or getattr(args, "tp", 1) != 8 or host_bytes == 0):
         raise ValueError("--prefix-host-shared requires DeepSeek-V4.1 on eight V100s (--tp 8) with the host prefix "
