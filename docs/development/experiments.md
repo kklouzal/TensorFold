@@ -159,6 +159,8 @@ parts.
     **The rule does not hold for one kernel at all row counts.** So the source has two: the new one up to 12 rows, the first one with the new solver from 13 on. By this table the pair still loses 0.4 us at 32 rows. Two
     copies of the same machine code at other addresses differ by up to 1.4 us here, so differences of a few tenths are no finding. The transition of whole residuals has the same solver: 0.1 to 0.5 us less
     at 6 to 24 rows, 0 to 0.4 more at 1 to 4, within that scatter.
+  * *The source is not exactly what was timed.* After that run the kernel for up to 12 rows got the order and the numbers of the words that the emulator's checks asked for (`380e9aa0`, `8f45bcb7`), a solver that adds the
+    logits up before it asks for its matrix (`2b6332a7`), and its source was written anew around the larger steps' own kernel (`fbe5fa21`). No launch of it has been timed since, neither alone nor in rounds.
   * *All its forms in both kernels.* The run above had neither Engram gates, draft taps, a last transition nor a probe. They were added for the model and are not yet measured. Up to 12 rows the gates' partial sums are
     words too, and two warps of a CTA without rows add a row's 22 up: one sends the line to the three other GPUs, one writes this GPU's own line, whose flag follows its numbers by a release. So no CTA waits for
     another GPU before it has left its own sums, and the line's place needs no second copy.
