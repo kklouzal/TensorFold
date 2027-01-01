@@ -1,6 +1,6 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
-borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and the FP32-output
-``Group.gemm``."""
+borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and ``Group.gemm`` into
+the caller's outputs."""
 
 import pytest
 
@@ -98,8 +98,22 @@ def test_gemm_writes_fp32_outputs_by_chunk(monkeypatch):
                          (torch.float16, torch.float16, torch.float32, 32)]
 
 
+def test_gemm_writes_fp16_outputs_by_chunk(monkeypatch):
+    """The same products into the caller's FP16 storage: each restore chunk's in its own columns, nothing beside it."""
+    chunk_bytes = 64 * 256 * 2
+    monkeypatch.setattr(dense, "RESTORE_BYTES", chunk_bytes)
+    scratch = dense.Scratch("cpu", restore_bytes=0)
+    scratch.borrow_restore(torch.zeros(chunk_bytes, dtype=torch.uint8))
+    weight = _ints(160, 256, seed=6)
+    group = dense.Group([_member(weight)], scratch)
+    x = _ints(300, 256, seed=9)
+    send = torch.full((304, 160), 7.0, dtype=torch.float16)
+    group.gemm(x, [send[:300]])
+    assert torch.equal(send[:300], (x.float() @ weight.float().t()).half()) and bool((send[300:] == 7).all())
+
+
 @pytest.mark.parametrize("out", [
-    lambda rows: [torch.empty(rows, 160, dtype=torch.float16)],      # FP16
+    lambda rows: [torch.empty(rows, 160, dtype=torch.float64)],      # FP64
     lambda rows: [torch.empty(rows + 1, 160)],                       # rows
     lambda rows: [torch.empty(rows, 128)],                           # width
     lambda rows: [torch.empty(rows, 160)] * 2,                       # count
@@ -107,5 +121,5 @@ def test_gemm_writes_fp32_outputs_by_chunk(monkeypatch):
 def test_gemm_checks_its_outputs(out):
     scratch = dense.Scratch("cpu", restore_bytes=1 << 20)
     group = dense.Group([_member(_ints(160, 256, seed=7))], scratch)
-    with pytest.raises(ValueError, match="FP32 outputs"):
+    with pytest.raises(ValueError, match="FP32 or FP16 outputs"):
         group.gemm(_ints(70, 256, seed=8), out(70))

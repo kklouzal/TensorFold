@@ -86,17 +86,24 @@ def bulk_mailbox_bytes(world: int, bulk: int, regions: int, wide: bool = False) 
 
 def hier128_mailbox_bytes(world: int, rows: int, dims: int) -> int:
     """Device bytes of one rank's mailbox of 128-byte lines for FP32 partials [rows, dims]: two parities of world / 2
-    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 16 bytes of state
-    (small_gather.cpp ``open_hier128``)."""
+    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 3 world / 2 slots of a line a row and
+    24 bytes of state (small_gather.cpp ``open_hier128``)."""
     half = world // 2
-    slot = 8 * -(-rows * -(-(dims // half) // 60) // 4)
-    return 2 * ((half + 1) * slot + half * (slot // 2)) * 128 + 16
+    pairs = -(-(dims // half) // 60)
+    slot = 8 * -(-rows * pairs // 4)
+    return (2 * ((half + 1) * slot + half * (slot // 2)) + 3 * half * (slot // (2 * pairs))) * 128 + 24
 
 
 def gather128_mailbox_bytes(world: int, capacity: int) -> int:
     """Device bytes of one rank's mailbox for gathers of up to ``capacity`` bytes a rank on 128-byte lines of 120 payload
     bytes: two parities x world slots, then 16 bytes of state (small_gather.cpp ``open_gather128``)."""
     return 2 * world * -(-capacity // 120) * 128 + 16
+
+
+def half128_mailbox_bytes(lines: int) -> int:
+    """Device bytes of one rank's mailbox of ``lines`` 128-byte lines a parity among its half: two parities, then 8 bytes of
+    state (small_gather.cpp ``open_half128``)."""
+    return 2 * lines * 128 + 8
 
 
 def mailbox_bytes(world: int, capacity: int) -> int:
@@ -283,7 +290,8 @@ def store_prefix(key: str, nonce: str) -> str:
 
 
 def open_small_gather(store, key: str, rank: int, world: int, capacity: int, nonce: str, bulk: int = 0,
-                      wide: bool = False, hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0):
+                      wide: bool = False, hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0,
+                      half128: int = 0):
     """Collective over the Store: every rank returns a connected native SmallGather, or every rank None.
 
     The owner calls ``gather(send_ptr, recv_ptr, bytes, stream)`` for 0 < bytes <=
@@ -292,7 +300,9 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
     ``hier128`` = (rows, dims) opens the mailbox of 128-byte lines for that many FP32 partials
     (``hier128_mailbox_bytes``) when the cohort qualifies for the hierarchical all-reduce; ``lines`` > 0, on such a
     cohort, one of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0
-    opens the mailbox for gathers of that many bytes a rank on 128-byte lines (``gather128_mailbox_bytes``).
+    opens the mailbox for gathers of that many bytes a rank on 128-byte lines (``gather128_mailbox_bytes``). ``half128`` > 0,
+    on a cohort with the hierarchical all-reduce, one of that many 128-byte lines a parity among each half's ranks, for another
+    module's kernel (``SmallGather.half128_call``; ``half128_mailbox_bytes``).
     A rank whose local setup raises first publishes failure
     markers for every key its peers still await (they then return None without
     waiting for the Store timeout) and re-raises.
@@ -302,12 +312,13 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
     shape += "/lines{}x{}".format(*hier128) if hier128 else ""
     shape += f"/peer{lines}" if lines else ""
     shape += f"/gather{gather128}" if gather128 else ""
+    shape += f"/half{half128}" if half128 else ""
     store.set(prefix + f"capacity/{rank}", shape)
     if any(store.get(prefix + f"capacity/{r}").decode() != shape for r in range(world)):
         raise RuntimeError(f"the ranks were started with different {ENV}, {BULK_ENV} or line mailbox capacities")
     native = None
     # Keys peers await, with failure markers.
-    pending = {"topology": "failed", "handle": b"", "bulk": b"", "h128": b"", "lines": b"", "g128": b"", "ok": "0"}
+    pending = {"topology": "failed", "handle": b"", "bulk": b"", "h128": b"", "lines": b"", "g128": b"", "half": b"", "ok": "0"}
 
     def publish(name, value):
         store.set(prefix + f"{name}/{rank}", value)
@@ -389,6 +400,16 @@ def open_small_gather(store, key: str, rank: int, world: int, capacity: int, non
                 ok = False
         elif gather128:
             publish("g128", b"")
+        if ok and hier and half128:
+            publish("half", native.open_half128(half128))
+            handles = [store.get(prefix + f"half/{r}") for r in range(world)]
+            try:
+                native.connect_half128(handles)
+            except RuntimeError as error:
+                print(f"[providerone] rank {rank} cannot map the half's line mailboxes: {error}", flush=True)
+                ok = False
+        elif hier and half128:
+            publish("half", b"")
         publish("ok", "1" if ok else "0")
         if all(store.get(prefix + f"ok/{r}") == b"1" for r in range(world)):
             result, native = native, None

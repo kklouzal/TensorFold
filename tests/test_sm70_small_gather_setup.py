@@ -45,14 +45,23 @@ def test_bulk_mailbox_bytes_at_the_default_on_the_v100_cube_mesh():
 
 
 def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
-    # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, and the 16-byte state.
-    assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == 2 * 7 * 2816 * 128 + 16
+    # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, 3 x 4 x 64 lines of a row each
+    # (two parities of logits, one of gates), and the 24-byte state.
+    assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == (2 * 7 * 2816 + 3 * 4 * 64) * 128 + 24
 
 
 def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():
     # 64 rows of 69 lines with 120 payload bytes: 2 parities x 8 ranks' slots of 4,416 lines, and the 16-byte state.
     assert small_gather.gather128_mailbox_bytes(8, 64 * 69 * 120) == 2 * 8 * 4416 * 128 + 16
     assert small_gather.gather128_mailbox_bytes(8, 121) == 2 * 8 * 2 * 128 + 16         # a begun line is a whole one
+
+
+def test_half128_mailbox_bytes_of_the_query_launch():
+    # 64 rows of 1,792 FP16 values, 56 a line: 2 parities of 2,048 lines, and the 8-byte state.
+    from providerone.cuda.sm70 import ds41_query
+
+    assert ds41_query.MAILBOX_LINES == 64 * 32
+    assert small_gather.half128_mailbox_bytes(ds41_query.MAILBOX_LINES) == 512 * 1024 + 8
 
 
 def test_each_open_has_its_own_store_namespace():

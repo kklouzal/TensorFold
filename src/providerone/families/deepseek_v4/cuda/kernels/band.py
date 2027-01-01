@@ -12,7 +12,8 @@ same bits: the probabilities are the same FP32 expression, the mapping is intege
 ``place_routes``: the same global -> local mapping for routes already chosen (sequence / vision routing).
 
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
-before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add.
+before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add. For prompt rows, whose
+partials cross the links in FP16, the launch also scales the sum, rounds it once and zeroes the rows behind it.
 
 ``spec_valid``: a speculative step's live rows, ``valid & (0 <= req < num_reqs) & (0 <= req_slot[clamp(req)] <
 scratch)`` (graph padding may fill whole requests at the scratch slot): one launch for ten (clamp, index_select, four
@@ -160,26 +161,31 @@ def place_routes(ids, probabilities, expert_to_local):
 
 
 @jit
-def _add_halves(a, b, out, n, BLOCK: tl.constexpr):
+def _add_halves(a, b, out, n, size, SCALE: tl.constexpr, BLOCK: tl.constexpr):
     at = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     mask = at < n
     x = tl.load(a + at, mask, 0.0).to(tl.float32)
     y = tl.load(b + at, mask, 0.0).to(tl.float32)
-    tl.store(out + at, x + y, mask)
+    total = x + y
+    if SCALE != 1.0:
+        total = total * SCALE
+    tl.store(out + at, total.to(out.dtype.element_ty), at < size)
 
 
-def add_halves(a, b, out=None):
-    """FP32 a.float() + b.float() of two contiguous FP16 tensors of one shape (into ``out``, contiguous FP32 of that
-    shape, when given)."""
-    if a.shape != b.shape or a.dtype != torch.float16 or b.dtype != torch.float16 or not (
-            a.is_contiguous() and b.is_contiguous()):
-        raise ValueError("add_halves requires two contiguous FP16 tensors of one shape")
+def add_halves(a, b, out=None, scale=1.0):
+    """(a.float() + b.float()) * scale of contiguous [rows, cols] tensors, ``b`` FP16 and ``a`` FP16 or FP32: a new FP32
+    tensor, or ``out``, contiguous FP32 or (rounded once, to nearest even) FP16, whose rows past the operands' become
+    zero. ``scale``: a power of two, so that FP32 holds the product exactly."""
+    if (a.shape != b.shape or a.dtype not in (torch.float16, torch.float32) or b.dtype != torch.float16
+            or not (a.is_contiguous() and b.is_contiguous())):
+        raise ValueError("add_halves requires two contiguous tensors of one shape, FP16 or FP32 and FP16")
     if out is None:
         out = torch.empty(a.shape, dtype=torch.float32, device=a.device)
-    elif out.shape != a.shape or out.dtype != torch.float32 or not out.is_contiguous() or out.device != a.device:
-        raise ValueError("add_halves writes a contiguous FP32 tensor of the operands' shape")
-    n = a.numel()
-    _add_halves[(triton.cdiv(n, 1024),)](a, b, out, n, BLOCK=1024, num_warps=4)
+    elif (out.shape[1:] != a.shape[1:] or out.shape[0] < a.shape[0] or out.dtype not in (torch.float32, torch.float16)
+          or not out.is_contiguous() or out.device != a.device):
+        raise ValueError("add_halves writes contiguous FP32 or FP16 rows, at least as many as the operands have")
+    size = out.numel()
+    _add_halves[(triton.cdiv(size, 1024),)](a, b, out, a.numel(), size, SCALE=float(scale), BLOCK=1024, num_warps=4)
     return out
 
 

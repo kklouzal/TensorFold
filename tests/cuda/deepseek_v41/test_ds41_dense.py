@@ -261,9 +261,10 @@ def test_gemm_band_matches_restored_weights():
 
 
 @pytest.mark.parametrize("rows", (1, 80, 1024))
-def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
+def test_gemm_outputs_within_the_fp32_accumulation_bound(rows):
     """Group.gemm (prompt wo_b): cuBLAS's FP32 accumulator unrounded, per restore chunk (two here), within
-    gamma_k |x| |W| of the FP64 product and no farther from it than the FP16 band's outputs."""
+    gamma_k |x| |W| of the FP64 product and no farther from it than the FP16 band's outputs; its FP16 outputs about as near
+    as those (cuBLAS may take another kernel for another output stride: a tolerance, not the same bits)."""
     group, _, weights = _group([(13, 3200, 6144)], 12)
     torch.manual_seed(rows)
     x = torch.randn(rows, 6144, dtype=torch.float16, device="cuda")
@@ -275,7 +276,40 @@ def test_gemm_fp32_outputs_within_the_fp32_accumulation_bound(rows):
     bound = k * 2.0 ** -24 / (1 - k * 2.0 ** -24) * (x.double().abs() @ w.abs().t())
     err = (out.double() - exact).abs()
     assert bool((err <= bound).all()), float((err - bound).max())
-    assert float(err.max()) <= float((group(x, max_rows=0)[0].double() - exact).abs().max())
+    band = float((group(x, max_rows=0)[0].double() - exact).abs().max())
+    assert float(err.max()) <= band
+    half = torch.full((rows, 3200), float("nan"), dtype=torch.float16, device="cuda")
+    assert group.gemm(x, [half])[0] is half
+    assert float((half.double() - exact).abs().max()) <= 1.5 * band + 1e-3
+
+
+@pytest.mark.parametrize("rows", (128, 575, 1024, 8192))
+def test_one_chunk_into_given_rows_has_the_bits_of_new_rows(rows):
+    """The prompt's shared expert writes its rows into the buffer that crosses the links: one restore chunk and the output
+    stride of new rows, so the same cuBLAS product."""
+    group, _, _ = _group([(13, 5120, 288)], 13)
+    x = torch.randn(rows, 288, dtype=torch.float16, device="cuda")
+    send = torch.full((rows + 7, 5120), float("nan"), dtype=torch.float16, device="cuda")
+    group.gemm(x, [send[:rows]])
+    assert torch.equal(send[:rows].view(torch.int16), group(x)[0].view(torch.int16)) and bool(send[rows:].isnan().all())
+
+
+@pytest.mark.parametrize("rows", (65, 128, 450, 1024))
+def test_joined_group_is_one_product_of_both_members(rows):
+    """The shared expert's gate and up above the row band: one cuBLAS product of the stacked weights, in views of one
+    matrix, no farther from the exact products than two; rows of the band as without the flag."""
+    from providerone.cuda.sm70 import ds41_dense as dense
+    group, _, weights = _group([(13, 288, 5120), (13, 288, 5120)], 17)
+    joined = dense.Group(group.members, group.scratch, joined=True)
+    torch.manual_seed(rows)
+    x = torch.randn(rows, 5120, dtype=torch.float16, device="cuda")
+    outs = joined(x)
+    assert [tuple(o.shape) for o in outs] == [(rows, 288)] * 2 and {o.stride() for o in outs} == {(576, 1)}
+    assert outs[1].data_ptr() - outs[0].data_ptr() == 2 * 288
+    assert torch.equal(torch.cat(outs, dim=-1), torch.matmul(x, torch.cat(weights).t()))
+    got, two = _accuracy(outs, x, weights), _accuracy(group(x), x, weights)
+    assert got[0] <= 1.05 * two[0], (got, two)
+    assert all(torch.equal(a, b) for a, b in zip(joined(x[:16]), group(x[:16])))
 
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():

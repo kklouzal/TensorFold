@@ -154,6 +154,142 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
     assert torch.equal(c.sum_half_pair(a, b), c.sum_half(add_halves(a, b)))
 
 
+def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
+    """sum_parts and sum_parts_pair: on the NCCL path the operand is the partial rounded once to FP16 (in place when it
+    is FP16 already; the experts' pair times 1/8) and the FP16 result is what NCCL left (the pair's times 8); on the
+    mailbox paths they are sum and sum_half_pair."""
+    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
+
+    generator = torch.Generator().manual_seed(13)
+    a, b = (torch.randn(96, 5120, generator=generator) * torch.logspace(-7, 3, 5120) for _ in range(2))
+    sent = []
+    c = C.Collectives(_Nccl())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: sent.append(total.clone()) or total.mul_(8.0))
+    assert c.part_dtype(96, 5120) == torch.float16
+    out = c.sum_parts(a, torch.float16)
+    assert sent[0].dtype == out.dtype == torch.float16 and torch.equal(sent[0], a.half())
+    assert torch.equal(out, a.half() * 8)
+    half = a.half()
+    assert c.sum_parts(half, torch.float16) is half
+    pair = c.sum_parts_pair(a.half(), b.half())
+    assert sent[2].dtype == pair.dtype == torch.float16
+    assert torch.equal(sent[2], ((a.half().float() + b.half().float()) / 8).half()) and torch.equal(pair, sent[2] * 64)
+
+    boxes = type("_World", (_Comm,), {"small_gather": type("_H", (_Small,), {"hier": True, "lines128": True})()})
+    c = C.Collectives(boxes())
+    monkeypatch.setattr(c, "_reduce", lambda path, send, recv, *more: recv.copy_(
+        (add_halves(send, *more) if more else send).float()))
+    assert [c.part_dtype(rows, 5120) for rows in (65, 80, 81)] == [torch.float32, torch.float32, torch.float16]
+    assert torch.equal(c.sum_parts(a[:80], torch.float16), c.sum(a[:80], torch.float16))
+    few = a[:80].half(), b[:80].half()
+    assert torch.equal(c.sum_parts_pair(*few), c.sum_half_pair(*few))
+
+
+def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):
+    """The reduce-scatter gets FP16 storage and its own row count; a short last shard returns its live rows only."""
+    import ctypes
+    from types import SimpleNamespace
+
+    from providerone.families.deepseek_v4.cuda.target import Shard
+
+    calls = []
+
+    class Library:
+        ncclAllReduce = staticmethod(lambda *_: 0)
+
+        @staticmethod
+        def ncclReduceScatter(send, recv, count, dtype, op, comm, stream):
+            calls.append((count, dtype, op))
+            ctypes.memmove(recv, send + shard.first * dims * 2, count * 2)     # this rank's rows of one contribution
+            return 0
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: SimpleNamespace(cuda_stream=0))
+    world = SimpleNamespace(lib=SimpleNamespace(ncclAllReduce=lambda *_: 0, ncclReduceScatter=lambda *a: (
+        Library.ncclReduceScatter(*a))), comm=0, _check=lambda code: None)
+    c, dims, tokens = C.Collectives(world), 16, 577
+    rows = torch.arange(tokens * dims).view(tokens, dims).remainder(1000).half()
+    for rank in (0, 7):
+        shard = Shard.of(tokens, rank, 8)
+        send = shard.send(dims, "cpu")
+        send[:tokens] = rows
+        out = c.scatter_sum(send, shard)
+        assert out.dtype == torch.float16 and out.is_contiguous() and torch.equal(out, shard.take(rows))
+        assert calls[-1] == (shard.size * dims, 6, 0)            # ncclFloat16, ncclSum
+        with pytest.raises(ValueError, match="FP16"):
+            c.scatter_sum(send.float(), shard)
+
+
+@pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
+@pytest.mark.parametrize("tokens", (100, 577))
+def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tokens, routed_dtype):
+    """sum_parts_pair and sum_experts of eight ranks, NCCL played by NumPy (an FP16 rounding at each of seven
+    hops). Against the exact sums: every rank gets its rows; running sums of 200,000 whose total fits FP16 do not
+    overflow; the error is that of fifteen FP16 roundings, or 2**-22 each below 2**-11; a total beyond FP16 is
+    infinite."""
+    from types import SimpleNamespace
+
+    import numpy as np
+
+    from providerone.families.deepseek_v4.cuda.target import Shard
+
+    dims, half = 32, np.float16
+    generator = torch.Generator().manual_seed(tokens)
+    routed = torch.randn(8, tokens, dims, generator=generator) * torch.logspace(-7, 3, dims)
+    shared = torch.randn(8, tokens, dims, generator=generator) * torch.logspace(-7, 2, dims)
+    routed[:, :8, 0] = torch.tensor([50000.0] * 4 + [-50000.0] * 4)[:, None]
+    shared[:, :8, 0] = 1000.0
+    routed[:, 8, 0], shared[:, 8, 0] = 8192.0, 0.0              # a total of 65,536
+    routed, shared = routed.to(routed_dtype), shared.half()
+    exact = (routed.double() + shared.double()).numpy()
+    sent, left = [], [None]
+
+    def add_up(rows):
+        total = rows[0]
+        for part in rows[1:]:
+            total = (total.astype(np.float32) + part.astype(np.float32)).astype(half)
+        return torch.from_numpy(total.copy())
+
+    c = C.Collectives(_Nccl())
+
+    def all_reduce(total):
+        sent.append(total.numpy().copy())
+        if left[0] is not None:
+            total.copy_(left[0])
+
+    def scatter_sum(send, shard):
+        sent.append(send.numpy().copy())
+        return torch.zeros(shard.rows, dims, dtype=torch.float16) if left[0] is None else shard.take(left[0]).clone()
+
+    monkeypatch.setattr(c, "_all_reduce", all_reduce)
+    monkeypatch.setattr(c, "scatter_sum", scatter_sum)
+    shards = [Shard.of(tokens, rank, 8) if tokens >= 576 else SimpleNamespace(take=lambda rows: rows)
+              for rank in range(8)]
+
+    def run(rank):
+        if tokens >= 576:
+            send = shards[rank].send(dims, "cpu")         # as the experts' last launch fills it
+            send[:tokens] = (routed[rank].float() + shared[rank].float()) * C.EXPERT_SCALE
+            return c.sum_experts(send, shards[rank])
+        return c.sum_parts_pair(routed[rank].half(), shared[rank])
+
+    if tokens < 576:
+        exact = (routed.half().double() + shared.double()).numpy()
+    for rank in range(8):
+        run(rank)
+    assert all(part.dtype == half and part.shape[0] == (tokens if tokens < 576 else 584) and not part[tokens:].any()
+               for part in sent)
+    left[0] = add_up(sent)
+    wanted, size = exact.sum(0), np.abs(exact).sum(0)
+    bound = 15 * (size * 2.0**-11 * 1.01 + 2.0**-22)
+    for rank in range(8):
+        got = run(rank).double().numpy()
+        want, most = (shards[rank].take(rows) for rows in (wanted, bound))
+        fits = np.abs(want) < 65504
+        assert got.shape == want.shape and (np.abs(got - want)[fits] <= most[fits]).all()
+        assert (got[~fits] == np.inf).all()
+    assert (np.abs(wanted) >= 65504).sum() == 1 and np.abs(np.cumsum(exact, 0)).max() > 200000
+
+
 def test_fp32_sums_take_hier_or_ll_with_fp32_output_when_admitted(monkeypatch):
     """sum(partial) of FP32 partials (the DSpark head's MoE): a hierarchical, else the LL row all-reduce into an
     FP32 recv when the mailbox admits that FP32 shape (path_f32), else NCCL in place; the result keeps the shape."""

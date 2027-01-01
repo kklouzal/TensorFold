@@ -22,10 +22,10 @@ never reused counts its tokens at half weight (a value prior), so one-shot check
 end) rank below proven shared prefixes of similar size. A reused node forgotten because no kept point or host entry holds
 its key any more (an eviction, a host drop) leaves its (hits, last use) in a bounded LRU (``HISTORY_CAP`` keys); a later
 node for the same key (the point kept again, or re-keyed by a host restore) starts from it, decayed by its age, instead of fresh: a shared preamble evicted by churn
-keeps its reuse history. A host-tier entry's value (``weight(ids, host=True)``: Gemma 4 SM70 and DeepSeek-V4.1
-``HostTier``) uses the same count with its own recency half-life, ``HOST_HALFLIFE``: a host entry costs host RAM, not
-a VRAM slot, so an idle conversation's spilled chain outlasts a burst of agent churn (the reuse count still decays
-with ``halflife``). ``clock`` is injectable for tests.
+keeps its reuse history. The value of an entry in Gemma 4 SM70's host tier (``weight(ids, host=True)``) uses the
+same count with its own recency half-life, ``HOST_HALFLIFE``: a host entry costs host RAM, not a VRAM slot, so an idle
+conversation's spilled chain outlasts a burst of agent churn. DeepSeek-V4.1's host tier reads only the last uses.
+``clock`` is injectable for tests.
 
 Instrumentation (/stats ``prefix_cache``): admission lookup time (the index work of one placement: hashing, candidate
 matching, verification) over the last ``SAMPLES`` admissions, and points the VRAM cache evicted by value that a
@@ -234,12 +234,6 @@ class PrefixIndex:
         self._pending += time.perf_counter() - start
         self._keys[id(tokens)] = (tokens, key, _view(tokens))
         return key
-
-    def cached_key(self, tokens) -> tuple | None:
-        """``key``'s cached result for ``tokens`` (by identity), or None: no hashing and no cache write, so a reading
-        on another thread (/stats) never mutates the index the scheduler thread owns."""
-        held = self._keys.get(id(tokens))
-        return held[1] if held is not None and held[0] is tokens else None
 
     def share(self, ids, source) -> None:
         """Key ``ids`` from ``source``'s hashed chain, no token comparison: the caller guarantees ``ids`` equals

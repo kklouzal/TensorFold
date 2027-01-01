@@ -129,7 +129,7 @@ for pair, layer in reps.items():
             x, ids, p, distinct = routing(layer, m, half, 91000 + 1000 * layer + 10 * m + half)
             o_em = torch.empty_like(x)
             f_em = lambda: WS_EM.experts(x, ids, p, gate, up, down, gt, dt, left, out=o_em)
-            f_lat = lambda: lat.experts(x, ids, p, gate, up, down, gt, dt, left, TABLES)
+            f_lat = lambda: lat.experts(x, ids, p, gate, up, down, gt, dt, left, TABLES, torch.zeros_like(x))
             g_em, g_lat = gpu_ms(f_em), gpu_ms(f_lat)
             w_em, w_lat = wall_ms(f_em), wall_ms(f_lat)
             g_em2 = gpu_ms(f_em)                       # A B A drift check

@@ -238,12 +238,12 @@ def _bare_tier(monkeypatch, blocks=8):
     from tests.test_ds41_host_persist import _Rig
     rig = _Rig(monkeypatch, cap=blocks * 2 * MIB, chunk=blocks * 2 * MIB)    # pinned at startup: one chunk
     tier = rig.tier
-    tier._value = lambda e: e["test_value"]
+    tier._worth = lambda e: e["test_value"]
 
     def entry(start, value, *, whole=True, above=None):
         tier.taken[start:start + 2] = bytes([1, 1])
         e = {"hid": start, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
-             "whole": whole, "above": above, "points": []}
+             "superseded": None, "whole": whole, "above": above, "points": []}
         tier.entries.append(e)
         return e
     return rig, tier, entry
@@ -323,7 +323,7 @@ def _restore_rig(monkeypatch):
 
     def evict(owner, *args, **kwargs):
         if kwargs.get("where") is not None:          # the restore's destination: its spill needs the whole arena
-            for entry, _pinned, _value in tier._order(tier._evictable(tier.entries)):
+            for entry, _pinned in tier._victims():
                 tier._drop(entry)
         return real_evict(owner, *args, **kwargs)
     monkeypatch.setattr(prefixes, "_take_free", lambda owner, extent=None, where=None: None)
@@ -396,7 +396,7 @@ def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeyp
     compact_only()
     hits = o.prefix_counters["host_hits"]
     p2 = p1 + _msg(4, 300) + [U] + _msg(5, 200) + [A, T]
-    s = SimpleNamespace(prompt=list(p2), count=4, draft=True, vision=None)
+    s = SimpleNamespace(sid=0, prompt=list(p2), count=4, draft=True, vision=None)
     o.prepare_prompt(s, np.asarray(p2, dtype=np.int64))
     prepared = s.prompt_hash
     assert type(prepared) is PromptHash and type(prepared.ids) is array

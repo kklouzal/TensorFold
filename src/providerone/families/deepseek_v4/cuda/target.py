@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .collectives import Collectives, PendingSum
+from .collectives import EXPERT_SCALE, Collectives, PendingSum
 from .engram import shared_bytes
 from .weights import WORLD, ETP, Geometry, Weights
 
@@ -45,6 +45,12 @@ KV_FORMAT = 2
 # 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
+# RotorQuant rings: most step tokens whose attention spreads each token over several blocks and turns the output back in
+# the same launch (``ds41_sparse_attention.attend``'s ``split`` and ``turn``), decode rows included; with more, one block
+# a token and then a launch that turns the output back. The split form turns FP32 sums, not their FP16 rounding, so some
+# FP8 values of the output differ by a step. One V100, 2027-01-01, a whole attention call, us, one block / split: 80 rows
+# 419 / 402 (window only) and 488 / 460, 112 rows 551 / 542 and 624 / 615, 127 rows 555 / 552 and 627 / 632.
+SPLIT_MAX = 112
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
 # FP32_GRID_ROWS, ds41_gate's projection up to FP32_TREE_ROWS, ds41_gate.rows up to its ROWS_MAX, cuBLAS above.
 # One V100, 185 W, CUDA graphs of the three layers' calls, median us per layer call (both projections), 4 mirrored
@@ -71,31 +77,32 @@ SHARED_FORK_MIN = 3
 # 200 W, CUDA graphs, 2026-12-22, us, separate / one launch: M1 12.0 / 14.2, M2 12.7 / 14.3, M4 16.4 / 14.7, M8 24.2 /
 # 15.6, M16 23.4 / 17.8, M32 34.9 / 23.7, M64 58.4 / 38.5.
 ROUTE_MIN = 3
-# Most rows whose embedding is summed over the ranks by the first HC transition instead of a launch of its own. Whole
-# rounds of one server taking turns, two windows of 2026-12-24 (2 se): 6 rows -0.30 +-0.09 %, 8 rows +0.01 +-0.11, 16 rows
-# +0.08 +-0.11, 32 rows -0.02 +-0.15.
-EMBED_TERMS_MAX = 6
 DRAFT_TAP_LAYERS = (37, 38, 39)
 # Prompt rows of the decoder layers. DeepSeek-V4.1's layers from DECODER_FIRST on add nothing to the compressed KV after
 # that layer's own (written from every row's input), so a prompt row passes them only for what is read at the next position
 # the slot's state must serve: the last row's logits, the drafter's taps (the last 128 rows before layers 37-39) and each
 # layer's window ring. A row reads the 127 rows before it in every layer, so the last layer needs the last 128 rows, and
-# each layer before it 127 more (``prompt_rows``). DeepSeek runs the last 128 in all of them ("Decoder SWA Bounded
-# Replay", DeepSeek-V4.1 report, 2.2), which reads incomplete windows: measured here, 0.18% more perplexity over the
-# first 512 tokens after a prompt. Rows are dropped where a layer selects its own keys (DECODER_TRIMS), so that no
-# selection of the dropped rows is left over, and only TRIM_MIN or more at a time.
+# each layer before it 127 more, 2,541 in layer 20. The last layer runs 128 rows, each one before it HALO_STEP more, none more
+# than HALO_MOST (``prompt_rows``). With less than 127 and 2,541 the first rows that a layer runs read incomplete windows: what
+# the rows before them had from layer 20 on is missing. The last row could read it only through the windows of several layers;
+# it still reads every row's compressed KV, which layer 20 stores. DeepSeek runs the last 128 rows in all these layers ("Decoder
+# SWA Bounded Replay", DeepSeek-V4.1 report, 2.2): measured here, 0.18% more perplexity over the first 512 tokens after a prompt.
+# Rows are dropped where a layer selects its own keys (DECODER_TRIMS), so that no selection of the dropped rows is left over, and
+# only TRIM_MIN or more at a time. The last of these layers must run 191 rows at least: a chunk of up to 64 rows runs whole and
+# reads whole windows, 127 rows of the chunk before it.
 DECODER_FIRST = 20
 DECODER_TRIMS = (20, 24, 28, 32, 36)
 TRIM_MIN = 128
+HALO_STEP, HALO_MOST = 127, 640
 
 
 @dataclass(frozen=True)
 class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
     ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
-    above 56 tokens). Cross-rank sums of row partials are FP32 reduce-scatters (rounded once to FP16 per shard,
-    as the FP32 all-reduce rounds), followed by all-gathers of the normalized expert inputs and of the attention
-    inputs' row projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
+    above 56 tokens). Cross-rank sums of row partials are FP16 reduce-scatters (``Collectives.scatter_sum``,
+    ``sum_experts``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
+    projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
 
     tokens: int
     size: int
@@ -112,18 +119,10 @@ class Shard:
         return x[self.first:self.first + self.rows]
 
     def send(self, dims, device):
-        """[world * size, dims] FP32 reduce-scatter send buffer: rows past ``tokens`` zero, the first ``tokens`` rows
+        """[world * size, dims] FP16 reduce-scatter send buffer: rows past ``tokens`` zero, the first ``tokens`` rows
         the caller's to write."""
-        out = torch.empty(self.size * 8, dims, dtype=torch.float32, device=device)
+        out = torch.empty(self.size * 8, dims, dtype=torch.float16, device=device)
         out[self.tokens:].zero_()
-        return out
-
-    def padded_sum(self, first, second):
-        """``send`` holding FP16 ``first`` plus FP16 ``second`` [tokens, dims] (both exactly widened, one FP32 add)."""
-        from .kernels.band import add_halves
-
-        out = self.send(first.shape[-1], first.device)
-        add_halves(first, second, out=out[:self.tokens])
         return out
 
 
@@ -156,6 +155,7 @@ class Step:
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
     window_from: int = 0         # the first position whose window row the decoder layers may read (``prompt_rows``)
+    gap: bool = False            # the chunk before left rows out of the decoder layers: their rings lack those rows
     kv_stored: bool = False      # a trimmed chunk: ``Target._trim`` stored its compressed KV
 
 
@@ -184,13 +184,14 @@ def unit_rows(tokens: int, after: int | None, units: int) -> list[int]:
 
 
 def _needed(layer: int, layers: int) -> int:
-    return 128 + 127 * (layers - 1 - layer)
+    """The last rows before a position whose state must serve that ``layer`` runs (``HALO_STEP``, ``HALO_MOST``)."""
+    return min(128 + HALO_STEP * (layers - 1 - layer), HALO_MOST)
 
 
 def window_from(layer: int, end: int, rows: int, after: int, layers: int) -> int:
     """The first position whose window row a chunk's last ``rows`` rows (up to position ``end``) may read from decoder layer
-    ``layer`` on: the first one needed, or the chunk's own first row if that comes earlier. The ring's rows below it
-    were left out by the chunks before (0: none is within these rows' windows)."""
+    ``layer`` on, where this chunk or the one before left rows out: the first one needed, or the first of these rows if that
+    comes earlier. The ring's rows below it were left out (0: none is within these rows' windows)."""
     first = min(end + after - _needed(layer, layers), end - rows)
     return max(0, first) if first > end - rows - 127 else 0
 
@@ -235,15 +236,24 @@ class Pool:
         self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
-        for ring in self.rings:
-            ring[slot].zero_()
+        torch._foreach_zero_([ring[slot] for ring in self.rings])     # one launch
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
-# Fewest rows whose Engram lookups the ranks share (``HostEngram.lookup``), the fewest measured. us a table on 8x V100-SXM2 of
-# every rank reading all rows / its eighth with the exchange and the decode, 2026-12-30: in graphs 6 rows 34 / 26, 16 79 / 31,
-# 32 150 / 43, 64 291 / 65; eager 384 1,716 / 324, 2,048 8,662 / 1,261, 8,192 34,575 / 4,809.
+# Fewest rows whose Engram lookups the ranks share (``HostEngram.lookup``) where the forward waits for them, the fewest measured.
+# us a table on 8x V100-SXM2 of every rank reading all rows / its eighth with the exchange and the decode, 2026-12-30: in graphs
+# 6 rows 34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65; eager 384 1,716 / 324, 2,048 8,662 / 1,261, 8,192 34,575 / 4,809.
 ENGRAM_SHARE_MIN = 6
+# Where a captured decode or verify forward makes each Engram table's projected rows ahead of the layer that adds them
+# (``Target._engram_ahead``): (the layer beside whose attention shared_stream reads the table's rows, the layer beside whose
+# attention it projects them). The side launches lie beside the scores, the values and the two output projections, whose CTAs
+# do not wait for each other (``ds41_meeting.cuh``: beside the other launches they could hold up a whole meeting).
+ENGRAM_AHEAD = ((0, 0), (8, 9))
+# For which rows: up to the first number, which every rank reads itself, and from the second on, which the ranks share on the
+# forward's stream just before the projection (an exchange stays on that stream). A round of verify frames in one server by
+# turns, 2026-12-31, ahead against not: 3 rows -.53 %, 5 -.42, 6 -.12; 8 +.1 to +.2, 12 +.1, 16 +.4; 24 -.1 to -.2, 32 -.2 to -.4.
+# Every GPU had the whole residual then; not yet measured with a shared one (``begin``).
+ENGRAM_AHEAD_ROWS = (6, 24)
 
 
 def scratch_bytes(max_tokens: int) -> int:
@@ -251,6 +261,11 @@ def scratch_bytes(max_tokens: int) -> int:
     from providerone.cuda.sm70.ds41_dense import RESTORE_BYTES
 
     return RESTORE_BYTES + max_tokens * ENGRAM_WIDTH * 2
+
+
+def hc_mix(ly, branch):
+    """The operands of the mixes of a layer's ``branch`` ("attn", "ffn"), as the HC transition before it takes them."""
+    return ly.hc[f"{branch}_fn"], ly.hc[f"{branch}_scale"], ly.hc[f"{branch}_base"]
 
 
 # ------------------------------------------------------------------------------------------------ the model
@@ -273,13 +288,20 @@ class Target:
         # The meeting counter (ds41_meeting.cuh) of the HC transition and router launches, all on the forward's stream.
         self.meeting = torch.zeros(1, dtype=torch.int64, device=device)
         self.native_hc = w.layers[0].engram_wkv is None
-        # layer index -> its decode rows' attention up to the scores' operands, in one launch
+        # The weights of an Engram layer's keys in the gates of a residual that the GPUs of a half share (``begin``).
+        self.engram_weights = {}
+        if self.native_hc:
+            comm.share_residuals(device)
+            self.engram_weights = {ly.index: ly.engram_q * ly.engram_k for ly in w.layers if ly.engram_wkv is not None}
+        # layer index -> its decode rows' attention up to the scores' operands, in one launch, whose projections the linked
+        # GPUs share
         self.decode_query = {}
         if layout.rotorquant:
-            from providerone.cuda.sm70.ds41_query import QueryRows
+            from providerone.cuda.sm70.ds41_query import QueryRows, Shares
+            shares = Shares(device, comm.world)
             self.decode_query = {
                 ly.index: QueryRows(ly.qa_kv, ly.wq_b, ly.q_norm, ly.kv_norm, self.g.eps,
-                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None) for ly in w.layers}
+                                    (ly.idx_wq_b, ly.idx_proj) if ly.has_indexer else None, shares) for ly in w.layers}
         from providerone.cuda.sm70 import ds41_index_select
         self.selection = ds41_index_select.Selection(device)       # the decode indexer's top k
         self.pool = Pool(self.g, pages, slots, device, layout=layout)
@@ -318,10 +340,16 @@ class Target:
             from providerone.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
-        # The decode MoE's shared-expert branch (``moe``), and a verify frame's context rows beside the head
-        # (``dspark_graph.SpecShape._verify``), each joined before the next fork; created here, outside any graph capture.
+        # The decode MoE's shared-expert branch (``moe``), which also joins the Engram rows made beside an attention
+        # (``_engram_ahead``), and a verify frame's context rows beside the head (``dspark_graph.SpecShape._verify``), joined
+        # before the next frame's fork; created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         from providerone.cuda.sm70 import ds41_dense, ds41_lattice_moe
+        # Layer index -> its Engram projection for that stream, over the same weights but with a Scratch of its own: the
+        # attention beside it uses theirs.
+        side_scratch = ds41_dense.Scratch(device, 0)
+        self.engram_projections = {ly.index: ds41_dense.Group(ly.engram_wkv.members, side_scratch)
+                                   for ly in w.layers if ly.engram_wkv is not None}
         self.lattice = ds41_lattice_moe.Tables()      # of the prompt's routed experts (>= MIN_TOKENS rows)
         # ``scratch`` (``scratch_bytes``, the caller's: allocated before the KV pool is sized) holds nothing between uses, all
         # in the forward's stream order; expert movement borrows all of it while no forward runs. Its head is the dmv13 GEMM
@@ -359,11 +387,12 @@ class Target:
         return rms_norm(x, weight, self.g.eps)
 
     @staticmethod
-    def _linear(x, weight):
+    def _linear(x, weight, out=None):
+        """FP16 x @ weight^T: new rows, or ``out`` (more than ``ROWS_BAND`` rows)."""
         from providerone.cuda.sm70.ds41_dense import Group
         if isinstance(weight, Group):
-            return weight(x)[0]
-        return torch.matmul(x, weight.t())
+            return (weight(x) if out is None else weight.gemm(x, [out]))[0]
+        return torch.matmul(x, weight.t(), out=out)
 
     @staticmethod
     def _fp32_linear(x, *weights, shifts=(), tokens=None):
@@ -389,19 +418,17 @@ class Target:
         xf = x.float()
         return [torch.matmul(xf, w.float().t()) for w in weights]
 
-    def embed(self, ids, *, transition: bool = False):
+    def embed(self, ids):
         """Vocabulary-shard lookup: this rank decodes the rows of the ids it owns (others +0), one exact FP16 sum
-        over the 8 ranks (exactly one rank contributes each row). ``transition``: the rows go to an HC transition only,
-        which makes the sum of up to ``EMBED_TERMS_MAX`` rows (``_branch_sum``) where it can."""
+        over the 8 ranks (exactly one rank contributes each row)."""
+        return self.c.exact_sum_half(self.embed_terms(ids, torch.float16))
+
+    def embed_terms(self, ids, dtype=torch.float32):
+        """This rank's rows of that lookup, FP16 or with the same values FP32: the operand of a sum over the ranks."""
         from providerone.cuda.sm70 import ds41_dense as dense
-        if transition and self.native_hc and ids.shape[0] <= EMBED_TERMS_MAX:
-            rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float32, device=ids.device)
-            if (later := self.c.pending(rows)) is not None:
-                dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
-                return later
-        rows = torch.empty(ids.shape[0], self.g.hidden, dtype=torch.float16, device=ids.device)
-        dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
-        return self.c.exact_sum_half(rows)
+
+        rows = torch.empty(ids.shape[0], self.g.hidden, dtype=dtype, device=ids.device)
+        return dense.q5k_rows(self.w.embed, ids, self.w.embed_first, rows)
 
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
@@ -434,6 +461,8 @@ class Target:
         # H64 (not cold): the query's RoPE + basis and the output's basis + RoPE + QDQ run as one launch each
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
+        # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
+        turned = fused_rotor and not step.window_from and tokens <= SPLIT_MAX
         rope_cs = None
         if fused is not None:
             # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
@@ -443,8 +472,9 @@ class Target:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
         elif fused_rotor:
-            # Prompt rows: both chains of every layer with this table take one rope_cs (positions are fixed for the
-            # forward), kept in ``shared`` with the table it was computed from, like the compressed-live rows.
+            # Prompt rows, at least ``rotor_rope.PROMPT_ROWS``: the split attention and the native chains of every layer
+            # with this table take one rope_cs (positions are fixed for the forward), kept in ``shared`` with the table
+            # it was computed from, like the compressed-live rows.
             from .kernels import rotor_rope
 
             entry = shared.get(("rope_cs", id(table)))
@@ -504,6 +534,8 @@ class Target:
                     raise RuntimeError("DeepSeek cold prefill lost its compact source")
                 extra = dict(cache=pages, block_table=cold["table"], layout=scratch, layer=source,
                              topk=shared["topk"])
+        if "engram" in shared:
+            self._engram_ahead(ly.index, *shared["engram"])
         if fused is not None:
             # Where the rows' keys lie: the same in every layer until the next one selects.
             placed = "places" in shared and not ly.has_indexer
@@ -511,7 +543,7 @@ class Target:
                 shared["places"] = torch.empty(tokens, 640, dtype=torch.int32, device=query.device)
             extra["places"] = shared["places"], placed
         if cold is None:
-            if fused is not None:
+            if turned:
                 extra["turn"] = rope_cs, rotor.status, ly.index
             output = self._attend(query, step, ring, window, ly.sink, **extra)
         else:
@@ -526,8 +558,8 @@ class Target:
         elif not stored:
             pk.insert_ring(ring, window, positions, valid, step.token_req, step.qsl, step.req_slot)
         # TP8: the heads of each local output group are contiguous and 32-channel aligned.
-        if fused is not None:
-            pass                        # turned in the attention's launch
+        if turned:
+            pass                        # in the attention's launch
         elif fused_rotor:
             output = rotor.unrotate_rope_qdq(output, positions, table, valid, ly.index, rope_cs)
         else:
@@ -541,17 +573,18 @@ class Target:
                 partial = torch.empty(tokens, ly.wo_b.widths[0], dtype=torch.float32, device=projected.device)
                 ly.wo_b(projected, [partial])
             else:
-                partial = self._linear(projected, ly.wo_b)
-            return self._branch_sum(partial) if fused is not None else self.c.sum_half(partial)
-        # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
-        # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
+                partial = self._linear(projected, ly.wo_b).float()
+            return self._branch_sum(partial)
+        # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the partial from its FP32 accumulator straight
+        # into the cross-rank sum's send buffer, in the dtype that crosses the links.
         if shard is not None:
             send = shard.send(self.g.hidden, projected.device)
             ly.wo_b.gemm(projected, [send[:tokens]])
             return self.c.scatter_sum(send, shard)
-        partial = torch.empty(tokens, self.g.hidden, dtype=torch.float32, device=projected.device)
+        dtype = self.c.part_dtype(tokens, self.g.hidden)
+        partial = torch.empty(tokens, self.g.hidden, dtype=dtype, device=projected.device)
         ly.wo_b.gemm(projected, [partial])
-        return self.c.sum(partial, torch.float16)
+        return self.c.sum_parts(partial, torch.float16)
 
     def _prompt_rows(self, ly, x, shard: Shard, stores_kv=True):
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
@@ -622,10 +655,12 @@ class Target:
             if name in kept:
                 kept[name] = kept[name][cut:]
         last = step.prefill[0][3]
+        # [0, left], made on the device: a copy from the host would wait for everything launched before it
+        qsl = torch.arange(0, 2 * left, left, dtype=step.qsl.dtype, device=step.qsl.device)
         st["skipped"] += cut
         st["shared"] = kept
         st["step"] = replace(step, ids=step.ids[cut:], positions=step.positions[cut:], valid=step.valid[cut:],
-                             token_req=step.token_req[cut:], qsl=step.qsl.new_tensor([0, left]), qsl_cpu=[0, left],
+                             token_req=step.token_req[cut:], qsl=qsl, qsl_cpu=[0, left],
                              prefill=[(0, 0, left, last)], kv_stored=True, image_rows=None, features=None,
                              image=None if step.image is None else step.image[cut:])
         st["image"], st["shard"] = st["step"].image, after
@@ -804,6 +839,7 @@ class Target:
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from providerone.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from providerone.cuda.sm70 import onecat_ds41 as native
+        from providerone.cuda.sm70.ds41_dense import ROWS_BAND
 
         from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
@@ -890,14 +926,18 @@ class Target:
             send = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                            ly.gate_up_type, ly.down_type, ly.down_left,
                                            shared=shared_out, round_routed=round_routed)
-            return self.c.sum_half(send)
-        padded_rows = None
+            return self._branch_sum(send)
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
-            if (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
-                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
-                padded_rows = shard.size * 8
-            out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32_sp_rows=padded_rows)
+            # The shared expert's rows lie in what will cross the links, and one launch adds each row's routes to them,
+            # rounded once (fp32: the routes' sum is not rounded before).
+            fp32 = (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
+                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens)
+            send = x.new_empty(x.shape) if shard is None else shard.send(x.shape[1], x.device)
+            rows = send[:x.shape[0]]
+            self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down, rows)
+            lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down, ly.gate_up_type,
+                                ly.down_type, ly.down_left, self.lattice, rows, scale=EXPERT_SCALE, fp32=fp32)
+            return self.c.sum_experts(send, shard)
         elif added:
             terms, weights = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_place, self.w.group,
                                                          *ly.exp_banks, ly.gate_up_type, ly.down_type, ly.down_left)
@@ -911,30 +951,57 @@ class Target:
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         if fork:
             main.wait_stream(side)
-            return self.c.sum_half_pair(out, shared_out)
-        hidden = native.shared_swiglu(*ly.sh_gu(x))
-        if shard is not None:
-            shared = self._linear(hidden, ly.sh_down)
-            if padded_rows is not None:
-                total = out
-                total[:shard.tokens] += shared
-            else:
-                total = shard.padded_sum(out, shared)
-            return self.c.scatter_sum(total, shard)
-        return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
+        else:
+            shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
+        # Above the rows band only prompts: their partials cross NCCL in FP16, as attention's do.
+        return (self.c.sum_parts_pair if x.shape[0] > ROWS_BAND else self._branch_sum)(out, shared_out)
 
     # ---- Engram
-    def engram_layer(self, ly, hidden, hashes, valid, shard=None):
+    def _engram_ahead(self, layer, hashes, parts):
+        """What ``ENGRAM_AHEAD`` places beside the attention of ``layer``, launched on shared_stream just before the
+        attention's scores; ``parts`` takes this rank's columns of a table's projected rows under the layer that adds them.
+
+        Ownership: ``hashes`` are the forward's until it ends. shared_stream writes and reads ``engram_rows`` in its own
+        order, table after table, and a shared lookup writes them before the fork of their projection. Each fork is joined by
+        the same layer's ``moe`` (``begin`` admits only forwards whose every ``moe`` forks), so the later layer may read its
+        part without a join of its own. The part's memory is shared_stream's, reused behind a fork after that layer."""
+        side, tokens = self.shared_stream, hashes.shape[0]
+        rows = self.engram_rows[:tokens]
+        alone = tokens <= ENGRAM_AHEAD_ROWS[0]
+        for channel, (user, project) in enumerate(self.engram_projections.items()):
+            reads, projects = ENGRAM_AHEAD[channel]
+            if layer == projects and not alone:
+                self.engram.lookup(hashes, channel, rows, self.c.world)
+            if layer == projects or layer == reads and alone:
+                side.wait_stream(torch.cuda.current_stream())
+                with torch.cuda.stream(side):
+                    if layer == reads and alone:
+                        self.engram.lookup(hashes, channel, rows)
+                    if layer == projects:
+                        parts[user], = project(rows)
+
+    def engram_rows_of(self, ly, hashes, shared):
+        """FP16 [ranks, T, 3200]: the step's rows of an Engram layer's keys and value, 5 x 5,120 columns in the ranks' order.
+        This rank's are the part that ``_engram_ahead`` left in ``shared``, in a forward for which ``begin`` asked it to; else
+        they are looked up and projected here."""
+        if "engram" in shared:
+            part = shared["engram"][1].pop(ly.index)
+        else:
+            tokens = hashes.shape[0]        # every row of the step, with a shard too
+            channel = self.g.engram_layers.index(ly.index)
+            buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
+            if tokens < ENGRAM_SHARE_MIN:
+                rows = self.engram.lookup(hashes, channel, buffer[:tokens])
+            else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
+                rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
+                                          None if buffer is self.engram_rows else self.scratch)
+            part = self._linear(rows, ly.engram_wkv)
+        return self.c.gather_rank_major(part)
+
+    def engram_layer(self, ly, hidden, hashes, valid, shared, shard=None):
         from .kernels.engram import apply_engram_gate
-        tokens = hashes.shape[0]        # every row of the step (with a shard, hidden holds only this rank's)
-        channel = self.g.engram_layers.index(ly.index)
-        buffer = self.engram_rows if tokens <= self.engram_rows.shape[0] else self.engram_prompt_rows
-        if tokens < ENGRAM_SHARE_MIN:
-            rows = self.engram.lookup(hashes, channel, buffer[:tokens])
-        else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
-            rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
-                                      None if buffer is self.engram_rows else self.scratch)
-        projected = self.c.gather(self._linear(rows, ly.engram_wkv))
+
+        projected = torch.cat(list(self.engram_rows_of(ly, hashes, shared).unbind(0)), dim=-1)
         if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
             projected, valid = shard.take(projected), shard.take(valid)
         return apply_engram_gate(hidden, projected, ly.engram_q, ly.engram_k, valid, inplace=True)
@@ -983,27 +1050,44 @@ class Target:
         if self.engram_trace is not None:
             self.engram_trace.write(hashes[valid].cpu().numpy().tobytes())
         shard = Shard.of(tokens, self.w.rank, 8) if tokens >= SP_MIN else None
-        embedded, mix = self.embed(step.ids, transition=shard is None and step.image is None), None
+        # The GPUs of a half share the residual of a captured step (a decode round, a verify frame), which runs every unit in
+        # one go, where the communicator has the lines for its rows. A prompt chunk keeps whole ones: it may pause between two
+        # units for such a step, whose transitions would overwrite the logits that the chunk's next one waits for.
+        residual = None
+        if self.native_hc and step.image is None and (spec is not None or step.single_token_slots):
+            residual = self.c.residual(tokens, g.hidden)
+        mix = pre = hidden = None
+        embedded = self.embed(step.ids) if residual is None else None
         if step.image is not None:        # the tower's FP16 span rows replace the image token's embedding
             if self.bias_vl is None:
                 raise RuntimeError("an image step on an engine without the vision router bias")
             embedded.index_copy_(0, step.image_rows, step.features)
         if shard is not None:       # this rank's rows of the HC residual
             embedded = shard.take(embedded)
-        # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
-        hidden = torch.empty((tokens if shard is None else shard.rows, g.hc, g.hidden), dtype=torch.float32,
-                             device=step.ids.device)
-        if self.native_hc and hidden.shape[0] <= 64:
-            from providerone.cuda.sm70 import ds41_hc
-
+        if residual is not None:
             first = self.w.layers[0]
-            mix = ds41_hc.transition(hidden, embedded, None, first.attn_norm, self.meeting,
-                                     first.hc["attn_fn"], first.hc["attn_scale"], first.hc["attn_base"])
-            pre = None
+            mix = residual.transition(self.c.pending(self.embed_terms(step.ids)), first.attn_norm, *hc_mix(first, "attn"))
         else:
-            hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
-            pre = (self.hc_pre0.repeat(hidden.shape[0], 1),)
+            # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
+            hidden = torch.empty((tokens if shard is None else shard.rows, g.hc, g.hidden), dtype=torch.float32,
+                                 device=step.ids.device)
+            if self.native_hc and hidden.shape[0] <= 64:
+                from providerone.cuda.sm70 import ds41_hc
+
+                first = self.w.layers[0]
+                mix = ds41_hc.transition(hidden, embedded, None, first.attn_norm, self.meeting, *hc_mix(first, "attn"))
+            else:
+                hidden.copy_(embedded[:, None].expand(-1, g.hc, -1))   # one widening copy
+                pre = (self.hc_pre0.repeat(hidden.shape[0], 1),)
         shared = {"topk": None}
+        from providerone.cuda.sm70.ds41_dense import ROWS_BAND
+
+        # ``_engram_ahead``: for the frames of the graphs (never a prompt's rows, whose forward may pause while another one
+        # writes ``engram_rows``) whose every ``moe`` forks and joins shared_stream.
+        if ((step.single_token_slots or spec is not None) and step.round_w576_routed is None
+                and SHARED_FORK_MIN <= tokens <= ROWS_BAND
+                and (tokens <= ENGRAM_AHEAD_ROWS[0] or tokens >= ENGRAM_AHEAD_ROWS[1])):
+            shared["engram"] = hashes, {}
         if self.rotor_cache is not None:
             from .rotor_cache import live_rows
 
@@ -1016,12 +1100,13 @@ class Target:
                 block_size = self.pool.layout.block_size
                 blocks = -(-tokens // block_size)
                 shared["rotor_cold_legacy"] = {
-                    "table": torch.arange(blocks, device=hidden.device, dtype=torch.int32).view(1, blocks),
+                    "table": torch.arange(blocks, device=step.ids.device, dtype=torch.int32).view(1, blocks),
                     # Starts at position zero, so historical ring operands are always masked.
-                    "ring": torch.empty((1, RING, C_DIM), device=hidden.device, dtype=torch.float16),
+                    "ring": torch.empty((1, RING, C_DIM), device=step.ids.device, dtype=torch.float16),
                 }
-        return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
-                "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
+        # "mix": the first layer's input rows and mixes; of a shared residual the rows alone, its mixes stay with it
+        return {"step": step, "hashes": hashes, "hidden": hidden, "residual": residual, "taps": None, "pre": pre,
+                "shared": shared, "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard, "after": after, "skipped": 0,
                 "rows": prompt_rows(tokens, after, len(self.w.layers))}
 
@@ -1040,7 +1125,10 @@ class Target:
         """Advance ``st`` through units [st["next"], stop): unit 2i is layer i's attention (with its Engram and
         HC transition), unit 2i+1 its experts (with the transition into layer i+1). A pause at either changes no
         kernel or row, so a paused prompt forward computes exactly what an unpaused one does. ``marks``: append
-        (first unit, CUDA events at the start and after each unit) for the caller's per-unit cost estimate."""
+        (first unit, CUDA events at the start and after each unit) for the caller's per-unit cost estimate. A step whose
+        residual the GPUs of a half share (``begin``) takes all its units at once, unmarked."""
+        if st["residual"] is not None:
+            return self._shared_layers(st, stop, marks)
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
         w = self.w
@@ -1075,13 +1163,12 @@ class Target:
                 hidden = pre = state = half = None
             elif not second:
                 if ly.engram_wkv is not None:
-                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
+                    hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shared, shard)
                     state = None
                 if state is None and native_hc:
-                    inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],
-                                                  ly.hc["attn_scale"], ly.hc["attn_base"])
+                    inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, *hc_mix(ly, "attn"))
                 elif state is None:
-                    attn_mix = hc_mixes(hidden, ly.hc["attn_fn"], ly.hc["attn_scale"], ly.hc["attn_base"])
+                    attn_mix = hc_mixes(hidden, *hc_mix(ly, "attn"))
                     inputs = collapse_hc(hidden, pre[0], ly.attn_norm)
                 else:
                     inputs, attn_mix = state
@@ -1090,13 +1177,15 @@ class Target:
                     if left < step.positions.shape[0]:
                         hidden, inputs, attn_mix = self._trim(st, ly, hidden, inputs, attn_mix, left)
                         shared, shard = st["shared"], st["shard"]
-                    step = st["step"] = replace(st["step"], window_from=window_from(i, end, left, st["after"], len(layers)))
+                    # Without a row left out the rings hold every row before these, needed or not.
+                    step = st["step"]
+                    step = st["step"] = replace(step, window_from=window_from(i, end, left, st["after"], len(layers))
+                                                if st["skipped"] or step.gap else 0)
                     moe_step = for_moe(step)
                 if hidden is not None:
                     table = self.compressed_rope if ly.ratio else self.window_rope
                     y = self.attention(ly, inputs, step, table, shared, shard)
-                    rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, ly.hc["ffn_fn"], ly.hc["ffn_scale"],
-                                               ly.hc["ffn_base"])
+                    rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, *hc_mix(ly, "ffn"))
                     half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
@@ -1108,8 +1197,7 @@ class Target:
                 pre = ffn_mix
                 following = layers[i + 1] if i + 1 < len(layers) else None
                 if following is not None and following.engram_wkv is None:
-                    state = transition(hidden, y, ffn_mix, following.attn_norm, following.hc["attn_fn"],
-                                       following.hc["attn_scale"], following.hc["attn_base"])
+                    state = transition(hidden, y, ffn_mix, following.attn_norm, *hc_mix(following, "attn"))
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y.now() if isinstance(y, PendingSum) else y if y.dtype == torch.float16 else y.half()
@@ -1125,6 +1213,29 @@ class Target:
                 events[-1].record()
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
+    def _shared_layers(self, st: dict, stop: int, marks) -> None:
+        """``layers`` of a step whose residual the GPUs of a half share: its transitions are that residual's alone."""
+        if stop != self.units or st["next"] or marks is not None:
+            raise ValueError("a step whose residual the GPUs of a half share runs all its units at once, unmarked")
+        layers, step, shared, residual = self.w.layers, st["step"], st["shared"], st["residual"]
+        counted = step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None
+        inputs = st["mix"]
+        for i, ly in enumerate(layers):
+            y = self.attention(ly, inputs, step, self.compressed_rope if ly.ratio else self.window_rope, shared)
+            rows = residual.transition(y, ly.ffn_norm, *hc_mix(ly, "ffn"))
+            y = self.moe(ly, rows, step=step if counted else None)
+            if i + 1 == len(layers):
+                st["result"] = residual.transition(y, self.w.norm)
+                break
+            following, engram, tap = layers[i + 1], None, None
+            if following.engram_wkv is not None:
+                engram = self.engram_rows_of(following, st["hashes"], shared), self.engram_weights[following.index], st["valid"]
+            if st["taps"] is not None and i + 1 in DRAFT_TAP_LAYERS:
+                tap = st["taps"][0][:, DRAFT_TAP_LAYERS.index(i + 1)]
+            inputs = residual.transition(y, following.attn_norm, *hc_mix(following, "attn"), engram=engram, tap=tap)
+        self.store_windows(step, shared)
+        st.update(mix=None, next=stop)
+
     def layers_with_draft_taps(self, st: dict, stop: int, tap_rows: torch.Tensor, out: torch.Tensor,
                                marks: list | None = None) -> None:
         """Advance an opt-in forward and copy each crossed draft tap into caller-owned FP16 out.
@@ -1135,6 +1246,9 @@ class Target:
         units lie in [st["next"], stop). To fill every slice, use this method for every segment which
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
         nonaliasing and stream-ordered until consumed. The target keeps no tap state.
+
+        A step whose residual the GPUs of a half share (``begin``) copies every row in order, as many as tap_rows
+        names, and leaves each GPU its own columns: ``join_draft_taps`` then fills out, and ``end`` refuses a step without it.
         """
         from .kernels.band import draft_tap
 
@@ -1151,6 +1265,12 @@ class Target:
                 or out.shape != (rows, len(DRAFT_TAP_LAYERS) * hidden_size) or out.dtype != torch.float16
                 or out.device != self.device or not out.is_contiguous()):
             raise ValueError("DSpark taps require int64 row indices and a contiguous FP16 destination")
+        if st["residual"] is not None:
+            columns = st["residual"].columns
+            if rows != len(columns):
+                raise ValueError("a step whose residual the GPUs of a half share has the DSpark taps of all its rows")
+            st["taps"] = columns.new_empty((rows, len(DRAFT_TAP_LAYERS), columns.shape[-1]), dtype=torch.float16), out
+            return self.layers(st, stop, marks)
         for column, layer in enumerate(DRAFT_TAP_LAYERS):
             cut = 2 * layer
             if st["next"] <= cut < stop:
@@ -1175,11 +1295,25 @@ class Target:
                     columns.copy_(gathered[at // shard.size, torch.arange(rows, device=self.device)])
         self.layers(st, stop, marks)
 
+    def join_draft_taps(self, st: dict) -> None:
+        """Fill ``layers_with_draft_taps``' out where the GPUs of a half still have their own columns of it: one launch on the
+        current stream, which waits for the same launch of the other GPUs. Elsewhere out is filled already. ``st`` keeps the
+        columns: on another stream than theirs the launch may still read them when this returns, and a caller drops ``st``
+        only after their stream waited for that one."""
+        if st["taps"] is not None:
+            from providerone.cuda.sm70 import ds41_hc_quarter
+
+            part, out = st["taps"]
+            ds41_hc_quarter.joined(part, out, st["residual"].state, self.c.world)
+            st["taps"], st["joined"] = None, part
+
     def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
         """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
         None: no logits), in contiguous FP32 ``out`` when given."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
+        if st["taps"] is not None:
+            raise RuntimeError("a DeepSeek-V4.1 forward ended with draft taps that no GPU has whole")
         if logits_rows is None:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])

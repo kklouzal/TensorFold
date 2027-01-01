@@ -38,7 +38,7 @@ def test_target_verify_validates_static_shape_and_masks_a_local_step_before_snap
     target.hash_state = Hash()
     target.rotor_cache, target.native_hc = object(), False
     target.engram_trace = None
-    target.embed = lambda ids, **_: torch.empty(len(ids), 512, dtype=torch.float16)
+    target.embed = lambda ids: torch.empty(len(ids), 512, dtype=torch.float16)
     spec = Speculation.__new__(Speculation)
     spec._target = target
     spec.slots, spec.max_rows = 2, MAX_ROWS
@@ -101,7 +101,7 @@ def test_decode_layers_read_their_keys_places_until_the_next_selection():
     query = torch.empty(rows, 8, 512)
     target.decode_query = {ly.index: lambda *_args, **_more: (query, None) for ly in layers}
     step = SimpleNamespace(positions=torch.arange(rows), valid=None, single_token_slots=True, spec=None,
-                           pack_window_ring=True, req_slot=None, block_table=None)
+                           pack_window_ring=True, req_slot=None, block_table=None, window_from=0)
     tables = []
     for _ in range(2):
         shared = {"topk": None, "rope_rows": (None, None), "rotor_valid": None}
@@ -291,34 +291,33 @@ def test_the_head_writes_fp32_logits_itself_in_the_dense_band(monkeypatch, rows)
     assert calls == [torch.float32 if rows <= 64 else None] * 2
 
 
-def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(monkeypatch):
-    from providerone.cuda.sm70 import ds41_hc
+@pytest.mark.parametrize("shared", [None, object()], ids=["whole", "shared"])
+def test_a_draft_scores_every_row_and_stops_its_tokens_at_the_depth(shared):
     from providerone.families.deepseek_v4.cuda.dspark_head import DSparkHead
 
     b, vocab, calls = 3, 13, []
-    kept, logits, mixed, chances = (object() for _ in range(4))
-
-    def mixes(mix, *, iters):       # only the pre-mix is read, which no Sinkhorn pass changes: one is the kernel's least
-        assert mix is logits and iters == 1
-        return mixed, None, None
-
-    monkeypatch.setattr(ds41_hc, "mixes", mixes)
+    sums, chances = object(), object()
     anchors, positions, slots = torch.arange(b), 100 * torch.arange(b), torch.arange(b)
     rows, inputs = (torch.zeros(b * dw.BLOCK, dw.HIDDEN, dtype=torch.float16) for _ in range(2))
     base, noise = torch.zeros(b * dw.BLOCK, vocab), (torch.arange(b), torch.ones(b, dtype=torch.float64))
 
-    def tokens(scores, first, out, *, noise, residual, pre):
-        assert scores is base and first is anchors and residual is kept and pre is mixed
+    def tokens(scores, first, out, *, noise, operand):
+        assert scores is base and first is anchors and operand is sums      # the forward names the confidences' operands
         calls.append((tuple(out.shape), noise))
         out.copy_(torch.arange(out.shape[1]))
         return chances
 
-    def draft_rows(x, slot_ids, starts):
-        assert x is rows and slot_ids is slots and starts is positions
-        return inputs, kept, logits
+    def draft_rows(x, slot_ids, starts, residual):
+        assert x is rows and slot_ids is slots and starts is positions and residual is shared
+        return inputs, {"operand": sums}
+
+    def embed(ids, dtype):          # the whole rows, or this rank's part of their sum
+        assert ids is anchors and dtype == (torch.float16 if shared is None else torch.float32)
+        return rows
 
     state = DSparkHead.__new__(DSparkHead)
-    state.device, state._proposal_embed = torch.device("cpu"), lambda ids: rows
+    state.device, state._proposal_embed = torch.device("cpu"), embed
+    state.comm = SimpleNamespace(residual=lambda m, dims: shared if (m, dims) == (b * dw.BLOCK, dw.HIDDEN) else pytest.fail())
     state.fused, state.tokens = SimpleNamespace(draft_rows=draft_rows), SimpleNamespace(draft=tokens)
     head = lambda h: base if h is inputs else pytest.fail("the target head reads the forward's rows")
     for depth in range(1, dw.BLOCK + 1):

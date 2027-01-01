@@ -17,6 +17,13 @@ namespace {
 
 void require(bool ok, const char* what) { TORCH_CHECK(ok, "ds41_sparse_attention: ", what); }
 
+int log2_of(int64_t v) {
+  int n = 0;
+  while ((int64_t{1} << n) < v) ++n;
+  require((int64_t{1} << n) == v, "page rows and ratio are powers of two");
+  return n;
+}
+
 // The rows [first, last) of a step; out is the caller's.
 Args operands(const torch::Tensor& query, const torch::Tensor& ring, const torch::Tensor& values,
               const torch::Tensor& qsl, const torch::Tensor& req_slot, const std::optional<torch::Tensor>& cache,
@@ -81,22 +88,23 @@ Args operands(const torch::Tensor& query, const torch::Tensor& ring, const torch
                 ratio <= block_size && block_size % ratio == 0 && offset >= 0 &&
                 offset <= std::numeric_limits<int>::max(),
             "page geometry");
-    a.block_size = int(block_size);
-    a.ratio = int(ratio);
+    a.ratio_log = log2_of(ratio);
+    a.rows_log = log2_of(block_size / ratio);
     a.offset = int(offset);
     require(topk->scalar_type() == torch::kInt32 && topk->is_contiguous() && topk->dim() == 2 &&
                 topk->size(0) >= query.size(0) && topk->size(1) == 512 && topk->device() == device,
             "topk must be int32 [N, 512]");
+    const int align = rotor ? 16 : 8;  // the widest load of a row's codes
     require(cache->scalar_type() == torch::kUInt8 && cache->is_contiguous() && cache->dim() == 2 &&
-                cache->device() == device && reinterpret_cast<uintptr_t>(cache->data_ptr()) % 8 == 0 &&
-                offset % 8 == 0,
-            "cache must be 8-byte aligned uint8 pages [P, page_bytes]");
+                cache->device() == device && reinterpret_cast<uintptr_t>(cache->data_ptr()) % align == 0 &&
+                offset % align == 0,
+            "cache must be 8-byte (RotorQuant 16-byte) aligned uint8 pages [P, page_bytes]");
     require(table->scalar_type() == torch::kInt32 && table->dim() == 2 && table->stride(1) == 1 &&
                 table->device() == device,
             "table int32 [R, pages]");
     a.cache = cache->data_ptr<uint8_t>();
     a.page_bytes = cache->size(1);
-    require(a.page_bytes % 8 == 0 && offset + (block_size / ratio) * compressed_row_bytes <= a.page_bytes,
+    require(a.page_bytes % align == 0 && offset + (block_size / ratio) * compressed_row_bytes <= a.page_bytes,
             "page geometry");
     if (rotor)
       require(table->size(0) >= a.requests, "page table must cover every request");
@@ -110,16 +118,8 @@ Args operands(const torch::Tensor& query, const torch::Tensor& ring, const torch
   return a;
 }
 
-// What the decode rows' kernels take beside (RotorQuant rings): the page geometry's powers of two and the keys' places.
-void split_geometry(Args& a, const std::optional<torch::Tensor>& places, bool placed, const torch::Tensor& query) {
-  const auto log2_of = [](int64_t v) {
-    int n = 0;
-    while ((int64_t{1} << n) < v) ++n;
-    require((int64_t{1} << n) == v, "the split attention needs power-of-two page rows and ratio");
-    return n;
-  };
-  a.ratio_log = a.topk ? log2_of(a.ratio) : 0;
-  a.rows_log = a.topk ? log2_of(a.block_size / a.ratio) : 0;
+// What the decode rows' kernels take beside (RotorQuant rings): the keys' places.
+void split_places(Args& a, const std::optional<torch::Tensor>& places, bool placed, const torch::Tensor& query) {
   require((a.pages << a.rows_log) < std::numeric_limits<int32_t>::max() && int64_t(a.slots + 1) * kRing < std::numeric_limits<int32_t>::max(),
           "a key's place is an int32");
   require(places || !placed, "no places to read");
@@ -174,7 +174,7 @@ void attend(torch::Tensor out, torch::Tensor query, torch::Tensor ring, torch::T
   }
   if (split) {
     require(rotor && !decode_window, "the split attention reads RotorQuant rows");
-    split_geometry(a, places, placed, query);
+    split_places(a, places, placed, query);
   }
   Turn turn;
   if (rope) {

@@ -32,7 +32,18 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   frames (``VERIFY_LL_MAX``, 11 rows; ``SpecShape._body``) 16 rows made the 16-row C4 frames 0.6-1.4% slower. ETP1
   (``ETP1_LL_MAX``, 11 rows): 16 rows made its ordinary C12 rounds 4.7-5.1% and C16 rounds 9.4-9.6% slower (window AA,
   2026-12-05); at ETP2 11 rows made C12 1.4-1.7% slower;
-- larger (prompt rows, wide decode indexer scores): the NCCL FP32 all-reduce in place, rounded once.
+- larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
+
+More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond the mailboxes send FP16 partials, half the bytes:
+``sum_parts`` and, for the experts, ``sum_parts_pair`` and ``sum_experts`` (NCCL all-reduces) below ``target.SP_MIN`` rows,
+``scatter_sum`` and ``sum_experts`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
+values and rounds at each of the seven hops (``__hadd2`` on a V100): 15 roundings instead of one, about 2.4 times the
+rounding error for partials of equal size. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need
+all eight parts of its rows, and three of its peers have no NVLink to it. Partials and running sums, in any order, must
+lie in FP16's range (65,504): attention's do with room to spare, the experts' cross the links times ``EXPERT_SCALE``.
+Nothing here looks for an overflow: an infinite element makes the row's next normalized input NaN, and the next
+attention's turn into the H64 basis traps on that (``rotor_rope``), as it did for a total beyond FP16 that FP32 had
+added. Behind the last layer it makes the logits NaN, which fails the request (``tp_rows``, ``device_sampling``).
 
 Unrounded FP32 sums (``Collectives.sum`` with dtype FP32: the DSpark head's MoE outputs) take the hierarchical path
 (over 128-byte lines from ``HIER128_F32_MIN``), else the LL path, with FP32 output when the mailbox admits that shape
@@ -88,11 +99,19 @@ HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
+# What the experts' prompt partials are multiplied by before NCCL adds them in FP16; the sum is multiplied back. Over
+# 117,523 prompt rows (texts, role and tool markup, rare characters, images; 2026-12-31) the largest running sum in any
+# order of the ranks was 22,604, 2.9 times below 65,504, and is 23 times below it scaled (attention's, unscaled: 797).
+# A power of two changes no bit of a value that stays in FP16's normal range. Partials and running sums under 2**-11
+# leave it: they round to multiples of 2**-21, so each such rounding is off by at most 2**-22 (2.4e-7), 1/64 of what the
+# rounding of a value of 0.05 in the same row may lose. So the error of a row, which its residual takes, is as before.
+EXPERT_SCALE = 1 / 8
 
 
 class PendingSum:
-    """A cross-rank FP16 sum of [rows, dims] over 128-byte lines that the next HC transition's launch makes
-    (``ds41_hc.transition``), or ``now`` does. It keeps the operands until then. Every rank does the same with it."""
+    """A cross-rank sum of [rows, dims] over 128-byte lines that the next HC transition's launch makes: rounded to FP16 in
+    ``ds41_hc.transition`` and in ``now``, as FP32 in ``ds41_hc_quarter.Residual.transition``. It keeps the operands until
+    then. Every rank does the same with it."""
 
     def __init__(self, world, send, *more):
         self.world, self.operands = world, (send, *more)
@@ -110,7 +129,7 @@ class PendingSum:
 
 
 class Collectives:
-    """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
+    """Sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
     def __init__(self, world, *, etp: int = 4):
         self.world = world
@@ -121,6 +140,7 @@ class Collectives:
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
         self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # per ETP; HIER_MAX in a row menu's frames
+        self.residuals = None                                    # ``share_residuals``
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -193,9 +213,15 @@ class Collectives:
         self._all_reduce(total)
         return total.to(dtype)
 
+    def part_dtype(self, rows: int, dims: int):
+        """The dtype in which ``sum_parts`` takes [rows, dims] partials without a pass over them: FP16 where NCCL sums
+        them, FP32 on the mailbox paths, which round the total only."""
+        return torch.float16 if self.path(rows * dims, dims) == "nccl" else torch.float32
+
     def sum_parts(self, partial: torch.Tensor, dtype) -> torch.Tensor:
-        """``sum(partial, dtype)``, except that NCCL sums FP16 parts where ``dtype`` is FP16: half the bytes, and a rounding of
-        every part and partial sum, which must be in FP16's range (the small models beside this one: ``companions``)."""
+        """``sum(partial, dtype)``, except that NCCL sums FP16 parts where ``dtype`` is FP16 (in place if ``partial`` is):
+        half the bytes, and a rounding of every part and partial sum, which must be in FP16's range. For prompt rows, and
+        for the small models beside this one (``companions``)."""
         if dtype != torch.float16 or self.path(partial.numel(), partial.shape[-1]) != "nccl":
             return self.sum(partial, dtype).view(partial.shape)
         total = partial.half().contiguous()
@@ -226,6 +252,14 @@ class Collectives:
             return self._reduce(path, a, torch.empty_like(a), b)
         return self.sum_half(add_halves(a, b))
 
+    def sum_parts_pair(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
+        """``sum_half_pair(a, b)`` of prompt rows: NCCL sums each rank's ``a + b`` in FP16, times ``EXPERT_SCALE``."""
+        from .kernels.band import add_halves
+
+        if self.path(a.numel(), a.shape[-1]) != "nccl":
+            return self.sum_half_pair(a, b)
+        return self.sum_experts(add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE))
+
     def sums_terms(self, rows: int, dims: int) -> bool:
         """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up
         the routes' rows is a launch of its own there (3 us)."""
@@ -245,6 +279,24 @@ class Collectives:
             return None
         return PendingSum(self.world, partial, *more)
 
+    def share_residuals(self, device) -> None:
+        """Before any capture: ``residual`` may from now on give a step a residual that the GPUs of a half share. What such
+        residuals have in common lies on ``device``, once for this communicator and the one stream order of its calls."""
+        from providerone.cuda.sm70.ds41_hc_quarter import State
+
+        self.residuals = State(device)
+
+    def residual(self, rows: int, dims: int):
+        """The new residual (``ds41_hc_quarter.Residual``) of a step of ``rows`` rows that the GPUs of a half share, a
+        quarter of the columns each. None without ``share_residuals``, above 64 rows or where 128-byte lines do not take the
+        rows: every GPU then keeps the whole residual. Where it is not None, every ``pending`` sum of the step's rows is a
+        ``PendingSum``."""
+        from providerone.cuda.sm70.ds41_hc_quarter import HIDDEN, MAX_TOKENS, Residual
+
+        if self.residuals is None or rows > MAX_TOKENS or dims != HIDDEN or not self.sums_terms(rows, dims):
+            return None
+        return Residual(rows, self.residuals)
+
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
         any order, so bitwise the same on every path): the mailbox paths where they are faster, else the NCCL
@@ -256,22 +308,30 @@ class Collectives:
 
     # ---- sequence-parallel prompt rows (target.Shard): rank r owns rows [r * S, min((r + 1) * S, T))
     def scatter_sum(self, padded: torch.Tensor, shard) -> torch.Tensor:
-        """FP32 NCCL reduce-scatter of [W * S, dims] FP32 partials (rows >= T zero): this rank's FP32 row sums
-        [rows, dims] of its shard, rounded once to FP16 (the FP32 sum ``sum`` rounds, on 1 / W of the rows)."""
+        """NCCL reduce-scatter of [W * S, dims] FP16 partials (rows >= T zero): the FP16 sums [rows, dims] of this rank's
+        shard. The running sums are FP16 too (module docstring)."""
         import ctypes
         rows, dims = padded.shape
-        if padded.dtype != torch.float32 or not padded.is_contiguous() or rows != WORLD * shard.size:
-            raise ValueError("scatter_sum needs contiguous FP32 [world x shard size, dims] partials")
-        out = torch.empty(shard.size, dims, dtype=torch.float32, device=padded.device)
+        if padded.dtype != torch.float16 or not padded.is_contiguous() or rows != WORLD * shard.size:
+            raise ValueError("scatter_sum needs contiguous FP16 [world x shard size, dims] partials")
+        out = torch.empty(shard.size, dims, dtype=torch.float16, device=padded.device)
         comm = self.world
         fn = comm.lib.ncclReduceScatter
         fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int,
                        ctypes.c_void_p, ctypes.c_void_p]
         fn.restype = ctypes.c_int
         stream = torch.cuda.current_stream().cuda_stream
-        comm._check(fn(padded.data_ptr(), out.data_ptr(), out.numel(), _NCCL_TYPES[torch.float32], _NCCL_SUM,
+        comm._check(fn(padded.data_ptr(), out.data_ptr(), out.numel(), _NCCL_TYPES[torch.float16], _NCCL_SUM,
                        comm.comm, stream))
-        return out[:shard.rows].to(torch.float16)
+        return out[:shard.rows]
+
+    def sum_experts(self, send: torch.Tensor, shard=None) -> torch.Tensor:
+        """The sum of every rank's FP16 partials of a prompt's experts, which carry the factor ``EXPERT_SCALE``: of [T, dims]
+        rows all rows, in place; of a ``shard``'s [world x shard size, dims] (rows past T zero) this rank's."""
+        if shard is not None:
+            return self.scatter_sum(send, shard).mul_(1 / EXPERT_SCALE)
+        self._all_reduce(send)
+        return send.mul_(1 / EXPERT_SCALE)
 
     def gather_rows(self, part: torch.Tensor, shard) -> torch.Tensor:
         """Every rank's shard rows [rows, ...] concatenated in rank order: the full [T, ...] tensor (exact copies)."""

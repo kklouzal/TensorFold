@@ -108,7 +108,7 @@ def _status():
 
 
 # ------------------------------------------------------------------------------------------------ chains
-@pytest.mark.parametrize("rows", (256, 300, 1031, 4096))
+@pytest.mark.parametrize("rows", (65, 81, 127, 200, 256, 300, 1031, 4096))
 @pytest.mark.parametrize("compressed", (False, True))
 def test_prompt_chains_match_triton(rows, compressed):
     table = rope_table(16384, compressed=compressed, device=DEVICE)

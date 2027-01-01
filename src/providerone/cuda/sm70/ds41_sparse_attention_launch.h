@@ -12,7 +12,7 @@ namespace ds41_sparse_attention {
 constexpr int kHeads = 8, kDim = 512, kWindow = 128, kRing = 128, kWarps = 4, kThreads = 128;
 constexpr int kQLd = kDim + 8;  // halves per shared query row
 constexpr int kCodeBytes = kDim / 2, kLegacyRow = kCodeBytes + kDim / 16;
-constexpr int kRotorCodec = 11, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2, kRotorTable = 16;
+constexpr int kRotorCodec = 11, kRotorGroup = 128, kRotorHalf = kRotorGroup / 2;
 // A RotorQuant row, of the pages and of the window: 4-bit or 8-bit codes, then the FP16 scales.
 constexpr int kScaleBytes = sizeof(uint32_t) * (kDim / kRotorGroup);
 constexpr int kRotorRow = kCodeBytes + kScaleBytes, kWindowRow = kDim + kScaleBytes;
@@ -37,8 +37,8 @@ struct Args {
   const float* sink;      // [8]
   half* out;              // [N, 8, 512]
   int64_t table_stride, page_bytes, pages, table_columns, requests;
-  int block_size, ratio, offset, topk_count, slots, first;
-  int ratio_log, rows_log;  // split_launch: log2 of ratio and of block_size / ratio
+  int offset, topk_count, slots, first;
+  int ratio_log, rows_log;  // log2 of the compression ratio and of a page's rows
   int* places;              // split_launch: [N, kPlaces] where the rows' keys lie (key_place) or null; read if placed, else left
   bool placed;
   float scale;

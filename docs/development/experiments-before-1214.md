@@ -206,7 +206,8 @@ C16, greedy and sampled, cold 8,192-token prompts, 512 output tokens). The power
 * **Rejected: a clock that runs only with activity.** More cold starts in three of nine seeds.
 * **Not chosen: a 600 s half-life for the host tier.** It keeps a 644K-token conversation for 1,135-1,475 s. The
   project chose 1,800 s, which keeps it for 1,875-2,395 s and computes about 35K more tokens an hour again. With 120 s
-  it was lost by 20 minutes. A clock that follows the fill level is untested.
+  it was lost by 20 minutes. A clock that follows the fill level is untested. Since 2026-12-31 DeepSeek-V4.1's host tier has
+  [another order](experiments.md#which-chats-stay-in-host-memory) without a half-life.
 
 ### Two pipeline stages (PP2)
 

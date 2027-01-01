@@ -528,22 +528,20 @@ class HostTier:
 
     # ------------------------------------------------------------------------------------------ persistence
     # (cuda.kv_persist): rank 0's table as plain data, and back
-    def _last_use(self, entry, *, peek: bool = False) -> float:
+    def _last_use(self, entry) -> float:
         """When the conversation of ``entry`` was last used (the index clock): its longest point's last use, not a
         shorter point's (a shared preamble is used by other conversations too) nor the time it was copied here (the
         shutdown spill copies every VRAM chain at once). An entry restored at startup and unused since keeps the last
         use its image recorded (``load``). -inf without a node (every kept point has one, ``prefixes.remember``, and
-        ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest. ``peek``: a reading on another thread
-        (/stats) hashes nothing and writes no key cache (``PrefixIndex.cached_key``; an uncached key reads as -inf)."""
-        last = self._use_of(self._top(entry), peek=peek)
+        ``prefixes._tidy`` keeps host points' nodes): unknown, the oldest."""
+        last = self._use_of(self._top(entry))
         restored = entry.get("restored_use")
         return restored[1] if restored is not None and last <= restored[0] else last
 
-    def _use_of(self, ids, *, peek: bool = False) -> float:
+    def _use_of(self, ids) -> float:
         """The index's last use of the point ``ids``, -inf without a node (``_last_use``)."""
         index = self.owner.prefix_index
-        key = index.cached_key(ids) if peek else index.key(ids)
-        node = None if key is None else index.nodes.get(key)
+        node = index.nodes.get(index.key(ids))
         return -math.inf if node is None else node.last
 
     def _export_order(self, entry) -> tuple:

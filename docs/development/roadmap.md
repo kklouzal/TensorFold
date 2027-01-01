@@ -49,7 +49,6 @@ Ordered by expected value. "Unmeasured" means that nobody knows yet; it is not a
 | --- | --- | --- |
 | Decode on a second GPU stream beside a running prompt | only an estimate from 2026-12: +0.4 to 2 % decode, +1 to 3 % prefill. Large change: second communicator, second mailbox | held by project decision; ask before starting |
 | Placement of hot kernels in the L2 cache | a kernel's code address alone changed its time by about ±0.5 % | bounded gain; needs a method that survives every rebuild |
-| `--prefix-host-retain` | tested on the CPU only | measure on eight V100s |
 | `--prefix-host-shared` | right answers under pressure on eight V100s (2026-12-26) | measure its speed |
 | Image encoding in the first-token breakdown of `/stats` | its time is not shown separately | small host change |
 | A fresh profile of a whole round | the last one is older than the changes of 2026-12-24 | profile, then decide whether anything above 0.3 % of a round is left |
@@ -58,7 +57,7 @@ Ordered by expected value. "Unmeasured" means that nobody knows yet; it is not a
 **When is decode speed finished?** The agreed end: every item above is adopted, rejected or ruled out with numbers; a fresh profile shows
 nothing left that could plausibly save more than about 0.3 % of a round; and one full benchmark records the final speeds.
 
-Ideas for later, not started: admit a request with a small KV reserve and grow it; swap a running chat to host memory; share KV
+Ideas for later, not started: swap a running chat to host memory; share KV
 pages between forks of one chat; fetch a chat from host memory while it waits in the queue; continuous saving of chats to disk.
 
 ## Known limits

@@ -23,13 +23,15 @@ kernels):
 * Errors keep ``rotate_h64``'s contract: a nonfinite source value in a 128-value group or a result outside FP16
   latches ``status`` (bit 1, first layer) and traps before the store.
 
-From PROMPT_ROWS rows both chains run natively (``providerone.cuda.sm70.ds41_rotor_rope``: one thread per 64-value
-block, the chain in registers) after ``rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
-per row and pair (Target.attention: once per forward and table). The native chain restates these kernels'
-operations in order, except that the H64 basis applies its three stage halvings as one exact * 0.125 up front, the
-FP8 QDQ divides by the power-of-two scale as a multiplication by its exact inverse, and the E4M3 rounding needs no
-log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones also checked exhaustively on the GPU
-(tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked against these kernels.
+From PROMPT_ROWS rows, and the target gives them no fewer, both chains run natively
+(``providerone.cuda.sm70.ds41_rotor_rope``: one thread per 64-value block, the chain in registers) after ``rope_cs``,
+which evaluates ``_rope_pairs``'s cosine / sine expressions once per row and pair (Target.attention: once per forward
+and table). The native chain restates these kernels' operations in order, except that the H64 basis applies its three
+stage halvings as one exact * 0.125 up front, the FP8 QDQ divides by the power-of-two scale as a multiplication by its
+exact inverse, and the E4M3 rounding needs no log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones
+also checked exhaustively on the GPU (tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked
+against these kernels. That is what the Triton chains are still for: only GPU tests call them, also as the reference of
+the decode rows' launches (``ds41_query``, ``ds41_sparse_attention``).
 """
 
 import torch
@@ -47,13 +49,15 @@ if ATTENTION_FP8_GROUP != 32:
 # one warp is best or within noise for the query at 1..2,048 rows and for the output from 16 rows; two warps are
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)
-# Fewest rows of the native prompt chains (_prompt_chain); fewer rows (decode, verify frames, short prompts) keep the
-# Triton kernels and their tuned launches. rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
+# Fewest rows of the native prompt chains (_prompt_chain). Up to 64 rows the target's query and attention launches turn
+# their own rows (``ds41_query``, ``ds41_sparse_attention``). One V100, 200 W, 2026-12-31, us a query launch, Triton / native,
+# with rope_cs (7 us) made once a forward: 65 rows 15.4 / 12.3, 80 17.4 / 11.8, 127 23.5 / 11.8, 200 32.3 / 12.8, 255 38.9 / 13.8.
+# More rows, rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
 # us per call incl. rope_cs, the former grouped Triton kernels -> native): query 256 rows 28.2 -> 11.3, 1024 101.4
 # -> 34.7, 2048 206.6 -> 56.3, 4096 425.6 -> 102.7, 8192 894.9 -> 191.1; output 256 38.5 -> 14.5, 1024 113.9 -> 42.5,
 # 2048 229.4 -> 71.0, 4096 458.7 -> 127.7, 8192 984.9 -> 234.9 (the HBM floor at 8192 rows is ~170 us: 64 MiB in,
 # 64 MiB out). Eager with one rope_cs per forward: 256 rows 39.4 -> 18.1 (query), 43.1 -> 17.3 (output).
-PROMPT_ROWS = 256
+PROMPT_ROWS = 65
 CS_ROWS = 32                                     # rows per _rope_cs program
 
 
@@ -192,7 +196,7 @@ def _rotate_rope_qdq(x, positions, table, valid, out, status, LENGTH, LAYER, X_R
     tl.store(out + (token * HEADS + head) * 512 + group * 128 + col, result)
 
 
-@jit
+@jit(do_not_specialize=["ROWS"])        # one kernel for every row count, loaded at startup
 def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
     """``_rope_pairs``'s cosines and sines of each row's 32 RoPE pairs, the same expressions element for element:
     cs[r, 0:32] = c, cs[r, 32:64] = s (before the inverse's negation) for BLOCK rows per program."""
@@ -211,12 +215,10 @@ def _rope_cs(positions, table, cs, LENGTH, ROWS, BLOCK: tl.constexpr):
 
 
 def rope_cs(positions, table):
-    """The native prompt chains' RoPE operand for these rows: FP32 [T, 64] cosines and sines of ``_rope_pairs``
-    (``_rope_cs``), or None below PROMPT_ROWS (the Triton kernels evaluate them in place). One result serves every
-    chain of the same positions and table (a forward's layers of one table)."""
+    """The RoPE operand of the native prompt chains and of the split attention's ``turn`` for these rows: FP32 [T, 64]
+    cosines and sines of ``_rope_pairs`` (``_rope_cs``). One result serves every chain of the same positions and table (a
+    forward's layers of one table)."""
     rows = positions.shape[0]
-    if rows < PROMPT_ROWS:
-        return None
     cs = torch.empty((rows, 64), dtype=torch.float32, device=positions.device)
     _rope_cs[(triton.cdiv(rows, CS_ROWS),)](positions, table, cs, table.shape[0] - 1, rows, BLOCK=CS_ROWS,
                                             num_warps=4, enable_fp_fusion=False)

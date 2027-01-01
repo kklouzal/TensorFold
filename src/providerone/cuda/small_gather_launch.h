@@ -82,6 +82,12 @@ struct Hier128Params {
   int rank, world;
 };
 
+// Its mailbox's lines: two parities of stage-1, -2 and -3 slots, and behind them, for sm70/ds41_hc_quarter.cu, kRowSlots slots for
+// each half-member of a line a row: two parities with a generation of their own in state[2], and one of the sum's generations.
+constexpr int kRowSlots = 3;
+constexpr long long hier128_lines(int half, long long slot) { return 2 * ((half + 1) * slot + half * (slot / 2)); }
+constexpr long long hier128_row_lines(long long slot, int row_pairs) { return slot / (2 * row_pairs); }
+
 // gather128_kernel's parameters (layout: small_gather.cu).
 constexpr int kLinePayload = 120, kMaxGatherRows = kThreads;
 struct Gather128Params {
@@ -97,6 +103,16 @@ struct Gather128Params {
   uint32_t direct;                 // as Params
   uint32_t forward[kSplit][kMaxWorld];
   int order[kMaxWorld];
+};
+
+// A mailbox of 128-byte lines among the half-members alone (sm70/ds41_query.cu, whose header has its ordering): two parities
+// of `slot` lines, each line written by one member, the same one in every member's mailbox.
+struct Half128Params {
+  unsigned char* box[kMaxWorld / 2];  // the mapped mailbox of every half-member, this rank's own too
+  uint64_t* state;                    // [0] last generation of this mailbox
+  const volatile int* abort;
+  long long slot;
+  int member, members, rank;          // this rank's place in its half, the half's ranks, this rank
 };
 
 // bulk_allreduce_kernel<F32>'s parameters (layout: small_gather.cu).

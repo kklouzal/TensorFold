@@ -24,7 +24,7 @@
 // ds41_hc.cu's CTAs with a cross-GPU sum wait before they meet: a unit of the sum for the peers' units, then every warp for
 // the lines of its own GPU's units and the peers'. The peers' launches meet alike and a unit waits for no CTA of its own
 // GPU, so these waits end as well unless another stream's kernel on a peer waits for this GPU (a second communicator's: the
-// lane has one, on one stream).
+// lane has one, on one stream). ds41_query.cu's CTAs wait for lines of the linked GPUs between their two meetings: see there.
 #pragma once
 #include <cuda_runtime.h>
 
@@ -63,6 +63,9 @@ __device__ __forceinline__ unsigned add_acq_rel(Counter* at, unsigned v) {
   asm volatile("atom.add.acq_rel.gpu.global.u32 %0, [%1], %2;"
                : "=r"(before) : "l"(__cvta_generic_to_global(at)), "r"(v) : "memory");
   return before;
+}
+__device__ __forceinline__ void store_release(uint64_t* at, unsigned long long v) {
+  asm volatile("st.release.gpu.global.u64 [%0], %1;" :: "l"(__cvta_generic_to_global(at)), "l"(v) : "memory");
 }
 __device__ __forceinline__ unsigned long long load_acquire(const uint64_t* at) {
   unsigned long long v;

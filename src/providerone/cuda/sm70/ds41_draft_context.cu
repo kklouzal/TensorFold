@@ -99,8 +99,10 @@ __global__ void __launch_bounds__(kThreads, 1) context_kernel(Context a, Seg fir
   if (const int chunk = block / wide; chunk < kContextChunks) {
     float acc[MT][8] = {};
     const int unit = tile + (threadIdx.x >> 5);
-    ds41_dense::spread_body<ds41_dense::kE8, MT, false, true>(own, unit - own.tile0, chunk * groups, groups, kHidden / 32,
-                                                              kHidden / 128, states, kHidden, a.rows, kHidden, staged, acc);
+    ds41_dense::spread_body<ds41_dense::kE8, MT>(own, unit - own.tile0, chunk * groups, groups, kHidden / 32, kHidden / 128,
+                                                 staged, acc, [&] {
+      ds41_dense::stage_rows<MT, true>(chunk * groups, groups, states, kHidden, a.rows, kHidden, staged);
+    });
     put_products<MT>(products, int64_t(kContextTiles) * MT * 256, chunk, unit, acc);
   }
   ds41_meeting::meet(a.meeting);

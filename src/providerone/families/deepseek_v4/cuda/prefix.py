@@ -19,8 +19,8 @@ of its first h tokens only (patch 85's slot semantics; every kernel resolves its
     state); DeepSeek-V4.1's compress ratios are 0/1/2 (no ratio 4 / 128 groups to align to).
 
 So the state at any forward boundary of a slot is exact, and a point may be kept wherever a forward ends, provided its
-decoder layers ran the rows the point needs (``target.prompt_rows``: about 2,500 rows before it in layer 20, fewer in
-each later one; a forward whose end keeps no point leaves them to the next).
+decoder layers ran the rows the point needs (``target.prompt_rows``: the last ones before it, fewer in later layers; a
+forward whose end keeps no point leaves them to the next).
 Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
 prompt is split only where a later request is likely to resume (``chunk_splits``, ``wanted_points``), and every
 such split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
@@ -28,7 +28,7 @@ and a shared preamble's boundaries: agent sub-sessions share tens of thousands o
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
 re-rendered turn resumes there), every eighth of the ``prompt_rows`` (8192) chunk caps in a row (``POINT_ROWS``: what a
 prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap
-makes every chunk run the decoder layers for the 2,541 rows below it) and, for a thinking prompt without tools, n - 1
+makes every chunk run the decoder layers for the rows below it) and, for a thinking prompt without tools, n - 1
 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as ``</think>``, so
 it shares n - 1 ids, not the exact end; without that split it resumed at the last split below, recomputing its last
 message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at its exact end
@@ -70,13 +70,12 @@ from __future__ import annotations
 import time
 from bisect import bisect_right
 from contextlib import contextmanager
-from itertools import chain
 
 import torch
 
 from providerone.cuda import kv_persist
 from providerone.cuda.host_arena import HostArena, capturing
-from providerone.families.deepseek_v4 import RETAIN, RETAIN_TOKENS
+from providerone.cuda.memory_gate import NoRoom
 from providerone.families.gemma4.sm70 import prefix as _gemma
 from providerone.families.gemma4.sm70 import prefix_host as _gemma_host
 from providerone.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HPERSIST, OP_HRESTORE, OP_HSPILL,
@@ -85,6 +84,7 @@ from providerone.families.qwen4_exp.cuda import prefixes
 from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
 from .kernels.kv_pack import I_ROW
+from .reply_pages import REPLY_STEP, spare
 from .target import BLOCK
 from .tier_index import TierIndex
 
@@ -203,7 +203,7 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                      windows=None):
     """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
     prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
-    remaining lanes share the pool through admission reservations (prompt + max_tokens per request). DSpark serving's
+    remaining lanes share the pool, their pages growing with their replies (``reply_pages``). DSpark serving's
     ``draft_graph_bytes(lanes)`` and ``draft_state_bytes(slots)`` come out of the free memory too."""
     from .graphs import shape_keys
 
@@ -308,32 +308,103 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.rerendered = rerendered                     # prompts_v41.rerendered_header, or None
         self.reply_rerendered = None                     # every reply end is kept (``keep_reply``)
         self.held = 0                                    # ledger bytes: attached slot pages + snapshot pages
+        self.claim = 0                                   # the whole claim (rows) of the request being placed
+        self.pauses = 0                                  # times a reply paused for pages (``kv_usage``)
         self.snap_bytes = engine.snap_bytes
         self.snap_ids: set[int] = set()
         self.next_snap = 0
         self._extent = 0
         self._counted = None
-        self.host_tier = (HostTier(self, engine.host_per_rank,
-                                   retain=getattr(engine, "prefix_host_retain", (RETAIN, RETAIN_TOKENS)))
-                          if engine.host_per_rank else None)
+        self.host_tier = HostTier(self, engine.host_per_rank) if engine.host_per_rank else None
         self._load_restored(engine)
 
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
-    def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
-        """Gemma's placement; a prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
+    # ---- pages for the replies (``reply_pages``: the rule and why no request waits for ever)
+    def _bank(self, *pinned, before=None) -> tuple[int, list]:
+        """(ledger bytes that neither the live requests nor the slots ``pinned`` hold, the live requests' (bytes still to
+        take, bytes held), oldest first; ``before``: only those older than that one). HTTP threads read it too: each
+        shared field once."""
+        snaps: dict[int, set] = {}
+        for _ids, st, snap, _tail in list(self.kept):
+            own = snaps.setdefault(id(st), set())
+            own.add(snap["sid"])
+            if (end := snap.get("prompt_end")) is not None:
+                own.add(end["state"]["sid"])
+        free, seen, live = self.e.budget, set(), []
+        for s in sorted((*self.streams.values(), *self.filling), key=lambda s: s.sid):
+            if (st := s.st) is None:
+                continue
+            pages = self._bytes(st)
+            held = pages + len(snaps.get(id(st), ())) * self.snap_bytes
+            seen.add(id(st))
+            free -= held
+            if before is None or s.sid < before.sid:
+                live.append((max(0, self.e.slot_bytes(s.claim) - pages), held))
+        for st in pinned:
+            if st is not None and id(st) not in seen:
+                seen.add(id(st))
+                free -= self._bytes(st) + len(snaps.get(id(st), ())) * self.snap_bytes
+        return free, live
+
+    def _room(self, need: int, *spared, rows: int = 0) -> bool:
+        """Gemma's, where the rule allows ``need`` more bytes: for a live request's snapshot, or for the request being
+        placed in the first ``spared`` slot (the youngest; ``rows``: its capacity with them)."""
+        free, live = self._bank(*spared)
+        st = spared[0]
+        if all(st is not s.st for s in (*self.streams.values(), *self.filling)):
+            has = self.e.slot_bytes(rows) if rows else self._bytes(st)
+            live.append((max(0, self.e.slot_bytes(self.claim) - has), 0))
+        return need <= spare(free, live, self.e.slot_bytes(REPLY_STEP)) and super()._room(need, *spared)
+
+    def _grow(self, st, rows: int, protect=None) -> bool:
+        """Gemma's; a kept chain with pages enough also needs the rule's leave: once a request resumes it, the others can
+        no longer evict it."""
+        if st.capacity >= self._cap(max(rows, self._extent)) and not self._room(0, st, protect):
+            return False
+        return super()._grow(st, rows, protect)
+
+    def lengthen(self, s) -> bool:
+        """The next ``REPLY_STEP`` tokens of pages for the live request ``s``, at most its claim; False: they stay with
+        the older requests, and the reply waits."""
+        st = s.st
+        rows = min(s.claim, st.capacity + REPLY_STEP)
+        need = self.e.slot_bytes(rows) - self._bytes(st)
+        free, older = self._bank(before=s)
+        if need > spare(free, older, 0) or not super()._room(need, st):
+            # The oldest request always gets its step, at the latest once a prompt cancelled in this very pass has given
+            # back its slot (``Decoder.cancel``, then ``retire_slot``).
+            settled = {id(x) for x in (*self.free, *(k[1] for k in self.kept))} | self._busy()
+            if not older and all(id(x) in settled for x in self.slots if x.capacity):
+                raise RuntimeError(f"the KV page ledger has no {need} bytes for the oldest request")
+            return False
+        self.e.announce(OP_GROW, st.index, rows, st.capacity)
+        self.held += need
+        st.capacity = rows
+        return True
+
+    def place(self, s, claim: int, reuse: bool, publish: bool = True) -> None:
+        """Gemma's placement with the pages of the prompt and the first ``REPLY_STEP`` tokens of the reply; ``claim``: the
+        rows the request may fill in all. NoRoom at once, before any lookup, where the rule refuses even those pages.
+        A prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
         ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``).
         ``s.admission`` (``streams.ADMISSION``, the ``done`` line): held attempts' walks included, as in ``admit_s``."""
         tier, seen = self.host_tier, {"image": getattr(s, "vision", None) is not None}
         if tier is not None:
             before = tier.scan_s - getattr(s, "admission", {}).get("host_scan_s", 0.0)
+        s.claim = self.claim = claim
+        first = min(claim, self._cap(len(s.prompt) + REPLY_STEP))
+        rest = self.e.slot_bytes(claim) - self.e.slot_bytes(first)
         try:
-            super().place(s, capacity, reuse, publish)
+            free, live = self._bank()
+            if self.e.slot_bytes(first) > spare(free, [*live, (rest, 0)], self.e.slot_bytes(REPLY_STEP)):
+                raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
+            super().place(s, first, reuse, publish)
         finally:
             if tier is not None:
                 seen.update(host_entries=len(tier.entries), host_scan_s=round(tier.scan_s - before, 6))
-            s.admission = seen
+            s.admission, self.claim = seen, 0
         if not reuse:
             s.bounds = self._splits(s)
         s.whole = tuple(s.stops)
@@ -357,6 +428,15 @@ class PrefixOwner(_gemma.PrefixOwner):
         """The positions the slot's state holds, counted as the rows were fed (``Decoder``: ``s.fed``)."""
         return getattr(s, "fed", None)
 
+    def kv_usage(self) -> dict:
+        """Gemma's record, where ``available_tokens`` and its twins are what the rule leaves for a new request: one of at
+        most that many tokens, prompt and ``max_tokens``, is admitted now, and a longer one whose prompt and next two
+        ``REPLY_STEP`` fit. ``pauses``: how often a reply paused for pages so far."""
+        out = super().kv_usage()
+        tokens = max(0, spare(*self._bank(), self.e.slot_bytes(REPLY_STEP))) // self.e.token_bytes
+        return {**out, "available_tokens": tokens, "free_tokens_estimate": tokens,
+                "max_request_tokens": min(self.e.context_window, tokens), "pauses": self.pauses}
+
 
 state_at = _gemma.state_at                       # (the Gemma base's: an exact end's state is one row past it)
 
@@ -368,13 +448,26 @@ class HostTier(_gemma_host.HostTier):
     refused pin lowered the capacity to what was pinned before this tier is built) in the arena's chunks. A run that
     fits no free span of one chunk evicts.
 
-    Eviction is value-aware by servability: an entry spilled while its slot still keeps, in VRAM, a point extending
-    its longest point (a ladder's spare point or a point past ``keep``: the chain's end stays resident, so a
-    returning conversation resumes from VRAM, not from it) is partial while those VRAM points stay kept
-    (``_partial``); any other entry (a whole evicted chain, ``prefixes.evict`` or the shutdown persist; the points a
-    resume in place rewrites; a partial entry whose chain end has since left VRAM) is the only copy a returning
-    conversation can restore: whole. Any spill evicts partial entries before whole ones (each class by value); a
-    partial spill evicts only whole entries worth less than it.
+    Eviction (docs/components/deepseek-v41-prefix-cache.md, "What leaves host memory first"). A copy is worth the
+    tokens of its longest point over the seconds since its conversation was last used (``_worth``): a conversation of
+    N tokens lasts N / n times as long as one of n, so a stream of short ones does not soon displace a long one. Neither
+    the reuse count nor a half-life takes part: a sub-agent's fifty quick turns say nothing about its next one. A spill
+    that finds no free run takes victims in five classes, the lowest worth first in each (``_victims``):
+
+      1. superseded copies: another entry of the same principal holds their longest point as a prefix of a longer
+         one, or of an equal one spilled later (``_holds``; at a restart found anew for the whole table). Every turn
+         leaves one behind, and every use of the conversation refreshes it with the newest copy. (By text alone: the
+         longer entry may keep no point that a prompt returning to the shorter one can resume from, as a fork's does);
+      2. other partial or stale ones: VRAM holds the conversation. Partial: spilled while its slot still kept a point
+         extending its longest point (a ladder's spare point or a point past ``keep``), until those VRAM points are
+         gone (``_partial``). Stale: a restore gave its points back to VRAM (Gemma's ``restore``); its rows still
+         save the conversation's next spill writing them again;
+      3. partial ones that hold a pinned point (``prefix_pins``);
+      4. the other unpinned ones: a returning conversation's only copy;
+      5. the other pinned ones.
+
+    A partial spill takes of class 4 only copies worth less than it, and none of class 5. Of the victims whose blocks
+    would make the run, only those with blocks inside it are evicted, and none when no run comes of it (``_evict``).
 
     Unlike Gemma 4's, it restores an exact repeat's end only it holds even below ``MIN_GAIN``
     (``prefixes._restore_host``): live 2026-12-09 on 8xV100, an exact repeat after a restart took 0.054 s from host
@@ -383,22 +476,6 @@ class HostTier(_gemma_host.HostTier):
     A bounded persisted image (``--kv-persist-max-bytes`` below the tier) keeps the most recently used conversations
     (``export_recent_first``): kered59's production choice (PR #86), where a returning user matters more than a long
     idle session's past reuse.
-
-    Idle retention (``--prefix-host-retain SECONDS``; 0, the default, turns it off and leaves every decision above
-    as it is). kered59's production (V100_HOST, several concurrent 100K-1M-token agent sessions, PR #86): an idle
-    conversation lost its only host copy after 5-20 minutes, its value (tokens x decayed recency) outbid by busier
-    chains' spills. With retention on, an entry is retained (``_retained``) while it is whole (``_partial`` false),
-    not stale, not superseded, its longest point at least ``retain_tokens`` long (``--prefix-host-retain-tokens``)
-    and used within the window (``_last_use``: the index's last use of that point, the one recency the tier's
-    values and the persisted image's order read; it survives a restart through the image's ``last_use_ms``). An
-    entry is superseded while another entry of its principal holds its longest point as a prefix of a longer one,
-    or of an equal one spilled later (a higher ``hid``): of a conversation's copies only the newest whole one is
-    retained (``_superseder``; at a restart recomputed for the whole restored table). A spill's victims: partial
-    entries, then unretained unpinned ones by value, then retained ones least recently used first
-    (``retain_evictions``), then pinned ones. Only a spill that would itself be retained (``_incoming_retained``:
-    whole, long enough, used within the window, held by no entry) reaches past the unretained entries; any other
-    spill that finds no room there is skipped (``retain_skipped``). Rank 0's clock decides (``prefix_index.clock``,
-    as pins); nothing is announced.
 
     Walks. A tier of 48 GiB holds about 3,000 entries, and every admission, kept prompt end and spill runs on the
     scheduler thread, which the decoding streams wait for. The owner's index therefore holds the entries' points by
@@ -410,15 +487,10 @@ class HostTier(_gemma_host.HostTier):
     exact_repeat_below_min_gain = True
     export_recent_first = True
 
-    def __init__(self, owner, capacity_bytes: int, *, retain=(RETAIN, RETAIN_TOKENS)) -> None:
+    def __init__(self, owner, capacity_bytes: int) -> None:
         super().__init__(owner, capacity_bytes)
         self._whole = True
-        self._incoming = 0.0                         # the spilling entry's value (``_place``)
-        self.retain, self.retain_tokens = retain     # idle retention (the class docstring); 0 s: off
-        self._incoming_retained = False              # the spilling entry would be retained (``_place``)
-        self._held_back = False                      # this spill's ``_place`` spared retained entries
-        self.retain_evictions = 0                    # victims that were retained entries
-        self.retain_skipped = 0                      # spills skipped because retained entries were spared
+        self._incoming = 0.0                         # the spilling entry's worth (``_victims``)
         self.scan_s = 0.0                            # host seconds of the walks over the entries (``scanning``)
         self._in_scan = False
         self._live: dict[int, dict] = {}             # hid -> entry: those without ``superseded``
@@ -451,46 +523,86 @@ class HostTier(_gemma_host.HostTier):
         if start is not None or k > max((blocks for _, blocks in self.arena.spans()), default=0):
             return start
         with self.scanning():
-            return self._make_room(k)
+            return self._evict(k, self._victims())
 
-    def _make_room(self, k: int) -> int | None:
-        """Evict entries until a run of ``k`` blocks is free (``_place``)."""
-        # Partial entries go first (pinned ones last among them), then: for a whole spill every other entry; for a
-        # partial spill only unpinned whole entries worth less than it (``_value``): its chain's end stays in VRAM,
-        # but that end may not serve from here (a reply end or an end resumed without its end), so a long
-        # conversation's only servable copy must not lose to a cheap one-shot session's whole chain. It never
-        # displaces a pinned whole entry (an active session's only copy). ``_partial`` reads only VRAM's kept points,
-        # which no eviction changes: the classes, like values and pins (``_order``), are read once.
-        order = self._order(self._evictable(self.entries))
-        kept_ids = {(id(k[1]), id(k[0])) for k in self.owner.kept}
-        partial = [item for item in order if self._partial(item[0], kept_ids)]
-        claimed = {id(item[0]) for item in partial}
-        rest = [item for item in order if id(item[0]) not in claimed and (
-            self._whole or not item[1] and item[2] < self._incoming)]
-        if self.retain > 0:
-            now = self._now()
-            kept = [item for item in rest if not item[1] and self._retained(item[0], now, kept=kept_ids)]
-            if kept:
-                # Idle retention (the class docstring): retained entries after every unretained unpinned one, least
-                # recently used first. A spill that would not itself be retained stops before them, and so before
-                # the pinned entries after them too (a victim order is never skipped over).
-                retained = {id(item[0]) for item in kept}
-                kept.sort(key=lambda item: self._last_use(item[0]))
-                loose = [item for item in rest if not item[1] and id(item[0]) not in retained]
-                if not self._incoming_retained:
-                    start = self._evict(k, partial + loose)
-                    self._held_back |= start is None
-                    return start
-                pinned = [item for item in rest if item[1]]
-                return self._evict(k, chain(partial + loose, self._counted(kept), pinned))
-        return self._evict(k, partial + rest)
+    def _victims(self) -> list:
+        """(entry, pinned) of every entry this spill may evict, in the order they go (the class docstring). Worth, pins
+        and ``_partial`` are read once: no eviction changes another entry's."""
+        entries = self._evictable(self.entries)
+        unpinned = {id(x) for x in self._unpinned(entries)}
+        kept = {(id(k[1]), id(k[0])) for k in self.owner.kept}
+        order = []
+        for x in entries:
+            pinned, worth = id(x) not in unpinned, self._worth(x)
+            if x["superseded"] is not None and not pinned:
+                rank = 1
+            elif x["stale"] or self._partial(x, kept):
+                rank = 3 if pinned else 2
+            else:
+                rank = 5 if pinned else 4
+            if self._whole or rank < 4 or rank == 4 and worth < self._incoming:
+                order.append((rank, worth, x, pinned))
+        order.sort(key=lambda item: item[:2])
+        return [(x, pinned) for _rank, _worth, x, pinned in order]
 
-    def _counted(self, kept):
-        """``kept`` (retained victims) as ``_evict`` takes them, lazily: each counted in ``retain_evictions`` as it is
-        evicted (``_evict`` stops at the first that makes room)."""
-        for item in kept:
-            self.retain_evictions += 1
-            yield item
+    def _evict(self, k: int, order) -> int | None:
+        """Make a run of ``k`` free blocks within one chunk: walk ``order`` on a copy of the block map until the blocks
+        that came free make one, then evict only the walked entries with blocks in it, their own or of an extent they
+        reference (an extent comes free with its last reference, so each of its holders was walked). Returns the run's
+        start, or None, nothing evicted, when all of ``order`` makes none. Each pinned victim counts a pin override."""
+        free, spans, refs, walked = bytearray(self.taken), self.arena.spans(), {}, []
+
+        def clear(part):
+            """``part``'s blocks are free; the start of the run of ``k`` they make with the free ones beside them, or
+            None."""
+            at, end = part["start"], part["start"] + part["blocks"]
+            free[at:end] = bytes(part["blocks"])
+            first, last = next((lo, lo + n) for lo, n in spans if lo <= at < lo + n)
+            left, right = max(first, free.rfind(1, first, at) + 1), free.find(1, end, last)
+            return left if (last if right < 0 else right) - left >= k else None
+
+        for entry, pinned in order:
+            walked.append((entry, pinned))
+            runs, extent = [clear(entry)], entry["extent"]
+            while extent is not None:
+                refs[extent["xid"]] = refs.get(extent["xid"], extent["refs"]) - 1
+                if refs[extent["xid"]]:
+                    break
+                runs.append(clear(extent))
+                extent = extent["parent"]
+            start = min((at for at in runs if at is not None), default=None)
+            if start is not None:
+                break
+        else:
+            return None
+        for entry, pinned in walked:
+            if any(x["start"] < start + k and start < x["start"] + x["blocks"] for x in self._pieces(entry)):
+                self._drop(entry)
+                self.counters["evictions"] += 1
+                if pinned:
+                    self.owner.prefix_pins.overrides += 1
+        return start
+
+    @staticmethod
+    def _pieces(entry):
+        """What holds ``entry``'s blocks: the entry (its snapshots) and each row extent of its chain."""
+        yield entry
+        extent = entry["extent"]
+        while extent is not None:
+            yield extent
+            extent = extent["parent"]
+
+    def _worth(self, entry) -> float:
+        """The tokens of ``entry``'s longest point per second since its conversation's last use."""
+        return self._per_idle_second(self._top(entry), self._last_use(entry))
+
+    def _per_idle_second(self, ids, last: float) -> float:
+        return len(ids) / max(1.0, self.owner.prefix_index.clock() - last)
+
+    def _value(self, entry) -> float:
+        """What the persisted image records (``export``; ``load`` reads 0 as its stale mark) and orders equally recent
+        entries by: 0 for a stale entry, else its worth."""
+        return 0.0 if entry["stale"] else self._worth(entry)
 
     def spill(self, points, principal) -> None:
         """Gemma's spill, its entry marked whole or partial (the class docstring)."""
@@ -501,25 +613,14 @@ class HostTier(_gemma_host.HostTier):
         above = tuple(k[0] for k in self.owner.kept
                       if k[1] is st and not any(k is p for p in points) and len(k[0]) >= len(top))
         self._whole = not above
-        self._incoming = len(top) * self.owner.prefix_index.weight(top, host=True)   # the new entry's ``_value``
-        if self.retain > 0:
-            # What the new entry's ``_retained`` will read: its longest point is the longest servable one.
-            servable = [k[0] for k in points if self._servable(k)]
-            longest = max(servable, key=len) if servable else None
-            with self.scanning():
-                self._incoming_retained = (longest is not None and self._whole
-                                           and self._retains(longest, self._use_of(longest), self._now())
-                                           and self._superseder(principal, self.next_id, longest) is None)
-        spills, skipped = self.counters["spills"], self.counters["spill_skipped"]
+        self._incoming = self._per_idle_second(top, self._use_of(top))      # the new entry's ``_worth``
+        spills = self.counters["spills"]
         try:
             super().spill(points, principal)
         finally:
             whole, self._whole = self._whole, True
-            held_back, self._held_back, self._incoming_retained = self._held_back, False, False
-        if held_back and self.counters["spill_skipped"] > skipped:
-            self.retain_skipped += 1
-        # (by the spills made: one that evicted entries may leave their count unchanged, and one skipped after it evicted
-        # the last entry leaves an older one there, whose marks are its own)
+        # (by the spills made: one that evicted entries may leave their count unchanged, and a skipped one leaves an
+        # older entry last, whose marks are its own)
         if self.counters["spills"] > spills:
             entry = self.entries[-1]
             entry["whole"] = whole
@@ -529,14 +630,15 @@ class HostTier(_gemma_host.HostTier):
 
     def _enter(self, entry) -> None:
         """A new table row: its points are the index's too, and the newest copy supersedes the older ones it holds."""
-        entry["top"] = self._top(entry)
+        entry["top"] = _gemma_host.HostTier._top(entry)
         entry["held"] = [self.owner.prefix_index.hold(ids, (entry, j)) for j, (ids, _meta) in enumerate(entry["points"])]
-        self._live[entry["hid"]] = entry
-        if self.retain > 0:
-            for x in list(self._live.values()):
-                if x is not entry and self._holds(entry, entry["top"], x["principal"], x["hid"], self._top(x)):
-                    self._supersede(x, entry)
-            self._supersede(entry, self._superseder_of(entry))
+        by = None
+        for x in list(self._live.values()):
+            if self._holds(entry, x):
+                self._supersede(x, entry)
+            elif by is None and self._holds(x, entry):
+                by = x
+        self._supersede(entry, by)
 
     def _supersede(self, x, by) -> None:
         """Record ``by`` as what supersedes ``x`` (None: nothing does)."""
@@ -584,49 +686,27 @@ class HostTier(_gemma_host.HostTier):
             return any((id(st), id(ids)) in kept for ids in above)
         return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
-    # ---- idle retention (the class docstring)
-    def _now(self) -> float:
-        return self.owner.prefix_index.clock()
-
     @staticmethod
     def _top(entry):
-        top = entry.get("top")                       # (/stats may read an entry before ``_enter`` set it)
-        return _gemma_host.HostTier._top(entry) if top is None else top
-
-    def _retains(self, top, last: float, now: float) -> bool:
-        """Whether a whole, live, unsuperseded entry with longest point ``top`` last used at ``last`` is retained."""
-        return self.retain > 0 and len(top) >= self.retain_tokens and now - last < self.retain
-
-    def _retained(self, entry, now: float, *, peek: bool = False, kept=None) -> bool:
-        """Whether idle retention protects ``entry`` (``peek``: a reading on another thread, ``_last_use``; ``kept``:
-        ``_partial``'s)."""
-        return (self.retain > 0 and not entry["stale"] and not entry.get("superseded") and not self._partial(entry, kept)
-                and self._retains(self._top(entry), self._last_use(entry, peek=peek), now))
+        return entry["top"]
 
     @staticmethod
-    def _holds(entry, top, principal, hid, other) -> bool:
-        """Whether ``entry`` (its longest point ``top``) holds ``other``, the longest point of entry ``hid`` of
-        ``principal``, as a prefix of a longer point, or of an equal one spilled later (a higher ``hid``: ids are
-        allocated in spill order, and the persisted image keeps them). Never both ways, so of equal copies exactly the
-        newest is unsuperseded. A three-token filter before the full compare (array slices: a 1M-token chain compares
-        in a few milliseconds)."""
-        if principal != entry["principal"]:
-            return False
+    def _holds(entry, x) -> bool:
+        """Whether ``entry`` holds the longest point of ``x``, an entry of the same principal, as a prefix of its own
+        longest point, or as an equal one spilled later (a higher ``hid``: ids are allocated in spill order, and the
+        persisted image keeps them). Never both ways, so of equal copies exactly the newest is unsuperseded. Three
+        tokens are compared before all (array slices: a 1M-token chain compares in a few milliseconds)."""
+        top, other = entry["top"], x["top"]
         m, n = len(other), len(top)
-        if m > n or m == n and hid > entry["hid"] or not m:
+        if m > n or m == n and x["hid"] >= entry["hid"] or not m or other[m - 1] != top[m - 1]:
             return False
-        if other[0] != top[0] or other[m - 1] != top[m - 1] or other[m // 2] != top[m // 2]:
-            return False
-        return top[:m] == other
-
-    def _superseder(self, principal, hid, other, skip=None):
-        """An entry but ``skip`` that nothing supersedes and that holds ``other`` (``_holds``), or None."""
-        return next((e for e in self._live.values()
-                     if e is not skip and self._holds(e, self._top(e), principal, hid, other)), None)
+        return (x["principal"] == entry["principal"] and other[0] == top[0] and other[m // 2] == top[m // 2]
+                and top[:m] == other)
 
     def _superseder_of(self, x):
-        """What ``x["superseded"]`` records: an entry holding ``x``'s longest point, or None."""
-        return self._superseder(x["principal"], x["hid"], self._top(x), x)
+        """What ``x["superseded"]`` records: an entry that nothing supersedes and that holds ``x`` (``_holds``), or
+        None."""
+        return next((e for e in self._live.values() if self._holds(e, x)), None)
 
     def _drop(self, entry) -> None:
         super()._drop(entry)
@@ -642,36 +722,18 @@ class HostTier(_gemma_host.HostTier):
             self._supersede(x, self._superseder_of(x))
 
     def record(self) -> dict:
-        """The base record, plus the pinned bytes and idle-retention readings. The one-copy tier (``shared``: true)
-        names its bytes without ``_per_rank``: one copy every rank maps, held once on the host."""
+        """The base record, plus the pinned bytes. The one-copy tier (``shared``: true) names its bytes without
+        ``_per_rank``: one copy every rank maps, held once on the host."""
         out = super().record()
         out["pinned_bytes_per_rank"] = self.arena.pinned
-        if self.retain > 0:
-            # Read on the /stats thread: a snapshot of the entry list, no index writes (``peek``); extents shared by
-            # retained chains count once.
-            now, seen, blocks = self._now(), set(), 0
-            held = [(x, self._last_use(x, peek=True)) for x in list(self.entries)
-                    if self._retained(x, now, peek=True)]
-            for x, _last in held:
-                blocks += x["blocks"]
-                extent = x["extent"]
-                while extent is not None and id(extent) not in seen:
-                    seen.add(id(extent))
-                    blocks += extent["blocks"]
-                    extent = extent["parent"]
-            out.update(retain_seconds=self.retain, retain_tokens=self.retain_tokens, retained=len(held),
-                       retained_bytes_per_rank=blocks * BLOCK_BYTES,
-                       retained_tokens=sum(len(self._top(x)) for x, _last in held),
-                       retain_evictions=self.retain_evictions, retain_skipped=self.retain_skipped,
-                       retained_oldest_idle_s=round(max((now - last for _x, last in held), default=0.0), 1))
         if self.arena.shared is not None:
             out = {k.removesuffix("_per_rank"): v for k, v in out.items()}
             out["shared"] = True
         return out
 
     def load(self, meta) -> None:
-        """The base tier's restore; every restored entry is whole (nothing is in VRAM now). With idle retention, the
-        restored table's superseded copies are found anew (a function of the table alone: no load order decides)."""
+        """The base tier's restore; every restored entry is whole (nothing is in VRAM now), and the table's
+        superseded copies are found anew (a function of the table alone: no load order decides)."""
         super().load(meta)
         for entry in self.entries:
             entry["whole"] = True
@@ -695,6 +757,10 @@ class SlotState:
         self.unsettled = False          # shared: spills whose copies no ``_settle`` has followed yet (equal on every rank)
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
+        # A slot's state in the order a snapshot holds it: every tensor as [slots, bytes]. Graphs hold their addresses.
+        state = [*self.pool.rings, *(tensor for _, c2 in sorted(target.c2.items()) for tensor in (c2.partial, c2.committed)),
+                 target.hash_state.history]
+        self.state = [tensor.view(len(tensor), -1).view(torch.uint8) for tensor in state]
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
         self.raw = snapshot_bytes(ring_bytes, len(target.c2))
         self.pages = -(-self.raw // self.pool.layout.page_bytes)     # pool pages per snapshot
@@ -727,12 +793,7 @@ class SlotState:
 
     # ---- slot state
     def _parts(self, slot: int) -> list:
-        t = self.target
-        parts = [ring[slot] for ring in self.pool.rings]
-        for layer in sorted(t.c2):
-            parts += [t.c2[layer].partial[slot], t.c2[layer].committed[slot]]
-        parts.append(t.hash_state.history[slot])
-        return [p.reshape(-1).view(torch.uint8) for p in parts]      # views of the live tensors
+        return [rows[slot] for rows in self.state]                   # views of the live tensors
 
     def _index(self, pages) -> torch.Tensor:
         """``pages`` on the device, as an index, without waiting for the device: at four bytes a page a full window's
@@ -747,10 +808,8 @@ class SlotState:
         return buf
 
     def _unpack(self, slot: int, buf: torch.Tensor) -> None:
-        at = 0
-        for part in self._parts(slot):
-            part.copy_(buf[at:at + part.numel()])
-            at += part.numel()
+        parts = self._parts(slot)
+        torch._foreach_copy_(parts, buf[:self.raw].split([part.numel() for part in parts]))      # one launch
 
     def snap(self, slot: int, pos: int, sid: int) -> None:
         """Keep ``slot``'s state (at a forward boundary, position ``pos``) in fresh pool pages."""

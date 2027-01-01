@@ -25,6 +25,7 @@ from providerone.server.cancellation import RequestCancelled
 from providerone.server.errors import CONTEXT_LIMIT, RequestError, refusal
 from providerone.server.messages import validate_modalities
 from providerone.server.probabilities import TokenBytes, probability_options
+from providerone.server.request_body import loads
 from providerone.server.request_ids import new_request_id
 from providerone.server.request_options import (
     PENALTY_FIELDS, drop_penalties, effort_aliases, fixed_thinking, heard_effort, parse_numbers, thinking_fields,
@@ -1000,6 +1001,10 @@ class App:
                     raise RequestError(f"{name} must be an integer token count") from exc
         return max(1, int(body.get("max_tokens") or body.get("max_completion_tokens") or self.max_tokens))
 
+    def chat_body(self, raw: bytes) -> Any:
+        """A chat's or ``/tokenize``'s request body, parsed (``LongChats``; host payload credits pay for a whole parse)."""
+        return loads(raw) if getattr(self, "host_payload_pool", None) is not None else self._prompt_reuse.chats.loads(raw)
+
     def _prepare(self, body: dict[str, Any], chat: bool, *, for_generation=True,
                  add_generation_prompt: bool = True) -> PreparedRequest:
         holder = [None]
@@ -1241,7 +1246,8 @@ class App:
             key, state = PromptReuse.key(self.template, messages=messages, tools=tools, thinking=thinking,
                                          kwargs=[kwargs, images] if images else kwargs,
                                          add_generation_prompt=add_generation_prompt,
-                                         max_render_bytes=getattr(self, "render_budget_bytes", None))
+                                         max_render_bytes=getattr(self, "render_budget_bytes", None),
+                                         chats=store.chats)
         if key is not None:
             made = store.get(key, owners)
             if made is not None:

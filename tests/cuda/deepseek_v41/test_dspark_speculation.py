@@ -196,6 +196,7 @@ def test_captured_target_verify_uses_snapshots_before_h64_writes():
     target.hc_pre0 = torch.eye(1, 4, device=DEVICE)
     target.w = SimpleNamespace(layers=tuple(range(layers)))
     target.engram_trace = None
+    target._engram_ahead = lambda *_: None      # the fixture has no Engram layer
     target.c = SimpleNamespace(sum=lambda x: x, sum_half=lambda x: x)
     target._norm = lambda x, weight: x if weight is None else rms_norm(x, weight, 1e-6)
     target._linear = lambda x, weight: x if weight is None else weight(x)

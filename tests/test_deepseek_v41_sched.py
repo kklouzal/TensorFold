@@ -179,7 +179,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     t.compressed_rope, t.window_rope, t.native_hc = "compressed", "window", False
     t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
-    t.engram_layer = lambda ly, hidden, hashes, valid, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
+    t.engram_layer = lambda ly, hidden, hashes, valid, shared, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
     return t, log
 
 
@@ -189,7 +189,7 @@ def _run(t, stops):
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
     st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
-          "half": None, "next": 0, "result": None,
+          "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [6] * len(t.w.layers)}
     for stop in stops:
         t.layers(st, stop)
@@ -222,7 +222,7 @@ def test_marks_time_each_unit(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
     st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
-          "mix": None, "half": None, "next": 0, "result": None,
+          "mix": None, "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [2] * 2}
     marks = []
     t.layers(st, 1, marks)
@@ -261,7 +261,7 @@ def _decoder(units=8, streams=1):
 
 
 def _prompt(background=False):
-    return SimpleNamespace(background=background, done=False)
+    return SimpleNamespace(background=background, done=False, waiting=False)
 
 
 def test_a_cut_without_decoding_streams_leaves_room_for_the_next_prompt():
@@ -306,7 +306,7 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     covered = [i for s in shards for i in range(s.first, s.first + s.rows)]
     assert covered == list(range(tokens))
     send = shards[0].send(2, "cpu")
-    assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float32 and not send[tokens:].any()
+    assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float16 and not send[tokens:].any()
 
 
 def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
@@ -348,17 +348,158 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
     t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
     t.scratch = object()
-    t.c = SimpleNamespace(gather=lambda x: x, world=object())
+    t.c = SimpleNamespace(gather_rank_major=lambda x: x[None], world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
     hidden = torch.zeros(shard.rows, 4, h)
     ly = SimpleNamespace(index=1, engram_wkv=None, engram_q=None, engram_k=None)
-    t.engram_layer(ly, hidden, hashes, step.valid, shard)
+    t.engram_layer(ly, hidden, hashes, step.valid, {}, shard)
     rows = torch.arange(shard.first, shard.first + shard.rows)
     assert seen["hidden"] == (shard.rows, 4, h)
     assert torch.equal(seen["projected"][:, 0], rows.half())
     assert torch.equal(seen["valid"], step.valid[rows])
+
+
+@pytest.mark.parametrize("rows", [3, 6, 24, 64])
+def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monkeypatch, rows):
+    """A whole forward's Engram work: every read of a buffer comes after its write by stream order, forks and joins; no
+    exchange leaves the forward's stream; the gates take the values of the path without shared_stream."""
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import engram as kengram
+
+    class Stream:           # ``seen``: the launches that are done before the stream's next one
+        def __init__(self):
+            self.seen = set()
+
+        def wait_stream(self, other):
+            self.seen |= other.seen
+
+    main, side = Stream(), Stream()
+    where, launches, written, gated = [main], [], {}, []
+
+    class On:
+        def __init__(self, stream):
+            self.stream = stream
+
+        def __enter__(self):
+            where.append(self.stream)
+
+        def __exit__(self, *exc):
+            where.pop()
+
+    def launch(name, *reads, writes=None):
+        """One launch: it needs the last write of what it reads, and every earlier use of what it writes."""
+        stream = where[-1]
+        for tensor in reads:
+            assert written[tensor][0] in stream.seen, name
+        if writes is not None:
+            assert set(written.get(writes, ())) <= stream.seen, name
+            written[writes] = [len(launches)]
+        for tensor in reads:
+            written[tensor].append(len(launches))
+        stream.seen.add(len(launches))
+        launches.append((name, "side" if stream is side else "main"))
+
+    class Engram:
+        def lookup(self, hashes, channel, out, comm=None, raw=None):
+            launch(f"shared{channel}" if comm is not None else f"lookup{channel}", "hashes", writes="rows")
+            return out.copy_(hashes[:, channel, :1].to(out.dtype).expand_as(out))
+
+    def project(layer, out):
+        def run(x):
+            launch(f"project{layer}", "rows", writes=out)
+            return [x * layer]
+        return run
+
+    def gather(part):
+        launch("gather", part_name[0])
+        return part[None]
+
+    def gate(hidden, projected, q, k, valid, inplace=False):
+        gated.append(projected.clone())
+        return hidden
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: where[-1])
+    monkeypatch.setattr(torch.cuda, "stream", On)
+    monkeypatch.setattr(kengram, "apply_engram_gate", gate)
+    t = object.__new__(T.Target)
+    t.g, t.engram, t.shared_stream = SimpleNamespace(engram_layers=(1, 14)), Engram(), side
+    t.c = SimpleNamespace(gather_rank_major=gather, world=object())
+    t.engram_rows = torch.empty(127, 6, dtype=torch.float16)
+    t.engram_projections = {1: project(1, "part1"), 14: project(14, "part14")}
+    t._linear = lambda x, group: group(x)[0]
+    hashes, hidden = torch.arange(rows * 48).view(rows, 2, 24), torch.zeros(rows, 4, 4)
+
+    def forward(ahead):
+        shared = {"engram": (hashes, {})} if ahead else {}
+        launch("hash", writes="hashes")
+        for i in range(16):
+            if i in (1, 14):
+                part_name[:] = [f"part{i}"]
+                ly = SimpleNamespace(index=i, engram_wkv=t.engram_projections[i], engram_q=None, engram_k=None)
+                t.engram_layer(ly, hidden, hashes, None, shared)
+            if ahead:
+                t._engram_ahead(i, *shared["engram"])
+            launch(f"attention{i}")
+            side.wait_stream(main)      # moe's fork and join
+            main.wait_stream(side)
+        assert not ahead or not shared["engram"][1]
+
+    part_name = []
+    forward(False)
+    want, launched = list(gated), [n for n, _ in launches]
+    assert all(where == "main" for _, where in launches)
+    gated.clear()
+    launches_before = len(launches)
+    forward(True)
+    assert len(want) == len(gated) == 2 and all(map(torch.equal, gated, want))
+    ran = launches[launches_before:]
+    assert all((where == "side") == name.startswith(("lookup", "project")) for name, where in ran)
+    order = [n for n, _ in ran]
+    beside = lambda name: next(n for n in order[order.index(name):] if n.startswith("attention"))
+    alone = rows <= T.ENGRAM_AHEAD_ROWS[0]
+    for channel, (layer, (reads, projects)) in enumerate(zip((1, 14), T.ENGRAM_AHEAD, strict=True)):
+        assert reads <= projects < layer
+        assert beside(f"project{layer}") == f"attention{projects}"
+        assert beside(f"lookup{channel}" if alone else f"shared{channel}") == f"attention{reads if alone else projects}"
+    assert sorted(n.replace("shared", "lookup") for n in order) == sorted(n.replace("shared", "lookup") for n in launched)
+
+
+@pytest.mark.parametrize("tokens, frame, ahead", [
+    (2, "ordinary", False), (3, "ordinary", True), (64, "ordinary", True), (65, "ordinary", False),
+    (2, "verify", False), (3, "verify", True), (6, "verify", True), (7, "verify", False), (23, "verify", False),
+    (24, "verify", True), (32, "verify", True), (32, "prompt", False), (32, "w576", False)])
+def test_engram_rows_are_ahead_only_in_the_graphs_frames_that_fork_every_moe(monkeypatch, tokens, frame, ahead):
+    from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.kernels import band
+
+    monkeypatch.setattr(band, "spec_valid", lambda valid, *_: valid)
+    t = object.__new__(T.Target)
+    t.g, t.w, t.slots, t.device = SimpleNamespace(hidden=2, hc=4), SimpleNamespace(rank=0, layers=[None]), 5, "cpu"
+    t.native_hc, t.rotor_cache, t.engram_trace, t.hc_pre0 = False, None, None, torch.eye(1, 4)
+    hashes = object()
+
+    class Hashes:
+        def __call__(self, *_, **__):
+            return hashes
+
+        def commit_all(self, *_):
+            pass
+
+    t.hash_state = Hashes()
+    t.embed = lambda ids: torch.zeros(len(ids), 2, dtype=torch.float16)
+    spec = SimpleNamespace(validate_step=lambda *_: None, snapshot_hash=lambda *_: None) if frame == "verify" else None
+    rows = torch.arange(tokens)
+    step = T.Step(ids=rows, positions=rows, valid=rows >= 0, token_req=rows.int(), qsl=rows.int(), qsl_cpu=[],
+                  num_reqs=tokens, req_slot=rows.int(), block_table=rows, decode_index=None, spec=spec,
+                  prefill=[(0, 0, tokens, tokens - 1)] if frame == "prompt" else [],
+                  single_token_slots=frame in ("ordinary", "w576"),
+                  round_w576_routed=torch.zeros(1) if frame == "w576" else None)
+    shared = t.begin(step)["shared"]
+    assert ("engram" in shared) == ahead
+    if ahead:
+        assert shared["engram"] == (hashes, {})
 
 
 # ----------------------------------------------------------------------------------------------- the round timeline
@@ -376,8 +517,8 @@ class _Timeline:
         return self.gpu
 
 
-def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256):
-    """The real Decoder over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
+def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=256, kind="Decoder"):
+    """The real Decoder (engine.``kind``) over a fake engine: decode rounds of ``round_ms``, prompt units of ``unit_ms(rows)``."""
     from providerone.cuda import tp_rows
     from providerone.families.deepseek_v4.cuda import engine as E
     from providerone.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, ChunkCosts, PromptTurns, RoundCosts
@@ -412,6 +553,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
             self.units, self.graphs, self.layer_marks, self.image_features = units, SimpleNamespace(sizes=(1, 2, 4)), None, None
             self.spent = {}                         # slot -> ms of its prompt work
             self.chunks, self.ran = {}, []          # slot -> [rows of each unit, next unit] of a paused chunk; every group
+            self.device = []                        # in launch order: "batch", or a group's slot
 
         def free_device_bytes(self):
             return 1 << 30
@@ -419,6 +561,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
         def _units(self, slot, stop):
             rows, at = self.chunks[slot]
             self.ran.append((slot, at, stop))
+            self.device.append(slot)
             events = None
             if self.layer_marks is not None:
                 events = [Event()]
@@ -437,8 +580,9 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
             del self.chunks[slot]
             return Logits()
 
-        def step(self, entries, ids, logits_rows, flags=0, *, sample=None, after=None):
+        def step(self, entries, ids, logits_rows, flags=0, *, sample=None, after=None, tap_from=None):
             if flags & E.F_COMPACT:
+                self.device.append("batch")
                 clock.run(round_ms)
                 return ("packet", None, None)
             stop = flags & 0xFFFF
@@ -457,7 +601,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
     monkeypatch.setattr(E, "time", SimpleNamespace(perf_counter=lambda: clock.now / 1e3))
     monkeypatch.setattr(torch.cuda, "Event", Event)
     monkeypatch.setattr(tp_rows, "greedy_tokens", lambda packet, n: [(7, None)] * n)
-    d = object.__new__(E.Decoder)
+    d = object.__new__(getattr(E, kind))
     d.device_free_min = None
     d.e = Engine()
     d.decode_math = 0                           # Stock Decoder.__init__ mode.
@@ -482,11 +626,13 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
 class _Stream:
     def __init__(self, sid, rows, count, clock):
         self.sid, self.slot, self.prompt, self.count, self.bounds, self.clock = sid, sid, [1] * rows, count, [], clock
-        self.whole = ()
+        self.whole, self.cached = (), 0
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
         self.done, self.stop_eos, self.out, self.times = False, False, [], []
+        self.cancel, self.draft_seed, self.waiting = None, True, False
+        self.st, self.claim = SimpleNamespace(capacity=rows + count), rows + count      # its whole claim (``reply_pages``)
         self.fill_started = self.started = self.ready = self.first_taken = 0.0    # Stream's prefill timeline
         self.prefill_device_s = self.prefill_marks = self.prefill_gpu = None
 
@@ -501,6 +647,42 @@ class _Stream:
 
     def counted(self, rows):
         pass
+
+
+def _drafting_decoder(monkeypatch, unit_ms, verify_ms=30.0, **options):
+    """``_timeline_decoder`` with drafts: verify vectors of ``verify_ms`` that keep three tokens a stream, run ahead beside no
+    prompt, and are read before any later group is launched."""
+    from providerone.families.deepseek_v4.cuda.schedule import RoundCosts
+    d, clock = _timeline_decoder(monkeypatch, unit_ms, kind="LoadAdaptiveDraftDecoder", **options)
+    d.draft_bypass_width, d.draft_fill_bypass_width, d.draft_bypass_rounds = 13, 6, 0
+    d.verifies, d._draft_round_ms = RoundCosts(), None
+    d.e._draft_verify, d.e.prompt_rows, d.e.settle_draft = SimpleNamespace(bucket=12), 8192, lambda: None
+    unread, units = [], d.e._units
+
+    def group(slot, stop):
+        assert not unread, "a prompt group was queued behind a verify whose result was not read"
+        return units(slot, stop)
+
+    def launch(live, entries=None):
+        d.e.device.append("batch")
+        unread.append(SimpleNamespace(live=live, depth=5, end=clock.run(verify_ms)))       # the drafter's own drafts alone
+        return unread[-1]
+
+    def collect(vector):
+        assert unread.pop(0) is vector
+        clock.now = max(clock.now, vector.end)
+        lanes = [s for s in vector.live if not s.done]
+        for s in lanes:
+            s.take([7] * min(3, s.count - len(s.out)))
+        return [s for s in lanes if s.done]
+
+    d.e._units, d._launch_vector, d._collect_vector = group, launch, collect
+    d._launch_vector_ahead = lambda vector: launch(vector.live)
+    d._can_run_ahead_vector = lambda vector: (d.finishing is None and d.inflight is None and (not d.filling or d._held())
+                                              and list(vector.live) == [s for s in d.streams.values() if not s.done])
+    d._mask = d._restart_windows = lambda _: None
+    d._draft_entry, d._draft_rows = lambda s: (s.slot, 0, 0), lambda live: 0
+    return d, clock
 
 
 def _serve(d, streams):
@@ -534,12 +716,32 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
 
     cancelled = _Stream(1, 1, 2, clock)
     d.filling.append(cancelled)
+    d.grouped = True                            # behind another prompt's group: its own ends the round
     d.round()
     assert d.inflight is not None and last_graph_slot == cancelled.slot
     assert d.cancel([cancelled]) == [cancelled]
 
     _serve(d, [])
     assert decoding.out == [7] * decoding.count and cancelled.out == []
+
+
+def test_a_chunk_behind_one_that_left_rows_out_says_so(monkeypatch):
+    from providerone.families.deepseek_v4.cuda import engine as E
+
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0)
+    step, seen = d.e.step, []
+
+    def chunk(entries, ids, logits_rows, flags=0, *, sample=None, after=None):
+        if not flags & E.F_COMPACT:
+            seen.append((entries[0][1], after, bool(flags & E.F_GAP)))
+        return step(entries, ids, logits_rows, flags, after=after)
+
+    d.e.step = chunk
+    s = _Stream(0, 2300, 1, clock)
+    s.pos = s.cached = 300                                    # resumed: whole rings
+    s.bounds, s.whole = [800, 1300, 1700], (1300,)            # the state serves at 1,300 and at the end
+    _serve(d, [s])
+    assert seen == [(300, 500, False), (800, 0, True), (1300, 600, False), (1700, 0, True)]
 
 
 def test_a_prompt_reports_its_whole_gpu_time_and_wall_span_when_its_first_token_is_taken(monkeypatch):
@@ -647,12 +849,13 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
-                                      ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41)
+    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores,
+                                      ds41_lattice_moe, ds41_pool_scores, ds41_route, ds41_sparse_attention,
+                                      onecat_ds41)
     from providerone.families.deepseek_v4.cuda import engine as E
     from providerone.families.deepseek_v4.cuda.kernels import attention_ops
-    for module in (ds41_gate, ds41_hc, ds41_index_scan, ds41_index_scores, ds41_lattice_moe, ds41_pool_scores,
-                   ds41_route, ds41_sparse_attention, onecat_ds41):
+    for module in (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+                   ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
     monkeypatch.setattr(attention_ops, "warm_rank_in_blocks", lambda device: None)
     monkeypatch.setattr(torch.cuda, "synchronize", lambda: None)
@@ -701,6 +904,160 @@ def test_generate_takes_only_in_vocabulary_python_int_ids_and_hands_submit_one_t
     for bad in ([], [0, 10], [-1], [1 << 64], [0, True], [np.int64(3)], [1.0], "abc", None):
         with pytest.raises(ValueError, match="nonempty list of in-vocabulary prompt token IDs"):
             engine.generate(bad, 1, None, lambda ids: None)
+
+
+# ------------------------------------------------------------------------------ a prompt that arrives beside replies
+
+def _replies(d, clock, count, tokens, first=1000):
+    """``count`` streams that decode, a few rounds after the last of them began."""
+    replies = [_Stream(first + i, 64, tokens, clock) for i in range(count)]
+    d.filling += replies
+    while not all(s.out for s in replies):
+        d.round()
+    for _ in range(5):
+        d.round()
+    return replies
+
+
+def _gaps(s):
+    return [b - a for a, b in zip(s.times, s.times[1:])]
+
+
+@pytest.mark.parametrize("rows", (512, 4096))
+@pytest.mark.parametrize("decoder,replying,batch", ((_timeline_decoder, 2, 20.0), (_drafting_decoder, 2, 30.0),
+                                                  (_drafting_decoder, 14, 20.0)))      # 14: rounds without drafts
+def test_an_arriving_prompts_first_group_goes_before_the_next_batch(monkeypatch, decoder, replying, batch, rows):
+    """Its first token comes one batch sooner than behind that batch, whether its chunk runs in one group or in several;
+    the replies wait for one group and one batch as before, and get the same tokens."""
+    from providerone.families.deepseek_v4.cuda.engine import Decoder
+
+    def arrive():
+        d, clock = decoder(monkeypatch, lambda rows: 40.0 * rows / 4096)
+        replies = _replies(d, clock, replying, 200)
+        assert not d.grouped
+        launched, arrived = len(d.e.device), clock.now
+        prompt = _Stream(1, rows, 5, clock)
+        _serve(d, [prompt])
+        assert all(s.out == [7] * 200 for s in replies)
+        return (d.e.device[launched:], prompt.first_taken * 1e3 - arrived, prompt.fill_started * 1e3 - arrived,
+                max(gap for s in replies for gap in _gaps(s)))
+
+    device, first, waited, gap = arrive()
+    monkeypatch.setattr(Decoder, "_leads", lambda self: False)
+    behind, first_behind, waited_behind, gap_behind = arrive()
+    assert device[0] == 1 and behind[0] == "batch" and device.count(1) == behind.count(1) == (1 if rows == 512 else 3)
+    assert first_behind - first == pytest.approx(batch, abs=2.0)
+    assert waited <= waited_behind and gap <= max(gap_behind, 175.0) + 2.0
+
+
+@pytest.mark.parametrize("decoder", (_timeline_decoder, _drafting_decoder))
+def test_an_arriving_prompts_first_group_leaves_room_for_the_batch_behind_it(monkeypatch, decoder):
+    """It is cut before the batch of its gap has run: from the measured rounds of these streams, drafted or not."""
+    drafting = decoder is _drafting_decoder
+    options = {"verify_ms": 80.0} if drafting else {"round_ms": 80.0}
+    d, clock = decoder(monkeypatch, lambda rows: 10.0, units=32, **options)
+    replies = _replies(d, clock, 3, 400)
+    costs, bucket = (d.verifies, 3) if drafting else (d.rounds, 4)
+    assert costs.ms[bucket] == pytest.approx(80.0, abs=0.5)
+    began = len(d.e.ran)
+    for s in replies:
+        del s.times[:-1]
+    _serve(d, [_Stream(1, 64, 2, clock)])
+    assert d.e.ran[began] == (1, 0, 8)              # 32 units of 10 ms in four groups: at most 175 - 80 ms each
+    assert max(gap for s in replies for gap in _gaps(s)) <= 175.0
+
+
+@pytest.mark.parametrize("decoder", (_timeline_decoder, _drafting_decoder))
+def test_a_cancelled_prompts_group_still_counts_for_the_replies_gap(monkeypatch, decoder):
+    """The group of a prompt whose client left runs on: one that arrives in the same gap waits behind the next batch."""
+    d, clock = decoder(monkeypatch, lambda rows: 40.0 * rows / 4096)
+    d._release_tower_handles = lambda s: None
+    _replies(d, clock, 2, 200)
+    gone = _Stream(1, 8192, 2, clock)
+    d.filling.append(gone)
+    d.round()
+    assert d.cancel([gone]) == [gone] and not d.paused and d.grouped
+    launched = len(d.e.device)
+    _serve(d, [_Stream(2, 512, 2, clock)])
+    assert d.e.device[launched:launched + 2] == ["batch", 2]
+
+
+@pytest.mark.parametrize("decoder", (_timeline_decoder, _drafting_decoder))
+@pytest.mark.parametrize("seed", range(6))
+def test_replies_never_wait_for_two_prompt_groups_whatever_arrives_or_leaves(monkeypatch, decoder, seed):
+    import random
+
+    rng = random.Random(seed)
+    d, clock = decoder(monkeypatch, lambda rows: max(1.0, 40.0 * rows / 4096), units=16)
+    d.costs.add([8192] * 16, [80.0] * 16)
+    d._release_tower_handles = lambda s: None
+    units, launches = d.e._units, []
+
+    def group(slot, stop):
+        launches.append((len(d.e.device), any(not s.done for s in d.streams.values())))
+        return units(slot, stop)
+
+    d.e._units = group
+    everyone, sid = [], 0
+    while sid < 60 or d.live():
+        for _ in range(rng.choice((0, 0, 0, 0, 1, 1, 2)) if sid < 60 else 0):
+            rows = rng.choice((1, 40, 300, 1500, 9000))
+            s = _Stream(sid, rows, rng.choice((1, 5, 40, 120)), clock)
+            s.bounds, s.background, s.draft_seed = [8192] if rows > 8192 else [], rng.random() < 0.2, rng.random() < 0.9
+            if rng.random() < 0.1:                          # an exact repeat: its kept logits, no group
+                s.pos, s.head = rows, type("Kept", (), {"t": 0.0, "__getitem__": lambda self, _: self})()
+            everyone.append(s)
+            d.filling.append(s)
+            sid += 1
+        if d.filling and rng.random() < 0.05:
+            d.cancel([rng.choice(d.filling)])
+        for s in d.round():
+            d.streams.pop(s.sid, None)
+    beside = [at for at, replying in launches if replying]
+    assert len(beside) > 20 and all(d.e.device[at - 1] == "batch" for at in beside)
+    assert all(s.out == [7] * s.count for s in everyone if s.out)
+    # one group of at most the gap less the round, the round, what one unit may add to a cut, and host work
+    assert max((gap for s in everyone for gap in _gaps(s)), default=0) <= 175.0 + 80.0 + 10.0
+
+
+@pytest.mark.parametrize("decoder,batch", ((_timeline_decoder, 20.0), (_drafting_decoder, 30.0)))
+def test_short_prompts_without_end_hold_up_neither_the_replies_nor_a_long_prompt(monkeypatch, decoder, batch):
+    """Each short prompt arrives as the last one ends, so each one's group goes first: the replies still get a batch for
+    every group, and a long prompt its share of the prompt time (``PASS_RATIO``)."""
+    from providerone.families.deepseek_v4.cuda.schedule import PASS_RATIO
+
+    d, clock = decoder(monkeypatch, lambda rows: max(1.0, 100.0 * rows / 8192), units=16)
+    d.costs.add([8192] * 16, [100.0] * 16)
+    replies = _replies(d, clock, 2, 100_000)
+    launched, began, sid = len(d.e.device), clock.now, 1
+    short = None
+    while sid < 60:                                         # one at a time, no other prompt
+        if short is None or short.out:
+            short = _Stream(sid, 1024, 1, clock)
+            d.filling.append(short)
+            sid += 1
+        for s in d.round():
+            d.streams.pop(s.sid, None)
+    device = d.e.device[launched:]
+    assert device[0] == 1 and device.count("batch") >= len(device) // 2
+    alone = (clock.now - began) / (sid - 1)
+    assert alone < 16 * 12.5 + 3 * batch + 10.0             # a prompt of 200 ms, in two groups
+
+    long = _Stream(0, 3 * 8192, 1, clock)
+    long.bounds, own = [8192, 16384], 3 * 16 * 100.0
+    d.filling.append(long)
+    launched, began = len(d.e.device), clock.now
+    while not long.out:
+        while sum(s is not long for s in d.filling) < 2:
+            d.filling.append(_Stream(sid, 1024, 1, clock))
+            sid += 1
+        for s in d.round():
+            d.streams.pop(s.sid, None)
+    device = d.e.device[launched:]
+    assert abs(device.count("batch") - (len(device) - device.count("batch"))) <= 1
+    groups = len(device) - device.count("batch")
+    assert clock.now - began < 1.15 * (1 + PASS_RATIO) * own + groups * (batch + 3.0)
+    assert max(gap for s in replies for gap in _gaps(s)) <= 175.0 + 10.0
 
 
 # ------------------------------------------------------------------------------------------ whose prompt runs next

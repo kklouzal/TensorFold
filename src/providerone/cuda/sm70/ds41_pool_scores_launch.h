@@ -9,10 +9,22 @@
 namespace ds41_pool_scores {
 
 constexpr int kDim = 128, kHeads = 32;   // index key width; all TP8 ranks' index heads of a row (8 groups of 4)
+constexpr int kWarps = 8;                // of one program
+constexpr int kBlock = 8;                // keys per candidate block
 
-// out[r, j] = the row's index score at candidate slot j; slots without a visible position are not written.
-cudaError_t launch(const __half* q, const __half* weights, const __half* keys, int64_t n_keys, const int32_t* candidates,
-                   int64_t candidate_stride, int block, const int64_t* positions, int ratio, __half* out,
-                   int64_t out_stride, int rows, int slots, cudaStream_t stream);
+struct Args {
+  const half* q;               // [rows, 32, 128]
+  const half* w;               // [rows, 32]
+  const half* keys;            // [n_keys, 128]
+  const int32_t* candidates;   // [rows, candidate_stride]: key blocks, -1 for none
+  const int64_t* positions;    // [rows]: a row sees the first (position + 1) / ratio keys
+  half* out;                   // [rows, out_stride]
+  int64_t n_keys, candidate_stride, out_stride;
+  int rows, blocks, ratio;
+  int rounds;                  // 64-key tiles per warp of a program
+};
+
+// out[r, 8 b + i] = row r's index score of key 8 candidates[r, b] + i; slots without a visible key are not written.
+cudaError_t launch(const Args& args, cudaStream_t stream);
 
 }  // namespace ds41_pool_scores

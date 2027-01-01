@@ -216,7 +216,13 @@ def test_expert_usage_snapshots_are_deltas_and_never_reset_the_counters():
 
 def test_add_halves_is_the_fp32_sum():
     a, b = (torch.randn(33, 5120, device=DEVICE) * 100).half(), torch.randn(33, 5120, device=DEVICE).half()
+    a[0, :4] = torch.tensor([65504.0, 2.0**-24, -0.0, 1.0])
+    b[0, :4] = torch.tensor([65504.0, 2.0**-24, -0.0, 2.0**-11])          # overflow, subnormals, -0, a tie
     assert torch.equal(bits(band.add_halves(a, b)), bits(a.float() + b.float()))
+    for refused in (dict(out=torch.empty(32, 5120, device=DEVICE)), dict(out=torch.empty(33, 5121, device=DEVICE)),
+                    dict(out=torch.empty(33, 5120, dtype=torch.float64, device=DEVICE))):
+        with pytest.raises(ValueError, match="add_halves writes"):
+            band.add_halves(a, b, **refused)
 
 
 @pytest.mark.skipif(INTERPRET, reason="the contract is CUDA ATen's mean reduction")
@@ -260,7 +266,7 @@ def test_layers_with_draft_taps_write_each_layer_column(sharded, skipped):
     local = shard.rows if sharded else tokens
     target.c = SimpleNamespace(world=SimpleNamespace(all_gather=lambda tap, out: out.copy_(tap.expand_as(out))))
     hidden = torch.randint(-64, 64, (local, 4, h), device=DEVICE).float()
-    st = {"next": 70, "hidden": hidden.clone(), "shard": shard, "skipped": skipped}
+    st = {"next": 70, "hidden": hidden.clone(), "residual": None, "shard": shard, "skipped": skipped}
     rows = torch.tensor([5, 0, 3], device=DEVICE)
     out = torch.full((3, len(DRAFT_TAP_LAYERS) * h), float("nan"), dtype=torch.float16, device=DEVICE)
     target.layers_with_draft_taps(st, 80, rows + skipped, out)
@@ -283,20 +289,30 @@ def test_spec_valid_is_the_mask_expression():
     assert got.dtype == torch.bool and torch.equal(got, want)
 
 
-@pytest.mark.parametrize("tokens", (1025, 1031))
-def test_shard_padded_sum_is_padded_plus_shared(tokens):
-    """Shard.padded_sum (prompt SP experts: routed + shared rows, FP32 padded send) is bitwise the former
-    widened copy of the routed rows plus the shared rows, zero rows past the tokens included."""
-    from providerone.families.deepseek_v4.cuda.target import Shard
+@pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
+@pytest.mark.parametrize("tokens", (81, 1025, 1031, 1032))
+def test_add_halves_scales_rounds_once_and_zeroes_the_rows_behind(tokens, routed_dtype):
+    """The send buffer of a prompt's experts (``Collectives.sum_parts_pair``) against NumPy's FP32 arithmetic and FP16
+    rounding: an eighth of the routed plus the shared rows, rounded once, and +0 up to a multiple of eight rows."""
+    import numpy as np
 
-    shard = Shard.of(tokens, 3, 8)
     g = torch.Generator().manual_seed(tokens)
-    routed = (torch.randn(tokens, 5120, generator=g) * torch.logspace(-6, 4, 5120)).clamp(-65504, 65504).half()
-    shared = (torch.randn(tokens, 5120, generator=g) * 50).half()
-    routed[0, :3] = torch.tensor([65504.0, -0.0, 2.0**-24])
-    shared[0, :3] = torch.tensor([65504.0, 0.0, -(2.0**-24)])
-    routed, shared = routed.to(DEVICE), shared.to(DEVICE)
-    want = torch.zeros(8 * shard.size, 5120, dtype=torch.float32, device=DEVICE)
-    want[:tokens] = routed.float()
-    want[:tokens] += shared
-    assert torch.equal(bits(shard.padded_sum(routed, shared)), bits(want))
+    sizes = torch.logspace(-7, 4.5, 5120)
+    routed = (torch.randn(tokens, 5120, generator=g) * sizes).clamp(-65504, 65504).to(routed_dtype)
+    shared = (torch.randn(tokens, 5120, generator=g) * sizes.flip(0)).clamp(-65504, 65504).half()
+    least, ulp = 2.0**-24, 2.0**-10
+    # Twice the largest FP16; both zeros; cancellation; scaled ties to even at 1, at the least normal number, between
+    # the subnormals and at half the least one; and the first value above such a half.
+    routed[0, :9] = torch.tensor([65504.0, -0.0, -0.0, least, 8.0, 8.0, 2.0**-11, 2.0**-21, 2.0**-22])
+    shared[0, :9] = torch.tensor([65504.0, -0.0, 0.0, -least, 4 * ulp, 12 * ulp, 2.0**-22, 2.0**-22, 0.0])
+    shared[1, :2] = torch.tensor([2.0**-22, -(2.0**-22)])
+    routed[1, :2] = torch.tensor([least, -least])
+    rows = -(-tokens // 8) * 8
+    want = np.zeros((rows, 5120), np.float16)
+    total = routed.numpy().astype(np.float32) + shared.numpy().astype(np.float32)
+    want[:tokens] = (total / np.float32(8)).astype(np.float16)
+    assert want[0, :9].tolist() == [16376.0, 0.0, 0.0, 0.0, 1.0, 1 + 2 * ulp, 2.0**-14, 2 * least, 0.0]
+    assert want[1, :2].tolist() == [least, -least] and np.isfinite(want).all()
+    out = torch.full((rows, 5120), float("nan"), dtype=torch.float16, device=DEVICE)
+    assert band.add_halves(routed.to(DEVICE), shared.to(DEVICE), out=out, scale=1 / 8) is out
+    assert np.array_equal(out.cpu().numpy().view(np.uint16), want.view(np.uint16))

@@ -1,22 +1,24 @@
 """DeepSeek-V4.1 routed experts of prompt rows: tensor-core GEMMs grouped by expert (SM70).
 
-One call: the routes are sorted by expert on the device; gate and up of every route run as one grouped GEMM; the clamped SwiGLU
-makes the FP16 hidden rows; down runs as the second GEMM; a token's output is the FP32 sum of its routes in top-k order,
-rounded to FP16. The GEMMs are TurboMind's sm70 kernels as 1Cat-vLLM forked them (sources, changes and licenses:
-ds41_lattice/NOTICE.txt), with ProviderOne's weight operand: the thread that multiplies a column loads that column's GGUF
-fields and decodes them in its registers (ds41_lattice/gguf_rows.cuh, turbomind/kernels/gemm/lattice_exact.h). So weights
-have no other form in memory, and a call needs no buffer but its rows.
+One call: one launch gives every route its place, grouped by expert, and a small one lists the GEMMs' tiles; gate and up of
+every route run as one grouped GEMM, whose last step is the clamped SwiGLU into the FP16 hidden rows; down runs as the second
+GEMM; a token's output is the FP32 sum of its routes in top-k order, rounded to FP16, plus the shared expert's row. The GEMMs
+are TurboMind's sm70 main loops as 1Cat-vLLM forked them (sources, changes and licenses: ds41_lattice/NOTICE.txt), with
+ProviderOne's weight operand: the thread that multiplies a column loads that column's GGUF fields and decodes them in its
+registers (ds41_lattice/gguf_rows.cuh, turbomind/kernels/gemm/lattice_exact.h). So weights have no other form in memory, and a
+call needs no buffer but its rows. A tile decodes its weights once, so many rows want high tiles; an expert's last tile has the
+lowest height that holds its rest. One launch has tiles of every height (ds41_lattice/ds41kern_tiles.cuh).
 
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's GGUF expert weights, FP16 x [M, 5120], int32 local ids in
-[0, E) and FP32 probabilities [M, 6]); the output is the same FP16 [M, 5120] partial. Gate, up and an ETP4 rank's down
-fragments lie in the order of ``ds41_expert_planes``; down at ETP2 and ETP1 is the whole GGUF blocks that cover the rank's
-input columns [left, left + intermediate). Ids are the caller's invariant (Target.moe), not validated here. Probability-0
-routes (experts of the other ranks) sort behind a sentinel expert and never enter the GEMMs. No host synchronization;
+[0, E) and FP32 probabilities [M, 6]). Gate, up and an ETP4 rank's down fragments lie in the order of
+``ds41_expert_planes``; down at ETP2 and ETP1 is the whole GGUF blocks that cover the rank's input columns [left,
+left + intermediate). A call takes up to 16,384 rows. Ids are the caller's invariant (Target.moe), not validated here.
+Probability-0 routes (experts of the other ranks) have the last places and never enter the GEMMs. No host synchronization;
 operands and tables must outlive current-stream completion.
 
-Numerics. Every weight is ggml's FP32 dequantized value rounded once to FP16. Gate and up leave their GEMM in FP32 into the
-SwiGLU (FP32), times the probability, rounded to FP16; down rounds to FP16 per route. An output's K order is the kernel's (no
-split) and the same for every tile height, so outputs do not depend on ``TILES``. (The FP16 decode arithmetic of the
+Numerics. Every weight is ggml's FP32 dequantized value rounded once to FP16. The FP32 sums of gate and up go into the SwiGLU
+(FP32), times the probability, rounded to FP16; down rounds to FP16 per route. An output's K order is the kernel's (no
+split) and the same for every tile height, so outputs do not depend on the tiles. (The FP16 decode arithmetic of the
 original had about 2.6 times the relative error against an FP32 oracle.) ``check_banks`` verifies once, at load, that no weight
 overflows FP16; afterwards only expert movement writes the banks, with experts already checked on a rank of the same ETP lane.
 """
@@ -28,18 +30,12 @@ from pathlib import Path
 import torch
 
 HIDDEN, ROWS, TOP = 5120, 576, 6
-LIMIT = 10.0
 BLOCK = {16: 66, 17: 74, 29: 56}           # GGUF block bytes (256 values)
 COMPACT = {16: 150, 17: 168, 29: 132}      # ETP4 down fragment row bytes (ds41_down_fragment_pack.h)
 # Fewest chunk rows for these experts (below: Target.moe's decode experts). The decode experts' INT8 activations put their
 # output 1.2e-2 (rel L2) from the FP16 activations' here, and the corpus prefill NLL moved +0.016 (CI [-0.003, +0.041]): less
 # accurate, so every chunk from 128 rows runs here. Below 128 rows the decode experts are the faster path.
 MIN_TOKENS = 128
-# (most chunk rows, rows of a GEMM tile). Every expert's last tile is partly empty, so few rows want low tiles; a tile decodes
-# its weights once, so many rows want high ones. One height for both GEMMs, all formats and every ETP: V100, 200 W, 192 real
-# experts at ETP4 and 96 at ETP2, even and skewed (log-normal) loads, 2026-12-30. Tiles of 40 and 64 rows were not better.
-TILES = ((384, 8), (896, 16), (1280, 24), (4608, 32), (1 << 30, 48))
-
 _HERE = Path(__file__).parent
 _VENDOR = _HERE / "ds41_lattice"
 
@@ -56,8 +52,7 @@ def extension():
     # rebuilds without the ~100 s torch parse).
     sources = [_HERE / "ds41_lattice_moe.cpp", _HERE / "ds41_lattice_moe.cu",
                *(_VENDOR / n for n in ("ds41kern_op.cpp", "ds41kern_op.cu", "ds41kern_t16.cu", "ds41kern_t17.cu",
-                                       "ds41kern_t29.cu")),
-               _VENDOR / "turbomind" / "kernels" / "gemm" / "kernel.cu"]
+                                       "ds41kern_t29.cu"))]
     headers = sorted(p for p in _VENDOR.rglob("*") if p.suffix in (".h", ".cuh"))
     headers += [_HERE / "ds41_expert_planes.cuh", _HERE / "ds41_lattice_moe_launch.h"]
     # The friend's kern340/src/build.sh flags (default FMA contraction, like his build); TurboMind uses the CUDA
@@ -141,14 +136,14 @@ def check_banks(gate_up=(), down=()):
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts: a weight overflowed FP16")
 
 
-def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, tables, *, fp32_sp_rows=None):
-    """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (see the module docstring).
-    ``fp32_sp_rows`` (ETP4): instead the FP32 rows of a reduce-scatter send buffer of that many rows, zero from M on."""
+def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, tables, out, *, scale=1.0, fp32=False):
+    """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities (see the module docstring), onto FP16 ``out``
+    [M, 5120], which holds the shared expert's rows: out = (routed + out) * scale, in FP32, rounded once. ``fp32`` (ETP4, up
+    to 8,192 rows): the routes' sums are not rounded to FP16 before."""
     tokens = x.shape[0]
     experts_n, inter = gate.shape[0], gate.shape[1]
-    if fp32_sp_rows is not None and (inter != ROWS or not MIN_TOKENS <= tokens <= 8192
-                                     or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
-        raise ValueError("a padded FP32 SP output requires the ETP4 grouped prefill path")
+    if fp32 and (inter != ROWS or not MIN_TOKENS <= tokens <= 8192):
+        raise ValueError("FP32 rows require the ETP4 grouped prefill path")
     if gate_type not in BLOCK or down_type not in BLOCK:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     if x.shape[1] != HIDDEN or ids.shape != (tokens, TOP) or down.shape[:2] != (experts_n, HIDDEN):
@@ -156,29 +151,16 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, t
     ext = extension()
     device = x.device
     routes = tokens * TOP
-    flat = torch.where(probabilities.reshape(-1) != 0, ids.reshape(-1), experts_n).to(torch.int32)
-    ordered, order = torch.sort(flat, stable=True)
-    offsets = torch.searchsorted(ordered, torch.arange(experts_n + 1, dtype=torch.int32, device=device), out_int32=True)
-    valid = offsets[experts_n:]
+    offsets = torch.empty(experts_n + 1, dtype=torch.int32, device=device)
     rows = torch.empty(routes, dtype=torch.int32, device=device)
+    weights = torch.empty(routes, dtype=torch.float32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
-    ext.rows(order, rows, inverse, TOP)
-    tile = next(height for most, height in TILES if tokens <= most)
+    ext.group(ids, probabilities, offsets, rows, weights, inverse)
+    tiles = ext.tiles(offsets, routes)
 
-    projected = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
-    table, second = tables.gate_up(gate, up, gate_type)
-    ext.gemm_gate_up(projected, x, offsets, table, second, rows, gate_type, tile)
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-    ext.swiglu(projected, probabilities.reshape(-1).contiguous(), order, valid, hidden, LIMIT)
-    del projected
+    ext.gemm_gate_up(hidden, x, tiles, *tables.gate_up(gate, up, gate_type), rows, weights, gate_type)
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    ext.gemm_down(down_rows, hidden, offsets, tables.down(down, down_type, int(left), inter), down_type, tile)
-    if fp32_sp_rows is not None:
-        # Allocate the collective send at combine, after the larger gate/up operands retire.
-        send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)
-        ext.combine_fp32_sp(down_rows, inverse, valid, send[:tokens])
-        send[tokens:].zero_()
-        return send
-    out = torch.empty_like(x)
-    ext.combine(down_rows, inverse, valid, out, TOP)
+    ext.gemm_down(down_rows, hidden, tiles, tables.down(down, down_type, int(left), inter), down_type)
+    ext.combine(down_rows, inverse, offsets[experts_n:], out, scale, fp32)
     return out

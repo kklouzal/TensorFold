@@ -1,5 +1,5 @@
 """DeepSeek-V4.1's host tier finds its points through ``tier_index.TierIndex`` instead of walking its table. Differential:
-randomized conversations over whole owners (VRAM slots, session pins, idle retention, two principals, restarts) at tier
+randomized conversations over whole owners (VRAM slots, session pins, two principals, restarts) at tier
 sizes from two blocks up make the same placements, spills, evictions and restores, in the same order, and leave the
 same table, index nodes and forgotten histories as the walks it replaced (kept here as the oracle)."""
 
@@ -28,43 +28,34 @@ class Walks(NOW):
     _unpinned = prefix_host.HostTier._unpinned
     bytes_holding = prefix_host.HostTier.bytes_holding
 
-    @staticmethod
-    def _top(entry):
-        return max((ids for ids, _meta in entry["points"]), key=len)
-
     def _partial(self, entry, _kept=None):
         if entry.get("whole", True):
             return False
         st, above = entry["above"]
         return any(k[1] is st and any(k[0] is ids for ids in above) for k in self.owner.kept)
 
-    def _superseder(self, principal, hid, other, skip=None):
-        return next((e for e in self.entries
-                     if e is not skip and self._holds(e, self._top(e), principal, hid, other)), None)
+    def _superseder_of(self, x):
+        return next((e for e in self.entries if self._holds(e, x)), None)
 
     def _enter(self, entry):
-        if self.retain > 0:
-            top = self._top(entry)
-            for x in self.entries:
-                if x is not entry and not x.get("superseded") and self._holds(
-                        entry, top, x["principal"], x["hid"], self._top(x)):
-                    x["superseded"] = entry
-            entry["superseded"] = self._superseder_of(entry)
+        entry["top"] = prefix_host.HostTier._top(entry)
+        for x in self.entries:
+            if x is not entry and not x["superseded"] and self._holds(entry, x):
+                x["superseded"] = entry
+        entry["superseded"] = self._superseder_of(entry)
 
     def _drop(self, entry):
         prefix_host.HostTier._drop(self, entry)
-        if self.retain > 0:
-            for x in self.entries:
-                if x.get("superseded") is entry:
-                    x["superseded"] = self._superseder_of(x)
+        for x in self.entries:
+            if x["superseded"] is entry:
+                x["superseded"] = self._superseder_of(x)
 
     def load(self, meta):
         prefix_host.HostTier.load(self, meta)
         for entry in self.entries:
-            entry["whole"] = True
-        if self.retain > 0:
-            for entry in self.entries:
-                entry["superseded"] = self._superseder_of(entry)
+            entry["whole"], entry["top"] = True, prefix_host.HostTier._top(entry)
+        for entry in self.entries:
+            entry["superseded"] = self._superseder_of(entry)
 
 
 PREAMBLES = [[U, *range(1000 + 500 * p, 1300 + 500 * p)] for p in range(2)]
@@ -76,11 +67,10 @@ def _of(ids):
     return "b" if len(ids) > at and ids[at] % 2 else None
 
 
-def _build(monkeypatch, walks, mib, retain, pin, clock):
+def _build(monkeypatch, walks, mib, pin, clock):
     with monkeypatch.context() as patch:
         patch.setattr(prefix, "HostTier", Walks if walks else NOW)
         patch.setattr(prefix, "TierIndex", PrefixIndex if walks else TierIndex)
-        patch.setattr("tests.test_deepseek_v41_prefix._Engine.prefix_host_retain", retain, raising=False)
         o = _host_owner(mib)
     o._broken = None
     assert type(o.prefix_index) is (PrefixIndex if walks else TierIndex)
@@ -108,7 +98,7 @@ def _build(monkeypatch, walks, mib, retain, pin, clock):
 
 def _turn(o, prompt, reply, session):
     from providerone.cuda.memory_gate import NoRoom
-    s = SimpleNamespace(prompt=compact(prompt), count=4, draft=True, session=session, publish=True)
+    s = SimpleNamespace(sid=0, prompt=compact(prompt), count=4, draft=True, session=session, publish=True)
     try:
         o.place(s, o._cap(len(prompt) + 4), True)
     except NoRoom:
@@ -134,7 +124,6 @@ def _state(o):
             "entries": [(e["hid"], e["start"], e["blocks"], e["stale"], e["principal"], bool(e.get("superseded")),
                          tier._partial(e), [ids.tobytes() for ids, _m in e["points"]]) for e in tier.entries],
             "taken": bytes(tier.taken), "gone": list(tier._gone), "counters": (dict(tier.counters), dict(o.prefix_counters)),
-            "retained": (tier.retain_evictions, tier.retain_skipped),
             "pins": ([(pin.slot.index, pin.expires) for pin in o.prefix_pins._pins.values()], o.prefix_pins.overrides),
             "nodes": [(k, node(n)) for k, n in index.nodes.items()], "history": list(index._history.items()),
             "keys": sorted(key for _ids, key, _v in index._keys.values()), "log": tier.log, "ops": o.e.ops}
@@ -181,7 +170,7 @@ def test_every_decision_is_the_one_the_walks_made(monkeypatch, mib, seed, hashes
     monkeypatch.setattr(prefix_host.time, "time", lambda: wall[0])
     rng = random.Random(1000 * mib + seed)
     clock = [5000.0]
-    options = mib, rng.choice(((0, 0), (600.0, 400), (3600.0, 1200))), rng.choice(((30.0, 1, 0.25), (300.0, 3, 0.5)))
+    options = mib, rng.choice(((30.0, 1, 0.25), (300.0, 3, 0.5)))
     build = lambda walks: _build(monkeypatch, walks, *options, clock)
     now, before = build(False), build(True)
     fresh = iter(range(10_000, 1 << 30))

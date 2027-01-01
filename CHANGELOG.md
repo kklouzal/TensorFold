@@ -18,6 +18,81 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: drafting takes less time, a round 0.3 to 0.4% less.** The draft model's experts now really multiply while their next weights are on the way;
+  the compiler had made them wait first. 44 to 67 us of each round with one to eight streams. Same results bit for bit, 7.5 MiB less a GPU.
+- **DeepSeek-V4.1 on V100: a prompt's experts are grouped in one step.** From 128 new tokens on, every layer sorts its tokens by expert before it multiplies.
+  One small GPU program now does this instead of a general sort and five others around it. That saves 65 to 81 us a layer, 2.6 to 3.2 ms
+  a chunk: 8% of the experts' time at 128 new tokens, 4% at 575, 0.5% at 8,192 (one V100). Same results bit for bit.
+- **DeepSeek-V4.1 on V100: a prompt's experts take 14 to 26% less time.** An expert's tokens are multiplied in tiles, and the last, half-empty one is now the lowest of four
+  heights that holds them, where a whole prompt used to share one height. The activation is part of the product before it, and the experts' outputs are added up in
+  the buffer that goes to the other GPUs. A layer's experts take 1.33 to 0.98 ms at 320 new tokens, 2.62 to 2.08 at 1,000, 7.56 to 6.13 at 4,000 and 14.20 to 12.18 at 8,192 (one
+  V100): added up over the layers about 14, 18, 36 and 48 ms of a prompt's step. Same results bit for bit, 83 MB less memory for buffers.
+- **DeepSeek-V4.1: long chats that pause stay in host memory.** When the host tier is full, older copies of a chat go first, then the chats with the
+  fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens. Before, many quick
+  turns of short chats outweighed a long chat that paused. In replays of stored request logs, without a GPU, a busy day computes 3.2M
+  instead of 13.2M lost tokens again (mean of seven cache sizes). On a server with an eighth of the usual host memory two chats of 150,000 tokens paused beside 40 short
+  ones for three minutes: before, both were computed again in full and answered after 14 and 16 s, now nothing is and they answer after 0.7 s. Chats that an
+  earlier version saved still load.
+  **The options `--prefix-host-retain` and `--prefix-host-retain-tokens`, which were only in
+  development versions, are gone:** the new order keeps more. A server does not start with them, so remove them from its command.
+  [What leaves host memory first](docs/components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)
+- **DeepSeek-V4.1 on V100: long prompts take slightly less time.** Four layers of a prompt choose among candidates that a layer before them
+  published, and take 23 to 31% less time for it. Layers that search very long contexts score their best finds with the same kernel. Together that
+  is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
+  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. The next entry's limit lowers the
+  upper ends, because fewer rows are left to choose for. Same results bit for bit.
+  [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
+- **DeepSeek-V4.1 on V100: the first token comes 25 to 96 ms sooner after about 1,000 or more new tokens.** The last 20 layers compute at most 640
+  of a prompt's rows and leave out those that reach the reply only over several layers. 1,045 new tokens 248 to 223 ms, 2,400 new tokens 390 to
+  323 ms, 8,300 new tokens 925 to 852 ms (behind a 20K chat); 800 new tokens 10 ms less, 450 the same. Replies change a little; on 365,696 tokens of
+  known texts the loss changed by +0.0001 nats a token (95% interval 0.0000 to +0.0003). [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
+- **DeepSeek-V4.1 on V100: replies are another 1.5% faster with up to four streams.** A layer's router, routed experts and shared expert run side by side and no
+  longer hold each other up: the router picks experts on 8 of a GPU's 80 units instead of one for every token, and the routed experts neither wait for late units
+  nor keep all of them to the end. A round takes 1.5, 1.6 and 1.5% less time with one, two and four streams and 0.4% less with eight. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: a large `max_tokens` no longer keeps other requests waiting.** A request used to take the KV pages of its whole
+  `max_tokens` at once, so ten requests that allow replies up to the end of the window filled the pool, and the next one waited although
+  most of it was never written. Now it takes the pages of its prompt and of the next 16,384 reply tokens, and more as the reply grows. No
+  reply can fail for it and none waits forever: the oldest can always finish, and while a reply waits for pages no new request is admitted.
+  Kept chats also stay on the GPUs longer. Same order of work and same replies where the pool was large enough before. With
+  13 agent chats of 100,000 to 250,000 tokens that allow the rest of the window, 90 of 390 turns waited more than a second before, now none does; the
+  first token came 24% sooner on average, at the same tokens a second within the noise. `/stats` has `kv.pauses`. [Pages for replies](docs/recipes/deepseek-v41-v100.md#pages-for-replies)
+- **DeepSeek-V4.1: long messages are read sooner.** The server turns a long new message into tokens on several CPU cores, where it used one. On eight busy
+  cores a file of 17,000 tokens took 26 ms instead of 57, one of 70,000 tokens 87 instead of 220. Same tokens. In a server,
+  messages of 4,400, 16,000 and 64,000 tokens are ready 7, 20 and 108 ms sooner.
+- **DeepSeek-V4.1: the first chat after a start is ready 0.45 s sooner.** The server wrote out its whole tokenizer twice to check three of its settings.
+- **DeepSeek-V4.1: a chat's next turn is admitted with less work.** The state it goes on from is copied in one GPU launch instead of 47, and its slot is found without
+  a walk over all kept chats. Admission takes 3.9 ms instead of 5.1.
+- **A reply's first token is sent 0.1 ms sooner.** The thread that writes it no longer waits behind the scheduler's next round. All models on CUDA.
+- **Very long chats are read sooner.** Of a chat whose body was sent before, the server parses only the new end. A turn at 300,000 tokens that the client counts first
+  is prepared in 2 ms instead of 16, and its first token comes after 116 ms instead of 133. All models on CUDA.
+- **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
+  which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
+  stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
+- **DeepSeek-V4.1 on V100: replies are a further 1 to 1.7% faster.** Two steps of every layer's attention ask for their data at once instead of one piece
+  behind the other, and no longer wait for a few late blocks. A round takes 1.7% less time with one stream, 1.4% with two, 1.2% with four and 1.0% with
+  eight. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: replies are about 0.8% faster again.** The attention over stored keys takes their values out of a few constants instead of a table in shared memory, and no
+  longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
+  the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: replies are 5 to 8% faster with two or more streams.** The four linked GPUs of a half share the running state between the layers of a reply's steps: each keeps and
+  updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight; with one 0.9%, which is within the noise. The last bits of the results
+  change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
+- **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
+  two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
+  host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.
+- **DeepSeek-V4.1 on V100: a new prompt starts sooner beside running replies.** Its first group of layers goes before their next round instead of
+  behind it. The first token comes 16, 19 and 37 ms sooner beside 1, 3 and 8 replies (of 400 to 446 ms; standard errors 5 to 6); the replies' speed and
+  longest pauses stay. [Prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
+- **DeepSeek-V4.1 on V100: prompts are computed faster.** The attention of a prompt takes 23 to 49% less time: it rounds each stored key's eight possible values once
+  instead of every value by itself. And the step that carries a prompt's rows from one layer to the next takes 42 to 49% less: eight rows share one read of its weights.
+  Each is about 4% of a long prompt, bit for bit as before. The shared expert's first two products run as one, about 1% more; its last bits change at some sizes, without
+  a loss on 874,000 tokens of known texts.
+- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 112 new prompt tokens uses the kernels of the replies, and the
+  turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
+- **DeepSeek-V4.1 on V100: prompts of more than 80 new tokens take 3 to 4% less GPU time.** The sums of their layers now cross the links between the GPUs in FP16, half
+  the bytes; before, in FP32, rounded to FP16 at the end. At ETP2 and ETP1 this starts at 65 rows. The experts' sums are sent divided by 8, so that they stay well
+  inside FP16's range. The values of a prompt's rows change a little; over 874,000 tokens of known texts the loss did not get worse. Decoding computes as before.
+  [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and
@@ -230,14 +305,6 @@ Newest first within each part.
   left; a refused unregistration is reported). `/stats` `prefix_cache.host` adds `shared: true` with its byte keys
   without `_per_rank`; Prometheus adds `prefix_host_shared 1`. From kered59's DeepSeek production (PR #86, with
   review fixes); CPU-tested here, its speed not measured on the V100s.
-- **DeepSeek-V4.1: idle retention of host-tier conversations (`--prefix-host-retain SECONDS`,
-  `--prefix-host-retain-tokens TOKENS`).** Off by default. A conversation's newest whole host copy of at least TOKENS
-  (default 25000) used within the window is evicted only after every unretained entry, the least recently used first,
-  and only a spill that would itself be retained displaces one. Use is the prefix index's last use of the copy's
-  longest point, kept across a `--kv-persist-dir` restart; of a conversation's equal copies exactly the newest is
-  retained, also after a restart. `/stats` `prefix_cache.host` adds `retain*`/`retained*` readings while it is on.
-  From kered59's DeepSeek production (PR #86: idle 540K-token conversations had lost their only host copy after
-  12-15 minutes); CPU-tested here, not measured on the V100s.
 - **DeepSeek-V4.1: a bounded KV image keeps the most recently used conversations.** With `--kv-persist-max-bytes`
   below the host tier, the shutdown image keeps whole chains first, then live before stale, each most recently used
   first (the longest point's last use; a preamble other conversations share does not count), instead of the most

@@ -363,7 +363,6 @@ speed.
 | `--prefix-value-halflife S` | `120`. V100 `--tp 8`: how fast an unused kept prompt loses its value ([prefix cache](components/deepseek-v41-prefix-cache.md)). |
 | `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | `30`, half of the kept slots, `0.25`; DeepSeek-V4.1 `300`, `16`, `0.25`. V100 `--tp 8`: a session's kept prompt is dropped last for S seconds after its last request (`0`: never pinned), for at most N sessions and F of the KV memory. A session is the `user` field or the `X-Session-Id` header. A pin never refuses room to a request. |
 | `--prefix-host-bytes BYTES` | 64 GiB for all ranks together, but at most a quarter of the available memory; DeepSeek-V4.1 128 GiB, at most three fifths of what its Engram table leaves. Pinned host memory for prompts that the GPUs drop, on V100 `--tp 8` and Flash Next/V100 with MTP. `0` turns it off. Flash Next's spills cost about 1-2% of throughput when no prompt repeats. |
-| `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | `0` (off), `25000`. DeepSeek-V4.1: chats of T or more tokens used in the last S seconds leave host memory last ([idle retention](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)). Not measured on the V100s. |
 | `--prefix-host-shared` | Off. DeepSeek-V4.1: one copy of the host memory for all ranks instead of one each, so it holds eight times the chats ([one copy](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)). Speed not measured on the V100s. |
 | `--kv-persist-dir DIR` | Off. V100 `--tp 8` and Flash Next/V100: a clean stop writes the kept chats to DIR and the next start reads them back. See [below](#chats-on-disk). |
 | `--kv-persist-max-bytes BYTES` | The size of the host memory above. The most that each rank writes. |
@@ -522,7 +521,8 @@ unset and remove the container's CPU and memory limits as well ([memory budget](
 ## Context, RoPE and YaRN
 
 The context is **prompt plus reply**. A request that names a reply limit reserves it before its prompt runs; one that names none
-gets what is left. The start refuses a `--context` that does not fit. Clients should compact at the **context that the server
+gets what is left. DeepSeek-V4.1 on V100 takes pages for the prompt and the next 16,384 reply tokens only, and more as the reply
+grows ([pages for replies](recipes/deepseek-v41-v100.md#pages-for-replies)). The start refuses a `--context` that does not fit. Clients should compact at the **context that the server
 reports** (`/v1/models`, `/stats`), not at the model card's.
 
 | Model | Native positions | Without `--context` | `--yarn-factor` |

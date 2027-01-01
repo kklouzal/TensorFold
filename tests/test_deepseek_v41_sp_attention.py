@@ -66,7 +66,7 @@ def _ints(generator, *shape, low=-2, high=3):
 
 
 class _Gemm:
-    """wo_b stand-in for the prompt rows' ds41_dense.Group.gemm: FP32 outputs of the FP16 operands' product."""
+    """wo_b stand-in for the prompt rows' ds41_dense.Group.gemm: FP32 or FP16 outputs of the FP16 operands' product."""
 
     def __init__(self, weight):
         self.weight = weight
@@ -78,7 +78,7 @@ class _Gemm:
 
 def _layer(kind, g):
     ratio, owns_kv, has_indexer = {"window": (0, False, False), "compressed": (1, False, False),
-                                   "indexer": (1, False, True), "source1": (1, True, True),
+                                   "ratio 2": (2, False, False), "indexer": (1, False, True), "source1": (1, True, True),
                                    "source2": (2, True, True)}[kind]
     wq, wkv = _ints(g, Q_LORA, HIDDEN), _ints(g, KV, HIDDEN)
     ly = SimpleNamespace(index=5, ratio=ratio, owns_kv=owns_kv, has_indexer=has_indexer, source=2,
@@ -197,7 +197,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         if ly.has_indexer:
             ly.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
         seen.local.log = {}
-        sums = SimpleNamespace(sum=lambda partial, dtype=None: partial.clone(), sum_half=lambda partial: partial.clone(),
+        sums = SimpleNamespace(part_dtype=lambda *_: torch.float16, sum_parts=lambda partial, dtype: partial.clone(),
                                world=SimpleNamespace(all_gather=None))
         owner = _owner(ly, rank, record, sums)
         shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
@@ -225,14 +225,68 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         for name in want:
             (got,), (wanted,) = log[name], want[name]
             assert got.dtype == wanted.dtype and torch.equal(got, wanted), f"{kind} rank {rank}: {name} differs"
-        assert torch.equal(out, shard.take(want_out).float()), f"{kind} rank {rank}: output rows differ"
+        assert out.dtype == want_out.dtype == torch.float16
+        assert torch.equal(out, shard.take(want_out)), f"{kind} rank {rank}: output rows differ"
+
+
+class _NoHostCopies(torch.overrides.TorchFunctionMode):
+    """Fails on a tensor made from host values and on a host read: on the GPU each waits for the whole stream."""
+
+    WAITS = {torch.tensor, torch.as_tensor, torch.from_numpy, torch.Tensor.new_tensor, torch.Tensor.tolist,
+             torch.Tensor.item, torch.Tensor.cpu, torch.Tensor.numpy, torch.Tensor.__int__, torch.Tensor.__bool__,
+             torch.Tensor.nonzero}
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        assert func not in self.WAITS, f"{func} waits for the stream"
+        # a number assigned to one element is copied from the host as well
+        assert func is not torch.Tensor.__setitem__ or isinstance(args[2], torch.Tensor), "an element set from the host"
+        return func(*args, **(kwargs or {}))
+
+
+@pytest.mark.parametrize("kind", ("window", "compressed", "ratio 2"))
+def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind):
+    """H64 prompt rows up to ``SPLIT_MAX``: the split attention turns the output, by the operand of the query's
+    turn. More rows, window rows left out before them, and a cold prompt's operands: no split, the output turns after, by
+    the same operand."""
+    from dataclasses import replace
+
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
+
+    ly, limit = _layer(kind, torch.Generator().manual_seed(5)), 100
+    assert 64 <= target.SPLIT_MAX < target.SP_MIN         # every decode row, and never one rank's part of the rows
+    assert rotor_rope.PROMPT_ROWS == 65                     # from the first row count behind the decode launches'
+    monkeypatch.setattr(target, "SPLIT_MAX", limit)
+    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
+    for tokens, first, cold, split in ((65, 0, False, True), (limit, 0, False, True), (limit + 1, 0, False, False),
+                                       (65, 9, False, False), (65, 0, True, False)):
+        seen, calls = SimpleNamespace(), []
+        record = _patch_kernels(monkeypatch, seen)
+        seen.local.log = {}
+        owner = _owner(ly, 0, record, SimpleNamespace(sum=lambda partial, dtype=None: partial,
+                                                      part_dtype=lambda *_: torch.float16,
+                                                      sum_parts=lambda partial, dtype: partial))
+        shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
+        if cold:
+            shared = _cold(owner, ly, tokens, record)
+        owner.rotor_cache = SimpleNamespace(
+            status="status", pack_window=lambda x, *_, **__: x,
+            rope_rotate=lambda query, *more: calls.append(("query", more[-1])) or query,
+            unrotate_rope_qdq=lambda output, *more: calls.append(("output", more[-1])) or output)
+        owner._attend = lambda query, *_, turn=None, **__: calls.append(("attention", turn)) or query / 512
+        step = replace(_step(tokens), window_from=first)
+        assert target.Target.attention(owner, ly, torch.ones(tokens, HIDDEN).half(), step, "table", shared) is not None
+        cs = ("table", tokens)
+        assert calls == ([("attention", None)] if cold else [("query", cs), ("attention", (cs, "status", ly.index))]
+                         if split else [("query", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
 
 
 @pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
                                           (8192, 0), (700, 509), (576, 509), (1152, 576), (577, 300)))
 def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
     """Target._trim, from and to every kind of shard: this rank's part of the last ``left`` rows, bit for bit, and the
-    step and shared state of those rows, after layer 20 stored the compressed KV of all of them."""
+    step and shared state of those rows, after layer 20 stored the compressed KV of all of them, without a wait for the
+    device."""
     from dataclasses import replace
 
     from providerone.families.deepseek_v4.cuda import target
@@ -256,7 +310,9 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
                   ("rope_cs", 0): "of every row"}
         st = {"step": step, "shard": shard, "shared": shared, "skipped": 0, "image": step.image, "hidden": None, "mix": None}
         mine = (lambda x: x) if shard is None else shard.take
-        out = t._trim(st, SimpleNamespace(owns_kv=True), mine(hidden), mine(inputs), tuple(map(mine, mix)), left)
+        parts = mine(hidden), mine(inputs), tuple(map(mine, mix))
+        with _NoHostCopies():
+            out = t._trim(st, SimpleNamespace(owns_kv=True), *parts, left)
         return st, stored, out
 
     for rank, (st, stored, (residual, rows, mixes)) in enumerate(_on_ranks(run)):
@@ -273,7 +329,8 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
         now, last = st["step"], first + tokens
         assert now.positions.tolist() == list(range(last - left, last)) and now.prefill == [(0, 0, left, last - 1)]
         assert len(now.ids) == len(now.valid) == len(now.token_req) == left and st["skipped"] == tokens - left
-        assert now.qsl.tolist() == now.qsl_cpu == [0, left] and now.kv_stored and now.features is now.image_rows is None
+        assert torch.equal(now.qsl, step.qsl.new_tensor([0, left])) and now.qsl.dtype == step.qsl.dtype
+        assert now.qsl_cpu == [0, left] and now.kv_stored and now.features is now.image_rows is None
         assert torch.equal(now.image, step.image[tokens - left:]) and st["image"] is now.image
         assert set(st["shared"]) == {"topk", "rotor_valid", "index_candidates"}
         assert st["shared"]["rotor_valid"].tolist() == list(range(tokens - left, tokens))
@@ -305,7 +362,7 @@ def test_cold_prompts_keep_their_operands_when_they_are_sharded(monkeypatch, tok
     t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=7, layers=[None] * 40)
     t.slots, t.engram_trace, t.native_hc = 3, None, False
     t.hash_state = type("Hashes", (), {"__call__": lambda *_: None, "commit_all": lambda *_: None})()
-    t.embed = lambda ids, transition: torch.arange(2 * len(ids)).view(-1, 2)
+    t.embed = lambda ids: torch.arange(2 * len(ids)).view(-1, 2)
     t.hc_pre0, t.rotor_cache = torch.eye(1, 4), object()
     t.pool = SimpleNamespace(layout=SimpleNamespace(block_size=64))
     step = replace(_step(tokens), positions=torch.arange(first, first + tokens),
@@ -337,20 +394,20 @@ def test_shard_fp32_compressor_takes_the_whole_forwards_band(monkeypatch):
     assert calls == ["rows", "tensor", "rows"]
 
 
-@pytest.mark.parametrize("tokens", (65, 1000))
-def test_prompt_wo_b_partial_reaches_the_sum_unrounded(monkeypatch, tokens):
-    """Above the dmv13 rows band, wo_b's FP32 GEMM output is the cross-rank sum's send itself: values FP16 cannot
-    hold arrive unrounded, and the sum rounds once to FP16."""
+@pytest.mark.parametrize("dtype", (torch.float32, torch.float16))
+def test_prompt_wo_b_writes_the_partial_that_the_sum_takes(monkeypatch, dtype):
+    """Above the dmv13 rows band and below the shards', wo_b's GEMM output is the cross-rank sum's operand itself, in the
+    dtype that the sum's path takes: FP32 for a mailbox (values FP16 cannot hold arrive unrounded), FP16 for NCCL."""
     from providerone.families.deepseek_v4.cuda import target
 
     g = torch.Generator().manual_seed(3)
     ly = _layer("window", g)
-    fine = 1 + 2.0 ** -20                           # not an FP16 value
+    tokens, written = 65, []
 
     class Fine:
         def gemm(self, x, outs):
             assert x.dtype == torch.float16 and x.shape == (tokens, 8)
-            outs[0].fill_(fine)
+            written.append(outs[0].fill_(1 + 2.0 ** -20))           # not an FP16 value
             return outs
 
     ly.wo_b = Fine()
@@ -358,10 +415,11 @@ def test_prompt_wo_b_partial_reaches_the_sum_unrounded(monkeypatch, tokens):
     _patch_kernels(monkeypatch, seen)
     seen.local.log = {}
     calls = []
-    sums = SimpleNamespace(sum=lambda partial, dtype=None: calls.append((partial.clone(), dtype)) or "summed",
+    sums = SimpleNamespace(part_dtype=lambda *shape: dtype if shape == (tokens, HIDDEN) else None,
+                           sum_parts=lambda partial, to: calls.append((partial, to)) or "summed",
                            world=SimpleNamespace(all_gather=None))
     owner = _owner(ly, 0, lambda *_: None, sums)
     out = target.Target.attention(owner, ly, _ints(g, tokens, HIDDEN), _step(tokens), "table", {"topk": "previous"})
-    (partial, dtype), = calls
-    assert out == "summed" and dtype == torch.float16
-    assert partial.dtype == torch.float32 and partial.shape == (tokens, HIDDEN) and bool((partial == fine).all())
+    (partial, to), = calls
+    assert out == "summed" and to == torch.float16 and partial is written[0]
+    assert partial.dtype == dtype and partial.shape == (tokens, HIDDEN)

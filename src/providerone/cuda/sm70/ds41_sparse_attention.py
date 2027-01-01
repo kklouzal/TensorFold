@@ -54,9 +54,9 @@ def attend(query, positions, step, req_slot, window_ring, window, sink, *, cache
     """Sparse attention output [T, 8, 512] FP16 (``mu_packed.attend``'s contract and operands). ``split``: a token over
     several CTAs (RotorQuant rings) instead of one. ``turn`` = (rope, status, layer), with ``split``: the output is
     ``rotor_rope.rotate_rope_qdq``'s (inverse H64 basis, inverse RoPE, FP8 QDQ) of the FP32 sums, in the same launch;
-    ``rope`` FP32 [T, 64]: the cosines and sines of every row's position (``ds41_query.rope_rows``). ``places``, with
-    ``split``: (int32 [T, 640], whether to read it): where the rows' keys lie, which layers that read the same selected keys
-    share; the first of them leaves it, and later ones save the way from a row to its request, slot and pages."""
+    ``rope`` FP32 [T, 64]: the cosines and sines of every row's position (``ds41_query.rope_rows``, ``rotor_rope.rope_cs``).
+    ``places``, with ``split``: (int32 [T, 640], whether to read it): where the rows' keys lie, which layers that read the same
+    selected keys share; the first of them leaves it, and later ones save the way from a row to its request, slot and pages."""
     if out is None:
         out = torch.empty_like(query)
     compressed = cache is not None

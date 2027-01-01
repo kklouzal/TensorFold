@@ -84,8 +84,10 @@ A slow client fills only its own mailbox. It never blocks the scheduler thread.
 The steps below name the DeepSeek-V4.1 parts where a family has its own.
 
 1. **HTTP.** `Handler.do_POST` in `cuda/http.py` counts the request for the shutdown drain, then `_post` reads the
-   bounded body. The Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) translate their
-   request and run the same chat path.
+   bounded body and parses it (`App.chat_body`). Of a long chat that came before only the new end is parsed
+   (`server/long_chats.py`): requests then share message objects, so nothing may write into a request's messages. The
+   Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) parse their bodies whole, translate
+   the request and run the same chat path.
 2. **Checks and options.** `App.prepare` in `cuda/server.py` validates the fields: sampling, penalties, stop strings,
    tools, thinking, structured output. A bad field raises `RequestError` (HTTP 4xx) before any stream opens.
    The result is a `PreparedRequest`.
@@ -93,7 +95,8 @@ The steps below name the DeepSeek-V4.1 parts where a family has its own.
    family's own plan (`families/deepseek_v4/strict_tools_v41.py`) and `engine/grammar.py` (compile, masks).
 4. **Prompt rendering and encoding.** `App._chat_ids` returns the token IDs. It first looks for the identical prompt,
    then for a prompt that continues an earlier one (`App._continued`, `cuda/prompt_reuse.py`). Otherwise it renders the
-   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it.
+   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it, a
+   message at a time and a long message in pieces at once (`server/segments.py`).
    Request text can never become a control token: see `server/prompt_literals.py`.
 5. **Submit.** `App.run` calls `engine.generate`. The engine checks the IDs and the context limit and calls
    `Scheduler.submit`. This creates a `Stream` (the request's state) and an `OutputMailbox`, and puts both in the queue.
@@ -253,7 +256,9 @@ What a layer reads and writes:
 - **Position encoding.** Window rows use plain RoPE. Compressed rows use YaRN (`Geometry.rope_parameters`).
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
-expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit.
+expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
+decode rounds of 3 to 6 rows read and project the Engram rows ahead, and those of 24 to 64 rows project them ahead, on a second
+stream beside earlier layers' attention (`Target._engram_ahead`, `ENGRAM_AHEAD_ROWS`). `Target.engram_rows_of` takes that part, or makes the rows where there is none.
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -307,11 +312,11 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 
 | Kernel files (`cuda/sm70/…`) | Used for |
 | --- | --- |
-| `ds41_hc` | Residual transition between units |
-| `ds41_query`, `ds41_sparse_attention` | Decode query and window row; the attention itself |
+| `ds41_hc_quarter`, `ds41_hc`, `ds41_hc_prompt` | Residual transition between units: for a residual that four linked GPUs share (decode and verify steps), for a whole one, and its first launch for prompt rows |
+| `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
-| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
+| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
 | `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
@@ -322,7 +327,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS` and `SP_MIN` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
@@ -333,9 +338,20 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SP_MIN` and `EMBED_TERMS_MAX` in `targe
   384 experts, and each rank in the group owns a slice of each of them. ETP4 gives two groups of four ranks.
 - **One sum per unit.** Each rank computes its partial result of the attention or of the routed and shared experts. One
   sum over 8 ranks joins them (`Collectives.sum`, `Collectives.sum_half`, `Collectives.sum_terms_pair`). The sum adds
-  FP32 partials and rounds once.
+  FP32 partials and rounds once. Prompt rows beyond the mailboxes send FP16 partials instead, half the bytes, and each hop
+  rounds (`Collectives.sum_parts` and `scatter_sum` for attention; `sum_parts_pair` and `sum_experts` for the experts, whose
+  partials cross the links times `EXPERT_SCALE` to stay in FP16's range).
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
+- **A residual that four GPUs share.** In a captured step of up to 64 rows at ETP4 (a decode round, a verify frame, the drafter's
+  stages) each of a half's four linked GPUs keeps 1,280 of the residual's 5,120 columns: `Collectives.residual` gives the step a
+  `ds41_hc_quarter.Residual`, and `Target._shared_layers` runs it. Each of its transitions waits for lines that only the one before
+  it sends, so a residual has one number of rows, runs from its first transition to its last without another one in between, and a
+  step with one takes all its units at once. The wrapper checks this where the launches are made, which for a graph is its capture.
+  What reads the residual must work on a quarter: an Engram layer's gates are part of the transition before the layer, the draft taps are
+  gathered once after the last layer (`join_draft_taps`), and the drafter's confidences are summed in its last transition. All
+  other kernels read the normalized row, which every GPU has whole. Every other step keeps the whole residual (`ds41_hc`, and above
+  64 rows `kernels/mhc_fused.py`); a prompt chunk must, because it may pause while another step's transitions run.
 - **Sequence parallelism for prompts.** From `SP_MIN` rows on, each rank keeps 1/8 of the rows of the residual (`Shard`)
   and gathers only what every rank needs.
 - **Expert balance** (on unless `--no-expert-balance`). The placement decides which group owns an expert. Rank 0 counts
@@ -385,8 +401,10 @@ another order, all GPUs wait forever or add wrong numbers. For this reason:
 
 ### 3.5 Decode rounds, graphs and drafting
 
-**A round.** `Decoder.round` reads the batch that is in flight, launches the next batch, delivers the tokens, and runs
-one group of a prompt. Because the next batch is launched before the CPU work, the GPU has little idle time.
+**A round.** `Decoder._round` reads the batch that is in flight, launches the next batch, delivers the tokens, and runs
+one group of a prompt. Because the next batch is launched before the CPU work, the GPU has little idle time. If a prompt
+arrived and no group is behind the last batch, `Decoder.round` launches the prompt's first group before the round
+(`Decoder._lead`), so the prompt does not wait for one more batch. At most one group runs between two batches.
 
 **Run-ahead.** When the GPU alone can decide every token of a batch, the next batch starts before rank 0 has read the
 first one. Its token IDs come from the previous batch on the GPU (`F_AHEAD`, `Decoder._can_run_ahead`,
@@ -447,12 +465,17 @@ More detail: [Rows by confidence](../records/deepseek-v41-v100-diary.md#rows-by-
 - **Chunks.** A prompt is cut into chunks of at most 8,192 rows (`engine.MAX_TOKENS`). The cuts depend on the prompt
   and on the point where it resumes, never on load (`prefix.chunk_splits`, `prefix.chunk_end`).
 - **Layer groups.** A chunk pauses after some of its 80 units, and a decode round runs. `Decoder._stop` picks the stop
-  from measured costs, so that running replies wait at most about `DECODE_GAP_MS` (`cuda/geometry.py`).
+  from measured costs, so that running replies wait at most about `DECODE_GAP_MS` (`cuda/geometry.py`). A group that goes
+  before its round leaves room for the round as measured before (`Decoder.rounds`, `FixedDraftDecoder.verifies`).
 - **Turns.** `schedule.PromptTurns` picks the next prompt: the shortest rest first, with a fair share for the prompts
   that were passed over, and a small share for background requests. Up to `PAUSED_MAX` chunks can wait paused.
 - **Prompt rows of layers 20-39.** A row needs the 127 rows before it in each layer. So the last layer needs 128 rows
-  before a position that will be read, and each earlier layer needs 127 more. `target.prompt_rows` computes the rows,
-  `Target._trim` drops the others. A chunk far before the next kept position stops after layer 20.
+  before a position that will be read, and each earlier layer needs 127 more. They run fewer: 640 to layer 35 and 509 in the last four
+  (loss +0.0001 [-0.0000, +0.0003] nats a token). `target.prompt_rows` computes the rows,
+  `Target._trim` drops the others. A chunk far before the next kept position stops after layer 20. `HALO_STEP` (rows a
+  layer) and `HALO_MOST` (rows at most) set the number. Lower ones compute less and give up what rows further back had
+  after layer 20. The chunk behind such a chunk says so to all ranks (`F_GAP`, `Step.gap`): its rows then leave the ring's
+  rows before the first needed one out of their windows (`target.window_from`). Behind a kept state the rings are whole.
 - **Points.** A *point* keeps the state at one position. `prefix.wanted_points` and `prefix.kept_splits` choose them:
   early message ends, the last message ends, one in every `POINT_ROWS` rows, and the end of the prompt.
 
@@ -553,9 +576,9 @@ This rule is different for each part. Read the docstring of the kernel before yo
   [Reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda).
 - **Other families.** Flash Next, dense Qwen and GLM promise equal bits for serial and verify rows on newer GPUs. See
   [Adding a CUDA family](../recipes/adding-a-cuda-family.md#exactness).
-- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_gate_rows.py`,
-  `gpu:test_dspark_fused.py`, `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`,
-  `cuda:test_sm70_row_invariance.py`.
+- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: shared
+  projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
+  `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`, `cuda:test_sm70_row_invariance.py`.
 - **In practice.** If you change a kernel that promises independence, keep the promise, or change the docstring, the
   test and all callers that rely on it.
 
@@ -651,7 +674,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 
 ### 5.2 Change the row limit of a decode kernel
 
-- **Files:** the constant in `target.py` (`ROUTE_MIN`, `SHARED_FORK_MIN`, `EMBED_TERMS_MAX`), in `collectives.py`
+- **Files:** the constant in `target.py` (`ROUTE_MIN`, `SHARED_FORK_MIN`), in `collectives.py`
   (`HIER_MAX`, `LL_MAX`), or in the kernel's wrapper (for example `ds41_gate.MIN_ROWS`).
 - **Watch:** a limit in `collectives.py` can choose NCCL instead of a mailbox. The frames of a menu must stay on the
   mailboxes (`engine.MENU_ROWS`).
@@ -681,7 +704,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 - **Watch:** `geometry.py` and the prefix policy are shared with Flash Next and Gemma 4. Run their tests too:
   `test_flashnext_layer_groups_host.py`, `test_gemma4_sm70_split.py`, `test_prefix_index.py`, `test_prefix_pins.py`.
 - **Tests:** `test_deepseek_v41_sched.py`, `test_deepseek_v41_prefix.py`, `test_deepseek_v41_prompt_rows.py`,
-  `test_ds41_prefix_regressions.py`, `test_ds41_host_retain.py`, `gpu:test_ds41_prefix_stream.py`.
+  `test_ds41_prefix_regressions.py`, `test_ds41_host_order.py`, `gpu:test_ds41_prefix_stream.py`.
 - **Docs:** recipe, "What runs"; [prefix cache](../components/deepseek-v41-prefix-cache.md).
 
 ### 5.5 Add a field to the API

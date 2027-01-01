@@ -5,6 +5,8 @@
 #include <torch/extension.h>
 
 #include <climits>
+#include <cstring>
+#include <string>
 
 #include "ds41_meeting.h"
 #include "ds41_query_launch.h"
@@ -43,10 +45,26 @@ ds41_dense::Segment segment(const Planes& planes, const torch::Device& device, i
 
 using Index = std::tuple<Tensor, Tensor, Tensor>;             // index query projection, head weights, output
 
-void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, Tensor low, const Tensor& low_weight,
+using Call = providerone::small_gather::Half128Params;
+
+// The parameters (Call's bytes) of a rank by itself, whose mailbox is `box`: INT64, kOwnMailBytes of zeros before its first
+// launch, and then only its launches'.
+py::bytes own_call(Tensor box) {
+  TORCH_CHECK(box.is_cuda() && box.scalar_type() == at::kLong && box.is_contiguous() && box.nbytes() == size_t(kOwnMailBytes) &&
+                  reinterpret_cast<uintptr_t>(box.data_ptr()) % kLineBytes == 0, "query rows: a mailbox of ", kOwnMailBytes, " bytes");
+  Call call{};
+  call.box[0] = reinterpret_cast<unsigned char*>(box.data_ptr());
+  call.state = reinterpret_cast<uint64_t*>(call.box[0] + 2 * int64_t(kMailLines) * kLineBytes);
+  call.abort = reinterpret_cast<const int*>(call.state + 1);
+  call.slot = kMailLines;
+  call.members = 1;
+  return py::bytes(reinterpret_cast<const char*>(&call), sizeof(call));
+}
+
+void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b, const Tensor& low_weight,
          double low_scale, const Tensor& kv_weight, double eps, const Tensor& positions, const Tensor& valid, const Tensor& rope, Tensor query, Tensor window, std::optional<Tensor> ring,
          const std::optional<Tensor>& slots, Tensor work, Tensor meeting, Tensor status, int64_t layer,
-         const std::optional<Index>& index) {
+         const std::optional<Index>& index, const std::string& call) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2, "query rows: CUDA operands");
   const auto device = x.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -60,8 +78,6 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
               "query rows: the input must be 16-byte aligned FP16 [T, ", kHidden, "] rows");
   a.rows = static_cast<const __half*>(x.data_ptr());
   a.stride = x.stride(0);
-  a.low = data<__half>(low, device, at::kHalf, {tokens, kLow}, "the low-rank query");
-  TORCH_CHECK(reinterpret_cast<uintptr_t>(a.low) % 16 == 0, "query rows: the low-rank query's alignment");
   a.low_weight = data<const float>(low_weight, device, at::kFloat, {kLow}, "the query's RMS weight");
   a.kv_weight = data<const float>(kv_weight, device, at::kFloat, {kWindow}, "the window's RMS weight");
   a.low_scale = static_cast<float>(low_scale);
@@ -97,6 +113,12 @@ void run(const Tensor& x, const Planes& qa, const Planes& kv, const Planes& wq_b
     TORCH_CHECK(reinterpret_cast<uintptr_t>(a.index_weight) % 16 == 0 && reinterpret_cast<uintptr_t>(a.head_weight) % 16 == 0 &&
                     reinterpret_cast<uintptr_t>(a.index) % 4 == 0, "query rows: the index operands' alignment");
   }
+  TORCH_CHECK(call.size() == sizeof(a.call), "query rows: the mailbox's parameters");
+  std::memcpy(&a.call, call.data(), sizeof(a.call));
+  TORCH_CHECK(a.call.slot >= kMailLines && a.call.members >= 1 && kShares % a.call.members == 0 && a.call.member >= 0 &&
+                  a.call.member < a.call.members, "query rows: a mailbox of ", kMailLines, " lines a parity for 1, 2 or 4 ranks");
+  a.share_log = a.call.members == 4 ? 0 : a.call.members == 2 ? 1 : 2;
+  a.first_share = a.call.member << a.share_log;
   ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, shared_bytes(mt));
   ds41_dense::Rows outcome = ds41_dense::Rows::kUnsupported;
   const cudaError_t error = launch(a, segment(qa, device, kLow, kHidden, "wq_a"), segment(kv, device, kWindow, kHidden, "wkv"),
@@ -148,7 +170,10 @@ void pack_window(const Tensor& values, const Tensor& valid, Tensor out, Tensor s
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.attr("ROW_BYTES") = kRowBytes;
+  m.attr("MAILBOX_LINES") = kMailLines;
+  m.attr("OWN_MAILBOX") = kOwnMailBytes;
   m.def("work_floats", &work_floats);
+  m.def("own_call", &own_call);
   m.def("run", &run);
   m.def("rope_rows", &rope_rows);
   m.def("pack_window", &pack_window);

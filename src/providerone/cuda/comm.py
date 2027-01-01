@@ -333,7 +333,7 @@ class NCCL:
     def open(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
              key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
              row_reduce: bool = False, fp32_rows: bool = False,
-             hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
+             hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
         """Acquire into a published slot; failure closes or retains that slot.
 
         ``row_reduce``: this communicator reduces tensor-parallel decode partials (``all_reduce_rows``), so
@@ -343,6 +343,8 @@ class NCCL:
         (``all_reduce_rows_hier128``; ``small_gather.hier128_mailbox_bytes``). ``lines`` > 0: on such a cohort, a
         mailbox of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0:
         the small all-gather's mailbox of 128-byte lines for payloads up to that many bytes, which ``all_gather`` prefers.
+        ``half128`` > 0: on a cohort with the hierarchical all-reduce, a mailbox of that many 128-byte lines a parity among
+        each half's ranks, for another module's kernel (``half128_call``).
 
         Native init writes directly into ``comm`` before Python regains control.
         The released GIL syscall cannot expose an unjournaled Python result.
@@ -356,7 +358,7 @@ class NCCL:
                 acquiring = True
                 self._initialize(rank, world, master, port, timeout_s=timeout_s, key=key, store=store,
                                  use_libuv=use_libuv, store_origin=store_origin, row_reduce=row_reduce,
-                                 fp32_rows=fp32_rows, hier128=hier128, lines=lines, gather128=gather128)
+                                 fp32_rows=fp32_rows, hier128=hier128, lines=lines, gather128=gather128, half128=half128)
                 self._opened = True
         except BaseException as error:
             if not acquiring:
@@ -368,7 +370,7 @@ class NCCL:
     def _initialize(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
                     key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
                     row_reduce: bool = False, fp32_rows: bool = False,
-                    hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0) -> None:
+                    hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
         try:
             from datetime import timedelta
             from math import isfinite
@@ -435,7 +437,8 @@ class NCCL:
                 # Every rank holds the same unique ID, and each open draws a new one.
                 nonce = hashlib.sha256(bytes(uid.internal)).hexdigest()[:32]
                 self.small_gather = open_small_gather(self.store, key, rank, world, capacity, nonce, bulk,
-                                                      bool(fp32_rows), hier128=hier128, lines=lines, gather128=gather128)
+                                                      bool(fp32_rows), hier128=hier128, lines=lines, gather128=gather128,
+                                                      half128=half128)
                 self.small_gather_bytes = capacity if self.small_gather is not None else 0
                 self.gather_bytes = max(self.small_gather_bytes, gather128 if self.small_gather is not None else 0)
                 if self.small_gather is None and rank == 0:
@@ -704,6 +707,19 @@ class NCCL:
             small.finish(stream, capture)
 
     @contextmanager
+    def lines128_call(self):
+        """``rows_hier128_call`` of no sum: the mailbox and routes alone, for exactly one launch that makes a call of their
+        sequence with lines of its own (``sm70.ds41_hc_quarter.joined``). Every rank does the same for the same call. Only
+        where the hierarchical all-reduce over 128-byte lines is open."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("lines128_call: communicator admission is closed")
+            small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
+            capture = small.begin(stream)
+            yield small.hier128_box()
+            small.finish(stream, capture)
+
+    @contextmanager
     def gather128_call(self):
         """The mailbox and routes of the all-gather over 128-byte lines (``Gather128Params``' bytes), lent to exactly one launch
         of another module's kernel (``sm70.ds41_indexer``) on the current stream inside the context, which makes its exchange
@@ -714,6 +730,19 @@ class NCCL:
             small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
             capture = small.begin(stream)
             yield small.gather128_call()
+            small.finish(stream, capture)
+
+    @contextmanager
+    def half128_call(self):
+        """The mailbox of 128-byte lines among this rank's half (``Half128Params``' bytes), lent to exactly one launch of another
+        module's kernel (``sm70.ds41_query``) on the current stream inside the context, which makes its exchange there. Every
+        rank does the same for the same call. Only where ``small_gather.half128_slot()`` is not 0."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("half128_call: communicator admission is closed")
+            small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
+            capture = small.begin(stream)
+            yield small.half128_call()
             small.finish(stream, capture)
 
     def all_reduce_half(self, send: torch.Tensor, recv: torch.Tensor) -> bool:

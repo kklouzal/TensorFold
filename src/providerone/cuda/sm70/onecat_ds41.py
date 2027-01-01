@@ -110,7 +110,7 @@ def v41_down(down_q8, ids, down, ggml_type, left, out=None):
 
 
 def shared_swiglu(gate, up, out=None):
-    """Shared expert FP16 [M, N] gate/up -> fp16(silu(min(g,10)) * clamp(u,-10,10))."""
+    """Shared expert FP16 [M, N] gate/up (one row stride) -> fp16(silu(min(g,10)) * clamp(u,-10,10))."""
     out = _empty(out, tuple(gate.shape), torch.float16, gate)
     extension().shared_swiglu(out, gate, up)
     return out

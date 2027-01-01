@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ROWS = (1, 2, 5, 6, 8, 11, 16, 22, 40, 44, 64, 80)
 
 
-def run_ranks(*mode, world=8):
+def run_ranks(*mode, world=8, program=__file__):
     from providerone.cuda import small_gather
 
     with socket.socket() as probe:
@@ -29,7 +29,7 @@ def run_ranks(*mode, world=8):
     devices = visible.split(",") if visible else [str(i) for i in range(world)]
     paths = [str(ROOT / "src"), str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
     environment = {**os.environ, small_gather.ENV: str(small_gather.MAX_CAPACITY), "PYTHONPATH": os.pathsep.join(paths)}
-    ranks = [subprocess.Popen([sys.executable, __file__, "rank", str(r), str(world), str(port), *mode],
+    ranks = [subprocess.Popen([sys.executable, program, "rank", str(r), str(world), str(port), *mode],
                               env={**environment, "CUDA_VISIBLE_DEVICES": devices[r]}, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) for r in range(world)]
     reports = []
@@ -71,7 +71,8 @@ def boundary(rows, seed):
 
 
 def embeddings(c, rank, rows):
-    """``Target.embed`` of ids that five ranks own and one that none does: rows for the transition to sum, and summed."""
+    """The embeddings of ids that five ranks own and one that none does: ``Target.embed_terms`` for the transition to sum,
+    and ``Target.embed``, summed."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -80,10 +81,10 @@ def embeddings(c, rank, rows):
     from providerone.families.deepseek_v4.cuda.target import Target
 
     table = torch.from_numpy(_q5k_rows(np.random.default_rng(rank), 50, 5120)).cuda()
-    target = SimpleNamespace(c=c, g=SimpleNamespace(hidden=5120), native_hc=True,
-                             w=SimpleNamespace(embed=table, embed_first=50 * rank))
+    target = Target.__new__(Target)
+    target.c, target.g, target.w = c, SimpleNamespace(hidden=5120), SimpleNamespace(embed=table, embed_first=50 * rank)
     ids = torch.tensor([10, 399, 400, 120, 61, 260], device="cuda")[:rows]
-    return Target.embed(target, ids, transition=True), Target.embed(target, ids)
+    return c.pending(target.embed_terms(ids)), target.embed(ids)
 
 
 def check(c, rank):
@@ -108,7 +109,7 @@ def check(c, rank):
         later, now = embeddings(c, rank, rows)
         a, b = residual.clone(), residual.clone()
         want, got = (ds41_hc.transition(r, y, gate=gate, **{**rest, "mix": None}) for r, y in ((a, now), (b, later)))
-        if torch.is_tensor(later) or not same((*got, b), (*want, a)) or not now.any(1)[0]:
+        if later is None or not same((*got, b), (*want, a)) or not now.any(1)[0]:
             errors.append(f"embedding of {rows} rows")
         cases += 1
     # New partials in every call of a graph, both forms on the same ones: a sum taken before its lines are there, or a mix

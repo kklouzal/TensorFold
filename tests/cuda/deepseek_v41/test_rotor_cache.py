@@ -255,7 +255,7 @@ def _cold_fault(boundary):
     target = Target.__new__(Target)
     target.rotor_cache = RotorCache("cuda")
     target.pool = SimpleNamespace(rings=[torch.zeros((2, RING, 528), device="cuda", dtype=torch.uint8)])
-    target.c = SimpleNamespace(sum=lambda value: value, sum_half=lambda value: value)
+    target.native_hc, target.c = False, SimpleNamespace(sum=lambda value: value, sum_half=lambda value: value)
     target._norm = lambda value, _weight: value
     target._linear = lambda value, weight: weight if weight is query else value
     layer = SimpleNamespace(index=0, qa_kv=lambda value: (value, rows), q_norm=None, kv_norm=None,
@@ -284,7 +284,7 @@ def _cold_fault(boundary):
         target.attention(layer, rows, step, rope, shared)
         torch.cuda.synchronize()
     except RuntimeError as error:
-        assert "device-side assert" in str(error).lower(), error
+        assert any(mark in str(error).lower() for mark in ("launch failure", "device-side assert")), error
         print(f"cold {boundary} assertion trapped")
     else:
         raise AssertionError(f"nonfinite cold attention {boundary} completed")
@@ -297,3 +297,4 @@ def test_rotorquant_cold_attention_traps_nonfinite_operands(boundary):
                            capture_output=True, text=True, timeout=90)
     assert child.returncode == 0, child.stdout + child.stderr
     assert f"cold {boundary} assertion trapped" in child.stdout
+    assert f"nonfinite cold attention {boundary}" in child.stderr        # this assertion, not another trap

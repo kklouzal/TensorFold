@@ -474,8 +474,6 @@ def test_stats_name_the_one_copy_bytes_without_per_rank(monkeypatch):
     record = rig.tier.record()
     assert record["shared"] is True and not any(key.endswith("_per_rank") for key in record)
     assert record["capacity_bytes"] == record["pinned_bytes"] == 32 * MIB and record["used_bytes"] > 0
-    rig.tier.retain = 60.0
-    assert "retained_bytes" in rig.tier.record() and "retained_bytes_per_rank" not in rig.tier.record()
     plain = _Rig(monkeypatch).tier.record()
     assert "shared" not in plain and {"capacity_bytes_per_rank", "pinned_bytes_per_rank"} <= set(plain)
 
@@ -755,7 +753,7 @@ def test_the_converter_validates_the_image_before_reading_payloads(monkeypatch, 
 # ------------------------------------------------------------------------------------------------- options
 @pytest.mark.parametrize("model_type, tp, fields, error", [
     ("deepseek_v41", 8, {}, None),
-    ("deepseek_v41", 8, {"prefix_host_bytes": 48 << 30, "prefix_host_retain": 600.0}, None),
+    ("deepseek_v41", 8, {"prefix_host_bytes": 48 << 30}, None),
     ("deepseek_v41", 8, {"prefix_host_bytes": 0}, "host prefix tier"),
     ("deepseek_v41", 1, {}, "DeepSeek-V4.1"),
     ("gemma4", 8, {}, "DeepSeek-V4.1"),

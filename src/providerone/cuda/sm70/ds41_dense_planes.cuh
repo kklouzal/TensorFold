@@ -81,11 +81,11 @@ __device__ __forceinline__ void decode_planes(const Loaded<FMT>& L, int st, uint
 constexpr int kSpread = kSpreadTiles;
 
 // The activations of K-groups [g0, g0 + GC) into xs, [row tile][group][16 x 8 columns][8 rows]: zeros past M and K.
-// WEIGHTED: FP16(x * weight), weight FP32 [K]; GC * 128 must divide the CTA's 256 threads, so that a thread stages one
-// block of eight columns. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
-template <int MT, bool WEIGHTED, bool WRITTEN>
-__device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restrict__ x, int ldx, int M, int K, uint4* xs,
-                                           const float* __restrict__ weight) {
+// load(row, column): eight FP16 columns of a row. WEIGHTED: FP16(x * weight), weight FP32 [K]; GC * 128 must divide the
+// CTA's 256 threads, so that a thread stages one block of eight columns.
+template <int MT, bool WEIGHTED, class Load>
+__device__ __forceinline__ void stage_eights(int g0, int GC, int M, int K, uint4* xs, const float* __restrict__ weight,
+                                             Load load) {
   constexpr int batch = 4, threads = 32 * kSpread;
   const int vecs = MT * GC * 128;
   float by[8] = {};
@@ -102,10 +102,7 @@ __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restric
       const int at = v + b * threads, g = at / 128 % GC, row = at / (GC * 128) * 8 + at % 8;
       const int col = (g0 + g) * 128 + at % 128 / 8 * 8;
       q[b] = make_uint4(0, 0, 0, 0);
-      if (at < vecs && row < M && col < K) {
-        const uint4* from = reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col);
-        q[b] = WRITTEN ? *from : __ldg(from);
-      }
+      if (at < vecs && row < M && col < K) q[b] = load(row, col);
     }
     if constexpr (WEIGHTED) {
       const auto scaled = [](uint32_t pair, float a, float b) {
@@ -121,6 +118,15 @@ __device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restric
     for (int b = 0; b < batch; ++b)
       if (v + b * threads < vecs) xs[v + b * threads] = q[b];
   }
+}
+
+// stage_eights of rows x, as they are. WRITTEN: this launch wrote x before a meeting (ds41_meeting.cuh).
+template <int MT, bool WRITTEN>
+__device__ __forceinline__ void stage_rows(int g0, int GC, const half* __restrict__ x, int ldx, int M, int K, uint4* xs) {
+  stage_eights<MT, false>(g0, GC, M, K, xs, nullptr, [&](int row, int col) {
+    const uint4* from = reinterpret_cast<const uint4*>(x + static_cast<long long>(row) * ldx + col);
+    return WRITTEN ? *from : __ldg(from);
+  });
 }
 
 // acc += a tile's loaded K-group x its staged activations xs ([row tile][GC groups][128], the group's part of the first).
@@ -144,35 +150,23 @@ __device__ __forceinline__ void spread_group(const Loaded<FMT>& A, const uint4* 
   }
 }
 
-// acc += tile t of sg x K-groups [g0, g0 + GC) of the rows x, staged in xs by the whole CTA.
-template <int FMT, int MT, bool WEIGHTED = false, bool WRITTEN = false>
-__device__ __forceinline__ void spread_body(const Seg& sg, int t, int g0, int GC, int S, int G, const half* __restrict__ x,
-                                            int ldx, int M, int K, uint4* xs, float (&acc)[MT][8],
-                                            const float* __restrict__ weight = nullptr) {
+// acc += tile t of sg x K-groups [g0, g0 + GC) of the rows that stage() puts into xs with the whole CTA. A warp whose `mine` is
+// false has no tile and only stages.
+template <int FMT, int MT, class Stage>
+__device__ __forceinline__ void spread_body(const Seg& sg, int t, int g0, int GC, int S, int G, uint4* xs, float (&acc)[MT][8],
+                                            Stage stage, bool mine = true) {
   const int lane = threadIdx.x % 32;
   Loaded<FMT> A;
-  load_planes<FMT>(A, sg, t, g0, S, G, lane);
-  stage_rows<MT, WEIGHTED, WRITTEN>(g0, GC, x, ldx, M, K, xs, weight);
+  if (mine) load_planes<FMT>(A, sg, t, g0, S, G, lane);
+  stage();
   __syncthreads();
+  if (!mine) return;
   for (int i = 0; i < GC; ++i) {
     Loaded<FMT> B;
     if (i + 1 < GC) load_planes<FMT>(B, sg, t, g0 + i + 1, S, G, lane);
     spread_group<FMT, MT>(A, xs + i * 128, GC, acc);
     A = B;
   }
-}
-
-// Elements v and v + 1 (v even) of a warp's 256 accumulators of row tile mt: two neighbouring outputs of one token.
-__device__ __forceinline__ void write_pair(const Seg& sg, int mt, int t, int v, float2 val, int M) {
-  const int lv = v >> 3, i = v & 7, token = 8 * mt + ((i & 2) | ((lv & 16) ? 4 : 0) | (lv & 1));
-  const int row = t * 32 + ((lv >> 2) & 3) * 8 + ((((lv >> 1) & 1) << 1) | ((i >> 2) << 2));
-  if (token >= M || row >= sg.n) return;
-  const half2 h = __floats2half2_rn(val.x, val.y);
-  const long long at = token * sg.out_ld + row;
-  if (row + 1 < sg.n)
-    *reinterpret_cast<half2*>(sg.out + at) = h;
-  else
-    sg.out[at] = __low2half(h);
 }
 
 }  // namespace ds41_dense

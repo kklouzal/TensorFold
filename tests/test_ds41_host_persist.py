@@ -306,7 +306,7 @@ def test_partial_spills_evict_only_cheaper_whole_entries_and_whole_spills_evict_
     rig = _Rig(monkeypatch, cap=8 * MIB, chunk=8 * MIB)
     tier = rig.tier
 
-    tier._value = lambda e: e["test_value"]                  # the classes' order, whatever the values
+    tier._worth = lambda e: e["test_value"]                  # the classes' order, whatever the values
 
     held = [1, 2]                                            # a partial entry's longer VRAM point, still kept
     rig.owner.kept.append((held, rig, {}, None))
@@ -314,7 +314,7 @@ def test_partial_spills_evict_only_cheaper_whole_entries_and_whole_spills_evict_
     def entry(hid, start, value, whole):
         tier.taken[start:start + 2] = bytes([1, 1])
         e = {"hid": hid, "start": start, "blocks": 2, "extent": None, "test_value": value, "stale": False,
-             "whole": whole, "above": (rig, (held,)), "points": []}
+             "superseded": None, "whole": whole, "above": (rig, (held,)), "points": []}
         tier.entries.append(e)
         return e
 
@@ -974,8 +974,8 @@ def test_a_shared_preamble_used_by_others_does_not_make_a_conversation_recent(mo
 
 
 def test_recency_outranks_value_on_deepseek_and_value_rules_on_gemma(monkeypatch):
-    """An older conversation worth more (longer, reused) against a newer, shorter one, under a bound for one: DeepSeek
-    keeps the newer one; the base tier's order (Gemma 4) keeps the more valuable one."""
+    """An older conversation worth more (longer) against a newer, shorter one, under a bound for one: DeepSeek keeps the
+    newer one; the base tier's order (Gemma 4) keeps the more valuable one."""
     from providerone.families.deepseek_v4.cuda import prefix
     from providerone.families.gemma4.sm70 import prefix_host
 
@@ -984,13 +984,10 @@ def test_recency_outranks_value_on_deepseek_and_value_rules_on_gemma(monkeypatch
     now = _clocked(rig)
     rig.spill(_remembered(rig, rig.chain(1200, 1, base=1000)))
     old = rig.tier.entries[-1]
-    longest = max((ids for ids, _m in old["points"]), key=len)
-    for _ in range(3):
-        now[0] += 1
-        rig.owner.prefix_index.hit(longest)
     now[0] += 60
     rig.spill(_remembered(rig, rig.chain(320, 2, base=90000)))
     new = rig.tier.entries[-1]
+    now[0] += 100
     assert rig.tier._value(old) > rig.tier._value(new) and rig.tier._last_use(new) > rig.tier._last_use(old)
     bound = max(_cost(old), _cost(new)) * 2 * MIB
     assert [e["hid"] for e in rig.tier.export(bound)[0]["entries"]] == [new["hid"]]

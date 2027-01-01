@@ -47,10 +47,10 @@ class DSparkHead:
 
     ``w``: the rank's weights with their packed projections and experts (``w.packed``). ``comm``: the lane's
     ``Collectives``, whose communicator needs the draft kernel's line mailbox (``ds41_draft_tokens.admitted``).
-    ``vocab_first``: this rank's first vocabulary row (the target head's shard). ``target_embed`` optionally prepares
-    one NOISE row from the installed target before graph capture."""
+    ``vocab_first``: this rank's first vocabulary row (the target head's shard). ``target`` optionally is the installed
+    target, whose lookup prepares one NOISE row before graph capture."""
 
-    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm, device="cuda", vocab_first: int = 0, target_embed=None):
+    def __init__(self, w: dw.DSparkWeights, *, slots: int, comm, device="cuda", vocab_first: int = 0, target=None):
         from providerone.cuda.sm70 import ds41_draft_tokens
 
         from .dspark_fused import Forward
@@ -70,9 +70,10 @@ class DSparkHead:
         self.coverage = {}
         self.started = {}               # slot -> its ``window_start``, where one was set since its last reset
         self._proposal_embed = None
-        if target_embed is not None:
+        if target is not None:
             from .dspark_embedding import ProposalEmbedding
-            self._proposal_embed = ProposalEmbedding(target_embed, self.ring.device)
+            self._proposal_embed = ProposalEmbedding(target.embed, target.embed_terms, self.ring.device)
+        self.comm = comm
         self.fused = Forward(w, w.packed, comm, self.ring, self.window_start)
         self.tokens = ds41_draft_tokens.Tokens(comm.world, w.markov_head, w.markov_embed, w.confidence, vocab_first)
 
@@ -138,17 +139,20 @@ class DSparkHead:
                 self.coverage[slot] = (start, start, start if old is None else old[2])
 
     def _proposal_rows(self, anchors, embed):
+        """The first two operands by which ``Forward.draft_rows`` takes the requests' embeddings: whole rows and None, or this
+        rank's part of them and the residual that the GPUs of a half share, where the installed target's are used."""
         if embed is None:
             if self._proposal_embed is None:
                 raise ValueError("DSpark needs an installed target embedding or a standalone embedding callback")
-            return self._proposal_embed(anchors)
+            shared = self.comm.residual(anchors.shape[0] * dw.BLOCK, dw.HIDDEN)
+            return self._proposal_embed(anchors, torch.float16 if shared is None else torch.float32), shared
         b = anchors.shape[0]
         ids = torch.full((b, dw.BLOCK), dw.NOISE, dtype=torch.int64, device=self.device)
         ids[:, 0] = anchors
         x = embed(ids.reshape(-1))
         if x.dtype != torch.float16 or x.shape != (b * dw.BLOCK, dw.HIDDEN):
             raise ValueError("the target embedding callback returns FP16 [B*5, 5120]")
-        return x
+        return x, None
 
     def draft(self, anchors, anchor_pos, slots, embed, head, *, depth: int = dw.BLOCK, noise=None, kept=None, steady=None,
               flags=None, sharpen: float = 1.0, copies=None, bonus: float = 0.0):
@@ -166,14 +170,11 @@ class DSparkHead:
         """
         if type(depth) is not int or not 1 <= depth <= dw.BLOCK:
             raise ValueError(f"DSpark draft depth must be an integer in [1, {dw.BLOCK}]")
-        from providerone.cuda.sm70 import ds41_hc
-
-        # The confidences read only the pre-mix, a sigmoid of its own logits: the Sinkhorn passes over comb are not needed.
-        inputs, residual, mix = self.fused.draft_rows(self._proposal_rows(anchors, embed), slots, anchor_pos)
+        rows, shared = self._proposal_rows(anchors, embed)
+        inputs, confidence = self.fused.draft_rows(rows, slots, anchor_pos, shared)
         tokens = torch.empty(anchors.shape[0], depth, dtype=torch.int64, device=self.device)
         scores = self.tokens.draft(head(inputs), anchors, tokens,
-                                   noise=None if noise is None else (*noise, anchor_pos),
-                                   residual=residual, pre=ds41_hc.mixes(mix, iters=1)[0],
+                                   noise=None if noise is None else (*noise, anchor_pos), **confidence,
                                    **({} if flags is None else {"kept": kept, "steady": steady, "flags": flags, "sharpen": sharpen,
                                        **({} if copies is None or not bonus else
                                           {"slots": slots, "copies": copies, "bonus": bonus})}))

@@ -1,87 +1,170 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_swiglu, _pf_combine) with
-// the same expressions and rounding points; ProviderOne changes for the EP2 x ETP4 layout: routes outside this rank's
-// expert half (probability 0) are sorted behind a sentinel expert E, so offsets[E] = valid routes; the SwiGLU skips
-// rows >= offsets[E] and the combine skips their positions (they contribute exactly +/-0 in the reference). No host
-// synchronization.
+// glue kernels: where each route runs, the GEMMs' tiles, and the sum of a token's routes (ported from patch 140's Triton kernel
+// local_ds41_pf_moe.py: _pf_combine, with the same expressions and rounding points) with its shared expert's row. ProviderOne
+// changes for the EP2 x ETP4 layout: the routes outside this rank's expert half (probability 0) have their places behind all
+// others, from offsets[E] on, and the sum skips them (they contribute exactly +/-0 in the reference). No host synchronization.
 // Launches on raw pointers (ds41_lattice_moe_launch.h); tensor checks, guard and stream: ds41_lattice_moe.cpp.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <climits>
 #include <cstdint>
+#include <iterator>
 #include <type_traits>
 #include "ds41_expert_planes.cuh"
+#include "ds41_lattice/ds41kern_launch.h"
 #include "ds41_lattice_moe_launch.h"
 
 namespace {
 
-// rows[p] = token of sorted route p; inverse[order[p]] = p (patch 140 _pf_rows).
-__global__ void rows_kernel(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top) {
-  const int64_t p = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (p >= routes) return;
-  const int64_t o = order[p];
-  rows[p] = int32_t(o / top);
-  inverse[o] = int32_t(p);
-}
+using ds41kern::kHeights;
+using providerone::ds41_lattice_moe::kMaxExperts;
+using providerone::ds41_lattice_moe::kTop;
 
-// hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * w[order[p]]) for p < offsets[E]; proj rows are gate|up
-// interleaved (column 2c gate, 2c + 1 up). silu(g) = g / (1 + expf(-g)) with IEEE division; no FMA contraction
-// (patch 140 _pf_swiglu, enable_fp_fusion=False, libdevice expf).
-// ProviderOne: proj is FP32 (the exact path: gate/up unrounded into the SwiGLU).
-__global__ void swiglu_kernel(const float* proj, const float* weights, const int64_t* order, const int32_t* valid,
-                              half* hidden, int width, float limit) {
-  const int64_t p = blockIdx.x;
-  if (p >= *valid) return;
-  const float w = weights[order[p]];
-  for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < width; c += gridDim.y * blockDim.x) {
-    float g = proj[p * 2 * width + 2 * c];
-    float u = proj[p * 2 * width + 2 * c + 1];
-    g = g > limit ? limit : g;
-    u = u < -limit ? -limit : u;
-    u = u > limit ? limit : u;
-    const float s = __fdiv_rn(g, __fadd_rn(1.0f, expf(-g)));
-    hidden[p * width + c] = __float2half_rn(__fmul_rn(__fmul_rn(s, u), w));
+constexpr unsigned kAll = 0xffffffffu;  // every lane of a warp
+
+// ---- where each route runs ----
+
+// A route's key is its expert, or `experts` if its probability is 0. Places are the routes' order by key and, within a key, by
+// index. Each block places the routes of kKeys keys by itself: it reads every route, a word of 32 at a time (one a lane, so
+// that a vote gives the places within the word), and a warp takes consecutive words. Nothing is exchanged between blocks.
+constexpr int kKeys = 3, kWarps = 16;
+constexpr int kAhead = 4;  // words that a warp asks for at once: one by one their latency would bound the scan
+
+__global__ void group_kernel(const int32_t* __restrict__ ids, const float* __restrict__ probabilities, int routes, int words,
+                             int experts, int32_t* __restrict__ offsets, int32_t* __restrict__ rows, float* __restrict__ weights,
+                             int32_t* __restrict__ inverse) {
+  extern __shared__ uint32_t marks[];           // [kKeys][words]: the routes of a word that have the key
+  __shared__ int counts[(1 + kKeys) * kWarps];  // routes of a warp: with a key below the block's first, then with each key
+  static_assert((1 + kKeys) * kWarps == 64);    // two a lane
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, first = int(blockIdx.x) * kKeys;
+  const int each = (words / kAhead + kWarps - 1) / kWarps * kAhead;
+  const int begin = min(warp * each, words), end = min(begin + each, words);
+
+  int found[1 + kKeys] = {};
+  for (int at = begin; at < end; at += kAhead) {
+    int key[kAhead];
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i) {
+      const int route = (at + i) * 32 + lane, from = route < routes ? route : 0;
+      const int id = ids[from];
+      const float probability = probabilities[from];
+      key[i] = route >= routes ? INT_MAX : probability != 0.0f ? id : experts;
+    }
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i) {
+      found[0] += __popc(__ballot_sync(kAll, key[i] < first));
+#pragma unroll
+      for (int k = 0; k < kKeys; ++k) {
+        const unsigned mark = __ballot_sync(kAll, key[i] == first + k);
+        if (lane == 0) marks[k * words + at + i] = mark;
+        found[1 + k] += __popc(mark);
+      }
+    }
+  }
+  if (lane == 0) {
+#pragma unroll
+    for (int k = 0; k <= kKeys; ++k) counts[k * kWarps + warp] = found[k];
+  }
+  __syncthreads();
+
+  const int low = counts[lane], high = counts[32 + lane];
+#pragma unroll
+  for (int k = 0; k < kKeys; ++k) {
+    // before the warp's first route of this key: all with a smaller key, and those of this key in the warps before
+    const int before = (1 + k) * kWarps + warp, key = first + k;
+    int place = (lane < before ? low : 0) + (32 + lane < before ? high : 0);
+    for (int bit = 16; bit; bit >>= 1) place += __shfl_xor_sync(kAll, place, bit);
+    if (threadIdx.x == 0 && key <= experts) offsets[key] = place;
+    for (int word = begin; word < end; ++word) {
+      const unsigned mark = marks[k * words + word];
+      if (mark >> lane & 1) {
+        const int route = word * 32 + lane, p = place + __popc(mark & ((1u << lane) - 1));
+        inverse[route] = p;
+        if (key < experts) rows[p] = route / kTop, weights[p] = probabilities[route];
+      }
+      place += __popc(mark);
+    }
   }
 }
 
-// Sum FP32 down[inverse[t * top + j]] in ascending j, skipping positions >= offsets[E].
-// Store half for ordinary lattice calls or keep FP32 in the SP collective send.
-// (patch 140 _pf_combine). Eight columns per thread.
-template <typename Result>
-__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Result* out,
-                               int64_t tokens, int hidden, int top) {
-  const int chunks = hidden / 8;
-  const int32_t limit = *valid;
-  if constexpr (std::is_same_v<Result, float>) {
-    if (limit < 0 || limit > tokens * top) __trap();
+// ---- the GEMMs' tiles ----
+
+// The tiles of every expert's places (ds41_lattice/ds41kern_launch.h). One block, a thread an expert. An expert's tiles lie
+// together. Experts that need one of the greatest height go first, then those whose only tile has the next one, and so on: so a
+// GEMM's last blocks are its shortest, and its end leaves the fewest waiting for a long one.
+__global__ void tiles_kernel(const int32_t* __restrict__ offsets, int experts, int2* __restrict__ tiles) {
+  constexpr int kSizes = 4, kWarps = kMaxExperts / 32, kMost = kHeights[kSizes - 1];
+  static_assert(std::size(kHeights) == kSizes && kMaxExperts % 32 == 0);
+  __shared__ int counts[kSizes][kWarps];  // the tiles of a warp's experts, by their greatest height, from the greatest
+  const int expert = threadIdx.x, lane = expert % 32, warp = expert / 32;
+  const int begin = expert < experts ? offsets[expert] : 0, end = expert < experts ? offsets[expert + 1] : 0;
+  const int rows = end - begin, count = (rows + kMost - 1) / kMost;
+  const int size = (rows <= kHeights[2]) + (rows <= kHeights[1]) + (rows <= kHeights[0]);
+  int place = 0;
+#pragma unroll
+  for (int i = 0; i < kSizes; ++i) {
+    const int own = i == size ? count : 0;
+    int upto = own;
+#pragma unroll
+    for (int by = 1; by < 32; by *= 2) {
+      const int less = __shfl_up_sync(kAll, upto, by);
+      if (lane >= by) upto += less;
+    }
+    if (lane == 31) counts[i][warp] = upto;
+    if (i == size) place = upto - own;
   }
-  for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < tokens * chunks;
+  __syncthreads();
+  int all = 0;
+#pragma unroll 1
+  for (int i = 0; i < kSizes * kWarps; ++i) {
+    const int more = counts[i / kWarps][i % kWarps];
+    if (i < size * kWarps + warp) place += more;
+    all += more;
+  }
+  if (expert == 0) tiles[0] = {all, 0};
+#pragma unroll 1
+  for (int at = begin; at < end; at += kMost) tiles[1 + place++] = {at, expert << 8 | min(kMost, end - at)};
+}
+
+// ---- the sum ----
+
+// out[t] = fp16((routed[t] + out[t]) * scale), routed[t] the FP32 sum of down[inverse[kTop * t + j]] in ascending j without the
+// places from *valid on, rounded to FP16 unless Exact (1Cat's patch 140, _pf_combine, then the sum with the shared expert's
+// row in FP32). Eight columns a thread.
+template <bool Exact>
+__global__ void combine_kernel(const half* __restrict__ down, const int32_t* __restrict__ inverse, const int32_t* valid,
+                               half* __restrict__ out, int tokens, int hidden, float scale) {
+  const int chunks = hidden / 8, limit = *valid;
+  for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < int64_t(tokens) * chunks;
        at += int64_t(gridDim.x) * blockDim.x) {
     const int64_t t = at / chunks;
     const int c = int(at % chunks) * 8;
-    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-    for (int j = 0; j < top; ++j) {
-      const int32_t p = inverse[t * top + j];
-      if constexpr (std::is_same_v<Result, float>) {
-        if (p < 0 || p >= tokens * top) __trap();
-      }
-      if (p >= limit) continue;
-      const uint4 raw = *reinterpret_cast<const uint4*>(down + int64_t(p) * hidden + c);
-      const half* v = reinterpret_cast<const half*>(&raw);
+    int2 places[kTop / 2];
+    uint4 rows[kTop];
+    bool here[kTop];
 #pragma unroll
-      for (int i = 0; i < 8; ++i) acc[i] = __fadd_rn(acc[i], __half2float(v[i]));
-    }
-    if constexpr (std::is_same_v<Result, half>) {
-      __align__(16) half h[8];
+    for (int j = 0; j < kTop / 2; ++j) places[j] = reinterpret_cast<const int2*>(inverse + t * kTop)[j];
 #pragma unroll
-      for (int i = 0; i < 8; ++i) h[i] = __float2half_rn(acc[i]);
-      *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
-    } else {
-      auto* vec = reinterpret_cast<float4*>(out + t * hidden + c);
-      vec[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
-      vec[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
+    for (int j = 0; j < kTop; ++j) {
+      const int p = j % 2 ? places[j / 2].y : places[j / 2].x;
+      here[j] = p < limit;
+      if (here[j]) rows[j] = *reinterpret_cast<const uint4*>(down + int64_t(p) * hidden + c);
     }
+    auto* const own = reinterpret_cast<uint4*>(out + t * hidden + c);
+    const uint4 shared = *own;
+    __align__(16) half sum[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      float routed = 0.0f;
+#pragma unroll
+      for (int j = 0; j < kTop; ++j)
+        if (here[j]) routed = __fadd_rn(routed, __half2float(reinterpret_cast<const half*>(&rows[j])[i]));
+      if constexpr (!Exact) routed = __half2float(__float2half_rn(routed));
+      sum[i] = __float2half_rn(__fmul_rn(__fadd_rn(routed, __half2float(reinterpret_cast<const half*>(&shared)[i])), scale));
+    }
+    *own = *reinterpret_cast<const uint4*>(sum);
   }
 }
 
@@ -166,35 +249,25 @@ cudaError_t check(int type, Bank from, const uint8_t* banks, int64_t experts, in
   return cudaGetLastError();
 }
 
-cudaError_t rows(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top, cudaStream_t stream) {
-  rows_kernel<<<unsigned((routes + 255) / 256), 256, 0, stream>>>(order, rows, inverse, routes, top);
+cudaError_t group(const int32_t* ids, const float* probabilities, int tokens, int experts, int32_t* offsets, int32_t* rows,
+                  float* weights, int32_t* inverse, cudaStream_t stream) {
+  const int routes = tokens * kTop, words = (routes + 32 * kAhead - 1) / (32 * kAhead) * kAhead;
+  group_kernel<<<unsigned(experts / kKeys + 1), 32 * kWarps, kKeys * words * sizeof(uint32_t), stream>>>(
+      ids, probabilities, routes, words, experts, offsets, rows, weights, inverse);
   return cudaGetLastError();
 }
 
-cudaError_t swiglu(const float* proj, const float* weights, const int64_t* order, const int32_t* valid, half* hidden,
-                   int64_t routes, int width, float limit, cudaStream_t stream) {
-  const dim3 grid(unsigned(routes), unsigned((width + 255) / 256));
-  swiglu_kernel<<<grid, 256, 0, stream>>>(proj, weights, order, valid, hidden, width, limit);
+cudaError_t tiles(const int32_t* offsets, int experts, int32_t* tiles, cudaStream_t stream) {
+  tiles_kernel<<<1, kMaxExperts, 0, stream>>>(offsets, experts, reinterpret_cast<int2*>(tiles));
   return cudaGetLastError();
 }
 
-template <typename Result>
-cudaError_t combine_into(const half* down, const int32_t* inverse, const int32_t* valid, Result* out, int64_t tokens,
-                         int hidden, int top, cudaStream_t stream) {
-  const int64_t work = tokens * (hidden / 8);
-  combine_kernel<Result><<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0, stream>>>(
-      down, inverse, valid, out, tokens, hidden, top);
+cudaError_t combine(const half* down, const int32_t* inverse, const int32_t* valid, half* out, int tokens, int hidden,
+                    float scale, bool exact, cudaStream_t stream) {
+  const int64_t work = int64_t(tokens) * (hidden / 8);
+  (exact ? combine_kernel<true> : combine_kernel<false>)<<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0, stream>>>(
+      down, inverse, valid, out, tokens, hidden, scale);
   return cudaGetLastError();
-}
-
-cudaError_t combine(const half* down, const int32_t* inverse, const int32_t* valid, half* out, int64_t tokens,
-                    int hidden, int top, cudaStream_t stream) {
-  return combine_into(down, inverse, valid, out, tokens, hidden, top, stream);
-}
-
-cudaError_t combine_fp32(const half* down, const int32_t* inverse, const int32_t* valid, float* out, int64_t tokens,
-                         int hidden, int top, cudaStream_t stream) {
-  return combine_into(down, inverse, valid, out, tokens, hidden, top, stream);
 }
 
 }  // namespace providerone::ds41_lattice_moe
