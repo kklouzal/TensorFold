@@ -20,6 +20,11 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
   a ``joined`` group multiplies all its members at once, and its outputs then share one matrix (so a row stride);
   ``Group.gemm`` instead has cuBLAS write into caller-owned outputs, at any row count: the FP32 accumulator itself (FP16
   operands, FP32 compute, no FP16 rounding of the products' sums), or rounded once into FP16 ones.
+* of these, products over at least ``SPLIT_K`` columns that would leave most SMs idle: K in equal ranges (``k_ranges``), all
+  members in one batched cuBLAS product a range, whose FP32 sums lie behind the weights in the restore chunk; one launch
+  (``join_ranges``) adds them in K's order and rounds once into each member's own output. cuBLAS splits K itself for some
+  shapes only, by rules of its own that may depend on ``torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction``:
+  a bench of these products must set that to False, as the engine does.
 
 Caller-owned band outputs may be FP32 (all of a call's): each element is then the FP16-rounded output widened, the
 bits of the FP16 output's ``.float()`` without that pass (for FP32 consumers such as the cross-rank sums).
@@ -46,6 +51,7 @@ TILE = 8                             # rows per tensor-core tile: a pass costs i
 MAX_ROWS = 32                        # dense_rows: up to 4 tiles per weight pass
 ROWS_BAND = 64                       # dense_rows up to here, restore + cuBLAS above (measured)
 TARGET_CTAS = 80                     # 1Cat VLLM_V41_DMV_CTAS default (= the V100's SM count)
+SPLIT_K = 4096                       # the GEMM band splits K of products over at least so many columns (k_ranges)
 RESTORE_BYTES = 40 << 20             # FP16 restore chunk of the GEMM band: every projection but the head in one
                                      # GEMM (engram_wkv 3200 x 6144 = 37.5 MiB)
 
@@ -68,6 +74,28 @@ def prepare():
     if torch.cuda.is_current_stream_capturing():
         raise RuntimeError("prepare the DeepSeek-V4.1 dense extension before graph capture")
     return extension()
+
+
+@lru_cache(maxsize=4096)
+def k_ranges(rows: int, widths: tuple[int, ...], k: int, room: int) -> int:
+    """Into how many equal ranges of K the GEMM band splits ``rows`` rows times weights of ``widths`` rows and ``k`` columns;
+    1: none, one product for each of ``widths``. ``room``: the FP32 values that the ranges' sums may take.
+
+    The estimate: an SM works on blocks of 128 x 128 outputs, 44 clocks a column of K (one V100, FP16 wq_b and wo_b of 300 and
+    450 rows: 43 to 46, 32 at peak), so 128 rows of the 1792 q_a and kv outputs keep 14 of the 80 SMs busy for all of K. The
+    sums' launch takes 6000 clocks and one for 128 values read. A split must save a tenth by that."""
+    if k < SPLIT_K:
+        return 1
+    values = rows * sum(widths)
+
+    def clocks(ranges):
+        products = widths if ranges == 1 else (sum(widths),)
+        turns = sum(-(-ranges * -(-rows // 128) * -(-n // 128) // TARGET_CTAS) for n in products)
+        return 44 * turns * (k // ranges) + (ranges > 1) * (6000 + ranges * values // 128)
+
+    best = min((ranges for ranges in range(1, 17) if k % (32 * ranges) == 0 and (ranges == 1 or ranges * values <= room)),
+               key=clocks)
+    return best if 10 * clocks(best) <= 9 * clocks(1) else 1
 
 
 def plane_bytes(fmt: int, n: int, k: int) -> tuple[int, int, int]:
@@ -212,7 +240,7 @@ class Group:
     dense_rows band, caller-owned ``outs`` may instead be FP32: the FP16-rounded values widened, module docstring)."""
 
     def __init__(self, members, scratch: Scratch, *, joined: bool = False):
-        """``joined``: in the GEMM band one product for all members, not one each."""
+        """``joined``: in the GEMM band one product for all members, not one each, also where K is not split."""
         members = list(members)
         if not 1 <= len(members) <= 4 or len({m.k for m in members}) != 1:
             raise ValueError("a dmv13 group has 1..4 projections of one input width")
@@ -293,16 +321,33 @@ class Group:
             return out
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
 
-    def _gemm_joined(self, x):
-        """Every member's product in one: their weights below one another in the restore chunk, their outputs views of
-        one FP16 [rows, all n] matrix."""
+    def _weights(self):
+        """Every member's weights below one another in the restore chunk."""
         rows, buffer = sum(self.widths), self.scratch.restore
         if buffer.numel() < rows * self.k:
             raise RuntimeError("the restore chunk does not hold a joined group's weights")
         weight = buffer[:rows * self.k].view(rows, self.k)
         for member, part in zip(self.members, weight.split(self.widths)):
             member.restore(part)
-        return list(torch.matmul(x, weight.t()).split(self.widths, dim=-1))
+        return weight
+
+    def _ranges(self, rows):
+        """``k_ranges`` of this group's product of ``rows`` rows."""
+        n = sum(self.widths)
+        return k_ranges(rows, (n,) if self.joined else tuple(self.widths), self.k,
+                        (self.scratch.restore.numel() - n * self.k) // 2)
+
+    def _gemm_ranges(self, x, ranges, outs):
+        """Every member's product in one batched cuBLAS call with K in ``ranges`` parts, then their sums into ``outs``."""
+        weight, rows, n = self._weights(), x.shape[0], sum(self.widths)
+        sums = self.scratch.restore[n * self.k:][:2 * ranges * rows * n].view(torch.float32).view(ranges, rows, n)
+        torch.bmm(x.view(rows, ranges, -1).transpose(0, 1), weight.view(n, ranges, -1).permute(1, 2, 0),
+                  out_dtype=torch.float32, out=sums)
+        extension().join_ranges(sums, outs)
+        return outs
+
+    def _outputs(self, x):
+        return [torch.empty(x.shape[0], n, dtype=torch.float16, device=x.device) for n in self.widths]
 
     def _input(self, x):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
@@ -319,6 +364,8 @@ class Group:
                 o.dtype not in (torch.float32, torch.float16) or tuple(o.shape) != (x.shape[0], n)
                 or o.device != x.device for o, n in zip(outs, self.widths)):
             raise ValueError(f"dmv13 group gemm needs FP32 or FP16 outputs [{x.shape[0]}, n] for widths {self.widths}")
+        if (ranges := self._ranges(x.shape[0])) > 1:
+            return self._gemm_ranges(x, ranges, outs)
         for out, member in zip(outs, self.members):
             self._gemm(x, member, out)
         return outs
@@ -328,12 +375,16 @@ class Group:
         rows = x.shape[0]
         if 1 <= rows <= max_rows:
             if outs is None:
-                outs = [torch.empty(rows, n, dtype=torch.float16, device=x.device) for n in self.widths]
+                outs = self._outputs(x)
             self._rows(x, outs)
             return outs
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")
-        return self._gemm_joined(x) if self.joined else [self._gemm(x, m) for m in self.members]
+        if (ranges := self._ranges(rows)) > 1:
+            return self._gemm_ranges(x, ranges, self._outputs(x))
+        if self.joined:         # the outputs are views of one FP16 [rows, all n] matrix
+            return list(torch.matmul(x, self._weights().t()).split(self.widths, dim=-1))
+        return [self._gemm(x, m) for m in self.members]
 
 
 def q5k_rows(table: torch.Tensor, ids: torch.Tensor, first: int, out: torch.Tensor) -> torch.Tensor:

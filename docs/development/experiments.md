@@ -753,6 +753,25 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   2 to 10% faster only with IQ2_XXS experts; with IQ1_M they are 8 to 20% slower and with IQ2_XS 4 to 14%.
 * **Dense products of 96 to 450 prompt rows straight from the packed weights.** **Rejected** before a kernel was written: restoring the weights takes
   147 us a layer, of 391 to 666 us for the whole products. The limit set before was 250.
+* **A prompt's dense products split by K.** **Open**, built, not yet measured (2027-01-01); last bits change. Restoring the packed weights and multiplying them with cuBLAS takes longer in a server than
+  in our one-GPU benches. Us a layer, from a stored profile of every operation (3 us of each are the stamps) and from the bench of the entry above, which the profile did not know:
+
+  | | q_a + kv | wq_b | wo_a | wo_b | shared gate + up |
+  |---|---|---|---|---|---|
+  | server, 96 / 216 / 312 / 453 rows | 184 / 312 / 317 / 343 | 110 / 114 / 146 / 144 | 99 / 109 / 111 / 141 | 90 / 91 / 118 / 120 | 127 / 109 / 118 / 132 |
+  | bench, 96 / 170 / 300 / 450 rows | 102 / 144 / 186 / 201 | 74 / 88 / 107 / 110 | 58 / 67 / 79 / 102 | 64 / 74 / 94 / 97 | 70 / 69 / 92 / 116 |
+
+  * **Excluded from stored data:** the host's pace (the layers take the same time behind a GPU delay), the stamps (3 us each), another leading dimension (weights and rows lie alike in both), and from 128 rows
+    on the second stream. The clock explains at most 5%: a long prompt runs at 1,160 to 1,230 of 1,290 MHz.
+  * **Main suspect for q_a + kv, about half of the gap or more:** the engine forbids cuBLAS to add partial sums in FP16 (`allow_fp16_reduced_precision_reduction = False`); no bench set that. cuBLAS splits a long K over
+    idle SMs for some shapes only, and 128 rows of 1,792 outputs are 14 blocks of 128 x 128 for 80 SMs. The server's time hardly grows from 117 to 516 rows (286 to 325 us), as that of a few whole blocks would;
+    the bench's grows with the rows. What the other products lose, 10 to 40 us each, fits cold code and cold address translations. None of this is confirmed on a GPU.
+  * **Built:** products over 4,096 columns and more, where that leaves SMs idle, run as one batched cuBLAS product of 2 to 8 ranges of K for all members of a group; their FP32 sums take the free rest of the
+    restore chunk, and one launch adds and rounds them once (`ds41_dense.k_ranges`, `join_ranges`). By calculation 165 us of a layer's q_a + kv, 45 of gate + up and 43 of wo_a at 216 rows, about 10 of 119 ms;
+    1% of a full chunk. Sharing the q_a + kv rows among the GPUs in shorter chunks, another candidate, would leave 3.5 ms of it at 216 rows.
+  * **Rule, set before any run:** whole steps by turns in one engine on eight GPUs. 216 to 2,500 rows must save 1%, or 8,192 rows 0.5%, by three standard errors; no size may lose 0.3% and no split product
+    3 us; the error against FP64 may grow by 5% at most. Then a loss check, as the bits change. The same run adds each suspected cause to the bench's call and takes it out of the server's.
+  * The rejection of products straight from the packed weights, above, rests on that bench's times. It looked at the restores, which are the same in both.
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
   7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
   sums 9%, the transitions 4%. No single operation stands out.

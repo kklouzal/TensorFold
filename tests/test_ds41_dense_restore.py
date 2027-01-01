@@ -1,6 +1,6 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
-borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, and ``Group.gemm`` into
-the caller's outputs."""
+borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, products whose K is split,
+and ``Group.gemm`` into the caller's outputs."""
 
 import pytest
 
@@ -123,3 +123,87 @@ def test_gemm_checks_its_outputs(out):
     group = dense.Group([_member(_ints(160, 256, seed=7))], scratch)
     with pytest.raises(ValueError, match="FP32 or FP16 outputs"):
         group.gemm(_ints(70, 256, seed=8), out(70))
+
+
+@pytest.mark.parametrize("rows,widths,k,ranges", [
+    (72, (1280, 512), 5120, 5), (216, (1280, 512), 5120, 5), (450, (1280, 512), 5120, 4), (1024, (1280, 512), 5120, 2),
+    (96, (1152,), 5120, 8), (216, (1152,), 5120, 4), (1024, (1152,), 5120, 1),         # the shared expert's gate and up
+    (96, (1024,), 4096, 8), (450, (1024,), 4096, 2), (1024, (1024,), 4096, 1),         # the first output projection
+    (96, (4096,), 1280, 1), (96, (5120,), 1024, 1), (96, (5120,), 288, 1),             # few columns: enough blocks
+    (96, (3200,), 6144, 2), (216, (3200,), 6144, 1)])                                  # Engram: the chunk is nearly full
+def test_k_ranges_of_the_models_products(rows, widths, k, ranges):
+    room = (dense.RESTORE_BYTES // 2 - sum(widths) * k) // 2
+    assert dense.k_ranges(rows, widths, k, room) == ranges
+
+
+def test_k_ranges_fit_the_room_and_the_planes():
+    for rows in (65, 130, 300, 1000, 8192):
+        for room in (-1, 0, 300_000, 5_000_000):
+            ranges = dense.k_ranges(rows, (1280, 512), 5120, room)
+            assert 5120 % (32 * ranges) == 0 and (ranges == 1 or ranges * rows * 1792 <= room)
+
+
+class Joins:
+    """ds41_dense's extension: ``join_ranges`` in torch."""
+
+    def __init__(self):
+        self.sums = []
+
+    def join_ranges(self, sums, outs):
+        self.sums.append((sums.data_ptr(), tuple(sums.shape)))
+        total = sums[0].clone()
+        for part in sums[1:]:
+            total += part
+        at = 0
+        for out in outs:
+            out.copy_(total[:, at:at + out.shape[1]])
+            at += out.shape[1]
+
+
+@pytest.mark.parametrize("joined", (False, True))
+@pytest.mark.parametrize("out", (None, torch.float16, torch.float32))
+def test_split_k_gives_the_whole_products(monkeypatch, joined, out):
+    """Every member's product from K in ranges: the operands cover K once, the sums lie behind the weights in the restore
+    chunk and nowhere else, and each member gets its own columns (torch.bmm's FP32-output overload is CUDA-only)."""
+    native, n, k, rows = Joins(), 96, 4096, 70
+    chunk_bytes = 2 * n * k + 4 * 8 * rows * n
+    monkeypatch.setattr(dense, "RESTORE_BYTES", chunk_bytes)
+    monkeypatch.setattr(dense, "extension", lambda: native)
+    calls = []
+
+    def bmm(a, b, *, out_dtype, out):
+        assert a.dtype == b.dtype == torch.float16 and out_dtype == out.dtype == torch.float32
+        calls.append((tuple(a.shape), a.stride(), tuple(b.shape), b.stride()))
+        return out.copy_(a.float() @ b.float())
+
+    monkeypatch.setattr(dense.torch, "bmm", bmm)
+    bank = torch.full((chunk_bytes + 4096,), 0xA5, dtype=torch.uint8)
+    scratch = dense.Scratch("cpu", restore_bytes=0)
+    scratch.borrow_restore(bank)
+    weights = [_ints(64, k, seed=11), _ints(32, k, seed=12)]
+    group = dense.Group([_member(w) for w in weights], scratch, joined=joined)
+    wide = _ints(rows, k + 64, seed=13)
+    x = wide[:, :k]                                                # a row stride of its own
+    want = [x.float() @ w.float().t() for w in weights]
+    if out is None:
+        outs = group(x)
+    else:
+        outs = [torch.empty(rows, w.shape[0], dtype=out) for w in weights]
+        assert group.gemm(x, outs) is outs
+    for got, whole in zip(outs, want):
+        assert got.is_contiguous() and torch.equal(got, whole.to(got.dtype))
+    ranges = calls[0][0][0]
+    assert ranges == 8 and calls == [((8, rows, k // 8), (k // 8, k + 64, 1), (8, k // 8, n), (k // 8, 1, k))]
+    assert native.sums == [(bank.data_ptr() + 2 * n * k, (8, rows, n))]
+    assert bool((bank[chunk_bytes:] == 0xA5).all())
+
+
+def test_products_of_few_rows_and_many_columns_stay_whole_without_room(monkeypatch):
+    """A restore chunk that holds the weights and nothing more: one product for each member, as for few columns."""
+    weight = _ints(64, 4096, seed=14)
+    monkeypatch.setattr(dense, "RESTORE_BYTES", 2 * weight.numel())
+    monkeypatch.setattr(dense, "extension", lambda: pytest.fail("no launch joins anything"))
+    scratch = dense.Scratch("cpu", restore_bytes=dense.RESTORE_BYTES)
+    x = _ints(70, 4096, seed=15)
+    (out,) = dense.Group([_member(weight)], scratch)(x)
+    assert torch.equal(out, (x.float() @ weight.float().t()).half())

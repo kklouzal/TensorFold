@@ -285,11 +285,12 @@ def test_gemm_outputs_within_the_fp32_accumulation_bound(rows):
 
 @pytest.mark.parametrize("rows", (65, 128, 450, 1024))
 def test_joined_group_is_one_product_of_both_members(rows):
-    """The shared expert's gate and up above the row band: one cuBLAS product of the stacked weights, in views of one
-    matrix, no farther from the exact products than two; rows of the band as without the flag."""
+    """The shared expert's gate and up above the row band, with no room to split K: one cuBLAS product of the stacked
+    weights, in views of one matrix, no farther from the exact products than two; rows of the band as without the flag."""
     from providerone.cuda.sm70 import ds41_dense as dense
     group, _, weights = _group([(13, 288, 5120), (13, 288, 5120)], 17)
-    joined = dense.Group(group.members, group.scratch, joined=True)
+    full = dense.Scratch("cuda", restore_bytes=2 * 576 * 5120)
+    group, joined = (dense.Group(group.members, full, joined=one) for one in (False, True))
     torch.manual_seed(rows)
     x = torch.randn(rows, 5120, dtype=torch.float16, device="cuda")
     outs = joined(x)
@@ -299,6 +300,49 @@ def test_joined_group_is_one_product_of_both_members(rows):
     got, two = _accuracy(outs, x, weights), _accuracy(group(x), x, weights)
     assert got[0] <= 1.05 * two[0], (got, two)
     assert all(torch.equal(a, b) for a, b in zip(joined(x[:16]), group(x[:16])))
+
+
+@pytest.mark.parametrize("out", (torch.float16, torch.float32))
+@pytest.mark.parametrize("ranges,rows", ((2, 65), (5, 216), (16, 1000)))
+def test_join_ranges_adds_in_order_and_rounds_once(ranges, rows, out):
+    from providerone.cuda.sm70 import ds41_dense as dense
+    torch.manual_seed(ranges)
+    sums = torch.randn(ranges, rows, 192, device="cuda") * 2.0 ** torch.randint(-8, 8, (ranges, rows, 192), device="cuda")
+    want = sums[0].clone()
+    for part in sums[1:]:
+        want += part
+    outs = [torch.full((rows, n + gap), 7.0, dtype=out, device="cuda") for n, gap in ((128, 64), (4, 0), (60, 4))]
+    dense.extension().join_ranges(sums, [o[:, :n] for o, n in zip(outs, (128, 4, 60))])
+    for got, whole in zip(outs, want.split((128, 4, 60), dim=-1)):
+        n = whole.shape[1]
+        assert torch.equal(got[:, :n], whole.to(out)) and bool((got[:, n:] == 7).all())
+
+
+@pytest.mark.parametrize("specs,joined", [([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 576, 5120)] * 2, True),
+                                          ([(13, 1024, 4096)], False)])
+@pytest.mark.parametrize("rows", (72, 216, 450))
+def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows):
+    """The model's products that the GEMM band splits by K: no farther from the exact products than whole ones, the same bits
+    again, every output a matrix of its own, and nothing allocated beside them (cuBLAS reads the operands in place)."""
+    from providerone.cuda.sm70 import ds41_dense as dense
+    monkeypatch.setattr(torch.backends.cuda.matmul, "allow_fp16_reduced_precision_reduction", False)     # as the engine
+    made, _, weights = _group(specs, 19)
+    bank = dense.Scratch("cuda")
+    full = dense.Scratch("cuda", restore_bytes=2 * sum(w.numel() for w in weights))
+    split, whole = (dense.Group(made.members, scratch, joined=joined) for scratch in (bank, full))
+    assert split._ranges(rows) > 1 and whole._ranges(rows) == 1
+    torch.manual_seed(rows)
+    x = torch.randn(rows, specs[0][2], dtype=torch.float16, device="cuda")
+    split(x)
+    before = torch.cuda.memory_allocated()
+    torch.cuda.reset_peak_memory_stats()
+    outs = split(x)
+    assert torch.cuda.max_memory_allocated() - before <= sum(2 * o.numel() for o in outs) + 4096
+    assert all(o.is_contiguous() for o in outs) and all(torch.equal(a, b) for a, b in zip(outs, split(x)))
+    got, one = _accuracy(outs, x, weights), _accuracy(whole(x), x, weights)
+    assert got[0] <= 1.05 * one[0], (got, one)
+    wide = split.gemm(x, [torch.empty(rows, n, device="cuda") for n in split.widths])
+    assert all(torch.equal(a.half(), b) for a, b in zip(wide, outs))
 
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():
