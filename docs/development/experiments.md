@@ -169,10 +169,10 @@ parts.
   * *A faster kernel of the same form* (`70d3b252`, `98b15d55`, `bd79ec7e`). **Not yet measured.** The quarters' kernel read a fourth of the data but still did in turn what does not depend on each
     other. Counted in its machine code, the 20 iterations that make a row's mixing factors take at least 3.3 us, and their warp first waited for the block's first lines; the two hops
     of the sum beside them take less. What changed:
-    the solver exchanges 3 values a step instead of 12 (at least 2.0 us by the same count) and starts with the launch's first load; a warp adds up two rows, not four, so each
-    instruction carries half as much; the collapsed row leaves before the residual is stored; the partial dot products reach the warp that adds them up as
-    words that carry the launch's number, instead of behind two counters one after the other; up to 12 rows have a kernel of their own without the branches of larger steps. The solver
-    is the present form's too. Same bits as `5e32caff` and the same lines between the GPUs, on eight emulated GPUs at 1 to 64 rows, also with old and new kernels mixed.
+    the solver exchanges 6 values an iteration instead of 12, 3 before each of its two normalizations, which are now the same code (at least 2.0 us by the same count) and starts with the launch's
+    first load; a warp adds up two rows, not four, so each instruction carries half as much; the collapsed row leaves before the residual is stored; the partial dot products reach the warp that
+    adds them up as words that carry the launch's number, instead of behind two counters one after the other; up to 12 rows have a kernel of their own without the branches of larger steps. The
+    solver is the present form's too. Same bits as `5e32caff` and the same lines between the GPUs, on eight emulated GPUs at 1 to 64 rows, also with old and new kernels mixed.
     Rule, fixed before its run: it goes on if it takes at least 0.3 us less than `5e32caff` at 3 and at 6 rows behind cold weights (mean of FP32 and weighted rows), loses more than 0.2 us at no row
     count up to 32, and has the same bits.
   * *Considered for it and left out, on paper.* GPUs that are early send solved factors to late ones: a hop costs more than it saves. 22 partial lines a row to each peer instead of one sum: 22 times the lines
