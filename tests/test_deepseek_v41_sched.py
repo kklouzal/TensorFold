@@ -152,7 +152,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
         log.append(("collapse", norm))
         return torch.tanh((hidden * pre[..., None]).sum(1) * norm)
 
-    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None):
+    def hc_transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None, prompt=False):
         log.append(("transition", norm, fn))
         hidden.copy_(torch.tanh(hidden + y[:, None] * post[..., None] + comb[..., None]))   # in place, as the kernel
         inputs = torch.tanh((hidden * pre[..., None]).sum(1) * norm)
@@ -189,7 +189,7 @@ def _run(t, stops):
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
     st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
-          "half": None, "next": 0, "result": None,
+          "native_hc": False, "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [6] * len(t.w.layers)}
     for stop in stops:
         t.layers(st, stop)
@@ -222,7 +222,7 @@ def test_marks_time_each_unit(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
     st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
-          "mix": None, "half": None, "next": 0, "result": None,
+          "mix": None, "native_hc": False, "half": None, "next": 0, "result": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [2] * 2}
     marks = []
     t.layers(st, 1, marks)
@@ -722,7 +722,7 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     e._step, e._attach, e._detach = step, lambda slot, tokens: None, lambda slot: None
     e._warm_draws = lambda: draws.append(len(prompts))
     e._warm()
-    assert prompts[0] is False and prompts.count(True) == 1 and draws == [2]
+    assert prompts == [False, False, True] and draws == [3]
     assert e.warm_unit_ms[1] == [2, 2]
 
 

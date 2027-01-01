@@ -114,7 +114,7 @@ class _Forward:
         def collapse(hidden, pre, norm):
             return (ints(hidden) * ints(pre)[..., None]).sum(1) * norm % PRIME
 
-        def transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None):
+        def transition(hidden, y, post, comb, pre, norm, fn=None, scale=None, base=None, prompt=False):
             hidden.copy_((ints(hidden) + y[:, None] * post[..., None] + comb[..., None]) % PRIME)
             return collapse(hidden, pre, norm), None if fn is None else mixes(hidden, fn, scale, base)
 

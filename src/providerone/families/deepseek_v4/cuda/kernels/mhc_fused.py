@@ -175,10 +175,12 @@ def hc_transition(
     norm_eps=1e-20,
     hc_eps=1e-6,
     iters=20,
+    prompt=False,
 ):
     """In-place expand; returns (inputs_fp16, (pre, post, comb) or None). ``y`` [T, 5120]: the FP16 sublayer
     output, or FP32 values whose FP16 rounding it is (``Collectives.sum_half``); the kernels round it as they load
-    it, so both give the same bits."""
+    it, so both give the same bits. ``prompt``: a prompt's rows, which take the prompt rows' kernels at any count: the
+    same bits, and no build for every few row counts."""
     tokens = residual.shape[0]
     if (
         residual.shape != (tokens, 4, H)
@@ -190,7 +192,7 @@ def hc_transition(
         raise ValueError("V4.1 fused HC transition requires FP32 [T, 4, 5120]")
     mix = fn is not None
     device = residual.device
-    if 0 < tokens <= HC_ROWS:
+    if 0 < tokens <= HC_ROWS and not prompt:
         return _hc_transition3(
             residual,
             y,

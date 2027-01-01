@@ -339,7 +339,7 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EM
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
 - **Sequence parallelism for prompts.** From `SP_MIN` rows on, each rank keeps 1/8 of the rows of the residual (`Shard`)
-  and gathers only what every rank needs.
+  and gathers only what every rank needs. Shards of up to `SMALL_SHARD` rows run their own rows in the decode rows' kernels.
 - **Expert balance** (on unless `--no-expert-balance`). The placement decides which group owns an expert. Rank 0 counts
   routes on sampled frames, plans a better placement, and applies it at a *fence* between rounds (`Decoder.fence`,
   `LiveExpertPlacement`). Captured graphs read the banks and maps in place, so they stay valid.

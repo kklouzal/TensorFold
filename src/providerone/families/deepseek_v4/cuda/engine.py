@@ -1015,8 +1015,9 @@ class DS41Engine:
 
     def _warm(self):
         """Startup, every rank, no control frames: build the native extensions and compile the forward's Triton
-        kernels on slot 0 (a prompt chunk past the grouped-experts and prefill-indexer thresholds, then one decode
-        row), so the first request builds nothing. Slot 0 is reset by its next attach.
+        kernels on slot 0 (the smallest chunk whose rows the ranks share, one past the grouped-experts and
+        prefill-indexer thresholds, then one decode row), so the first request builds nothing. Slot 0 is reset by its next
+        attach.
 
         The Decoder's first per-unit cost sample is timed on a second identical chunk: the first one's units carry
         the process's first-use host stalls (kernel loads and compiles, library handles, allocator growth; seconds
@@ -1028,7 +1029,7 @@ class DS41Engine:
                                           ds41_lattice_moe, ds41_pool_scores, ds41_route, ds41_sparse_attention,
                                           onecat_ds41)
         from .kernels.attention_ops import warm_rank_in_blocks
-        from .target import DECODE_MAX
+        from .target import DECODE_MAX, SP_MIN
         clock = self.timeline
         with clock.phase("warm-ext"):
             ds41_gate.prepare()
@@ -1045,6 +1046,8 @@ class DS41Engine:
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
             warm_rank_in_blocks(self.target.device)
+            self._attach(0, SP_MIN + 1)         # the smallest shards: the decode rows' kernels on a prompt's rows
+            self._step([(0, 0, SP_MIN)], [self.geometry.bos] * SP_MIN, [SP_MIN - 1])
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
             self._attach(0, rows + 1)

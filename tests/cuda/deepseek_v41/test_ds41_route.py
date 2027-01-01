@@ -40,7 +40,7 @@ def fused(x, gate, bias, first=0, count=E, meeting=None, shift=None, **kw):
 @pytest.mark.parametrize("spread", [0.2, 1.0, 5.0])
 def test_routes_are_the_exact_ones_as_often_as_the_separate_kernels(spread):
     wrong, error = {"fused": 0, "separate": 0}, {"fused": 0.0, "separate": 0.0}
-    for tokens in (1, 2, 5, 6, 8, 9, 16, 23, 32, 48, 64):
+    for tokens in (1, 2, 5, 6, 8, 9, 16, 23, 32, 48, 64, 72):
         for seed in range(6):
             x, gate, bias = operands(tokens, 1000 * tokens + seed, spread)
             score = F.softplus(x.double() @ gate.double().T).sqrt()

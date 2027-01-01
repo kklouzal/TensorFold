@@ -61,10 +61,15 @@ SPLIT_MAX_WINDOW = 80
 # 51.0 / 50.2 (a tie within the rounds' +-3 us; the tree is the more accurate); M24 - / 70.5 / 53.4.
 FP32_GRID_ROWS, FP32_TREE_ROWS = 2, 16
 # Fewest step tokens for sequence-parallel HC (Shard): prompt chunks from here keep the FP32 HC residual, its
-# transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it. Every shard
-# needs more than 64 rows, where the kernels for whole requests end (``Target.begin``'s native HC, ``_prompt_rows``): of
-# 577 rows the last rank has 66.
+# transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it. Above
+# ``ds41_dense.ROWS_BAND``, whose output projection does not write the scattered sum.
 SP_MIN = 576
+# Most rows a rank of the shards whose own rows run in the decode rows' kernels (``Shard.small``): the transition
+# (``ds41_hc``), the input projections (``dense_rows``, which multiplies the same weights: both are Q8_0), all heads' index
+# weights in one launch, and routing (``ds41_route``). 72: chunks of up to 576 rows; at most the two meeting kernels' 80.
+# One V100, us a launch at 64 rows, decode rows' kernel / prompt rows': transition 43 / 52, input projections 66 / 146 (at
+# 80 to 90 rows, in serving), routing 38 / 58.
+SMALL_SHARD = 72
 # Rows from which a cold prompt (one chunk from position 0) leaves the FP8 window and E2M1 compact operands of
 # ``Target.begin``'s ``rotor_cold_legacy`` for the stored RotorQuant ones, sharded or not.
 COLD_MAX = 1024
@@ -115,6 +120,12 @@ class Shard:
         size = -(-tokens // world)
         first = rank * size
         return cls(tokens, size, first, max(0, min(tokens, first + size) - first))
+
+    @property
+    def small(self) -> bool:
+        """Whether the ranks' own rows run in the decode rows' kernels (``SMALL_SHARD``): the same on every rank, as the
+        form of the transition's mixes must be (``Target._trim`` gathers them)."""
+        return self.size <= SMALL_SHARD
 
     def take(self, x):
         return x[self.first:self.first + self.rows]
@@ -565,24 +576,25 @@ class Target:
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
         rows ``x`` [shard.rows, hidden], and the results, not the 5120-wide input, are gathered whole (exact
         copies; 1792 instead of 5120 FP16 per row in most layers): the q_a / kv projections after their RMS
-        norms; in indexer layers the head weights of all 8 ranks' heads (each rank's [4, hidden] ``idx_proj``
-        slice in its own product, then this rank's heads of every row are kept); in KV-source layers the
-        compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values and scores, the band the whole
-        forward takes). Shard rows exceed every row-count band (rms_norm 64, head_weights 64; SP_MIN / 8 - 6 =
-        66 rows at least), so each operation runs the full-row path's kernel; cuBLAS may pick another tiling
-        for the smaller M (the only possible bit difference). Returns (normalized q_a, normalized kv, head
-        weights or None, compressor projection or None), every tensor [shard.tokens, ...]."""
+        norms; in indexer layers the head weights of all 8 ranks' heads (then this rank's heads of every row are
+        kept); in KV-source layers the compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values
+        and scores, the band the whole forward takes). A small shard's rows take the decode rows' kernels
+        (``SMALL_SHARD``). A larger one's exceed every row-count band (rms_norm 64, head_weights 64; of 577 rows the
+        last rank has 66), so each operation runs the full-row path's kernel, the head weights one product for each
+        rank's heads; cuBLAS may pick another tiling for the smaller M (the only possible bit difference). Returns
+        (normalized q_a, normalized kv, head weights or None, compressor projection or None), every tensor
+        [shard.tokens, ...]."""
         def gather(rows):
             return self.c.gather_rows(rows, shard)
 
-        q_low, kv_low = ly.qa_kv(x)
+        q_low, kv_low = ly.qa_kv(x, max_rows=SMALL_SHARD) if shard.small else ly.qa_kv(x)
         qr, kv = gather(self._norm(q_low, ly.q_norm)), gather(self._norm(kv_low, ly.kv_norm))
         head = compressed = None
         if ly.has_indexer:
             from .kernels import index_shard
             heads = ly.idx_proj.shape[0]
-            rows = torch.cat([index_shard.head_weights(x, ly.idx_proj_all[r * heads:(r + 1) * heads])
-                              for r in range(WORLD)], dim=1)
+            rows = index_shard.head_weights(x, ly.idx_proj_all) if shard.small else torch.cat(
+                [index_shard.head_weights(x, ly.idx_proj_all[r * heads:(r + 1) * heads]) for r in range(WORLD)], dim=1)
             head = gather(rows).view(shard.tokens, WORLD, heads)[:, self.w.rank].contiguous()
         if ly.owns_kv and stores_kv:
             compressed = self._compressor_rows(ly, x, shard)
@@ -607,6 +619,10 @@ class Target:
         st["hidden"] = st["mix"] = None
         if not left:
             return None, None, None
+        if st["native_hc"]:             # the rows left go on in the prompt rows' transition, which takes the mixes solved
+            from providerone.cuda.sm70 import ds41_hc
+
+            st["native_hc"], mix = False, ds41_hc.mixes(mix)
         cut = tokens - left
         after = Shard.of(left, self.w.rank, WORLD) if left >= SP_MIN else None
         first, count = (0, left) if after is None else (after.first, after.rows)
@@ -797,7 +813,7 @@ class Target:
 
     # ---- MoE
     def _route(self, ly, x, step, first, count, expert_to_local):
-        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+        """fp32_projection + route_local of a captured text step's rows, or of a small shard's, in one launch (ds41_route)."""
         from providerone.cuda.sm70 import ds41_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
@@ -841,11 +857,15 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = (self._route(ly, x, step, first, count, expert_to_local)
-                  if image is None and shard is None and ROUTE_MIN <= x.shape[0] <= 64 and ly.gate_shift is not None else None)
+        routed = None
+        if image is None and ly.gate_shift is not None:
+            if shard is None and ROUTE_MIN <= x.shape[0] <= 64:
+                routed = self._route(ly, x, step, first, count, expert_to_local)
+            elif shard is not None and shard.small:         # to every expert: the global ids, which are gathered below
+                routed = self._route(ly, x_rows, None, 0, g.experts, None)
         logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
-        if routed is not None:
+        if routed is not None and shard is None:
             local, weights = routed
         elif mask is None and shard is None:
             # The router epilogue maps global IDs to this group's local experts (``added``: to themselves).
@@ -865,7 +885,9 @@ class Target:
                 local, weights = route_local(logits, ly.gate_bias, g.top_k, g.routed_scale, first, count,
                                              expert_to_local=expert_to_local)
         else:
-            if mask is None:
+            if routed is not None:
+                ids, probabilities = routed
+            elif mask is None:
                 from .kernels.router import route_topk
 
                 probabilities, ids = route_topk(logits, ly.gate_bias, g.top_k, g.routed_scale)
@@ -998,7 +1020,8 @@ class Target:
         # FP16 cannot carry the HC residual range of valid special tokens: the stream stays FP32 (upstream)
         hidden = torch.empty((tokens if shard is None else shard.rows, g.hc, g.hidden), dtype=torch.float32,
                              device=step.ids.device)
-        if self.native_hc and hidden.shape[0] <= 64:
+        native = self.native_hc and (tokens <= 64 if shard is None else shard.small)
+        if native:
             from providerone.cuda.sm70 import ds41_hc
 
             first = self.w.layers[0]
@@ -1026,7 +1049,7 @@ class Target:
                     "ring": torch.empty((1, RING, C_DIM), device=hidden.device, dtype=torch.float16),
                 }
         return {"step": step, "hashes": hashes, "hidden": hidden, "pre": pre, "shared": shared,
-                "mix": mix, "half": None, "next": 0, "result": None, "valid": valid,
+                "mix": mix, "native_hc": native, "half": None, "next": 0, "result": None, "valid": valid,
                 "image": step.image, "shard": shard, "after": after, "skipped": 0,
                 "rows": prompt_rows(tokens, after, len(self.w.layers))}
 
@@ -1048,17 +1071,14 @@ class Target:
         (first unit, CUDA events at the start and after each unit) for the caller's per-unit cost estimate."""
         from .kernels.mhc import collapse_hc, expand_hc, hc_mixes
         from .kernels.mhc_fused import hc_transition
+        from providerone.cuda.sm70 import ds41_hc
         w = self.w
-        # A boundary's mixes: (pre, post, comb), or the logits ds41_hc's next transition solves them from.
-        native_hc = self.native_hc and st["hidden"] is not None and st["hidden"].shape[0] <= 64
-        if native_hc:
-            from providerone.cuda.sm70 import ds41_hc
 
-            transition = lambda hidden, y, mix, norm, *next_mix: ds41_hc.transition(hidden, y, mix, norm, self.meeting,
-                                                                                   *next_mix)
-        else:
-            transition = lambda hidden, y, mix, norm, *next_mix: hc_transition(hidden, y, mix[1], mix[2], mix[0], norm,
-                                                                               *next_mix)
+        def transition(hidden, y, mix, norm, *next_mix):
+            # A boundary's mixes: (pre, post, comb), or the logits ds41_hc's next transition solves them from.
+            if st["native_hc"]:
+                return ds41_hc.transition(hidden, y, mix, norm, self.meeting, *next_mix)
+            return hc_transition(hidden, y, mix[1], mix[2], mix[0], norm, *next_mix, prompt=st["shard"] is not None)
         layers = w.layers
         step, hashes, shared, shard = st["step"], st["hashes"], st["shared"], st["shard"]
         for_moe = lambda step: step if step is not None and (
@@ -1082,7 +1102,7 @@ class Target:
                 if ly.engram_wkv is not None:
                     hidden = self.engram_layer(ly, hidden, hashes, st["valid"], shard)
                     state = None
-                if state is None and native_hc:
+                if state is None and st["native_hc"]:
                     inputs, attn_mix = transition(hidden, None, pre, ly.attn_norm, ly.hc["attn_fn"],
                                                   ly.hc["attn_scale"], ly.hc["attn_base"])
                 elif state is None:
@@ -1118,7 +1138,7 @@ class Target:
                 elif following is not None:
                     # expand_hc takes an FP32 x unrounded: round sum_half's FP32 total (the NCCL path) first
                     y = y.now() if isinstance(y, PendingSum) else y if y.dtype == torch.float16 else y.half()
-                    _, post, comb = ds41_hc.mixes(ffn_mix) if native_hc else ffn_mix
+                    _, post, comb = ds41_hc.mixes(ffn_mix) if st["native_hc"] else ffn_mix
                     hidden = expand_hc(y, hidden, post, comb, inplace=True)
                     state = None
                 else:
