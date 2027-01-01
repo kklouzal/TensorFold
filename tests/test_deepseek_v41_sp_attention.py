@@ -100,7 +100,7 @@ def _layer(kind, g):
 
 def _patch_kernels(monkeypatch, seen):
     """Pass-through stand-ins for the GPU kernels around the projections; each records what it receives."""
-    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq, rotor_rope
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
 
     local = threading.local()
     seen.local = local
@@ -119,7 +119,7 @@ def _patch_kernels(monkeypatch, seen):
 
     monkeypatch.setattr(rope_qdq, "rope_qdq", rope)
     monkeypatch.setattr(quant_rope, "apply_rope", lambda x, *_, **__: x)
-    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
+    monkeypatch.setattr(quant_rope.__package__ + ".rotor_rope.rope_cs", lambda positions, table: (table, len(positions)))
     monkeypatch.setattr(mu_packed, "insert_rows", lambda *_, **__: None)
     monkeypatch.setattr(mu_packed, "insert_ring", lambda *_, **__: None)
     monkeypatch.setattr(mu_packed, "select_positions", select)
