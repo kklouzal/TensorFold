@@ -2,8 +2,8 @@
 
 A captured stream's next launch follows what the stream waited for and the stream's own last launch. If the main line
 has joined that launch since, this edge orders nothing, but it lies beside the whole main line from one fork to the next.
-In recorded decode rounds the launches between two forks started .93 us apart, those of a graph that is a single line
-.46 us; NVIDIA describes a faster launch for graphs of a single line only.
+In recorded decode rounds a launch between two forks began .93 us after the one before it had ended, in a graph that is a
+single line .46 us after; NVIDIA describes a faster launch for graphs of a single line only.
 """
 
 from functools import lru_cache
