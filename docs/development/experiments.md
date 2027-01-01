@@ -766,8 +766,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **The native turn of prompt rows from 65 rows instead of 256** (`PROMPT_ROWS` in `kernels/rotor_rope.py`). **Adopted** (2026-12-31, same bits).
   One query launch, Triton / native, us: 65 rows 15.4 / 12.3, 127 23.5 / 11.8, 255 38.9 / 13.8. From these times, not measured in a server:
   0.1 to 0.5 ms of a prompt with 65 to 127 new tokens (one launch a layer) and 1 to 2 ms with 128 to 255 (two).
-* **The first chunk of a new chat checks its attention inside the launches beside it** (`turn` in `ds41_rotor_rope`). **Built, not yet measured** (2027-01-01, same
-  bits). New chats of 9 to 1,023 tokens attend to an FP8 window and FP16 pages instead of the stored formats. In every layer two extra passes of several launches each
+* **The first chunk of a new chat checks its attention inside the launches beside it** (`4376bc87`, `turn` in `ds41_rotor_rope`). **Built, not yet
+  measured** (2027-01-01, same bits). New chats of 9 to 1,023 tokens attend to an FP8 window and FP16 pages instead of the stored formats. In every layer two extra passes of several launches each
   asked whether the attention's query and output are finite. What such a layer does more than one of a resumed chat, from a stored profile, us of GPU time:
 
   | | 66 to 123 rows | 129 to 216 | 400 to 576 | 900 to 975 | host |
@@ -781,6 +781,8 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   layer. The window's turn is the same kernel in resumed chats. Expected from the profile: 4 to 5 ms of GPU time a chunk at 400 rows, 7 to 8 at 900, and 7 ms or more
   of host time. Stop limits set before: 1.5 ms at 400 rows, 3 at 900. The second copy of the compressed rows stays: about 0.16 ms a chunk. *Checked without a GPU:* the
   kernel's text, run on the CPU, gives the bits of the separate kernels in 216 launches, and fails for NaN and both infinities at every place tried (451 of 451).
+  **Open**, from the same profile: the launches that also change to the RotorQuant basis, which resumed chats use, take about 10 us (399 rows) to 25 to 30 us (1,413)
+  longer than a plain turn of the same rows. Their machine code is 26 to 48 KB, against 3.5 KB here; whether that is the reason is not known.
 * **Engram rows of a decode round beside earlier layers** (`296fc89b`, `a6edb522`). **Adopted** (2027-01-01, same bits). Layers 1 and 14 add rows of a table in host memory; their
   projection now runs beside the attention of layers 0 and 9, and up to 6 rows their reads beside layers 0 and 8. One server by turns, ahead against not: -0.21% (0.13) at 1 stream,
   +0.04%, -0.02% and -0.17% (0.14) at 2, 4 and 8. By rows: 3 to 6 rows -0.55 to -0.8%, 24 and 32 rows -0.05 to -0.27%, but 8 to 16 rows +0.1 to +0.4% in an earlier run, so those keep
