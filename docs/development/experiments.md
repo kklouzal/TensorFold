@@ -349,10 +349,11 @@ The whole experts call of a layer, IQ2_XXS, before and after, ms: 128 rows 2.48 
 sort and five small launches around it. What a call does beside its two products, the SwiGLU and the sum included, took 101 to 150 us a
 layer at 128 rows, 156 to 225 at 512 and 234 to 282 at 1,024 (2026-12-30). Now each block of one launch reads all routes and places those of
 three experts, without a word between blocks. The places are those of the stable sort, so no bit of a result can change; the kernel's
-text, run on a CPU, gave them in 37 of 37 cases of 1 to 16,384 rows. By estimate the launch takes about 5 us at 1,000 rows and 20 to 25 at
-8,192. Not built, by the same estimates:
+text, run on a CPU, gave them in 37 chosen and 960 random cases of 1 to 16,384 rows. By estimate the launch takes about 5 us at 1,000 rows
+and 20 to 25 at 8,192. Not built, by the same estimates:
 
-* a comparison of every route with every other: it grows with the square of the routes and is four times this launch's work at 128 rows;
+* a comparison of every route with every other: 590,000 at 128 rows against this launch's 200,000, and it grows with the square of the
+  routes;
 * keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
 * the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
 
