@@ -8,9 +8,9 @@ Sources:
   turbomind/kernels/gemm/lattice_codebooks.h carries GGML / llama.cpp tables under MIT (its own header;
   LICENSES/GGML-MIT.txt).
 - The friend's 1Cat overlay patch 340 (ds41_kern340, rev 1; kern340/src/ds41kern_*.{cu,cuh}, SPDX Apache-2.0):
-  the tile-variant instantiations and the fixed-kernel launch op.
-- The SwiGLU and the sum of a token's routes in ../ds41_lattice_moe.cu port patch 140 (ds41_pf_moe, local_ds41_pf_moe.py
-  Triton kernels). The launch that groups the routes there is ProviderOne's.
+  the choice of the GEMMs' tiles and their launch op.
+- The SwiGLU (ds41kern_tiles.cuh) and the sum of a token's routes (../ds41_lattice_moe.cu) port patch 140 (ds41_pf_moe,
+  local_ds41_pf_moe.py Triton kernels). The launches that group the routes and list the tiles are ProviderOne's.
 
 ProviderOne changes to the vendored files ("modified" rows below):
 - every quoted #include is rewritten to a path relative to the including file (ProviderOne's SM70 JIT admits no
@@ -22,22 +22,21 @@ ProviderOne changes to the vendored files ("modified" rows below):
   threads that multiply them, and lattice_exact.h (new file; from the fork's lattice_transform.h) turns them into the
   exact FP16 weights. mainloop_sm70.h takes a decoder that holds its weights (``kHeldWeights``: no B tile in shared
   memory). config_sm70_s884.h includes lattice_exact.h and drops the fork's packet configuration.
-- ds41kern_variants.cuh instantiates one tiling per height (8 to 48 rows) for gate|up with FP32 output and down with
-  FP16 output; ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them for a format each; ds41kern_op.cu keeps
-  the kernel cache and one grouped launch.
+- ds41kern_tiles.cuh (from ds41kern_variants.cuh) is ProviderOne's kernel around the main loops and the epilogue's
+  rearrangement: a launch runs listed tiles of 8, 16, 32 and 48 rows, gate|up ends in the SwiGLU, both products in FP16.
+  ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define it for a format each; ds41kern_op.cu launches it.
 - removed: the fork's packets and statistics with their transcode (gguf_prefill_transcode{.cuh,_sm70.cu},
-  lattice_transform.h) and the friend's FP16 lattice arithmetic (2.6x the operator error).
-- the codebook tables and the dynamic shared base are aligned to 16 bytes (`lattice_codebooks.h`, `gemm_universal.h`).
-  The first operand barrier publishes what the decoder stages there (`mainloop_sm70.h`).
-- torch-free kernel sources: ds41kern_op.cu keeps the kernels, kernel cache and launch on raw pointers and includes no
-  torch headers; the tensor checks, device guard and stream are in ds41kern_op.cpp over ds41kern_launch.h (new files).
+  lattice_transform.h), the friend's FP16 lattice arithmetic (2.6x the operator error), and TurboMind's kernel object,
+  scheduler and launch context (gemm_universal.h, scheduler_sm70.cuh, cta_map.h, kernel{.h,_impl.h,.cu}, context.h).
+- the codebook tables are aligned to 16 bytes (`lattice_codebooks.h`), as is the kernel's shared memory. The first operand barrier publishes what the decoder stages there (`mainloop_sm70.h`).
+- torch-free kernel sources: ds41kern_op.cu keeps the launch on raw pointers and includes no torch headers; the tensor checks, device guard and stream are in ds41kern_op.cpp over ds41kern_launch.h (new files).
 
 Files (vendored path <- origin, upstream sha256):
 ds41kern_op.cu  <-  friend overlay patch 340 kern340/src/ds41kern_op.cu  sha256 067542e57919f0495ae314720d6ad8e3be5fce7bd53f5fb7f67bccf20d551d2f  modified (see above)
 ds41kern_t16.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t16.cu  sha256 71b72e0771e8ee4722297b22ae6427920da28d8f505d227c62763c3015dbb653  modified (see above)
 ds41kern_t17.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t17.cu  sha256 5e4591981d96ae2b9cfd8ee72b4bb415d3a6851a5be183920ebce505d96d1e42  modified (see above)
 ds41kern_t29.cu  <-  friend overlay patch 340 kern340/src/ds41kern_t29.cu  sha256 f895fb98ddbee95247ef3a15af37afc0f1ff569de2524bf3f094643370b57df0  modified (see above)
-ds41kern_variants.cuh  <-  friend overlay patch 340 kern340/src/ds41kern_variants.cuh  sha256 e0368846d36a1f7d42dd485196d45d0db1fe28b7174672406ba17abe132dab6b  modified (see above)
+ds41kern_tiles.cuh  <-  friend overlay patch 340 kern340/src/ds41kern_variants.cuh  sha256 e0368846d36a1f7d42dd485196d45d0db1fe28b7174672406ba17abe132dab6b  modified (see above)
 sm70_tile_runtime_signal.cuh  <-  1Cat-vLLM 4d57473d csrc/sm70_tile_runtime_signal.cuh  sha256 91f2977cbdd206c7bbf37f40330fcd99a1266f04da585b713f1c4e514982c350  identical
 turbomind/core/check.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/core/check.h  sha256 830fdf749d3b4b86f7802dd5bb01d65c09ca7a877381977f52884c469de60038  identical
 turbomind/core/data_type.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/core/data_type.h  sha256 49adb973b870bb89e7572da307e196edb9b9cbfd5f17a941c940faa19b34ba6a  modified (see above)
@@ -58,23 +57,16 @@ turbomind/kernels/gemm/arch/config_sm70_s884.h  <-  1Cat-vLLM 4d57473d csrc/sm70
 turbomind/kernels/gemm/arch/mma_sm70.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/arch/mma_sm70.h  sha256 e885b4d2f0ffc95776589cbe3307559341e825e920a471b4208d6aeaa8c73f6a  modified (see above)
 turbomind/kernels/gemm/arch/operand_sm70_s884.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/arch/operand_sm70_s884.h  sha256 a0f9ac1925113a7e9669b37f27d655444b25fa942a42ce05d48b5e34e0844e0c  modified (see above)
 turbomind/kernels/gemm/arch/smem_copy_sm70.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/arch/smem_copy_sm70.h  sha256 408368b786b93cd88e498513ac71fa9470e8854bdeebe00217d333db520b8482  modified (see above)
-turbomind/kernels/gemm/context.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/context.h  sha256 7733c7d48a52ff119cba30c0da663f2c935d49910c2df293651fa2ca12e63dc9  modified (see above)
 turbomind/kernels/gemm/cp_async.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/cp_async.h  sha256 db83410c0c2802ecf208d384129eab5a2c37e8425b3b78785b5e06ddd927a5ed  identical
-turbomind/kernels/gemm/cta_map.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/cta_map.h  sha256 4e5b1659fbab95c83dc82f8764778a96ba955a13456bd38813a8fe195552c9be  modified (see above)
 turbomind/kernels/gemm/desc.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/desc.h  sha256 622999b327471c94e443d081b196c8ede1f54d4065fc9d6f8b35bfb193012460  modified (see above)
 turbomind/kernels/gemm/epilogue.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/epilogue.h  sha256 aa8e8173a4fa00f689fcc38df8f6b90bae42ade04bf79d6e47961ffa4c1dba45  modified (see above)
-turbomind/kernels/gemm/gemm_universal.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/gemm_universal.h  sha256 2e7961392137a5a5ca0395fea6f388a95d96593c0c6bbadfb3f7a09ddb0bc3d4  modified (see above)
 turbomind/kernels/gemm/iterator.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/iterator.h  sha256 9a96272032696dad66e28be009012561fd98d9796dea47bade1e8a1bd16dd6b7  modified (see above)
 turbomind/kernels/gemm/iterator_sm70.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/iterator_sm70.h  sha256 b7db284715a1f180dec573074896186d8355c082c20b86ec79a8e22eb306d12c  modified (see above)
-turbomind/kernels/gemm/kernel.cu  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/kernel.cu  sha256 3c7e07df633e87924f08bbd2f03295402baf1105e3358e01a31609be3405cc05  modified (see above)
-turbomind/kernels/gemm/kernel.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/kernel.h  sha256 b477aff18366692b98889ab73078f516a9810001a98a43f0a5729c5f7f9e3390  modified (see above)
-turbomind/kernels/gemm/kernel_impl.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/kernel_impl.h  sha256 f73d3064a31045c921f7154d27fd11712c43cb17597498e36e53b340074b67bd  modified (see above)
 turbomind/kernels/gemm/lattice_codebooks.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/lattice_codebooks.h  sha256 f5b8962a7a2722a44d0a209a9fbafee4f1482fd2ad7953a8d61c9212ececa22c  modified (see above)
 turbomind/kernels/gemm/mainloop_sm70.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/mainloop_sm70.h  sha256 45fc6801338ab706a2e8393e4d8cda24416ae0cc1101061771a8eaeccdb449ec  modified (see above)
 turbomind/kernels/gemm/matrix_ptr.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/matrix_ptr.h  sha256 71184e0e4529902b48cc3edf50c08c53d518024849a86262f78c4018173a6b6e  modified (see above)
 turbomind/kernels/gemm/operand.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/operand.h  sha256 4f68b196a997b3ca4187b31c3a831b6ce20937883e0ebb374bf4d48e97d84fb1  modified (see above)
 turbomind/kernels/gemm/predicate.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/predicate.h  sha256 a7dc394324dc6ca8e78b56fd1098e2b9e54595c609221f733c143d214a6031d7  identical
-turbomind/kernels/gemm/scheduler_sm70.cuh  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/scheduler_sm70.cuh  sha256 2aef17b2ac33bf1860b102b2c17d2ce11d2e7ee9dbe7c90c9b525be8d3deaa0a  modified (see above)
 turbomind/kernels/gemm/simt.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/simt.h  sha256 bc900c794e2c8011f695ac6883a93d745abb2fb4f6f941a683780fb7eb793fb8  identical
 turbomind/kernels/gemm/smem_copy.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/smem_copy.h  sha256 c8be68e9814f9704b7e39bca229f3b65595e94862008c0ca14f82e062e5f97c4  modified (see above)
 turbomind/kernels/gemm/thread_group_map.h  <-  1Cat-vLLM 4d57473d csrc/sm70_turbomind/lmdeploy/src/turbomind/kernels/gemm/thread_group_map.h  sha256 255926f390bf9adb7410a19cef03619fb98eb51f3bce655c2350bf1b11f4ab9d  modified (see above)

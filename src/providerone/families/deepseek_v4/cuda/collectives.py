@@ -35,8 +35,8 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 - larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
 
 More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond the mailboxes send FP16 partials, half the bytes:
-``sum_parts`` and ``sum_parts_pair`` (NCCL all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum`` and
-``scatter_sum_pair`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
+``sum_parts`` and, for the experts, ``sum_parts_pair`` and ``sum_experts`` (NCCL all-reduces) below ``target.SP_MIN`` rows,
+``scatter_sum`` and ``sum_experts`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
 values and rounds at each of the seven hops (``__hadd2`` on a V100): 15 roundings instead of one, about 2.4 times the
 rounding error for partials of equal size. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need
 all eight parts of its rows, and three of its peers have no NVLink to it. Partials and running sums, in any order, must
@@ -258,9 +258,7 @@ class Collectives:
 
         if self.path(a.numel(), a.shape[-1]) != "nccl":
             return self.sum_half_pair(a, b)
-        total = add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE)
-        self._all_reduce(total)
-        return total.mul_(1 / EXPERT_SCALE)
+        return self.sum_experts(add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE))
 
     def sums_terms(self, rows: int, dims: int) -> bool:
         """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up
@@ -327,14 +325,13 @@ class Collectives:
                        comm.comm, stream))
         return out[:shard.rows]
 
-    def scatter_sum_pair(self, a: torch.Tensor, b: torch.Tensor, shard) -> torch.Tensor:
-        """``sum_parts_pair`` of the shards: this rank's rows of the sum of every rank's ``a + b`` [T, dims] (the routed
-        experts' rows, FP16 or FP32, and the shared expert's, FP16), which crosses the links times ``EXPERT_SCALE``."""
-        from .kernels.band import add_halves
-
-        send = torch.empty(WORLD * shard.size, a.shape[1], dtype=torch.float16, device=a.device)
-        add_halves(a, b, out=send, scale=EXPERT_SCALE)
-        return self.scatter_sum(send, shard).mul_(1 / EXPERT_SCALE)
+    def sum_experts(self, send: torch.Tensor, shard=None) -> torch.Tensor:
+        """The sum of every rank's FP16 partials of a prompt's experts, which carry the factor ``EXPERT_SCALE``: of [T, dims]
+        rows all rows, in place; of a ``shard``'s [world x shard size, dims] (rows past T zero) this rank's."""
+        if shard is not None:
+            return self.scatter_sum(send, shard).mul_(1 / EXPERT_SCALE)
+        self._all_reduce(send)
+        return send.mul_(1 / EXPERT_SCALE)
 
     def gather_rows(self, part: torch.Tensor, shard) -> torch.Tensor:
         """Every rank's shard rows [rows, ...] concatenated in rank order: the full [T, ...] tensor (exact copies)."""

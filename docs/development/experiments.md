@@ -448,6 +448,7 @@ at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
 | tiles of 8, 16 and 24 rows for small chunks | -9 to -29% at 128 to 768 rows (IQ2_XXS): adopted |
 | the thread that multiplies a column loads and decodes it; no weights in shared memory, no conversion before the call | see below, adopted |
 | tiles of 48 rows | the best from 4,608 rows on: adopted |
+| one launch with tiles of 8, 16, 32 and 48 rows instead of one height by the chunk's rows | see below, not yet measured |
 | tiles of 40 rows; 24 x 32 and 48 x 32 for down | about 1% around 4,096 rows; no gain: not adopted |
 | tiles of 64 rows | -4 to -16% at 8,192 rows with the old decode; with the new one 48 rows are better |
 | tiles of 256 columns | won only for down from 6,144 rows on: not adopted |
@@ -477,6 +478,53 @@ in it. Not built, by estimates:
   routes;
 * keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
 * the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
+
+**The launch that groups the routes asks for more at once** (`990d58c2`, 2027-01-01, same bits). **Rejected.** By its machine code it waited for the memory at every word of 32 routes
+that holds one of the expert. A form that asked for eight words at once in its first pass and read up to four probabilities at once in its second, with 976 instructions instead of 1,104, was
+slower at every size: 73.6 to 84.0 us at 8,192 rows, 13.2 to 17.3 at 1,000. Two estimates from the machine code have now been wrong for this launch.
+
+**One pass from the products to the links** (2027-01-01, same bits). **Adopted.** The gate and up product used to
+write its FP32 sums, a launch turned them into the activation, and another one added a token's six routes into rows that a third added to the shared
+expert's. Now the product's last step is the activation (SwiGLU) and writes its FP16 values; the shared expert's product writes into
+the buffer that crosses the links, and the sum of the routes is added there and rounded once. At 8,192 rows that saves 113 MB written and as much read for the
+activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
+same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Measured with the next entry: 0.34 ms less of a layer's 14.2 at
+8,192 rows, 0.05 at 1,000, nothing beyond the noise at 2,500 (-0.09 to +0.16 by layer).
+
+**Tiles of four heights in one launch** (2027-01-01, same bits). **Adopted.** A tile multiplies rows of one expert, so an expert's last
+tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
+routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average and by up to 24%):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 5,000 | 8,192 |
+|---|---|---|---|---|---|---|---|---|
+| tiles until now, rows | 8 | 8 | 16 | 24 | 32 | 32 | 48 | 48 |
+| padding, % of the tiles' rows | 46 | 29 | 39 | 41 | 29 | 20 | 25 | 16 |
+| padding with four heights, % | 47 | 32 | 25 | 19 | 10 | 7 | 6 | 4 |
+| both products, expected saving, % | 16-18 | 30-32 | 19-23 | 18-23 | 13-15 | 10-13 | 11-12 | 7 |
+
+Now an expert's rows fill tiles of 48 rows, and its last tile is the lowest of 8, 16, 32 or 48 that holds the rest. A small launch lists the tiles, and one launch of
+each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a block of the gate and up product takes 230 to 410 us at every height, so by the model the end of each launch leaves
+most of the GPU idle for about 130 us. For the same reason the short tiles come last. The list has no gaps: of the 102,400 blocks of down's launch at
+8,192 rows about 24,400 had work. All blocks have the registers of the 48-row tile (at most 168 a thread, three blocks an SM),
+where short tiles alone would fit five or six times. Three such blocks also take 74 KB of shared memory. An SM can set aside
+64 or 96 KB for that, nothing between ([NVIDIA's guide for Volta](https://docs.nvidia.com/cuda/volta-tuning-guide/index.html)), so at most 32 of its 128 KB are left for the L1 cache. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
+blocks an SM, the time follows a block's instructions (4% off for gate and up, 6% for down), and adding the number of blocks to the fit does not improve it. But the fitted effect of that
+number is not zero: an 8-row tile would take about 5% longer in gate and up and 11% in down. And low tiles always had few registers in these data, so the two cannot be
+told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could have lost; it did not.
+Nothing depends on the chunk's rows any more, so the table of heights
+is gone, with TurboMind's scheduler and launcher. An older entry rejected a lower last tile ([decode kernels](experiments-before-1214.md)); that was
+another kernel, with one to sixteen rows a pass.
+
+Measured on one V100 with the recorded routes and the real weights of four layers, each state compiled twice, ms of a layer's whole experts call (grouping, both products, sums):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 8,192 |
+|---|---|---|---|---|---|---|---|
+| saved by the four heights, % | 13.0 | 24.6 | 19.2 | 19.2 | 20.4 | 18.6 | 12.2 |
+| with one pass, ms | 0.73 to 0.62 | 1.33 to 0.98 | 1.84 to 1.48 | 2.62 to 2.08 | 4.94 to 3.94 | 7.56 to 6.13 | 14.20 to 12.18 |
+
+That is more than the model said from 1,000 rows on, and less at 128 and 320. Host time of a call 235 to 123 us at 8,192 rows, buffers 644 to 561 MB.
+Tiles of 8, 16 and 32 rows only, whose blocks fit more often on an SM, save 1 to 3% more at 128 and 320 rows, the same at 575 and 2.7% less at 1,000: not worth a second
+launch form. By the model a 24-row tile as a fifth height would save another 0.3% of both products at 8,192 rows and about 1% at 320 to 1,000. Not built.
 
 ### Copies and placement
 
@@ -851,7 +899,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
   446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
   -0.4% (0.7). At most one group runs between two rounds, as before.
-* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
+* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`, now `sum_experts`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
   a 20K chat, one server by turns, 59 pairs each, one standard error in brackets: 310 rows -3.25% (0.11), 1,010 -3.29% (0.20), 2,510 -4.11% (0.13), 8,010
   -3.52% (0.23). Loss against FP32 sums, nats a token with 95% intervals, limits set before: 250,236 forced tokens after 929 prompts -0.0006 [-0.0015,
   +0.0002], their first 64 tokens -0.0008 [-0.0024, +0.0008], 624,094 prompt tokens -0.0004 [-0.0021, +0.0014]; perplexity 4.555 to 4.552 and 8.778 to 8.775.
