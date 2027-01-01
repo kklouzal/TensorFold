@@ -393,6 +393,27 @@ at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
 The whole experts call of a layer, IQ2_XXS, before and after, ms: 128 rows 2.48 / 1.52, 512 3.03 / 2.16, 2,048 5.57 / 4.58,
 8,192 16.60 / 12.83. The former buffer of 360 MiB for converted weights is now 136 MiB of plain scratch.
 
+**One launch groups the routes** (2027-01-01, same bits). **Adopted.** The call used to order its routes with a stable
+sort and five small launches around it. What a call does beside its two products, the SwiGLU and the sum included, took 101 to 150 us a
+layer at 128 rows, 156 to 225 at 512 and 234 to 282 at 1,024 (2026-12-30). Now each block of one launch reads all routes and places those of
+three experts, without a word between blocks. The places are those of the stable sort, so no bit of a result can change; the kernel's
+text, run on a CPU, gave them in 37 chosen and 960 random cases of 1 to 16,384 rows. One V100, real weights, mean of four layers, us saved of a layer's call (standard
+errors 0.8 to 4.4), and the grouping alone:
+
+| Rows | 128 | 216 | 320 | 575 | 1,000 | 2,500 | 4,000 | 8,192 |
+|---|---|---|---|---|---|---|---|---|
+| a layer's call before, us | 914 | 1,046 | 1,382 | 1,889 | 2,567 | 4,781 | 7,308 | 13,706 |
+| saved, us | 75 | 65 | 66 | 69 | 77 | 74 | 81 | 65 |
+| the grouping alone, before / after | 57 / 8 | 53 / 8 | 54 / 9 | 58 / 10 | 78 / 13 | 83 / 25 | 92 / 39 | 105 / 74 |
+
+The host sends a call in 80 to 114 us instead of 181 to 275. **Open:** at 8,192 rows the launch takes three times its estimate of 20 to 25 us, so up to 2 ms of a full chunk of 750 are left
+in it. Not built, by estimates:
+
+* a comparison of every route with every other: 590,000 at 128 rows against this launch's 200,000, and it grows with the square of the
+  routes;
+* keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
+* the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
+
 ### Copies and placement
 
 * **Four copies instead of two** (`c1c22ec6` (a), `4adc3000` (a)). **Not adopted.** Another -0.24% for twice the

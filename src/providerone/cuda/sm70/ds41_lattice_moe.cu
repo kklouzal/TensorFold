@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels. Ported from patch 140's Triton kernels (local_ds41_pf_moe.py: _pf_rows, _pf_swiglu, _pf_combine) with
-// the same expressions and rounding points; ProviderOne changes for the EP2 x ETP4 layout: routes outside this rank's
-// expert half (probability 0) are sorted behind a sentinel expert E, so offsets[E] = valid routes; the SwiGLU skips
-// rows >= offsets[E] and the combine skips their positions (they contribute exactly +/-0 in the reference). No host
-// synchronization.
+// glue kernels: where each route runs, the SwiGLU and the sum of a token's routes. The last two are ported from patch 140's
+// Triton kernels (local_ds41_pf_moe.py: _pf_swiglu, _pf_combine) with the same expressions and rounding points; ProviderOne
+// changes for the EP2 x ETP4 layout: the routes outside this rank's expert half (probability 0) have their places behind all
+// others, from offsets[E] on; the SwiGLU skips these places and the combine the routes there (they contribute exactly +/-0 in
+// the reference). No host synchronization.
 // Launches on raw pointers (ds41_lattice_moe_launch.h); tensor checks, guard and stream: ds41_lattice_moe.cpp.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <climits>
 #include <cstdint>
 #include <type_traits>
 #include "ds41_expert_planes.cuh"
@@ -16,24 +17,85 @@
 
 namespace {
 
-// rows[p] = token of sorted route p; inverse[order[p]] = p (patch 140 _pf_rows).
-__global__ void rows_kernel(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top) {
-  const int64_t p = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (p >= routes) return;
-  const int64_t o = order[p];
-  rows[p] = int32_t(o / top);
-  inverse[o] = int32_t(p);
+using providerone::ds41_lattice_moe::kTop;
+
+// ---- where each route runs ----
+
+// A route's key is its expert, or `experts` if its probability is 0. Places are the routes' order by key and, within a key, by
+// index. Each block places the routes of kKeys keys by itself: it reads every route, a word of 32 at a time (one a lane, so
+// that a vote gives the places within the word), and a warp takes consecutive words. Nothing is exchanged between blocks.
+constexpr int kKeys = 3, kWarps = 16;
+constexpr int kAhead = 4;  // words that a warp asks for at once: one by one their latency would bound the scan
+
+__global__ void group_kernel(const int32_t* __restrict__ ids, const float* __restrict__ probabilities, int routes, int words,
+                             int experts, int32_t* __restrict__ offsets, int32_t* __restrict__ rows, float* __restrict__ weights,
+                             int32_t* __restrict__ inverse) {
+  extern __shared__ uint32_t marks[];           // [kKeys][words]: the routes of a word that have the key
+  __shared__ int counts[(1 + kKeys) * kWarps];  // routes of a warp: with a key below the block's first, then with each key
+  static_assert((1 + kKeys) * kWarps == 64);    // two a lane
+  constexpr unsigned kAll = 0xffffffffu;
+  const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, first = int(blockIdx.x) * kKeys;
+  const int each = (words / kAhead + kWarps - 1) / kWarps * kAhead;
+  const int begin = min(warp * each, words), end = min(begin + each, words);
+
+  int found[1 + kKeys] = {};
+  for (int at = begin; at < end; at += kAhead) {
+    int key[kAhead];
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i) {
+      const int route = (at + i) * 32 + lane, from = route < routes ? route : 0;
+      const int id = ids[from];
+      const float probability = probabilities[from];
+      key[i] = route >= routes ? INT_MAX : probability != 0.0f ? id : experts;
+    }
+#pragma unroll
+    for (int i = 0; i < kAhead; ++i) {
+      found[0] += __popc(__ballot_sync(kAll, key[i] < first));
+#pragma unroll
+      for (int k = 0; k < kKeys; ++k) {
+        const unsigned mark = __ballot_sync(kAll, key[i] == first + k);
+        if (lane == 0) marks[k * words + at + i] = mark;
+        found[1 + k] += __popc(mark);
+      }
+    }
+  }
+  if (lane == 0) {
+#pragma unroll
+    for (int k = 0; k <= kKeys; ++k) counts[k * kWarps + warp] = found[k];
+  }
+  __syncthreads();
+
+  const int low = counts[lane], high = counts[32 + lane];
+#pragma unroll
+  for (int k = 0; k < kKeys; ++k) {
+    // before the warp's first route of this key: all with a smaller key, and those of this key in the warps before
+    const int before = (1 + k) * kWarps + warp, key = first + k;
+    int place = (lane < before ? low : 0) + (32 + lane < before ? high : 0);
+    for (int bit = 16; bit; bit >>= 1) place += __shfl_xor_sync(kAll, place, bit);
+    if (threadIdx.x == 0 && key <= experts) offsets[key] = place;
+    for (int word = begin; word < end; ++word) {
+      const unsigned mark = marks[k * words + word];
+      if (mark >> lane & 1) {
+        const int route = word * 32 + lane, p = place + __popc(mark & ((1u << lane) - 1));
+        inverse[route] = p;
+        if (key < experts) rows[p] = route / kTop, weights[p] = probabilities[route];
+      }
+      place += __popc(mark);
+    }
+  }
 }
 
-// hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * w[order[p]]) for p < offsets[E]; proj rows are gate|up
+// ---- SwiGLU and sum ----
+
+// hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * weights[p]) for p < offsets[E]; proj rows are gate|up
 // interleaved (column 2c gate, 2c + 1 up). silu(g) = g / (1 + expf(-g)) with IEEE division; no FMA contraction
 // (patch 140 _pf_swiglu, enable_fp_fusion=False, libdevice expf).
 // ProviderOne: proj is FP32 (the exact path: gate/up unrounded into the SwiGLU).
-__global__ void swiglu_kernel(const float* proj, const float* weights, const int64_t* order, const int32_t* valid,
-                              half* hidden, int width, float limit) {
+__global__ void swiglu_kernel(const float* proj, const float* weights, const int32_t* valid, half* hidden, int width,
+                              float limit) {
   const int64_t p = blockIdx.x;
   if (p >= *valid) return;
-  const float w = weights[order[p]];
+  const float w = weights[p];
   for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < width; c += gridDim.y * blockDim.x) {
     float g = proj[p * 2 * width + 2 * c];
     float u = proj[p * 2 * width + 2 * c + 1];
@@ -166,15 +228,18 @@ cudaError_t check(int type, Bank from, const uint8_t* banks, int64_t experts, in
   return cudaGetLastError();
 }
 
-cudaError_t rows(const int64_t* order, int32_t* rows, int32_t* inverse, int64_t routes, int top, cudaStream_t stream) {
-  rows_kernel<<<unsigned((routes + 255) / 256), 256, 0, stream>>>(order, rows, inverse, routes, top);
+cudaError_t group(const int32_t* ids, const float* probabilities, int tokens, int experts, int32_t* offsets, int32_t* rows,
+                  float* weights, int32_t* inverse, cudaStream_t stream) {
+  const int routes = tokens * kTop, words = (routes + 32 * kAhead - 1) / (32 * kAhead) * kAhead;
+  group_kernel<<<unsigned(experts / kKeys + 1), 32 * kWarps, kKeys * words * sizeof(uint32_t), stream>>>(
+      ids, probabilities, routes, words, experts, offsets, rows, weights, inverse);
   return cudaGetLastError();
 }
 
-cudaError_t swiglu(const float* proj, const float* weights, const int64_t* order, const int32_t* valid, half* hidden,
-                   int64_t routes, int width, float limit, cudaStream_t stream) {
+cudaError_t swiglu(const float* proj, const float* weights, const int32_t* valid, half* hidden, int64_t routes, int width,
+                   float limit, cudaStream_t stream) {
   const dim3 grid(unsigned(routes), unsigned((width + 255) / 256));
-  swiglu_kernel<<<grid, 256, 0, stream>>>(proj, weights, order, valid, hidden, width, limit);
+  swiglu_kernel<<<grid, 256, 0, stream>>>(proj, weights, valid, hidden, width, limit);
   return cudaGetLastError();
 }
 

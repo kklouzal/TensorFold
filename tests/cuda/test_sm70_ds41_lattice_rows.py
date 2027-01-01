@@ -5,7 +5,7 @@ The oracle is test_sm70_onecat_ds41.reference (NumPy in ggml-quants.c order, wit
 FP16. One-hot activations read back every weight a GEMM decodes, exactly. With random activations every tile height gives the
 same bits, within the rounding bound of an FP32 accumulation from the product in FP64. Also: ETP4, ETP2 and ETP1 input cuts,
 experts without routes, dropped (probability 0) routes, determinism, the FP32 send rows, and what ``check_banks`` and
-``Tables`` refuse.
+``Tables`` refuse. And the launch that groups the routes, against a stable sort on the CPU.
 """
 
 import numpy as np
@@ -77,6 +77,47 @@ def lat():
 
 def bits(t):
     return t.view(torch.int16) if t.dtype == torch.float16 else t.view(torch.int32)
+
+
+def grouped(lat, ids, p, experts):
+    """(offsets, rows, weights, inverse) of the grouping launch; what it does not write stays -1 or NaN."""
+    offsets = torch.full((experts + 1,), -1, dtype=torch.int32, device="cuda")
+    rows, inverse = (torch.full((ids.numel(),), -1, dtype=torch.int32, device="cuda") for _ in range(2))
+    weights = torch.full((ids.numel(),), float("nan"), device="cuda")
+    lat.extension().group(ids.cuda(), p.cuda(), offsets, rows, weights, inverse)
+    return [t.cpu() for t in (offsets, rows, weights, inverse)]
+
+
+# local: the share of the routes that have an expert here; spread: how unequal the experts' loads are (log-normal)
+@pytest.mark.parametrize("experts,local,spread", [
+    (192, 0.5, 1.0), (192, 0.0, 1.0), (192, 1.0, 1.0), (192, 0.01, 1.0), (192, 0.5, 5.0), (1, 0.5, 0.0), (2, 0.5, 0.0),
+    (3, 1.0, 0.0), (48, 0.9, 0.5), (96, 0.5, 1.0), (193, 0.5, 1.0), (384, 0.5, 1.0)])
+def test_the_grouping_launch_is_a_stable_sort_by_expert(lat, experts, local, spread):
+    generator = torch.Generator().manual_seed(7400 + experts + int(100 * local))
+    for tokens in (1, 21, 22, 65, 128, 129, 216, 341, 575, 1000, 2500, 8192, 16384):
+        share = torch.exp(spread * torch.randn(experts, generator=generator))
+        ids = torch.multinomial(share, tokens * 6, replacement=True, generator=generator).view(tokens, 6).int()
+        p = torch.rand(tokens, 6, generator=generator) + 0.001
+        p[torch.rand(tokens, 6, generator=generator) >= local] = 0.0        # these keep an id, which must not count
+        p.view(-1)[::7] *= -1.0                                             # -0.0 is no expert either
+        key = torch.where(p != 0, ids, experts).view(-1)
+        order = torch.sort(key, stable=True).indices
+        places = torch.empty_like(order).scatter_(0, order, torch.arange(order.numel()))
+        offsets, rows, weights, inverse = grouped(lat, ids, p, experts)
+        valid = int((p != 0).sum())
+        assert torch.equal(offsets.long(), (key[None] < torch.arange(experts + 1)[:, None]).sum(1)), tokens
+        assert offsets[experts] == valid and torch.equal(inverse.long(), places), tokens
+        assert torch.equal(rows[:valid].long(), order[:valid] // 6), tokens
+        assert torch.equal(weights[:valid], p.view(-1)[order[:valid]]), tokens
+        assert (rows[valid:] == -1).all() and weights[valid:].isnan().all(), tokens
+
+
+def test_the_grouping_launch_refuses_other_forms(lat):
+    ids, p = torch.zeros((4, 6), dtype=torch.int32), torch.ones((4, 6))
+    for other in ((ids.long(), p), (ids, p.double()), (ids[:, :5].contiguous(), p[:, :5].contiguous()), (ids, p[:3]),
+                  (ids[:0], p[:0]), (ids.new_zeros((6, 4)).T, p), (ids.new_zeros((16385, 6)), torch.ones((16385, 6)))):
+        with pytest.raises(RuntimeError, match="grouping"):
+            grouped(lat, *other, 2)
 
 
 def gemms(lat, banks, kind, left):

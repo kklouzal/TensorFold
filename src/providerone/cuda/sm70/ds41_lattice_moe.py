@@ -1,8 +1,8 @@
 """DeepSeek-V4.1 routed experts of prompt rows: tensor-core GEMMs grouped by expert (SM70).
 
-One call: the routes are sorted by expert on the device; gate and up of every route run as one grouped GEMM; the clamped SwiGLU
-makes the FP16 hidden rows; down runs as the second GEMM; a token's output is the FP32 sum of its routes in top-k order,
-rounded to FP16. The GEMMs are TurboMind's sm70 kernels as 1Cat-vLLM forked them (sources, changes and licenses:
+One call: one launch gives every route its place, grouped by expert; gate and up of every route run as one grouped GEMM; the
+clamped SwiGLU makes the FP16 hidden rows; down runs as the second GEMM; a token's output is the FP32 sum of its routes in
+top-k order, rounded to FP16. The GEMMs are TurboMind's sm70 kernels as 1Cat-vLLM forked them (sources, changes and licenses:
 ds41_lattice/NOTICE.txt), with ProviderOne's weight operand: the thread that multiplies a column loads that column's GGUF
 fields and decodes them in its registers (ds41_lattice/gguf_rows.cuh, turbomind/kernels/gemm/lattice_exact.h). So weights
 have no other form in memory, and a call needs no buffer but its rows.
@@ -10,9 +10,9 @@ have no other form in memory, and a call needs no buffer but its rows.
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's GGUF expert weights, FP16 x [M, 5120], int32 local ids in
 [0, E) and FP32 probabilities [M, 6]); the output is the same FP16 [M, 5120] partial. Gate, up and an ETP4 rank's down
 fragments lie in the order of ``ds41_expert_planes``; down at ETP2 and ETP1 is the whole GGUF blocks that cover the rank's
-input columns [left, left + intermediate). Ids are the caller's invariant (Target.moe), not validated here. Probability-0
-routes (experts of the other ranks) sort behind a sentinel expert and never enter the GEMMs. No host synchronization;
-operands and tables must outlive current-stream completion.
+input columns [left, left + intermediate). A call takes up to 16,384 rows. Ids are the caller's invariant (Target.moe), not
+validated here. Probability-0 routes (experts of the other ranks) have the last places and never enter the GEMMs. No host
+synchronization; operands and tables must outlive current-stream completion.
 
 Numerics. Every weight is ggml's FP32 dequantized value rounded once to FP16. Gate and up leave their GEMM in FP32 into the
 SwiGLU (FP32), times the probability, rounded to FP16; down rounds to FP16 per route. An output's K order is the kernel's (no
@@ -155,20 +155,19 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, t
     ext = extension()
     device = x.device
     routes = tokens * TOP
-    flat = torch.where(probabilities.reshape(-1) != 0, ids.reshape(-1), experts_n).to(torch.int32)
-    ordered, order = torch.sort(flat, stable=True)
-    offsets = torch.searchsorted(ordered, torch.arange(experts_n + 1, dtype=torch.int32, device=device), out_int32=True)
+    offsets = torch.empty(experts_n + 1, dtype=torch.int32, device=device)
     valid = offsets[experts_n:]
     rows = torch.empty(routes, dtype=torch.int32, device=device)
+    weights = torch.empty(routes, dtype=torch.float32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
-    ext.rows(order, rows, inverse, TOP)
+    ext.group(ids, probabilities, offsets, rows, weights, inverse)
     tile = next(height for most, height in TILES if tokens <= most)
 
     projected = torch.empty(routes, 2 * inter, dtype=torch.float32, device=device)
     table, second = tables.gate_up(gate, up, gate_type)
     ext.gemm_gate_up(projected, x, offsets, table, second, rows, gate_type, tile)
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-    ext.swiglu(projected, probabilities.reshape(-1).contiguous(), order, valid, hidden, LIMIT)
+    ext.swiglu(projected, weights, valid, hidden, LIMIT)
     del projected
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     ext.gemm_down(down_rows, hidden, offsets, tables.down(down, down_type, int(left), inter), down_type, tile)
