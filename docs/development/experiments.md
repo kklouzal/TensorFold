@@ -253,9 +253,10 @@ candidates. The compressor makes new index keys and compressed values as tokens 
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
   adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **The pool's scores with the keys in registers** (`350f5079` (a), here without the scan's change below). **Adopted** (2027-01-01, one V100, same bits). The
-  kernel staged its keys and its products in shared memory and took about three times as long a key as the scan. Now 32 threads load eight blocks of a
-  pool into registers and wait for no others, and a program is longer the more rows there are. One rank's whole selection in a layer that reads
-  the pool, ms, by the rows of the chunk in that layer (random keys in the indexer's format, neighboring rows alike, the gathers as copies, L2 emptied before each call, 24 rounds by turns):
+  kernel staged its keys and its products in shared memory: 256 rows of a rank took 1.97 ms to choose in pools of 16,384 keys, and 1.01 with the scan among
+  16,384 keys that lie in order. Now 32 threads load eight blocks of a pool into registers and wait for no others, and a program is longer the more rows there are.
+  One rank's whole selection in a layer that reads the pool, ms, by the rows of the chunk in that layer (behind 192K tokens; 66 rows behind 120K, 399 behind 25K; random keys
+  in the indexer's format, neighboring rows alike, the gathers as copies, L2 emptied before each call, 24 rounds by turns):
 
   | rows | 66 | 399 | 509 | 1,017 | 1,525 | 2,033 |
   |---|---|---|---|---|---|---|
@@ -704,10 +705,12 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
   7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
   sums 9%, the transitions 4%. No single operation stands out.
-* **One gather for the drafter's three taps of a prompt, or only the owners' rows.** **Ruled out by numbers** (2027-01-01, from a stored profile). Three times every
-  GPU sends 128 rows, of which at most 80 are its own. But only a last chunk of 576 to 636 rows gathers them at all: from 637 rows on, layers 36 to 39 run at
-  most 509 rows, which every GPU holds whole (`prompt_rows`, `SP_MIN`), and the taps are read in place. In the profile's chunk of 576 rows a gather of 72 rows of the
+* **One gather for the drafter's three taps of a prompt, or only the owners' rows.** **Ruled out by numbers while `SP_MIN` is 576** (2027-01-01, from a stored
+  profile). Three times every GPU sends 128 rows, of which at most 80 are its own. But only a last chunk of 576 to 636 rows gathers them at all: from 637 rows on, layers 36 to
+  39 run at most 509 rows (`prompt_rows`), which every GPU holds whole, and the taps are read in place. In the profile's chunk of 576 rows a gather of 72 rows of the
   same width takes 80 us and one of 72 rows of 512 values 19, so the three take about 0.4 ms. The owners' rows alone would save about 0.16 ms, in one gather 0.18, of 204.
+  **Open again if that limit falls to 509 rows or fewer:** then every longer prompt gathers them, at most 64 of the 128 rows are a GPU's own, and the same numbers give
+  0.18 ms, in one gather 0.2, a prompt.
 * **Chunks of 12,288 or 16,384 rows.** **Not pursued.** At most 5.1% faster on long prompts, by a straight line nobody measured above 8,192 rows,
   for about 16% of the KV pool. Turns with fewer new rows gain nothing.
 * **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so

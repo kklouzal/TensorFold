@@ -469,7 +469,7 @@ Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_ind
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
 no per-head score reaches memory. Up to 49,152 visible keys (131,072 for a tile of at most 64
 rows) the kernel writes every score and the Top-512 ranks them. Above, it writes only the largest score of each block
-of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again and ranked: at most 511
+of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again (`ds41_pool_scores`) and ranked: at most 511
 blocks can rank ahead of a selected position's block, so all 512 positions lie in them. Layer 20 also takes its
 published pool from the block maxima. Selections and pools equal those of a full scan, ties included
 (`tests/cuda/deepseek_v41/test_ds41_index_scan.py`). A rank's prompt tile holds at most 64 MiB of block maxima or scores.
