@@ -46,7 +46,8 @@ def layer_and_owner():
         p.pack(torch.from_numpy(raw).cuda(), 13, 0)
         return p
 
-    sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch)
+    sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch,
+                        joined=True)
     sh_down = dense.Group([planes(HIDDEN, SHARED, _q5k_rows(rng, HIDDEN, 512))], scratch)
     ext = em.extension()
     down = torch.empty((LOCAL, HIDDEN, ext.compact_down_row_bytes(16)), dtype=torch.uint8)
@@ -68,7 +69,8 @@ def layer_and_owner():
     owner.__dict__.update(
         g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=EXPERTS), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
         route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True, group=0),
-        c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves),
+        c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves,
+                          sum_parts_pair=add_halves),
         shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
 

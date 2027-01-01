@@ -253,7 +253,9 @@ What a layer reads and writes:
 - **Position encoding.** Window rows use plain RoPE. Compressed rows use YaRN (`Geometry.rope_parameters`).
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
-expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit.
+expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
+decode rounds of 3 to 64 rows project the Engram rows ahead, and read them ahead while they are few, on a second stream beside
+earlier layers' attention (`Target._engram_ahead`).
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -311,7 +313,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
-| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
+| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
 | `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
@@ -322,7 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
@@ -333,7 +335,9 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `SP_MIN` and `EMBED_TERMS_M
   384 experts, and each rank in the group owns a slice of each of them. ETP4 gives two groups of four ranks.
 - **One sum per unit.** Each rank computes its partial result of the attention or of the routed and shared experts. One
   sum over 8 ranks joins them (`Collectives.sum`, `Collectives.sum_half`, `Collectives.sum_terms_pair`). The sum adds
-  FP32 partials and rounds once.
+  FP32 partials and rounds once. Prompt rows beyond the mailboxes send FP16 partials instead, half the bytes, and each hop
+  rounds (`Collectives.sum_parts` and `scatter_sum` for attention; `sum_parts_pair` and `scatter_sum_pair` for the experts, whose
+  partials cross the links times `EXPERT_SCALE` to stay in FP16's range).
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
 - **Sequence parallelism for prompts.** From `SP_MIN` rows on, each rank keeps 1/8 of the rows of the residual (`Shard`)
@@ -556,9 +560,9 @@ This rule is different for each part. Read the docstring of the kernel before yo
   [Reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda).
 - **Other families.** Flash Next, dense Qwen and GLM promise equal bits for serial and verify rows on newer GPUs. See
   [Adding a CUDA family](../recipes/adding-a-cuda-family.md#exactness).
-- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_gate_rows.py`,
-  `gpu:test_dspark_fused.py`, `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`,
-  `cuda:test_sm70_row_invariance.py`.
+- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: shared
+  projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
+  `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`, `cuda:test_sm70_row_invariance.py`.
 - **In practice.** If you change a kernel that promises independence, keep the promise, or change the docstring, the
   test and all callers that rely on it.
 

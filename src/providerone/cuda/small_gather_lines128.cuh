@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The hierarchical row all-reduce on 128-byte lines, by warps: hier128_kernel (small_gather.cu, whose header has the
 // protocol's reuse-ordering, progress and bounded-wait arguments) and sm70/ds41_hc.cu, whose launch goes on from the sums.
+// The loads and stores of such lines also serve the gather there, sm70/ds41_indexer.cu and sm70/ds41_query.cu.
 //
 // hier_allreduce_kernel's three stages and sums (bitwise), with 120
 // payload bytes in 128 instead of 8 in 16. A line is what 8 consecutive threads store with one instruction, 16 bytes
@@ -155,11 +156,12 @@ __device__ __forceinline__ SumPlace sum_place(const Hier128Params& q, uint64_t g
 }
 
 // The sums of columns col, col + 1 (col even) in row t's line, once a flag has shown that it arrived: a strong load of the
-// very word a sender stored, as take_lines' (a weak one, or one of another size, would race with the store), which also marks
-// the line for early eviction.
+// very word a sender stored, as take_lines' (a weak one, or one of another size, would race with the store). Not evict-first:
+// ptxas (12.9) makes a relaxed evict-first load a weak one on sm_70. So these lines, 11 KB a row and the same ones every other
+// call, leave L2 as any others do.
 __device__ __forceinline__ float2 load_sums(const Hier128Params& q, const SumPlace& at, long long t) {
   unsigned long long v;
-  asm volatile("ld.relaxed.sys.global.L1::evict_first.u64 %0, [%1];"
+  asm volatile("ld.volatile.global.u64 %0, [%1];"
                : "=l"(v) : "l"(at.line + t * q.row_pairs * kLineBytes + (at.byte & ~7)) : "memory");
   const uint32_t word = uint32_t(v >> (at.byte & 4) * 8);
   return __half22float2(*reinterpret_cast<const __half2*>(&word));

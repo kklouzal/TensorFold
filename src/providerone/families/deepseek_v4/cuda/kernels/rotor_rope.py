@@ -23,13 +23,15 @@ kernels):
 * Errors keep ``rotate_h64``'s contract: a nonfinite source value in a 128-value group or a result outside FP16
   latches ``status`` (bit 1, first layer) and traps before the store.
 
-From PROMPT_ROWS rows both chains run natively (``providerone.cuda.sm70.ds41_rotor_rope``: one thread per 64-value
-block, the chain in registers) after ``rope_cs``, which evaluates ``_rope_pairs``'s cosine / sine expressions once
-per row and pair (Target.attention: once per forward and table). The native chain restates these kernels'
-operations in order, except that the H64 basis applies its three stage halvings as one exact * 0.125 up front, the
-FP8 QDQ divides by the power-of-two scale as a multiplication by its exact inverse, and the E4M3 rounding needs no
-log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones also checked exhaustively on the GPU
-(tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked against these kernels.
+From PROMPT_ROWS rows, and the target gives them no fewer, both chains run natively
+(``providerone.cuda.sm70.ds41_rotor_rope``: one thread per 64-value block, the chain in registers) after ``rope_cs``,
+which evaluates ``_rope_pairs``'s cosine / sine expressions once per row and pair (Target.attention: once per forward
+and table). The native chain restates these kernels' operations in order, except that the H64 basis applies its three
+stage halvings as one exact * 0.125 up front, the FP8 QDQ divides by the power-of-two scale as a multiplication by its
+exact inverse, and the E4M3 rounding needs no log2f; the equalities are proved in ``ds41_rotor_rope.cuh``, the QDQ ones
+also checked exhaustively on the GPU (tests/cuda/deepseek_v41/test_ds41_rotor_rope_rows.py), and every chain is checked
+against these kernels. That is what the Triton chains are still for: only GPU tests call them, also as the reference of
+the decode rows' launches (``ds41_query``, ``ds41_sparse_attention``).
 """
 
 import torch

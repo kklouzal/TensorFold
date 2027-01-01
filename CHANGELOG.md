@@ -18,12 +18,20 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: long prompts take slightly less time.** Four layers of a prompt choose among candidates that a layer before them
+  published, and take 23 to 31% less time for it. Layers that search very long contexts score their best finds with the same kernel. Together that
+  is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
+  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
+  [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
 - **DeepSeek-V4.1 on V100: replies are a further 1 to 1.7% faster.** Two steps of every layer's attention ask for their data at once instead of one piece
   behind the other, and no longer wait for a few late blocks. A round takes 1.7% less time with one stream, 1.4% with two, 1.2% with four and 1.0% with
   eight. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: replies are about 0.8% faster again.** The attention over stored keys takes their values out of a few constants instead of a table in shared memory, and no
+  longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
+  the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.
@@ -32,9 +40,14 @@ Newest first within each part.
   longest pauses stay. [Prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
 - **DeepSeek-V4.1 on V100: prompts are computed faster.** The attention of a prompt takes 23 to 49% less time: it rounds each stored key's eight possible values once
   instead of every value by itself. And the step that carries a prompt's rows from one layer to the next takes 42 to 49% less: eight rows share one read of its weights.
-  Each is about 4% of a long prompt. Same results bit for bit.
-- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
+  Each is about 4% of a long prompt, bit for bit as before. The shared expert's first two products run as one, about 1% more; its last bits change at some sizes, without
+  a loss on 874,000 tokens of known texts.
+- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 112 new prompt tokens uses the kernels of the replies, and the
   turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
+- **DeepSeek-V4.1 on V100: prompts of more than 80 new tokens take 3 to 4% less GPU time.** The sums of their layers now cross the links between the GPUs in FP16, half
+  the bytes; before, in FP32, rounded to FP16 at the end. At ETP2 and ETP1 this starts at 65 rows. The experts' sums are sent divided by 8, so that they stay well
+  inside FP16's range. The values of a prompt's rows change a little; over 874,000 tokens of known texts the loss did not get worse. Decoding computes as before.
+  [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and

@@ -349,7 +349,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
   uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
   rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
-  limit (one address translation a row). `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
+  limit (one address translation a row). In the graphs of decode rounds of 3 rows and more every GPU reads up to 8 rows of the first
+  table and 16 of the second itself, beside earlier layers' attention ([Decode](#decode)), and only more rows are shared.
+  `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
   four shards and a separate Engram file. Shards that repeat a metadata key must agree on its value.
@@ -461,13 +463,15 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
 full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
-scan's scores bit for bit on the indexer's FP4 operands.
+scan's scores bit for bit on the indexer's FP4 operands. It holds eight blocks of a row's pool in the registers of 32 threads and
+multiplies them with the row's 32 query heads on the tensor cores. Each of the eight GPUs spends 1.46 ms on the selection of such a
+layer when 2,033 rows of the prompt run there, and 0.47 ms when 509 do, gathers between the GPUs not counted (one V100, 2027-01-01).
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
 no per-head score reaches memory. Up to 49,152 visible keys (131,072 for a tile of at most 64
 rows) the kernel writes every score and the Top-512 ranks them. Above, it writes only the largest score of each block
-of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again and ranked: at most 511
+of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again (`ds41_pool_scores`) and ranked: at most 511
 blocks can rank ahead of a selected position's block, so all 512 positions lie in them. Layer 20 also takes its
 published pool from the block maxima. Selections and pools equal those of a full scan, ties included
 (`tests/cuda/deepseek_v41/test_ds41_index_scan.py`). A rank's prompt tile holds at most 64 MiB of block maxima or scores.
@@ -666,19 +670,29 @@ GPUs.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
-  three rows on the shared expert runs beside the router and the routed experts.
+  three rows on the shared expert runs beside the router and the routed experts. In steps of 3 to 6 and of 24 to 64 rows the Engram rows
+  are projected beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Up to 6 rows every GPU reads them
+  itself, there or beside layer 8 (`target.ENGRAM_AHEAD`).
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
   (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
-  16 rows, 11 at ETP1 and inside verify frames, and NCCL the rest.
+  16 rows, 11 at ETP1 and inside verify frames, and NCCL the rest. These sums add FP32 values and round once; a prompt's larger sums
+  [do not](#prompts).
 - **Tokens** are chosen on the GPUs where the request allows it ([table](#where-tokens-are-drawn)), so the next round can start before
   the host has read the last one.
 
 ### Prompts
 
+- **Sums over the GPUs.** From 81 rows on (65 at ETP2 and ETP1) NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to
+  575 rows on every GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven
+  additions rounds again, so a sum is 2.0 (experts) to 2.4 times (attention) less exact than an FP32 sum rounded once. Parts and running
+  sums must stay below FP16's 65,504. In 117,523 rows of texts, markup, rare characters and images attention's reached 797 and the
+  experts' 22,604, so the experts' parts cross the links divided by 8 (`EXPERT_SCALE` in `collectives.py`) and the sum is multiplied by 8.
+  That costs precision only below 0.0005, at most 2.4e-7 a rounding. A sum that still overflowed would stop the server in the next layer,
+  whose kernels refuse values that are not finite; after the last layer it would fail its request.
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. A prompt that arrives beside
   replies has its first group launched before their next round, unless another prompt's group just ran; there is one group at most
@@ -691,9 +705,10 @@ GPUs.
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
-  step of up to 127 rows, such as a short message behind a chat, spreads each token over several blocks and turns the output in the
-  same launch, as decode rows do; a step of more rows gives each token one block and turns the output in a launch of its own. A new
-  chat of fewer than 1,024 tokens never takes the first form: its attention reads other formats.
+  step of up to 112 rows, such as a short message behind a chat, spreads each
+  token over several blocks and turns the output in the same launch, as decode rows do; a step of more rows gives each token one
+  block and turns the output in a launch of its own. The first text chunk of a new chat is an exception if it has 9 to 1,023 tokens:
+  its attention reads other formats.
 
 ### Order of prompts
 
