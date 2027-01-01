@@ -30,7 +30,8 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 index scan requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     return load_extension("p1_ds41_index_scan_", [here / "ds41_index_scan.cpp", here / "ds41_index_scan.cu"],
-                          [here / "ds41_index_scan_launch.h"], seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
+                          [here / "ds41_index_scan_launch.h", here / "ds41_index_tile.cuh"],
+                          seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 
 
 def prepare():

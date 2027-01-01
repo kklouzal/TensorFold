@@ -9,7 +9,7 @@
 namespace ds41_index_scan {
 
 constexpr int kDim = 128, kHeads = 32;    // index key width; all TP8 ranks' index heads of a row (8 groups of 4)
-constexpr int kRows = 4, kWarps = 8, kKeys = 64;    // one program: rows, warps, and the keys a warp scores at a time
+constexpr int kRows = 4, kWarps = 8;      // of one program
 constexpr int kBlock = 8;                 // keys per block of the block maxima
 
 struct Args {
