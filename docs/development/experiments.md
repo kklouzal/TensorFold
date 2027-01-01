@@ -143,8 +143,8 @@ parts.
 
 ### Open
 
-* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2026-12-31): the kernel and its test are
-  written, no time was measured yet, and the product does not use it.
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2026-12-31): the kernel
+  is faster than the present one on eight GPUs by itself, a faster one of the same form is written but not measured, and the product uses neither.
   * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
     launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
     A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
@@ -163,6 +163,20 @@ parts.
   * *Rule.* It goes on only if it saves at least 1.5 us a transition at 6 and at 16 rows, timed behind cold weights on eight GPUs, loses more than 0.2 us at no row
     count up to 32, repeats its bits and ends 41 transitions as near to FP64 as the present form (at most 1.1 times its error). Another change of the present form that is being
     tried, its sums' loads sent together, saved 0.8 us at 6 rows and 2.0 at 16 in the same bench. It is timed beside both, because part of the two gains may be the same.
+  * *Measured* (`5e32caff`, eight GPUs, behind cold weights, mean of FP32 and weighted rows; 2026-12-31). The rule holds: the present form takes 17.4, 19.3, 23.3, 30.6, 36.3 and 53.2 us at 1, 3, 6,
+    12, 16 and 32 rows, the quarters 16.4, 16.7, 18.0, 22.3, 25.7 and 42.3. After 41 transitions the rows are as near to FP64 as the present ones (rms error 2.9e-4 both), the
+    residual's error is 5e-7 instead of 2e-4, and every replay repeats its bits. The other change, the sums' loads sent together, saved 1.8 us at 1 row, where the quarters save 1.1.
+  * *A faster kernel of the same form* (`70d3b252`, `98b15d55`, `bd79ec7e`). **Not yet measured.** The quarters' kernel read a fourth of the data but still did in turn what does not depend on each
+    other. Counted in its machine code, the 20 iterations that make a row's mixing factors take at least 3.3 us, and their warp first waited for the block's first lines; the two hops
+    of the sum beside them take less. What changed:
+    the solver exchanges 3 values a step instead of 12 (at least 2.0 us by the same count) and starts with the launch's first load; a warp adds up two rows, not four, so each
+    instruction carries half as much; the collapsed row leaves before the residual is stored; the partial dot products reach the warp that adds them up as
+    words that carry the launch's number, instead of behind two counters one after the other; up to 12 rows have a kernel of their own without the branches of larger steps. The solver
+    is the present form's too. Same bits as `5e32caff` and the same lines between the GPUs, on eight emulated GPUs at 1 to 64 rows, also with old and new kernels mixed.
+    Rule, fixed before its run: it goes on if it takes at least 0.3 us less than `5e32caff` at 3 and at 6 rows behind cold weights (mean of FP32 and weighted rows), loses more than 0.2 us at no row
+    count up to 32, and has the same bits.
+  * *Considered for it and left out, on paper.* GPUs that are early send solved factors to late ones: a hop costs more than it saves. 22 partial lines a row to each peer instead of one sum: 22 times the lines
+    for one addition less. One row a warp at up to 3 rows: some 0.1 us, for a third layout of the lanes.
   * *Cheaper forms, on paper.* Send only the finished row while every GPU keeps the whole residual: impossible, the others need the sum to update theirs. Keep the whole
     residual everywhere and split only the 24 dot products over the four GPUs: some 0.9 us at 6 rows and 1.3 at 16, half the gain, but only the format of the mixes changes. That is the
     form to try if the quarters fail or their integration costs too much.
