@@ -251,6 +251,15 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   candidates tied and fell to one part, which made six rows look 40 us slower than they are.
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
   adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
+* **A prompt's index selection with fewer waits** (`a2f80e45` the scan, `350f5079` the pool's scores; same bits). **Open: built on 2026-12-31, not yet
+  measured on a GPU**, and the GPU tests have not run on it. In a profile the selection takes 1.7% of a chunk of 8,192 rows that ends at 25K tokens, 2.8% at
+  49K, 5.2% at 98K and 7.8% at 172K, and 4 to 9% of a long prompt's last chunk. The scan is the bulk of it, not the top-k and not the keys, which are
+  FP16 already. By its time the scan used 40 to 51% of the tensor cores' speed: products that add to the same sums stood two apart, and its machine code waits for a
+  product 64 times a row. A model of one quarter of an SM, which puts the former kernel near its measured time, expects x0.79 for the scan. The pool's scores took about
+  three times the scan's time a key and now run its tile. Expected: 0.2% of a full chunk at 25K, 0.6% at 98K, 1.6% at 172K, and about 2% of a last chunk.
+* **More for that scan, from machine code and the same model only** (2026-12-31). **Not adopted.** Combining a row's heads beside the next row's products needs
+  244 to 254 registers, and the compiler then adds waits: x0.96. Queries loaded 64 bits at a time: x1.2. The tie of the loads to one product is worth
+  about 8%. What is left: where block maxima begin (`block_rank_min`) was measured with the former kernels and may move down.
 * **Hangs to know about.** The one-launch indexer had two: a part without keys never met the others (`e71cbc63`), and
   an abort released only one part's wait (`c4a5b5f5`). In a host model 33 of 60 random aborts hung before the second
   fix, none after. The abort was not tested on hardware.
@@ -619,6 +628,16 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not
   split: a turn that adds 1,360 tokens ran at 3,726 tokens/s in production, one that adds 33,850 at 9,630 (17,000 requests,
   2026-12-30). Try again if many short new chats of several messages arrive.
+* **Smaller gathers in a prompt chunk.** **Open**, by numbers of a profile (2026-12-31), nothing built. Each GPU keeps an eighth of what these gathers bring: the
+  projections of the two Engram layers, 2 x 4.7 ms of a full chunk of 750 ms; dropping rows at layers 20 to 36 of a prompt's last chunk, 14.6 of
+  580 ms at 3,000 to 4,000 rows, 3.8 of 337 at 1,234, almost nothing in the chunks before it. Sending only the wanted rows in two hops over linked GPUs might save 0.7 to
+  0.85% of a full chunk and 1.4% of such a last one. It needs NCCL connections between pairs of GPUs, whose buffers (estimated 32 to 128 MB a GPU) come out of the
+  KV pool. Direct sends between GPUs without a link pass through host memory and would not win. The gather of the experts' inputs (0.86 ms a layer) has no such
+  waste: nearly every GPU needs nearly every row.
+* **Fewer restores of packed weights for a prompt's dense products.** **Ruled out by numbers** (2026-12-31). A layer's restores take 147 us: about 5% of a
+  step of 65 to 127 rows, 2.9% at 300 to 419, 0.5% at 8,192. They already run at the speed of the GPU's memory. Keeping the restored weights
+  takes about 55 MB a layer, 2.2 GB for 40. Restoring the next layer's beside the experts needs a second buffer of that size and shares the memory's speed with
+  them. Products from the packed weights change bits and were rejected before.
 * **Short prompt chunks as recorded steps of 64 rows, with the reply kernels.** **Ruled out by numbers.** A reply round of 40 rows takes
   31 ms, so 64 rows need about 30 ms, 2,000 rows a second. A chunk of 300 to 500 rows runs as fast today (173 and 213 ms).
 * **65 to 127 new rows in steps of 64, with the reply kernels** (`e97e2143`). **Unproven, not adopted** (2026-12-30). The first token came
