@@ -35,9 +35,9 @@ Newest first within each part.
   Each is about 4% of a long prompt. Same results bit for bit.
 - **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
   turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
-- **DeepSeek-V4.1 on V100: prompt chunks of 81 rows and more send half as much between the GPUs.** The sums of their layers now cross the links
-  in FP16; before, in FP32, rounded to FP16 at the end. At ETP2 and ETP1 this starts at 65 rows. The experts' sums are sent divided by 8, so
-  that they stay well inside FP16's range. The values of a prompt's rows change a little; decoding computes as before.
+- **DeepSeek-V4.1 on V100: prompts of more than 80 new tokens take 3 to 4% less GPU time.** The sums of their layers now cross the links between the GPUs in FP16, half
+  the bytes; before, in FP32, rounded to FP16 at the end. At ETP2 and ETP1 this starts at 65 rows. The experts' sums are sent divided by 8, so that they stay well
+  inside FP16's range. The values of a prompt's rows change a little; over 874,000 tokens of known texts the loss did not get worse. Decoding computes as before.
   [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
