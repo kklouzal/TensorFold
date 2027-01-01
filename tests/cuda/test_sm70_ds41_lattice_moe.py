@@ -30,6 +30,11 @@ def ops():
     return ds41_lattice_moe, onecat_ds41, ds41_lattice_moe.Tables()
 
 
+def routed(lat, x, *call):
+    """The experts' output alone: their sum onto rows of zeros."""
+    return lat.experts(x, *call, torch.zeros_like(x))
+
+
 def routes(m, experts, generator, local_share=0.5):
     """Distinct top-6 ids per token; non-local routes get id 0 and probability 0 (Target.moe's form)."""
     ids = torch.rand(m, experts, generator=generator).argsort(-1)[:, :6].to(torch.int32)
@@ -86,9 +91,9 @@ def test_lattice_experts_against_fp32(ops, kind):
             ids, p = routes(m, LOCAL, generator)
             expected = oracle(x, ids, p, weights)
             emulated = error(oracle(x, ids, p, weights, half_projections=True).half(), expected)
-            out = lat.experts(x, ids, p, *fast, kind, kind, left, tables)
+            out = routed(lat, x, ids, p, *fast, kind, kind, left, tables)
             assert torch.isfinite(out).all()
-            again = lat.experts(x, ids, p, *fast, kind, kind, left, tables)
+            again = routed(lat, x, ids, p, *fast, kind, kind, left, tables)
             assert torch.equal(out.view(torch.int16), again.view(torch.int16))
             got = error(out, expected)
             worst = max(worst, got[0])
@@ -111,11 +116,11 @@ def test_lattice_dropped_routes(ops, kind):
     generator = torch.Generator().manual_seed(500 + kind)
     x = torch.randn(300, 5120, generator=generator).half().cuda()
     ids, p = routes(300, LOCAL, generator)
-    base = lat.experts(x, ids, p, *banks, kind, kind, left, tables)
+    base = routed(lat, x, ids, p, *banks, kind, kind, left, tables)
     moved = torch.where(p == 0, (ids + 3) % LOCAL, ids).to(torch.int32)
     assert torch.equal(base.view(torch.int16),
-                       lat.experts(x, moved, p, *banks, kind, kind, left, tables).view(torch.int16))
-    none = lat.experts(x, ids, torch.zeros_like(p), *banks, kind, kind, left, tables)
+                       routed(lat, x, moved, p, *banks, kind, kind, left, tables).view(torch.int16))
+    none = routed(lat, x, ids, torch.zeros_like(p), *banks, kind, kind, left, tables)
     assert not none.view(torch.int16).any()
 
 
@@ -173,7 +178,7 @@ def test_lattice_timing_192_experts(ops):
         for m in (512, 2048, 4096, 8192, 16384):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             local, p = rank_routes(m, generator)
-            a = timed(lambda: lat.experts(x, local, p, *banks, gate_type, down_type, left, tables), 7)
+            a = timed(lambda: routed(lat, x, local, p, *banks, gate_type, down_type, left, tables), 7)
             print(f"{prefix} types {gate_type}/{down_type} M{m}: lattice exact median {a[len(a) // 2]:.3f} ms "
                   f"[{a[0]:.3f}, {a[-1]:.3f}]")
 
@@ -187,7 +192,7 @@ def test_lattice_decode_crossover(ops):
     for m in (65, 96, 128, 192, 256):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         local, p = rank_routes(m, generator)
-        a = timed(lambda: lat.experts(x, local, p, *fast, gate_type, down_type, left, tables), 7)
+        a = timed(lambda: routed(lat, x, local, p, *fast, gate_type, down_type, left, tables), 7)
         b = timed(lambda: decode_loop(dec, x, local, p, banks, gate_type, down_type, left), 5)
         print(f"{prefix} M{m} (MIN_TOKENS {lat.MIN_TOKENS}): lattice exact median {a[len(a) // 2]:.3f} ms | "
               f"decode loop median {b[len(b) // 2]:.3f} ms")
@@ -234,15 +239,15 @@ def _check_partitioned_lattice(ops, kind, etp):
             local_ids = selected_ids[ids]
             expected = oracle(x, ids, probabilities, decoded)
             emulated = oracle(x, ids, probabilities, decoded, half_projections=True).half()
-            output = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, tables)
-            repeated = lat.experts(x, local_ids, probabilities, *banks, kind, kind, left, tables)
+            output = routed(lat, x, local_ids, probabilities, *banks, kind, kind, left, tables)
+            repeated = routed(lat, x, local_ids, probabilities, *banks, kind, kind, left, tables)
             assert torch.equal(output.view(torch.int16), repeated.view(torch.int16))
             assert torch.isfinite(output).all() and error(output, expected)[0] <= error(emulated, expected)[0]
             dropped = torch.where(probabilities == 0, local - 1, local_ids).contiguous()
-            assert torch.equal(output.view(torch.int16), lat.experts(
-                x, dropped, probabilities, *banks, kind, kind, left, tables).view(torch.int16))
+            assert torch.equal(output.view(torch.int16), routed(
+                lat, x, dropped, probabilities, *banks, kind, kind, left, tables).view(torch.int16))
         if etp == 1:
-            none = lat.experts(x[:128], local_ids[:128], torch.zeros_like(probabilities[:128]),
+            none = routed(lat, x[:128], local_ids[:128], torch.zeros_like(probabilities[:128]),
                                *banks, kind, kind, left, tables)
             assert not none.view(torch.int16).any()
         del banks, decoded
@@ -256,28 +261,3 @@ def test_lattice_etp2_experts_against_fp32(ops, kind):
 @pytest.mark.parametrize("kind", [16, 17, 29])
 def test_lattice_etp1_experts_against_fp32(ops, kind):
     _check_partitioned_lattice(ops, kind, 1)
-
-
-def test_lattice_fp32_sp_combine_preserves_order_and_valid_rows(ops):
-    lat, _, _ = ops
-    ext = lat.extension()
-    tokens, hidden, top = 1024, 5120, 6
-    routes = tokens * top
-    down = torch.empty((routes, hidden), device="cuda", dtype=torch.float16)
-    values = (1.0, 0.00048828125, 0.0, 65504.0, 2**-24, -65504.0)
-    for index, value in enumerate(values):
-        down[index].fill_(value)
-    valid = torch.tensor([len(values)], device="cuda", dtype=torch.int32)
-    inverse = torch.arange(routes, device="cuda", dtype=torch.int32)
-    inverse[:12] = torch.tensor([0, 8, 1, 9, 2, 10, 3, 11, 4, 6, 5, 7], device="cuda",
-                                dtype=torch.int32)
-    exact = torch.empty((tokens, hidden), device="cuda", dtype=torch.float32)
-    ordinary = torch.empty((tokens, hidden), device="cuda", dtype=torch.float16)
-    ext.combine_fp32_sp(down, inverse, valid, exact)
-    ext.combine(down, inverse, valid, ordinary, top)
-    assert torch.equal(ordinary, exact.half())
-    assert torch.all(exact[0] == 1.0 + 0.00048828125)
-    assert torch.count_nonzero(exact[1:]) == 0
-    alias = down.view(torch.float32).view(-1, hidden)[:tokens]
-    with pytest.raises(RuntimeError, match="disjoint inputs and output"):
-        ext.combine_fp32_sp(down, inverse, valid, alias)

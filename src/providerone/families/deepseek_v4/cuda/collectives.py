@@ -35,13 +35,14 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 - larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
 
 More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond hier128 send FP16 partials, half the bytes: ``sum_parts``,
-``sum_parts_pair`` and ``exact_sum_half`` below ``target.SP_MIN`` rows, ``scatter_sum`` and ``scatter_sum_pair`` (NCCL
-reduce-scatters) from there on. Up to ``MIDDLE_ROWS`` rows (ETP4) the first three run hier's three hops over the 128-byte
-lines with FP16 on each of them (``NCCL.all_reduce_rows_hier16``): a partial is rounded where it crosses a link, each half's
-FP32 sum of four once more and the total of the two sums last: 1.5 (``sum_parts``, whose partials are FP16 already) to 1.8
-times the error of one rounding for partials of equal size. More rows take NCCL's all-reduce. There each rank rounds its
-partial once, and NCCL adds two FP16 values and rounds at each of the seven hops (``__hadd2`` on a V100): 2.2 and 2.5
-times. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need all eight parts of its rows, and
+``exact_sum_half`` and, for the experts, ``sum_parts_pair`` and ``sum_experts`` below ``target.SP_MIN`` rows, ``scatter_sum`` and
+``sum_experts`` (NCCL reduce-scatters) from there on. Up to ``MIDDLE_ROWS`` rows (ETP4) the former run hier's three hops over the
+128-byte lines with FP16 on each of them (``NCCL.all_reduce_rows_hier16``): a partial is rounded where it crosses a link, each
+half's FP32 sum of four once more and the total of the two sums last. For partials of equal size that is 1.47 times the error
+of one rounding if they are FP16 already (``sum_parts``), 1.75 if the own columns' partial is an FP32 sum (``sum_parts_pair``) and
+1.85 if it was rounded too (``sum_experts``; the other two were measured). More rows take NCCL's all-reduce. There each rank
+rounds its partial once, and NCCL adds two FP16 values and rounds at each of the seven hops (``__hadd2`` on a V100): 2.2 and
+2.5 times. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need all eight parts of its rows, and
 three of its peers have no NVLink to it. Partials and running sums, in any order, must
 lie in FP16's range (65,504): attention's do with room to spare, the experts' cross the links times ``EXPERT_SCALE``.
 Nothing here looks for an overflow: an infinite element makes the row's next normalized input NaN, and the next
@@ -100,8 +101,9 @@ HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce:
 # (a bulk variant, since removed, 53.5) / 40.1; FP32 8 x 5120 14.2 / 14.5, 12 x 5120 20.7 / 16.3.
 HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
 # Most prompt rows whose FP16 parts cross the links in 128-byte lines; they set the size of that mailbox (12.9 MB a GPU, 6.4
-# for hier128 alone). Not yet measured: a model of the links gives 57 / 89 / 126 us at 129 / 216 / 312 rows, NCCL takes
-# 103 / 129 / 157, and they meet near 500 rows.
+# for hier128 alone). Eager, cold, 200 W, 2027-01-01, us per call at 81 / 129 / 216 / 312 / 320 rows, against NCCL: sum_parts 56 /
+# 77 / 91 / 120 / 122 against 83 / 105 / 121 / 152 / 157, sum_parts_pair 55 / 81 / 89 / 116 / 122 against 90 / 119 / 132 / 164 /
+# 169. More rows would gain too (450: 155 against 208), but take more of the mailbox; not built.
 MIDDLE_ROWS = 320
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
@@ -279,7 +281,7 @@ class Collectives:
             return self.sum_half_pair(a, b)
         if self._middle(a):
             return self._reduce("hier16", a, torch.empty_like(a), b, EXPERT_SCALE)
-        return self._add_up(add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE), EXPERT_SCALE)
+        return self.sum_experts(add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE))
 
     def sums_terms(self, rows: int, dims: int) -> bool:
         """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up
@@ -345,14 +347,12 @@ class Collectives:
                        comm.comm, stream))
         return out[:shard.rows]
 
-    def scatter_sum_pair(self, a: torch.Tensor, b: torch.Tensor, shard) -> torch.Tensor:
-        """``sum_parts_pair`` of the shards: this rank's rows of the sum of every rank's ``a + b`` [T, dims] (the routed
-        experts' rows, FP16 or FP32, and the shared expert's, FP16), which crosses the links times ``EXPERT_SCALE``."""
-        from .kernels.band import add_halves
-
-        send = torch.empty(WORLD * shard.size, a.shape[1], dtype=torch.float16, device=a.device)
-        add_halves(a, b, out=send, scale=EXPERT_SCALE)
-        return self.scatter_sum(send, shard).mul_(1 / EXPERT_SCALE)
+    def sum_experts(self, send: torch.Tensor, shard=None) -> torch.Tensor:
+        """The sum of every rank's FP16 partials of a prompt's experts, which carry the factor ``EXPERT_SCALE``: of [T, dims]
+        rows all rows, in place; of a ``shard``'s [world x shard size, dims] (rows past T zero) this rank's."""
+        if shard is not None:
+            return self.scatter_sum(send, shard).mul_(1 / EXPERT_SCALE)
+        return self._add_up(send, EXPERT_SCALE)
 
     def gather_rows(self, part: torch.Tensor, shard) -> torch.Tensor:
         """Every rank's shard rows [rows, ...] concatenated in rank order: the full [T, ...] tensor (exact copies)."""

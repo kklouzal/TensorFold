@@ -323,7 +323,7 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "DeepSeek-V4.1 TP8 RotorQuant Q4 at native context: auto selects only full-window lanes "
                             "up to --parallel (default ceiling 32), after loading any enabled vision tower; N keeps "
                             "--parallel lanes and guarantees N concurrent full windows, the rest sharing the KV pool "
-                            "(each request reserves prompt + max_tokens when admitted; default for DeepSeek-V4.1: 1)")
+                            "(pages for the prompt when admitted, for the reply as it grows; default for DeepSeek-V4.1: 1)")
     speed.add_argument("--kv-short-window", type=_short_window, default=None, metavar="TOKENS|auto",
                        help="Flash Next GGUF GPU histories with --parallel P above --kv-full-windows N: the "
                             "prompt-plus-reply window of the other P-N resident slots (auto: the largest that fits); "

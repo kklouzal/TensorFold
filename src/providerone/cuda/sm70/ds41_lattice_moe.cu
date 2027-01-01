@@ -1,23 +1,28 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels: where each route runs, the SwiGLU and the sum of a token's routes. The last two are ported from patch 140's
-// Triton kernels (local_ds41_pf_moe.py: _pf_swiglu, _pf_combine) with the same expressions and rounding points; ProviderOne
+// glue kernels: where each route runs, the GEMMs' tiles, and the sum of a token's routes (ported from patch 140's Triton kernel
+// local_ds41_pf_moe.py: _pf_combine, with the same expressions and rounding points) with its shared expert's row. ProviderOne
 // changes for the EP2 x ETP4 layout: the routes outside this rank's expert half (probability 0) have their places behind all
-// others, from offsets[E] on; the SwiGLU skips these places and the combine the routes there (they contribute exactly +/-0 in
-// the reference). No host synchronization.
+// others, from offsets[E] on, and the sum skips them (they contribute exactly +/-0 in the reference). No host synchronization.
 // Launches on raw pointers (ds41_lattice_moe_launch.h); tensor checks, guard and stream: ds41_lattice_moe.cpp.
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <iterator>
 #include <type_traits>
 #include "ds41_expert_planes.cuh"
+#include "ds41_lattice/ds41kern_launch.h"
 #include "ds41_lattice_moe_launch.h"
 
 namespace {
 
+using ds41kern::kHeights;
+using providerone::ds41_lattice_moe::kMaxExperts;
 using providerone::ds41_lattice_moe::kTop;
+
+constexpr unsigned kAll = 0xffffffffu;  // every lane of a warp
 
 // ---- where each route runs ----
 
@@ -33,7 +38,6 @@ __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __res
   extern __shared__ uint32_t marks[];           // [kKeys][words]: the routes of a word that have the key
   __shared__ int counts[(1 + kKeys) * kWarps];  // routes of a warp: with a key below the block's first, then with each key
   static_assert((1 + kKeys) * kWarps == 64);    // two a lane
-  constexpr unsigned kAll = 0xffffffffu;
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, first = int(blockIdx.x) * kKeys;
   const int each = (words / kAhead + kWarps - 1) / kWarps * kAhead;
   const int begin = min(warp * each, words), end = min(begin + each, words);
@@ -85,65 +89,82 @@ __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __res
   }
 }
 
-// ---- SwiGLU and sum ----
+// ---- the GEMMs' tiles ----
 
-// hidden[p] = fp16((silu(min(g, L)) * clamp(u, -L, L)) * weights[p]) for p < offsets[E]; proj rows are gate|up
-// interleaved (column 2c gate, 2c + 1 up). silu(g) = g / (1 + expf(-g)) with IEEE division; no FMA contraction
-// (patch 140 _pf_swiglu, enable_fp_fusion=False, libdevice expf).
-// ProviderOne: proj is FP32 (the exact path: gate/up unrounded into the SwiGLU).
-__global__ void swiglu_kernel(const float* proj, const float* weights, const int32_t* valid, half* hidden, int width,
-                              float limit) {
-  const int64_t p = blockIdx.x;
-  if (p >= *valid) return;
-  const float w = weights[p];
-  for (int c = blockIdx.y * blockDim.x + threadIdx.x; c < width; c += gridDim.y * blockDim.x) {
-    float g = proj[p * 2 * width + 2 * c];
-    float u = proj[p * 2 * width + 2 * c + 1];
-    g = g > limit ? limit : g;
-    u = u < -limit ? -limit : u;
-    u = u > limit ? limit : u;
-    const float s = __fdiv_rn(g, __fadd_rn(1.0f, expf(-g)));
-    hidden[p * width + c] = __float2half_rn(__fmul_rn(__fmul_rn(s, u), w));
+// The tiles of every expert's places (ds41_lattice/ds41kern_launch.h). One block, a thread an expert. An expert's tiles lie
+// together. Experts that need one of the greatest height go first, then those whose only tile has the next one, and so on: so a
+// GEMM's last blocks are its shortest, and its end leaves the fewest waiting for a long one.
+__global__ void tiles_kernel(const int32_t* __restrict__ offsets, int experts, int2* __restrict__ tiles) {
+  constexpr int kSizes = 4, kWarps = kMaxExperts / 32, kMost = kHeights[kSizes - 1];
+  static_assert(std::size(kHeights) == kSizes && kMaxExperts % 32 == 0);
+  __shared__ int counts[kSizes][kWarps];  // the tiles of a warp's experts, by their greatest height, from the greatest
+  const int expert = threadIdx.x, lane = expert % 32, warp = expert / 32;
+  const int begin = expert < experts ? offsets[expert] : 0, end = expert < experts ? offsets[expert + 1] : 0;
+  const int rows = end - begin, count = (rows + kMost - 1) / kMost;
+  const int size = (rows <= kHeights[2]) + (rows <= kHeights[1]) + (rows <= kHeights[0]);
+  int place = 0;
+#pragma unroll
+  for (int i = 0; i < kSizes; ++i) {
+    const int own = i == size ? count : 0;
+    int upto = own;
+#pragma unroll
+    for (int by = 1; by < 32; by *= 2) {
+      const int less = __shfl_up_sync(kAll, upto, by);
+      if (lane >= by) upto += less;
+    }
+    if (lane == 31) counts[i][warp] = upto;
+    if (i == size) place = upto - own;
   }
+  __syncthreads();
+  int all = 0;
+#pragma unroll 1
+  for (int i = 0; i < kSizes * kWarps; ++i) {
+    const int more = counts[i / kWarps][i % kWarps];
+    if (i < size * kWarps + warp) place += more;
+    all += more;
+  }
+  if (expert == 0) tiles[0] = {all, 0};
+#pragma unroll 1
+  for (int at = begin; at < end; at += kMost) tiles[1 + place++] = {at, expert << 8 | min(kMost, end - at)};
 }
 
-// Sum FP32 down[inverse[t * top + j]] in ascending j, skipping positions >= offsets[E].
-// Store half for ordinary lattice calls or keep FP32 in the SP collective send.
-// (patch 140 _pf_combine). Eight columns per thread.
-template <typename Result>
-__global__ void combine_kernel(const half* down, const int32_t* inverse, const int32_t* valid, Result* out,
-                               int64_t tokens, int hidden, int top) {
-  const int chunks = hidden / 8;
-  const int32_t limit = *valid;
-  if constexpr (std::is_same_v<Result, float>) {
-    if (limit < 0 || limit > tokens * top) __trap();
-  }
-  for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < tokens * chunks;
+// ---- the sum ----
+
+// out[t] = fp16((routed[t] + out[t]) * scale), routed[t] the FP32 sum of down[inverse[kTop * t + j]] in ascending j without the
+// places from *valid on, rounded to FP16 unless Exact (1Cat's patch 140, _pf_combine, then the sum with the shared expert's
+// row in FP32). Eight columns a thread.
+template <bool Exact>
+__global__ void combine_kernel(const half* __restrict__ down, const int32_t* __restrict__ inverse, const int32_t* valid,
+                               half* __restrict__ out, int tokens, int hidden, float scale) {
+  const int chunks = hidden / 8, limit = *valid;
+  for (int64_t at = int64_t(blockIdx.x) * blockDim.x + threadIdx.x; at < int64_t(tokens) * chunks;
        at += int64_t(gridDim.x) * blockDim.x) {
     const int64_t t = at / chunks;
     const int c = int(at % chunks) * 8;
-    float acc[8] = {0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f, 0.f};
-    for (int j = 0; j < top; ++j) {
-      const int32_t p = inverse[t * top + j];
-      if constexpr (std::is_same_v<Result, float>) {
-        if (p < 0 || p >= tokens * top) __trap();
-      }
-      if (p >= limit) continue;
-      const uint4 raw = *reinterpret_cast<const uint4*>(down + int64_t(p) * hidden + c);
-      const half* v = reinterpret_cast<const half*>(&raw);
+    int2 places[kTop / 2];
+    uint4 rows[kTop];
+    bool here[kTop];
 #pragma unroll
-      for (int i = 0; i < 8; ++i) acc[i] = __fadd_rn(acc[i], __half2float(v[i]));
-    }
-    if constexpr (std::is_same_v<Result, half>) {
-      __align__(16) half h[8];
+    for (int j = 0; j < kTop / 2; ++j) places[j] = reinterpret_cast<const int2*>(inverse + t * kTop)[j];
 #pragma unroll
-      for (int i = 0; i < 8; ++i) h[i] = __float2half_rn(acc[i]);
-      *reinterpret_cast<uint4*>(out + t * hidden + c) = *reinterpret_cast<const uint4*>(h);
-    } else {
-      auto* vec = reinterpret_cast<float4*>(out + t * hidden + c);
-      vec[0] = make_float4(acc[0], acc[1], acc[2], acc[3]);
-      vec[1] = make_float4(acc[4], acc[5], acc[6], acc[7]);
+    for (int j = 0; j < kTop; ++j) {
+      const int p = j % 2 ? places[j / 2].y : places[j / 2].x;
+      here[j] = p < limit;
+      if (here[j]) rows[j] = *reinterpret_cast<const uint4*>(down + int64_t(p) * hidden + c);
     }
+    auto* const own = reinterpret_cast<uint4*>(out + t * hidden + c);
+    const uint4 shared = *own;
+    __align__(16) half sum[8];
+#pragma unroll
+    for (int i = 0; i < 8; ++i) {
+      float routed = 0.0f;
+#pragma unroll
+      for (int j = 0; j < kTop; ++j)
+        if (here[j]) routed = __fadd_rn(routed, __half2float(reinterpret_cast<const half*>(&rows[j])[i]));
+      if constexpr (!Exact) routed = __half2float(__float2half_rn(routed));
+      sum[i] = __float2half_rn(__fmul_rn(__fadd_rn(routed, __half2float(reinterpret_cast<const half*>(&shared)[i])), scale));
+    }
+    *own = *reinterpret_cast<const uint4*>(sum);
   }
 }
 
@@ -236,30 +257,17 @@ cudaError_t group(const int32_t* ids, const float* probabilities, int tokens, in
   return cudaGetLastError();
 }
 
-cudaError_t swiglu(const float* proj, const float* weights, const int32_t* valid, half* hidden, int64_t routes, int width,
-                   float limit, cudaStream_t stream) {
-  const dim3 grid(unsigned(routes), unsigned((width + 255) / 256));
-  swiglu_kernel<<<grid, 256, 0, stream>>>(proj, weights, valid, hidden, width, limit);
+cudaError_t tiles(const int32_t* offsets, int experts, int32_t* tiles, cudaStream_t stream) {
+  tiles_kernel<<<1, kMaxExperts, 0, stream>>>(offsets, experts, reinterpret_cast<int2*>(tiles));
   return cudaGetLastError();
 }
 
-template <typename Result>
-cudaError_t combine_into(const half* down, const int32_t* inverse, const int32_t* valid, Result* out, int64_t tokens,
-                         int hidden, int top, cudaStream_t stream) {
-  const int64_t work = tokens * (hidden / 8);
-  combine_kernel<Result><<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0, stream>>>(
-      down, inverse, valid, out, tokens, hidden, top);
+cudaError_t combine(const half* down, const int32_t* inverse, const int32_t* valid, half* out, int tokens, int hidden,
+                    float scale, bool exact, cudaStream_t stream) {
+  const int64_t work = int64_t(tokens) * (hidden / 8);
+  (exact ? combine_kernel<true> : combine_kernel<false>)<<<unsigned(std::min<int64_t>((work + 255) / 256, 65535)), 256, 0, stream>>>(
+      down, inverse, valid, out, tokens, hidden, scale);
   return cudaGetLastError();
-}
-
-cudaError_t combine(const half* down, const int32_t* inverse, const int32_t* valid, half* out, int64_t tokens,
-                    int hidden, int top, cudaStream_t stream) {
-  return combine_into(down, inverse, valid, out, tokens, hidden, top, stream);
-}
-
-cudaError_t combine_fp32(const half* down, const int32_t* inverse, const int32_t* valid, float* out, int64_t tokens,
-                         int hidden, int top, cudaStream_t stream) {
-  return combine_into(down, inverse, valid, out, tokens, hidden, top, stream);
 }
 
 }  // namespace providerone::ds41_lattice_moe

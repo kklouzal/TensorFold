@@ -189,8 +189,9 @@ def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
 
 
 def test_middle_sizes_cross_in_fp16_lines(monkeypatch):
-    """From 81 to MIDDLE_ROWS rows of 5120 columns sum_parts and exact_sum_half sum FP16 parts in place over 128-byte
-    lines, and sum_parts_pair hands both operands and EXPERT_SCALE to that launch; above, and at another width, NCCL does."""
+    """From 81 to MIDDLE_ROWS rows of 5120 columns sum_parts, exact_sum_half and sum_experts (whose parts carry EXPERT_SCALE)
+    sum FP16 parts in place over 128-byte lines, and sum_parts_pair hands both operands and EXPERT_SCALE to that launch;
+    above, and at another width, NCCL does."""
     sent = []
 
     class _World(_Comm):
@@ -208,6 +209,7 @@ def test_middle_sizes_cross_in_fp16_lines(monkeypatch):
         out, whole = c.sum_parts(a, torch.float16), c.exact_sum_half(b)
         assert out.data_ptr() == a.data_ptr() and out.shape == a.shape and whole is b
         assert [(s.data_ptr(), r.data_ptr(), *more) for s, r, *more in sent] == [(t.data_ptr(),) * 2 + (None, 1.0) for t in (a, b)]
+        assert c.sum_experts(a) is a and sent[-1][2:] == (None, C.EXPERT_SCALE) and {t.data_ptr() for t in sent[-1][:2]} == {a.data_ptr()}
         pair = c.sum_parts_pair(a, b)
         send, recv, addend, scale = sent[-1]
         assert send is a and addend is b and recv is pair and pair is not a and scale == C.EXPERT_SCALE
@@ -215,7 +217,7 @@ def test_middle_sizes_cross_in_fp16_lines(monkeypatch):
     for rows, dims in ((C.MIDDLE_ROWS + 1, 5120), (2000, 1024)):
         a, b = (torch.ones(rows, dims, dtype=torch.float16) for _ in range(2))
         c.sum_parts(a, torch.float16), c.exact_sum_half(a), c.sum_parts_pair(a, b)
-        assert sent == ["nccl"] * 3
+        assert sent == ["nccl"] * 3 and torch.equal(c.sum_experts(a), b / C.EXPERT_SCALE) and sent == ["nccl"] * 4
         sent.clear()
     c.reduce = False                                     # P1_SMALL_ALLREDUCE=0
     c.sum_parts(torch.ones(96, 5120, dtype=torch.float16), torch.float16)
@@ -259,7 +261,7 @@ def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):
 @pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
 @pytest.mark.parametrize("tokens", (100, 577))
 def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tokens, routed_dtype):
-    """sum_parts_pair and scatter_sum_pair of eight ranks, NCCL played by NumPy (an FP16 rounding at each of seven
+    """sum_parts_pair and sum_experts of eight ranks, NCCL played by NumPy (an FP16 rounding at each of seven
     hops). Against the exact sums: every rank gets its rows; running sums of 200,000 whose total fits FP16 do not
     overflow; the error is that of fifteen FP16 roundings, or 2**-22 each below 2**-11; a total beyond FP16 is
     infinite."""
@@ -304,7 +306,9 @@ def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tok
 
     def run(rank):
         if tokens >= 576:
-            return c.scatter_sum_pair(routed[rank], shared[rank], shards[rank])
+            send = shards[rank].send(dims, "cpu")         # as the experts' last launch fills it
+            send[:tokens] = (routed[rank].float() + shared[rank].float()) * C.EXPERT_SCALE
+            return c.sum_experts(send, shards[rank])
         return c.sum_parts_pair(routed[rank].half(), shared[rank])
 
     if tokens < 576:

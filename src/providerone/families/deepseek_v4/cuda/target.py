@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .collectives import Collectives, PendingSum
+from .collectives import EXPERT_SCALE, Collectives, PendingSum
 from .engram import shared_bytes
 from .weights import WORLD, ETP, Geometry, Weights
 
@@ -101,7 +101,7 @@ class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
     ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
     above 56 tokens). Cross-rank sums of row partials are FP16 reduce-scatters (``Collectives.scatter_sum``,
-    ``scatter_sum_pair``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
+    ``sum_experts``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
     projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
 
     tokens: int
@@ -236,8 +236,7 @@ class Pool:
         self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
-        for ring in self.rings:
-            ring[slot].zero_()
+        torch._foreach_zero_([ring[slot] for ring in self.rings])     # one launch
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
@@ -388,11 +387,12 @@ class Target:
         return rms_norm(x, weight, self.g.eps)
 
     @staticmethod
-    def _linear(x, weight):
+    def _linear(x, weight, out=None):
+        """FP16 x @ weight^T: new rows, or ``out`` (more than ``ROWS_BAND`` rows)."""
         from providerone.cuda.sm70.ds41_dense import Group
         if isinstance(weight, Group):
-            return weight(x)[0]
-        return torch.matmul(x, weight.t())
+            return (weight(x) if out is None else weight.gemm(x, [out]))[0]
+        return torch.matmul(x, weight.t(), out=out)
 
     @staticmethod
     def _fp32_linear(x, *weights, shifts=(), tokens=None):
@@ -928,11 +928,16 @@ class Target:
                                            shared=shared_out, round_routed=round_routed)
             return self._branch_sum(send)
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
-            # (fp32: the routed rows unrounded; the sum's launch adds the shared expert's and rounds once)
+            # The shared expert's rows lie in what will cross the links, and one launch adds each row's routes to them,
+            # rounded once (fp32: the routes' sum is not rounded before).
             fp32 = (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
                     and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens)
-            out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32=fp32)
+            send = x.new_empty(x.shape) if shard is None else shard.send(x.shape[1], x.device)
+            rows = send[:x.shape[0]]
+            self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down, rows)
+            lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down, ly.gate_up_type,
+                                ly.down_type, ly.down_left, self.lattice, rows, scale=EXPERT_SCALE, fp32=fp32)
+            return self.c.sum_experts(send, shard)
         elif added:
             terms, weights = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_place, self.w.group,
                                                          *ly.exp_banks, ly.gate_up_type, ly.down_type, ly.down_left)
@@ -948,8 +953,6 @@ class Target:
             main.wait_stream(side)
         else:
             shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        if shard is not None:
-            return self.c.scatter_sum_pair(out, shared_out, shard)
         # Above the rows band only prompts: their partials cross NCCL in FP16, as attention's do.
         return (self.c.sum_parts_pair if x.shape[0] > ROWS_BAND else self._branch_sum)(out, shared_out)
 
