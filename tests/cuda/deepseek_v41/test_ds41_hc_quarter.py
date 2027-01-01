@@ -10,8 +10,8 @@ import pytest
 import torch
 from test_ds41_sum_transition import boundary, run_ranks, sums
 
-# Up to 12 rows and more: two kernels. Groups of up to 4, 8 and 12 rows: the shapes of the second. The first third of 13, 16, 22, 25,
-# 32 and 37 rows alone is the first kernel's.
+# Up to 12 rows and more: two kernels. Groups of up to 4, 8 and 12 rows: the shapes of the second. The first third of 13, 16, 22, 24,
+# 25, 32 and 37 rows alone is the first kernel's.
 ROWS, KINDS, REPLAYS = (1, 2, 3, 5, 6, 8, 9, 12, 13, 16, 22, 24, 25, 32, 37, 48, 64), ("FP32", "pair", "weighted"), 100
 STEPS, ENGRAM, TAPS = 7, 2, (3, 4, 5)       # the transition before an Engram layer, those that leave taps; the last has no mixes
 WORLD, PART = 8, 1280
