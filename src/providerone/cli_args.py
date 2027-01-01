@@ -330,9 +330,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "requests longer than it wait for a full window")
     speed.add_argument("--prefix-value-halflife", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): half-life of a kept prompt point's "
-                            "retention value (tokens saved x decayed reuse count x recency; default 120). Host-tier "
-                            "entries do not use it: Gemma 4's halve every 1800 s, DeepSeek-V4.1's are worth their "
-                            "tokens per idle second")
+                            "retention value (tokens saved x decayed reuse count x recency; default 120). In host "
+                            "memory Gemma 4's recency halves every 1800 s instead, and DeepSeek-V4.1's entries are worth "
+                            "their tokens per idle second")
     speed.add_argument("--prefix-pin-ttl", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): seconds a finished request's kept "
                             "prefix chain is evicted last (refreshed by each turn of the same session: the OpenAI "

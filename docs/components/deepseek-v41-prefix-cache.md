@@ -129,22 +129,22 @@ above.
 
 **What a copy is worth:** the tokens of its longest point for each second since its chat was last used, at least one
 second. A chat of 600,000 tokens that paused for 10 minutes is worth as much as one of 30,000 tokens that paused for 30
-seconds. So a chat lasts as many times longer as it has more tokens, and a steady stream of short chats cannot push
-out a long one. How often a chat was used before does not count: that says almost nothing about whether it returns.
+seconds. So a chat stays as many times longer as it has more tokens: a steady stream of chats of 25,000 tokens pushes out one of
+250,000 only after ten times as long as each of them stays. How often a chat was used before does not count: that says almost nothing about whether it returns.
 
 **The order.** A spill that finds no free run of blocks takes copies class by class, and in each class the lowest worth first:
 
 | Class | Copies | Why there |
 |---|---|---|
-| 1 | older copies of a chat: another copy holds their longest point as the start of a longer one, or as an equal one spilled later | every turn leaves one behind; the newest copy serves the chat |
+| 1 | older copies of a chat: another copy holds their longest point as the start of a longer one, or as an equal one spilled later | every turn leaves one behind, and as a rule the newest copy serves the chat ([not always](#limits-of-the-order)) |
 | 2 | other copies of a chat that is on the GPUs: *partial* ones (spilled while the slot kept a longer point, until that point is gone) and *stale* ones (a restore gave their points back to the GPUs) | nobody needs them while the chat stays there, but their rows save writing them again |
 | 3 | copies as in 2 that hold a [pinned](#session-pins-prefix_pinspins) point | |
 | 4 | the newest copy of a chat that is not on the GPUs | the only thing its next turn can start from |
 | 5 | as in 4, pinned | |
 
 A partial spill (its own chat stays on the GPUs) takes of class 4 only copies worth less than itself, and none of class 5.
-Copies of other principals never make a copy older. Pinned copies hold at most `--prefix-pin-fraction` of the tier, so pins
-of short chats cannot starve a long one either.
+Copies of other principals never make a copy older. At most `--prefix-pin-slots` chats are pinned at a time, and those of them that have left
+the GPUs hold at most `--prefix-pin-fraction` of the tier.
 
 **Only what lies in the run goes.** A new copy needs one unbroken run of blocks inside one chunk. The tier goes through the order
 on a copy of its block map until the blocks that would come free make such a run. Then it drops only those copies that
@@ -155,12 +155,20 @@ If the whole order makes no run, nothing is dropped and the spill is skipped (`s
 records it (`last_use_ms`), and a restart finds the older copies again from the restored table, so the order survives a restart.
 Rank 0 decides with its index clock; the other ranks only learn the result.
 
-**A limit.** If a sub-agent goes on with a chat's text, its copy holds the chat's text too, and the chat's own copy counts as
-older.
-
 **Cost.** Rank 0 compares and sorts the copies on the scheduler thread. In a replay with about 330 copies, on a CPU core shared with other work,
 this took 1.0 ms a spill on average and 5.4 ms at the 99th percentile (the order before: 0.15 and 2.4 ms). With 3,000 copies, as in a one-copy tier
 of 48 GiB, one sort takes 6 to 11 ms, and finding the older copies at a restart about one second.
+
+### Limits of the order
+
+* **An older copy can be the only one that serves.** A copy counts as older by its text alone. If a sub-agent goes on with a chat's text, the
+  sub-agent's copy holds that text too, but no point inside it: when the chat itself goes on, only its own copy could serve it, and that one went first.
+  In a replay of a busy day this was the largest remaining cause: 1.8M of the 2.9M lost tokens. Keeping such copies longer
+  gave no clear gain or lost more, because other chats then went ([tried](../development/experiments.md#which-chats-stay-in-host-memory)).
+* **A long chat still goes when its pause is long enough for the tier.** In one simulator run beside a new short chat every four seconds, a chat of
+  150,000 tokens was still there after two hours with 16 GiB a GPU; the order before lost it after 63 minutes. With only 2 GiB a GPU (six runs) it stayed 11 to 22 minutes.
+  The order before kept it 2 to 43 minutes there, the longest where the short chats had to compute most of their own tokens again.
+* **Large prompts that never come back outlast smaller chats**, because nothing tells them apart from a long chat that pauses.
 
 CPU tests: `tests/test_ds41_host_order.py`, `tests/test_host_tier_eviction_order.py`. The numbers behind the order come from replays of
 stored days, without a GPU: [what has been tried](../development/experiments.md#which-chats-stay-in-host-memory).

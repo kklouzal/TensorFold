@@ -366,13 +366,14 @@ class HostTier(_gemma_host.HostTier):
 
     Eviction (docs/components/deepseek-v41-prefix-cache.md, "What leaves host memory first"). A copy is worth the
     tokens of its longest point over the seconds since its conversation was last used (``_worth``): a conversation of
-    N tokens lasts N / n times as long as one of n, so no stream of short ones displaces a long one. Neither the reuse
-    count nor a half-life takes part: a sub-agent's fifty quick turns say nothing about its next one. A spill that
-    finds no free run takes victims in five classes, the lowest worth first in each (``_victims``):
+    N tokens lasts N / n times as long as one of n, so a stream of short ones does not soon displace a long one. Neither
+    the reuse count nor a half-life takes part: a sub-agent's fifty quick turns say nothing about its next one. A spill
+    that finds no free run takes victims in five classes, the lowest worth first in each (``_victims``):
 
       1. superseded copies: another entry of the same principal holds their longest point as a prefix of a longer
          one, or of an equal one spilled later (``_holds``; at a restart found anew for the whole table). Every turn
-         leaves one behind, and every use of the conversation refreshes it with the newest copy;
+         leaves one behind, and every use of the conversation refreshes it with the newest copy. (By text alone: the
+         longer entry may keep no point that a prompt returning to the shorter one can resume from, as a fork's does);
       2. other partial or stale ones: VRAM holds the conversation. Partial: spilled while its slot still kept a point
          extending its longest point (a ladder's spare point or a point past ``keep``), until those VRAM points are
          gone (``_partial``). Stale: a restore gave its points back to VRAM (Gemma's ``restore``); its rows still

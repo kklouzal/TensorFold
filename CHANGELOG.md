@@ -19,10 +19,10 @@ Newest first within each part.
 ### DeepSeek-V4.1
 
 - **DeepSeek-V4.1: long chats that pause stay in host memory.** When the host tier is full, older copies of a chat go first, then the chats with the
-  fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens, and a stream of short
-  chats cannot push out a long one. Before, many quick turns of short chats outweighed a long chat that paused. In replays of stored request
-  logs, without a GPU, a busy day computes 3.2M instead of 13.2M lost tokens again (mean of seven cache sizes). On a server it is not measured.
-  Saved chats load as before, in both directions. **The options `--prefix-host-retain` and `--prefix-host-retain-tokens`, which were only in
+  fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens. Before, many quick
+  turns of short chats outweighed a long chat that paused. In replays of stored request logs, without a GPU, a busy day computes 3.2M
+  instead of 13.2M lost tokens again (mean of seven cache sizes). On a server it is not measured. Chats that an earlier version saved still load.
+  **The options `--prefix-host-retain` and `--prefix-host-retain-tokens`, which were only in
   development versions, are gone:** the new order keeps more. A server does not start with them, so remove them from its command.
   [What leaves host memory first](docs/components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,

@@ -27,7 +27,7 @@ Workloads (fixed before any comparison):
   c  MIX_AGENTS agent loops and HUMANS human-paced conversations (initial length log-uniform 5K-700K, idle times
      log-normal with a 3 min median, sigma 1) for 120 min after the warmup.
   d  the long conversation of (a) beside a steady stream of short ones instead of agents: every SHORT_EVERY seconds a
-     new one of 20K-40K tokens that asks SHORT_TURNS questions. Short conversations must not starve a long one.
+     new one of 20K-40K tokens that asks SHORT_TURNS questions: how long the long one outlasts them.
 
 Re-prefilled tokens: per request, the tokens of its prompt an earlier request already computed (``known``: the
 previous turn's prompt and reply, or a shared preamble already served) minus what it resumed (``cached``).

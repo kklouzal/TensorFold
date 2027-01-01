@@ -728,11 +728,15 @@ replays that differ by 1% of the GPUs' pages can differ by a million lost tokens
 | lost tokens, host tier of 6 GiB a GPU | 25.8M | 10.6M | 6.1M |
 | lost tokens, a log of several other days | 4.45M | 1.90M | 1.28M |
 
-Three quiet logs did not change. The simulator `tools/prefix_retention_sim.py` was used for a chat of 644,000 tokens that pauses for one or two hours
+Three quiet logs hardly changed. The simulator `tools/prefix_retention_sim.py` was used for a chat of 644,000 tokens that pauses for one or two hours
 beside a steady stream of short chats (four runs). With three questions a short chat, the old order computed 79.2M tokens again in all and the new one 0. Idle
 retention lost the long chat in all four runs, also with one question a short chat.
 
-What each part gives, lost tokens on the busy day with 165,084 pages:
+A second replay of the busy day, with its own reader of the log, links between chats and memory reservations (165,084 pages), gives the same picture:
+16.0M lost tokens in the old order, 5.3M with idle retention and 2.9M in the new order; 33, 11 and 3 chats above 100K tokens. On the log of several days it
+gives less than the first one: 2.6M, 2.5M and 1.4M (161,045 pages).
+
+What each part gives, lost tokens on the busy day with 165,084 pages (the first replay):
 
 | Order | Lost |
 |---|---|
@@ -752,8 +756,16 @@ What each part gives, lost tokens on the busy day with 165,084 pages:
   chats push out a long one.
 * **A half-life of 600 s**: 5.57M. **Tokens per idle second squared**: 3.25M. **A chat's worth capped at 128K tokens**: 5.44M.
 * **Never write a copy while its chat is on the GPUs**: 3.97M.
+* **Other rules for the older copies** (second replay; 2.9M and 2.8M in the new order with 165,084 and 161,045 pages). Older copies outside the run go too:
+  8.7M and 8.0M. A copy counts as older only if the longer one keeps a point in its upper half: 5.1M. Copies without such a point go behind the other older
+  ones: 2.9M and 2.6M; behind the partial ones: 2.8M and 2.8M. The last two are within the noise, so the simpler rule stays.
+* **A pin that holds only the copies with the pinned chat's longest point**: 2.8M and 3.1M, also within the noise.
+* **Half the worth for a chat that never went on.** Beside a stream of large one-shot prompts (simulator, 8 GiB a GPU, a quarter of the GPUs' pages, four
+  runs) other chats lose 0.6M tokens instead of 13.5M (old order: 20.4M). But a long chat asked only once stays up to half as long
+  beside short ones, and the stored days gain nothing (3.0M and 3.0M on the busy day, 1.7M instead of 1.4M on the several-day log).
 
-**Unproven:** the effect on a server's speed.
+**Unproven:** the effect on a server's speed. The [limits of the order](../components/deepseek-v41-prefix-cache.md#limits-of-the-order) say when a chat is still
+lost.
 
 ## Memory
 
