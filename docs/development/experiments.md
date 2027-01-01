@@ -491,7 +491,7 @@ at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
 | tiles of 8, 16 and 24 rows for small chunks | -9 to -29% at 128 to 768 rows (IQ2_XXS): adopted |
 | the thread that multiplies a column loads and decodes it; no weights in shared memory, no conversion before the call | see below, adopted |
 | tiles of 48 rows | the best from 4,608 rows on: adopted |
-| one launch with tiles of 8, 16, 32 and 48 rows instead of one height by the chunk's rows | see below, not yet measured |
+| one launch with tiles of 8, 16, 32 and 48 rows instead of one height by the chunk's rows | **adopted**, 12 to 25% off both products and the sums, see below |
 | tiles of 40 rows; 24 x 32 and 48 x 32 for down | about 1% around 4,096 rows; no gain: not adopted |
 | tiles of 64 rows | -4 to -16% at 8,192 rows with the old decode; with the new one 48 rows are better |
 | tiles of 256 columns | won only for down from 6,144 rows on: not adopted |
