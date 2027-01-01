@@ -44,9 +44,9 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: replies are about 0.8% faster again.** The attention over stored keys takes their values out of a few constants instead of a table in shared memory, and no
   longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
   the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
-- **DeepSeek-V4.1 on V100: four linked GPUs share the running state between the layers of a reply's steps.** Each keeps a quarter of it instead of all. The step
-  from one layer half to the next, about 88 a round, takes 2.5 us less with 3 rows, 5.2 with 6, 10.6 with 16 and 10.9 with 32 (18.8 to 53 us before). The last bits
-  of the results change. Whole rounds and the loss are not yet measured.
+- **DeepSeek-V4.1 on V100: replies are 5 to 8% faster with two or more streams.** The four linked GPUs of a half share the running state between the layers of a reply's steps: each keeps and
+  updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight and 0.9% with one. The last bits of the results
+  change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.

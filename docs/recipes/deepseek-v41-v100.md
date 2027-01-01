@@ -680,7 +680,8 @@ GPUs.
   next row in place of the sum (`ds41_hc_quarter`). Results differ in their last bits from whole residuals on every GPU, which prompts and
   ETP1 and ETP2 keep. On eight GPUs 41 such updates end as near to 64-bit arithmetic as before in the rows that the layers read (error
   2.9e-4) and nearer in the residual (5e-7 instead of 2.1e-4). One update takes 2.5, 5.2, 10.6 and 10.9 us less at 3, 6, 16 and 32 rows
-  (about 88 a round). Whole rounds and the model's loss: not yet measured.
+  (about 88 a round). A round is 0.9, 5.2, 7.9 and 6.6% shorter with 1, 2, 4 and 8 streams; the model's loss stays (+0.0005 nats a token, 95% range
+  -0.0003 to +0.0012).
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
