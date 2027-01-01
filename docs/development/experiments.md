@@ -445,17 +445,20 @@ routes, with the times of every height as measured on 2026-12-30 (a model: a til
 | both products, expected saving, % | 16-18 | 30-32 | 19-23 | 18-23 | 13-15 | 10-13 | 11-12 | 7 |
 
 Now an expert's rows fill tiles of 48 rows, and its last tile is the lowest of 8, 16, 32 or 48 that holds the rest. A small launch lists the tiles, and one launch of
-each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a tile takes 240 to 290 us at every height, so the end of each launch leaves
+each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a block of the gate and up product takes 230 to 410 us at every height, so by the model the end of each launch leaves
 most of the GPU idle for about 130 us. For the same reason the short tiles come last. The list has no gaps: of the 102,400 blocks of down's launch at
 8,192 rows about 24,400 had work. All blocks have the registers of the 48-row tile (at most 168 a thread, three blocks an SM),
-where short tiles alone would fit five or six times. The stored times say that this costs little: what an SM spends on a block follows the block's
-instructions, not the number of blocks that fit (gate and up, 48 rows: 125 us with two blocks an SM for IQ1_M, 127 with three for IQ2_XXS; over all 15
-kernels of that product the number of blocks explains nothing beyond the work, which alone fits them within 4%). Nothing depends on the chunk's rows any more, so the table of heights
+where short tiles alone would fit five or six times. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
+blocks an SM, the time follows a block's instructions (4% off for gate and up, 6% for down), and adding the number of blocks to the fit does not improve it. But the fitted effect of that
+number is not zero: an 8-row tile would take about 5% longer in gate and up and 11% in down. And low tiles always had few registers in these data, so the two cannot be
+told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could even lose.
+Nothing depends on the chunk's rows any more, so the table of heights
 is gone, with TurboMind's scheduler and launcher. An older entry rejected a lower last tile ([decode kernels](experiments-before-1214.md)); that was
 another kernel, with one to sixteen rows a pass.
 
-Not built: a set with a 24-row tile as well (0.2% more by the model, for a fifth more code). A set of 8, 16 and 32 rows, whose blocks fit four times, is level by the
-model for short chunks; the benchmark measures it beside the other.
+Not built, by the same model: a 24-row tile as a fifth height would save another 0.3% of both products at 8,192 rows and about 1% at 320 to 1,000, for one more kernel in each launch;
+worth a try if the four heights win. Tiles of 8, 16 and 32 rows only, whose blocks fit four times an SM for two of the three formats, would take 1 to 4% longer at 128 to 1,000 rows
+and 6 to 8% at 8,192. The benchmark measures them up to 1,000 rows all the same, because the model leaves the number of blocks out.
 
 ### Copies and placement
 
