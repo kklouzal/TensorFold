@@ -157,7 +157,7 @@ parts.
     heads read the normalized row, which stays whole. Nothing of the residual outlives a round. Steps of more than 64 rows would keep the present form.
   * *Bound.* On paper 1.7, 2.0, 3.3, 4.5 and 7 us a transition at 3, 6, 12, 16 and 32 rows; with 78 such transitions a round and less the exchanges, at most 1.1% of a round
     at 1 stream, 1.2 to 1.8% at 2 to 4 and 2% at 8. A more cautious reading of the same marks gives 0.4 to 0.6% at 1 stream and 1.3% at 2 to 4. Both are estimates.
-  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. Emulated on a CPU, three transitions against FP64: the normalized rows are as near as the present
+  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. Eight GPUs emulated on a CPU, 1 to 64 rows, two or three transitions against FP64: the normalized rows are as near as the present
     ones (rms error 2.9e-4, the rounding of FP16), the residual's error falls from 2e-4 to 8e-8. The bits change, so the model's loss needs a check before adoption.
   * *Rule.* It goes on only if it saves at least 1.5 us a transition at 6 and at 16 rows, timed behind cold weights on eight GPUs.
   * *Cheaper forms, on paper.* Send only the finished row while every GPU keeps the whole residual: impossible, the others need the sum to update theirs. Keep the whole
