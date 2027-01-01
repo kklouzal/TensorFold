@@ -757,6 +757,10 @@ class SlotState:
         self.unsettled = False          # shared: spills whose copies no ``_settle`` has followed yet (equal on every rank)
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
+        # A slot's state in the order a snapshot holds it: every tensor as [slots, bytes]. Graphs hold their addresses.
+        state = [*self.pool.rings, *(tensor for _, c2 in sorted(target.c2.items()) for tensor in (c2.partial, c2.committed)),
+                 target.hash_state.history]
+        self.state = [tensor.view(len(tensor), -1).view(torch.uint8) for tensor in state]
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
         self.raw = snapshot_bytes(ring_bytes, len(target.c2))
         self.pages = -(-self.raw // self.pool.layout.page_bytes)     # pool pages per snapshot
@@ -789,12 +793,7 @@ class SlotState:
 
     # ---- slot state
     def _parts(self, slot: int) -> list:
-        t = self.target
-        parts = [ring[slot] for ring in self.pool.rings]
-        for layer in sorted(t.c2):
-            parts += [t.c2[layer].partial[slot], t.c2[layer].committed[slot]]
-        parts.append(t.hash_state.history[slot])
-        return [p.reshape(-1).view(torch.uint8) for p in parts]      # views of the live tensors
+        return [rows[slot] for rows in self.state]                   # views of the live tensors
 
     def _index(self, pages) -> torch.Tensor:
         """``pages`` on the device, as an index, without waiting for the device: at four bytes a page a full window's
@@ -809,10 +808,8 @@ class SlotState:
         return buf
 
     def _unpack(self, slot: int, buf: torch.Tensor) -> None:
-        at = 0
-        for part in self._parts(slot):
-            part.copy_(buf[at:at + part.numel()])
-            at += part.numel()
+        parts = self._parts(slot)
+        torch._foreach_copy_(parts, buf[:self.raw].split([part.numel() for part in parts]))      # one launch
 
     def snap(self, slot: int, pos: int, sid: int) -> None:
         """Keep ``slot``'s state (at a forward boundary, position ``pos``) in fresh pool pages."""

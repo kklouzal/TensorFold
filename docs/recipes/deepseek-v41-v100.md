@@ -776,6 +776,14 @@ is rendered again after edited messages, other tools or options, recalled reason
 reply without calls. On one CPU core of the V100 host (2026-12-24, synthetic agent turns) this took 9 ms instead of 24 at 57K tokens,
 23 instead of 78 at 205K, and 72 instead of 250 at 705K.
 
+**A long new message** is encoded in up to eight pieces at once, each from the start of a line to the end of one. The tokenizer's rules make
+the ids those of the whole text. A file of 17,000 tokens took 26 ms instead of 57 on eight busy CPU cores, one of 70,000 tokens 87 instead of 220
+(2027-01-01). In a server a message of 16,000 tokens was ready after 25 ms instead of 45, one of 64,000 after 64 instead of 172.
+
+**The body of a long chat** holds the whole chat with every turn, and twice where the client counts the prompt first. The server keeps the parsed messages
+of the last 8 chats whose bodies have 128 KiB to 8 MiB (32 MiB together) and parses only what stands behind them. At 300,000 tokens a turn that is counted first is prepared
+in 2 ms instead of 16 (2027-01-01). Bodies with images inline are read whole.
+
 ## Quality gate
 
 What a release must pass is in the [testing methodology](../testing-methodology.md#4-output-quality): 169,390 known tokens forced

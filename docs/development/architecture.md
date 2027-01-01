@@ -84,8 +84,10 @@ A slow client fills only its own mailbox. It never blocks the scheduler thread.
 The steps below name the DeepSeek-V4.1 parts where a family has its own.
 
 1. **HTTP.** `Handler.do_POST` in `cuda/http.py` counts the request for the shutdown drain, then `_post` reads the
-   bounded body. The Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) translate their
-   request and run the same chat path.
+   bounded body and parses it (`App.chat_body`). Of a long chat that came before only the new end is parsed
+   (`server/long_chats.py`): requests then share message objects, so nothing may write into a request's messages. The
+   Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) parse their bodies whole, translate
+   the request and run the same chat path.
 2. **Checks and options.** `App.prepare` in `cuda/server.py` validates the fields: sampling, penalties, stop strings,
    tools, thinking, structured output. A bad field raises `RequestError` (HTTP 4xx) before any stream opens.
    The result is a `PreparedRequest`.
@@ -93,7 +95,8 @@ The steps below name the DeepSeek-V4.1 parts where a family has its own.
    family's own plan (`families/deepseek_v4/strict_tools_v41.py`) and `engine/grammar.py` (compile, masks).
 4. **Prompt rendering and encoding.** `App._chat_ids` returns the token IDs. It first looks for the identical prompt,
    then for a prompt that continues an earlier one (`App._continued`, `cuda/prompt_reuse.py`). Otherwise it renders the
-   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it.
+   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it, a
+   message at a time and a long message in pieces at once (`server/segments.py`).
    Request text can never become a control token: see `server/prompt_literals.py`.
 5. **Submit.** `App.run` calls `engine.generate`. The engine checks the IDs and the context limit and calls
    `Scheduler.submit`. This creates a `Stream` (the request's state) and an `OutputMailbox`, and puts both in the queue.

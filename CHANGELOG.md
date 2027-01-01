@@ -49,6 +49,15 @@ Newest first within each part.
   Kept chats also stay on the GPUs longer. Same order of work and same replies where the pool was large enough before. With
   13 agent chats of 100,000 to 250,000 tokens that allow the rest of the window, 90 of 390 turns waited more than a second before, now none does; the
   first token came 24% sooner on average, at the same tokens a second within the noise. `/stats` has `kv.pauses`. [Pages for replies](docs/recipes/deepseek-v41-v100.md#pages-for-replies)
+- **DeepSeek-V4.1: long messages are read sooner.** The server turns a long new message into tokens on several CPU cores, where it used one. On eight busy
+  cores a file of 17,000 tokens took 26 ms instead of 57, one of 70,000 tokens 87 instead of 220. Same tokens. In a server,
+  messages of 4,400, 16,000 and 64,000 tokens are ready 7, 20 and 108 ms sooner.
+- **DeepSeek-V4.1: the first chat after a start is ready 0.45 s sooner.** The server wrote out its whole tokenizer twice to check three of its settings.
+- **DeepSeek-V4.1: a chat's next turn is admitted with less work.** The state it goes on from is copied in one GPU launch instead of 47, and its slot is found without
+  a walk over all kept chats. Admission takes 3.9 ms instead of 5.1.
+- **A reply's first token is sent 0.1 ms sooner.** The thread that writes it no longer waits behind the scheduler's next round. All models on CUDA.
+- **Very long chats are read sooner.** Of a chat whose body was sent before, the server parses only the new end. A turn at 300,000 tokens that the client counts first
+  is prepared in 2 ms instead of 16, and its first token comes after 116 ms instead of 133. All models on CUDA.
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

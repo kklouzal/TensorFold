@@ -236,8 +236,7 @@ class Pool:
         self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
-        for ring in self.rings:
-            ring[slot].zero_()
+        torch._foreach_zero_([ring[slot] for ring in self.rings])     # one launch
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
