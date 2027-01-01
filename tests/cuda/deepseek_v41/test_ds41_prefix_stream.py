@@ -186,9 +186,10 @@ def test_slot_resets_leave_queued_work_running(load):
     assert head.window_start.tolist() == [9, 10, 71]
 
 
-def test_a_slots_state_moves_and_empties_as_bytes_and_no_other_slots(slots):
+def test_a_slots_state_moves_and_empties_as_bytes_and_no_other_slots():
     """Every tensor of a slot's state, each of its own type and size, through one launch each way."""
-    s, pool = slots, slots.pool
+    s = _state(torch.device("cuda"), _slab())               # its own pool: the other tests leave the shared one full
+    pool = s.pool
     tensors = [*pool.rings, *(t for c2 in s.target.c2.values() for t in (c2.partial, c2.committed)), s.target.hash_state.history]
     for tensor in tensors:
         tensor.view(torch.uint8).random_(0, 256)
