@@ -98,7 +98,7 @@ def _build(monkeypatch, walks, mib, pin, clock):
 
 def _turn(o, prompt, reply, session):
     from providerone.cuda.memory_gate import NoRoom
-    s = SimpleNamespace(prompt=compact(prompt), count=4, draft=True, session=session, publish=True)
+    s = SimpleNamespace(sid=0, prompt=compact(prompt), count=4, draft=True, session=session, publish=True)
     try:
         o.place(s, o._cap(len(prompt) + 4), True)
     except NoRoom:

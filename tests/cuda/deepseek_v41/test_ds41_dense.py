@@ -283,6 +283,17 @@ def test_gemm_outputs_within_the_fp32_accumulation_bound(rows):
     assert float((half.double() - exact).abs().max()) <= 1.5 * band + 1e-3
 
 
+@pytest.mark.parametrize("rows", (128, 575, 1024, 8192))
+def test_one_chunk_into_given_rows_has_the_bits_of_new_rows(rows):
+    """The prompt's shared expert writes its rows into the buffer that crosses the links: one restore chunk and the output
+    stride of new rows, so the same cuBLAS product."""
+    group, _, _ = _group([(13, 5120, 288)], 13)
+    x = torch.randn(rows, 288, dtype=torch.float16, device="cuda")
+    send = torch.full((rows + 7, 5120), float("nan"), dtype=torch.float16, device="cuda")
+    group.gemm(x, [send[:rows]])
+    assert torch.equal(send[:rows].view(torch.int16), group(x)[0].view(torch.int16)) and bool(send[rows:].isnan().all())
+
+
 @pytest.mark.parametrize("rows", (65, 128, 450, 1024))
 def test_joined_group_is_one_product_of_both_members(rows):
     """The shared expert's gate and up above the row band: one cuBLAS product of the stacked weights, in views of one

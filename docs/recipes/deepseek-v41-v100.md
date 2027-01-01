@@ -161,10 +161,21 @@ graphs, and works with ETP 1, 2 and 4 and with `--vision`.
 | `N` (1 in daily use) | all of `--parallel` | N requests with a full context at once; the streams share the pool (policy `deepseek-shared-windows-v1`) |
 | `auto` | as many as the memory gives a full context each, at most `--parallel` (at most 32 without that flag) | a full context for every stream |
 
-A request reserves the pages for its prompt and its whole `max_tokens` when it is admitted. Kept prompts are evicted to make room. A
-request that does not fit waits, first in line, until others finish. A running stream therefore never runs out of pages. Clients should
-send a realistic `max_tokens`, because all of it is reserved. `/stats` `kv` and each reply's `usage.kv` show the pool, the reservations
-and the largest request that fits now.
+<a id="pages-for-replies"></a>
+A request gets the pages for its prompt and the first 16,384 tokens of its reply when it is admitted, and the next 16,384 each time the
+reply nears their end. Kept prompts are evicted to make room. So a large `max_tokens` costs pages only where the reply is long, and
+clients may leave it at the rest of the window. Every step is checked so that no reply can ever fail for lack of pages:
+
+- The oldest request can always get all it may still need, the next one once the oldest has ended, and so on. A step or a new request that
+  would break this waits.
+- A reply that must wait pauses in place. It keeps its pages and its slot and goes on as soon as an older request ends or needs less.
+  Nothing is computed again or copied to host memory.
+- While a reply is paused, no request is admitted. Short messages that keep arriving therefore never hold up a long reply, and a new
+  request that does not fit waits first in line, so they do not hold it up either.
+
+With plenty of pages nothing changes: the order of the work and the replies are the same as when the whole `max_tokens` was reserved.
+Why this holds is proved at the top of `families/deepseek_v4/cuda/reply_pages.py`. `/stats` `kv` and each reply's `usage.kv` show the pool,
+what the running requests hold and the largest request that is sure to be admitted now; `kv.pauses` counts the pauses.
 
 Each stream also costs fixed memory (window rings, draft state, decode graphs), so more streams leave a smaller pool. The planner takes
 the smallest free memory of the eight GPUs after the model, vision tower, drafter and expert workspace are loaded. It subtracts the
@@ -709,8 +720,9 @@ GPUs.
   before each one translates them to its own experts, for text and for images.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. One launch on the
   GPU gives every route its place in its expert's group; the host waits for nothing. ProviderOne's kernels decode the stored weights
-  exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48 rows high, by the rows of the
-  chunk; the height does not change a bit of the result.
+  exactly in the registers of the threads that multiply them, with FP32 gate and up. The product of gate and up ends in the activation,
+  and a token's routes are added to the shared expert's row in the buffer that crosses the links. An expert's rows
+  fill tiles of 48 rows; the rest takes one of 8, 16, 32 or 48. The height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
   step of up to 112 rows, such as a short message behind a chat, spreads each
   token over several blocks and turns the output in the same launch, as decode rows do; a step of more rows gives each token one
@@ -764,6 +776,14 @@ encodes only the messages after them, for `/v1/tokenize` and chat requests alike
 is rendered again after edited messages, other tools or options, recalled reasoning that changed since, or several tool results after a
 reply without calls. On one CPU core of the V100 host (2026-12-24, synthetic agent turns) this took 9 ms instead of 24 at 57K tokens,
 23 instead of 78 at 205K, and 72 instead of 250 at 705K.
+
+**A long new message** is encoded in up to eight pieces at once, each from the start of a line to the end of one. The tokenizer's rules make
+the ids those of the whole text. A file of 17,000 tokens took 26 ms instead of 57 on eight busy CPU cores, one of 70,000 tokens 87 instead of 220
+(2027-01-01). In a server a message of 16,000 tokens was ready after 25 ms instead of 45, one of 64,000 after 64 instead of 172.
+
+**The body of a long chat** holds the whole chat with every turn, and twice where the client counts the prompt first. The server keeps the parsed messages
+of the last 8 chats whose bodies have 128 KiB to 8 MiB (32 MiB together) and parses only what stands behind them. At 300,000 tokens a turn that is counted first is prepared
+in 2 ms instead of 16 (2027-01-01). Bodies with images inline are read whole.
 
 ## Quality gate
 

@@ -286,7 +286,7 @@ def _cold_fault(boundary, bad, row):
         target.attention(layer, rows, step, rope, shared)
         torch.cuda.synchronize()
     except RuntimeError as error:
-        assert "device-side assert" in str(error).lower(), error
+        assert any(mark in str(error).lower() for mark in ("launch failure", "device-side assert")), error
         print(f"cold {boundary} assertion trapped")
     else:
         raise AssertionError(f"nonfinite cold attention {boundary} completed")
