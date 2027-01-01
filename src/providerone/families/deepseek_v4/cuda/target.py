@@ -448,16 +448,15 @@ class Target:
                 shared["rope_rows"] = ds41_query.rope_rows(positions, (self.window_rope, self.compressed_rope))
             rope_cs = shared["rope_rows"][int(table is self.compressed_rope)]
         elif fused_rotor:
-            # Prompt rows: the split attention and the native chains of every layer with this table take one rope_cs
-            # (positions are fixed for the forward), kept in ``shared`` with the table it was computed from, like the
-            # compressed-live rows. The Triton chains evaluate it in place.
+            # Prompt rows, at least ``rotor_rope.PROMPT_ROWS``: the split attention and the native chains of every layer
+            # with this table take one rope_cs (positions are fixed for the forward), kept in ``shared`` with the table
+            # it was computed from, like the compressed-live rows.
             from .kernels import rotor_rope
 
-            if turned or tokens >= rotor_rope.PROMPT_ROWS:
-                entry = shared.get(("rope_cs", id(table)))
-                if entry is None or entry[0] is not table:
-                    entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
-                rope_cs = entry[1]
+            entry = shared.get(("rope_cs", id(table)))
+            if entry is None or entry[0] is not table:
+                entry = shared[("rope_cs", id(table))] = (table, rotor_rope.rope_cs(positions, table))
+            rope_cs = entry[1]
         if not fused_rotor:
             query = qr_ops.apply_rope(query, positions, table)
         valid = step.valid

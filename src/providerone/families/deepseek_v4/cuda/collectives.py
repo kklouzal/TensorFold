@@ -128,7 +128,7 @@ class PendingSum:
 
 
 class Collectives:
-    """FP32 sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
+    """Sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
     def __init__(self, world, *, etp: int = 4):
         self.world = world
