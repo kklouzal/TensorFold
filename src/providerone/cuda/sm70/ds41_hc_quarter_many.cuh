@@ -2,10 +2,10 @@
 // The HC transition of a shared residual (ds41_hc_quarter.cu) for more than kFewTokens rows: the same arithmetic, bits and lines.
 //
 // The CTAs. kPairs x kGroups of them have a line pair (60 columns) of every kGroups-th row, as in ds41_query's shares: a warp
-// takes four rows' pairs through the two hops and expands them. Up to two such units a CTA, other warps send the units' first
-// lines. Warps without lines solve the CTA's mixes meanwhile. Then all threads form the 24 dots of the CTA's rows from shared
-// memory, a warp three fn rows; the last CTA of a row group adds them up and sends the lines of logits, and before that, where an
-// Engram layer follows, those of gates. All kBlocks CTAs finish rows: a CTA a part of one row, whose lines it takes as they arrive.
+// takes four rows' pairs through the two hops and expands them. The other warps make partials for it, and the last ones solve the
+// CTA's mixes meanwhile. Then all threads form the 24 dots of the CTA's rows from shared memory, a warp three fn rows; the last
+// CTA of a row group adds them up and sends the lines of logits, and before that, where an Engram layer follows, those of gates.
+// All kBlocks CTAs finish rows: a CTA a part of one row, whose lines it takes as they arrive.
 //
 // Progress: a CTA waits for lines of logits, sent by launches that are over or wait for no later one; then for its units' peers, whose
 // units wait for no CTA of their own GPU; then, before an Engram layer, for gates, which a row group's last CTA sends when all of the
@@ -18,25 +18,30 @@ namespace many {
 namespace {
 
 constexpr int kUnitRows = 4;      // a unit: a pair of each of four rows, a warp's
-constexpr int kTile = 8, kFnWarp = kFnRows / kWarps, kPitch = 33;         // rows a pass of the dots; fn rows of a warp
-static_assert(kTile * kFnRows <= ds41_hc_quarter::kThreads);
-constexpr int kLeaves = kTile * kFnRows * kPitch;
+constexpr int kFnWarp = kFnRows / kWarps;      // fn rows of a warp
+constexpr int kMostRows = (kMaxTokens + kGroups - 1) / kGroups;      // of a CTA
+static_assert(kFnWarp == 3 && kFnRows == kFnWarp * kWarps);
 
 // ---- a row's partials, from a group's CTAs to its last
 
-// The first kValues values of row `row` of Args::dots, added up by one warp in a fixed tree, as line `line` of those mailboxes.
+constexpr int kDeep = (kPairs + 3) / 4;
+
+// A thread's part of the first kValues values of row `row` of Args::dots; zeros if not `on`.
 template <int kValues>
-__device__ __forceinline__ void send_row(const Args& a, const Hier128Params& q, To to, int line, uint64_t generation, int row) {
-  constexpr int kDeep = (kPairs + 3) / 4, kEighths = (kValues + 3) / 4;
+__device__ __forceinline__ void load_row(const Args& a, int row, bool on, float4 (&part)[kDeep]) {
   const int lane = threadIdx.x & 31, quarter = lane >> 3, eighth = lane & 7;       // values 4 eighth .. + 3
-  float4 part[kDeep];
 #pragma unroll
   for (int j = 0; j < kDeep; ++j) {
     const int c = quarter + 4 * j;
-    part[j] = c < kPairs && eighth < kEighths
+    part[j] = on && c < kPairs && eighth < (kValues + 3) / 4
                   ? __ldcs(reinterpret_cast<const float4*>(a.dots + (row * kPairs + c) * kWords) + eighth)
                   : make_float4(0.f, 0.f, 0.f, 0.f);
   }
+}
+
+// These values, added up by one warp in a fixed tree, as line `line` of those mailboxes.
+template <int kValues>
+__device__ __forceinline__ void send_row(const Hier128Params& q, To to, int line, uint64_t generation, const float4 (&part)[kDeep]) {
   float4 sum = part[0];
 #pragma unroll
   for (int j = 1; j < kDeep; ++j) sum = added(sum, part[j]);
@@ -64,16 +69,27 @@ __device__ __forceinline__ UnitPlace row_pairs(int tokens, int group, int pair, 
   return {t, tail, live, live && c0 < kPart, live && !tail && c1 < kPart, 2 * index, 2 * index + 1, index, token, c0, c1};
 }
 
-// Half-member j's part of this rank's partial, as its stage-1 lines.
+// This rank's partials of a unit's rows for the members `first` .. `last` - 1 behind it, loaded all at once and sent as stage-1 lines;
+// its own (0) is kept in sa, sb.
 template <int Terms, class Generation>
-__device__ __forceinline__ void send_part(const Hier128Params& q, const UnitPlace& here, int j, Generation next) {
+__device__ __forceinline__ void send_partials(const Hier128Params& q, const UnitPlace& here, int first, int last, Generation next,
+                                              float4& sa, float4& sb) {
   const int member = member_of(q);
   const unsigned used = used_terms<Terms>(q, here);
-  const Partial<Terms> v = load_partial<Terms>(q, here, j, true);
+  Partial<Terms> parts[kMembers];
+#pragma unroll
+  for (int j = 0; j < kMembers; ++j)
+    parts[j] = load_partial<Terms>(q, here, member + j & kMembers - 1, first <= j && j < last);
   const uint64_t generation = next();
-  float4 x, y;
-  partial_value<Terms>(q, here, v, used, x, y);
-  if (here.live) send_pair(q, here, generation, q.rank - member + j, parity_line(q, generation) + member * q.slot, x, y);
+  const long long slot = parity_line(q, generation) + member * q.slot;
+#pragma unroll
+  for (int j = 0; j < kMembers; ++j) {
+    if (j < first || j >= last) continue;
+    float4 x, y;
+    partial_value<Terms>(q, here, parts[j], used, x, y);
+    if (!j) sa = x, sb = y;
+    else if (here.live) send_pair(q, here, generation, q.rank - member + (member + j & kMembers - 1), slot, x, y);
+  }
 }
 
 // This rank's columns of the unit's rows, summed over the ranks: sum_unit's first two hops and their sums, from this rank's own
@@ -137,24 +153,28 @@ __device__ __forceinline__ void load_residual(const Args& a, const UnitPlace& he
   }
 }
 
+// Of two values of each lane's the sums over lane pairs `step` apart, in one exchange: a lane without that bit has a's, its partner b's.
+__device__ __forceinline__ float halved(float a, float b, int step) {
+  const bool up = threadIdx.x & step;
+  return __fadd_rn(up ? b : a, __shfl_xor_sync(kAll, up ? a : b, step));
+}
+
 // ----
 
 // The launch's shared memory, for `most` rows in a CTA.
 struct Shared {
   float* states;        // [most][4][60] the new residual
-  float* leaves;        // [8][24][33] the lanes' dots
   ulonglong2* lines;    // [most][8] the stage-3 lines
   Mixes* mixes;         // [most]
   int* last;            // whether this CTA is its group's last
   float* factor;        // the finished row's
 
   static __host__ __device__ __forceinline__ int64_t bytes(int most) {
-    return (int64_t(most) * kStreams * kPairColumns + kLeaves) * sizeof(float) + most * (kLineEights * sizeof(ulonglong2) + sizeof(Mixes)) + 16;
+    return most * (kStreams * kPairColumns * sizeof(float) + kLineEights * sizeof(ulonglong2) + sizeof(Mixes)) + 16;
   }
   __device__ __forceinline__ Shared(float* at, int most) {
     states = at;
-    leaves = states + most * kStreams * kPairColumns;
-    lines = reinterpret_cast<ulonglong2*>(leaves + kLeaves);
+    lines = reinterpret_cast<ulonglong2*>(states + most * kStreams * kPairColumns);
     mixes = reinterpret_cast<Mixes*>(lines + most * kLineEights);
     last = reinterpret_cast<int*>(mixes + most);
     factor = reinterpret_cast<float*>(last + 1);
@@ -170,12 +190,11 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   const int group = block / kPairs, pair = block % kPairs, rows = group < kGroups ? rows_of(a.tokens, group) : 0;
   const int member = member_of(q);
 
-  // Warps: units' first, then, for up to two units (split), those that send the units' stage-1 lines to the three peers. The
-  // last ones solve, eight rows each.
-  const int units = (rows + kUnitRows - 1) / kUnitRows;
-  const bool split = units * kMembers <= kWarps;
-  const int busy = split ? units * kMembers : units;
-  const int solvers = max(1, min((rows + 7) / 8, kWarps - busy)), solver = kWarps - 1 - warp;
+  // Warps: units' first, then those that help them send the stage-1 lines: with up to two units a warp makes the partials for one
+  // member, with more for two (the fifth and sixth unit's for all: no warp is left to help them). The last ones solve, eight rows each.
+  const int units = (rows + kUnitRows - 1) / kUnitRows, each = units * kMembers <= kWarps ? 1 : 2;
+  const int busy = min(units * kMembers / each, kWarps), turn = (warp >= units) + (warp >= 2 * units) + (warp >= 3 * units);
+  const int solvers = min((rows + 7) / 8, kWarps - units), solver = kWarps - 1 - warp;
   const bool solves = a.base && solver < solvers && 8 * solver < rows;
   const uint64_t taken = *const_cast<const volatile uint64_t*>(q.state + 2);
   uint64_t generation = 0;
@@ -188,17 +207,12 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   const bool early = solves && warp >= busy;
   if (early) aborted = !load_logits(a, q, taken, group, rows, 8 * solver, logits);
 
-  const UnitPlace here = row_pairs(a.tokens, group, pair, split && units == 2 ? warp & 1 : split ? 0 : warp);
-  const int away = split ? units == 2 ? warp >> 1 : warp : 0;       // 0: this rank's own part
+  const UnitPlace here = row_pairs(a.tokens, group, pair, warp - turn * units);
+  const int first = turn * each, last = !turn && units + warp >= kWarps ? kMembers : first + each;
   float4 sa = {}, sb = {};
   if (warp >= busy) next();
-  else if (away == 0) {
-    if (q.weights) first_lines<kTerms>(q, here, next, split, generation, sa, sb);
-    else first_lines<0>(q, here, next, split, generation, sa, sb);
-  } else {
-    if (q.weights) send_part<kTerms>(q, here, (member + away) % kMembers, next);
-    else send_part<0>(q, here, (member + away) % kMembers, next);
-  }
+  else if (q.weights) send_partials<kTerms>(q, here, first, last, next, sa, sb);
+  else send_partials<0>(q, here, first, last, next, sa, sb);
   __syncthreads();  // the CTA's first lines are sent: its weights would hold up their partials, and with them every rank
 
   if (solves && !early) aborted = !load_logits(a, q, taken, group, rows, 8 * solver, logits);
@@ -274,7 +288,9 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
 #pragma unroll 1
         for (int row = (warp + own * kWarps / 2) % kWarps; row < rows; row += kWarps) {
           const int token = group + kGroups * row;
-          send_row<kGateValues>(a, q, own ? To::kHere : To::kPeers, gate_line(a, member, token), generation, kMaxTokens + token);
+          float4 part[kDeep];
+          load_row<kGateValues>(a, kMaxTokens + token, true, part);
+          send_row<kGateValues>(q, own ? To::kHere : To::kPeers, gate_line(a, member, token), generation, part);
         }
     if (warp < units) {
       float gate[kStreams] = {};
@@ -340,31 +356,35 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     if (own.live && own.tail) ds41_meeting::store_release(reinterpret_cast<uint64_t*>(at + 8), v.y);
   }
 
-  for (int first = 0; !kLast && first < rows; first += kTile) {     // the dots of the CTA's rows
-    const int count = min(kTile, rows - first);
+  // The dots of the CTA's rows, a unit's at once: each lane's part of the twelve, and their sums over the lanes in the order of
+  // ds41_hc::leaf_tree. Lanes 8 k .. 8 k + 7 end with row k's.
+#pragma unroll 1
+  for (int u = 0; !kLast && u < units; ++u) {
+    float d[kUnitRows][kFnWarp];
 #pragma unroll
-    for (int k = 0; k < kTile; ++k) {
-      if (k >= count) break;
+    for (int k = 0; k < kUnitRows; ++k) {
+      const float* const state = local.states + min(kUnitRows * u + k, rows - 1) * (kStreams * kPairColumns);
       float2 n[kStreams];
 #pragma unroll
       for (int s = 0; s < kStreams; ++s)
-        n[s] = lane < kPairColumns / 2
-                   ? *reinterpret_cast<const float2*>(local.states + ((first + k) * kStreams + s) * kPairColumns + 2 * lane)
-                   : make_float2(0.f, 0.f);
+        n[s] = lane < kPairColumns / 2 ? *reinterpret_cast<const float2*>(state + s * kPairColumns + 2 * lane) : make_float2(0.f, 0.f);
 #pragma unroll
       for (int f = 0; f < kFnWarp; ++f) {
-        float d = __fmaf_rn(n[0].y, w[f][0].y, __fmul_rn(n[0].x, w[f][0].x));
+        d[k][f] = __fmaf_rn(n[0].y, w[f][0].y, __fmul_rn(n[0].x, w[f][0].x));
 #pragma unroll
-        for (int s = 1; s < kStreams; ++s) d = __fmaf_rn(n[s].y, w[f][s].y, __fmaf_rn(n[s].x, w[f][s].x, d));
-        local.leaves[(k * kFnRows + warp * kFnWarp + f) * kPitch + lane] = d;
+        for (int s = 1; s < kStreams; ++s) d[k][f] = __fmaf_rn(n[s].y, w[f][s].y, __fmaf_rn(n[s].x, w[f][s].x, d[k][f]));
       }
     }
-    __syncthreads();
-    if (tid < count * kFnRows)
-      __stcs(a.dots + ((group + kGroups * (first + tid / kFnRows)) * kPairs + pair) * kWords + tid % kFnRows,
-             ds41_hc::leaf_tree(local.leaves + tid * kPitch));
-    __syncthreads();
+    float e[kFnWarp];
+#pragma unroll
+    for (int f = 0; f < kFnWarp; ++f) e[f] = halved(halved(d[0][f], d[2][f], 16), halved(d[1][f], d[3][f], 16), 8);
+    float sum = halved(halved(e[0], e[1], 4), halved(e[2], e[2], 4), 2);
+    sum = halved(sum, sum, 1);
+    const int row = kUnitRows * u + (lane >> 3), f = lane & 2 ? 2 : lane >> 2 & 1;
+    if (row < rows && !(lane & 1) && (lane & 6) != 6)
+      __stcs(a.dots + ((group + kGroups * row) * kPairs + pair) * kWords + warp * kFnWarp + f, sum);
   }
+  if (!kLast) __syncthreads();
 
   // Every CTA has read both generations once all have counted, which the last one acquires. After an abort there are no more calls.
   if (tid == ds41_hc_quarter::kThreads - 1) {
@@ -374,17 +394,21 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
       if (!kLast) q.state[2] = taken + 1;
     }
   }
-  // The group's last CTA adds up its rows' dots, a warp a row, the last warps first: the first ones finish rows.
+  // The group's last CTA adds up its rows' dots, the last warps first: the first ones finish rows. What a warp adds up it loads at once.
   const int adders = kLast ? 0 : min(rows, kWarps);
   if (solver < adders) {
     if (solver == 0 && lane == 0) *local.last = last_of_group(a, group, pair);
     __barrier_sync_count(1u, 32u * adders);
-    if (*local.last)
-#pragma unroll 1
-      for (int row = solver; row < rows; row += kWarps) {
-        const int token = group + kGroups * row;
-        send_row<kFnRows + 1>(a, q, To::kAll, logit_line(a, taken + 1, member, token), taken + 1, token);
-      }
+    if (*local.last) {
+      constexpr int kAtOnce = (kMostRows + kWarps - 1) / kWarps;
+      float4 part[kAtOnce][kDeep];
+      const auto token = [&](int i) { return group + kGroups * (solver + i * kWarps); };
+#pragma unroll
+      for (int i = 0; i < kAtOnce; ++i) load_row<kFnRows + 1>(a, token(i), token(i) < a.tokens, part[i]);
+#pragma unroll
+      for (int i = 0; i < kAtOnce; ++i)
+        if (token(i) < a.tokens) send_row<kFnRows + 1>(q, To::kAll, logit_line(a, taken + 1, member, token(i)), taken + 1, part[i]);
+    }
   }
 
   finish_rows<kQuads, kForm>(a, q, generation, finish, eight, weights, local.factor, aborted, released);

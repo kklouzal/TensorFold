@@ -162,6 +162,15 @@ parts.
   * *All its forms in both kernels.* The run above had neither Engram gates, draft taps, a last transition nor a probe. They were added for the model and are not yet measured. Up to 12 rows the gates' partial sums are
     words too, and two warps of a CTA without rows add a row's 22 up: one sends the line to the three other GPUs, one writes this GPU's own line, whose flag follows its numbers by a release. So no CTA waits for
     another GPU before it has left its own sums, and the line's place needs no second copy.
+  * *From 13 rows on, work for the warps that stood idle from 25 rows on.* **In the source, not yet measured** (2027-01-01). In the run above a transition costs 6.9 us more at 24 rows than at 16, but 9.3 more at 32 than
+    at 24. Above 24 rows a block has more than two groups of four rows, and three things then went one after the other: one warp made all four partial sums of its rows for the four linked GPUs, the dot products took a
+    second pass, and a warp finished its second piece of a row only after the first. Now the warps without rows make half of the partial sums, the dot products of any number of rows are formed in one pass, straight
+    between the lanes' registers instead of through shared memory, and a warp loads and finishes all its pieces at once. The additions keep their order, so the bits are the same.
+    * *On paper.* A queue model of the links and blocks, fitted to the run above, gives 0 us up to 24 rows and 0.7 to 2 us from 28 to 48, depending on how fast it takes the links to be. Handing the partial sums to idle
+      warps, alone, gives 0.3 and would not have been worth it.
+    * *Rule, fixed before its run:* at least 1 us less at 32 rows and not more than 0.2 us more at 16 and at 24, the same bits.
+    * *Left out, by the same model.* The next launch adds up the rows' dots at its start: 0.4 to 0.7 us up to 24 rows, but only if the links do not set the pace, and the solver would start about 1.3 us later. Groups
+      of rows that do not wait for each other inside a block: no more than the form above.
   * *Registers and code.* Up to 12 rows 140 registers and 4,236 instructions (first kernel: 179 and 6,899), before an Engram layer 192 and 6,078 (218 and 8,502), the last one 110 and 3,241 (164 and 6,418). From 13 rows
     on 176, 220 and 168 registers and 6,960, 8,374 and 6,492 instructions, about as before. Together 563 KB of code instead of 351, of which a step of up to 12 rows runs 222 and a larger one 351.
   * *What could cost time in whole rounds and does not show alone.* More code in all: a server that changes between steps of up to 12 rows and larger ones keeps two sets of kernels in the instruction caches. And the

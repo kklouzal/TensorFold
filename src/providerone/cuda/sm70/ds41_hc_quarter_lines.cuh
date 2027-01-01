@@ -334,62 +334,75 @@ __device__ __forceinline__ bool row_factor(const Args& a, const Hier128Params& q
   return true;
 }
 
-// The finished rows of a CTA, a quad a warp, at most kMost of them. The factor is a warp's without a quad, where there is one: it needs all
-// of the row's lines, the others theirs, which they load meanwhile. `eight`, `weights`: the warp's first quad and its weights; `shared`: a
-// float of the CTA's for the factor. What it ORs into `released` must be used.
+// The finished rows of a CTA, a quad a warp in turn, at most kMost of them: a warp has all of its quads' lines and weights before it waits
+// for the factor. That is a warp's without a quad, where there is one: it needs all of the row's lines, the others theirs, which they
+// load meanwhile. `first`, `first_weights`: the warp's first quad and its weights; `shared`: a float of the CTA's for the factor. What it
+// ORs into `released` must be used.
 template <int kMost, Form kForm>
-__device__ __forceinline__ void finish_rows(const Args& a, const Hier128Params& q, uint64_t generation, const Finish& finish, Eight eight,
-                                            Weights& weights, float* shared, bool aborted, uint32_t& released) {
-  constexpr bool kOnce = kMost < kWarps;
-  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
-  const int finishing = kOnce ? finish.quads : min(finish.quads, kWarps), factors = kOnce ? finishing : min(finishing, kWarps - 1);
+__device__ __forceinline__ void finish_rows(const Args& a, const Hier128Params& q, uint64_t generation, const Finish& finish, const Eight& first,
+                                            const Weights& first_weights, float* shared, bool aborted, uint32_t& released) {
+  constexpr int kDeep = (kMost + kWarps - 1) / kWarps;      // a warp's quads
+  const int lane = threadIdx.x & 31, t = lane & 7, warp = threadIdx.x >> 5;
+  const int finishing = kMost < kWarps ? finish.quads : min(finish.quads, kWarps), factors = kMost < kWarps ? finishing : min(finishing, kWarps - 1);
   if (!finish.quads || warp > factors) return;
   const auto line = [&](const Eight& e) { return part_of(q.box[q.rank], row_line(q, generation, e.member, finish.token, e.pair), 0); };
+  Eight eight[kDeep];
+  Weights weights[kDeep];
+  bool mine[kDeep];
+  eight[0] = first;
+  weights[0] = first_weights;
+#pragma unroll
+  for (int i = 0; i < kDeep; ++i) {
+    mine[i] = warp + i * kWarps < finish.quads;
+    if (i && mine[i]) {
+      eight[i] = eight_of(finish.share + (warp + i * kWarps) * finish.shares);
+      load_weights<kForm>(a, eight[i], weights[i]);
+    }
+  }
   if (warp == factors) {
     float factor = 0.f;
     aborted = aborted || !row_factor(a, q, generation, finish.token, factor);
     if (lane == 0) *shared = factor;
   }
-  bool mine = warp < finishing;
-  ulonglong2 v = {};
-  const auto take = [&] {
-    v = load16(line(eight) + (lane & 7) * 16);
-    if ((lane & 7) == 7) released |= release_line(line(eight));
-  };
-  if (mine) {
-    const unsigned char* const flag = line(eight) + kLineBytes - 8;
-    aborted = aborted || !await_flag(q, flag, load8(flag), true, generation, q.rank - member_of(q) + eight.member, kLow);
-    take();
+  ulonglong2 v[kDeep] = {};
+  if (mine[0]) {
+    Eight watched = eight[0];      // a line's threads 0 .. kDeep - 1 watch those of one quad each
+#pragma unroll
+    for (int i = 1; i < kDeep; ++i)
+      if (t == i && mine[i]) watched = eight[i];
+    const unsigned char* const flag = line(watched) + kLineBytes - 8;
+    aborted = aborted || !await_flag(q, flag, load8(flag), true, generation, q.rank - member_of(q) + watched.member, kLow);
+#pragma unroll
+    for (int i = 0; i < kDeep; ++i)
+      if (mine[i]) {
+        v[i] = load16(line(eight[i]) + t * 16);
+        if (t == 7) released |= release_line(line(eight[i]));
+      }
   }
   __barrier_sync_count(2u, 32u * (factors + 1));
-#pragma unroll 1
-  for (int nth = warp; mine;) {
-    const float squares = __uint_as_float(__shfl_sync(kAll, uint32_t(v.y >> 32), lane | 7));
+#pragma unroll
+  for (int i = 0; i < kDeep; ++i) {
+    if (!mine[i]) break;
+    const float squares = __uint_as_float(__shfl_sync(kAll, uint32_t(v[i].y >> 32), lane | 7));
     const float back = line_scale(squares, true), factor = __fmul_rn(*shared, back);
     const auto finished = [&](unsigned long long half4, const float4& by) {
       const float4 x = times(widened4(half4), factor);
       return halves(make_float4(__fmul_rn(x.x, by.x), __fmul_rn(x.y, by.y), __fmul_rn(x.z, by.z), __fmul_rn(x.w, by.w)));
     };
-    __half* const to = a.out + int64_t(finish.token) * kHidden + eight.column;
-    if (eight.in0) *reinterpret_cast<unsigned long long*>(to) = finished(v.x, weights.norm[0]);
-    if (eight.in1) *reinterpret_cast<unsigned long long*>(to + 32) = finished(v.y, weights.norm[1]);
+    const Eight& e = eight[i];
+    __half* const to = a.out + int64_t(finish.token) * kHidden + e.column;
+    if (e.in0) *reinterpret_cast<unsigned long long*>(to) = finished(v[i].x, weights[i].norm[0]);
+    if (e.in1) *reinterpret_cast<unsigned long long*>(to + 32) = finished(v[i].y, weights[i].norm[1]);
     if (kForm == Form::kLast && a.probe) {
       float sum = 0.f;
 #pragma unroll
       for (int h = 0; h < 2; ++h) {
-        const float4 x = (h ? eight.in1 : eight.in0) ? widened4(h ? v.y : v.x) : make_float4(0.f, 0.f, 0.f, 0.f), &w = weights.probe[h];
+        const float4 x = (h ? e.in1 : e.in0) ? widened4(h ? v[i].y : v[i].x) : make_float4(0.f, 0.f, 0.f, 0.f), &w = weights[i].probe[h];
         sum = __fmaf_rn(x.w, w.w, __fmaf_rn(x.z, w.z, __fmaf_rn(x.y, w.y, __fmaf_rn(x.x, w.x, sum))));
       }
       sum = ds41_hc::warp_sum(__fmul_rn(sum, back));
-      if (lane == 0) a.probed[finish.token * kQuads + finish.share + nth * finish.shares] = sum;
+      if (lane == 0) a.probed[finish.token * kQuads + finish.share + (warp + i * kWarps) * finish.shares] = sum;
     }
-    if (kOnce) break;
-    nth += kWarps;
-    mine = nth < finish.quads;
-    if (!mine) break;
-    eight = eight_of(finish.share + nth * finish.shares);      // all the row's lines have come
-    load_weights<kForm>(a, eight, weights);
-    take();
   }
 }
 
