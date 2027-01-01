@@ -260,6 +260,9 @@ beside the router and the routed experts. The routed experts are the largest par
 * In the last row the small blocks probably did not fit after all: an SM's registers are four banks, and a warp lives
   in one.
 * Try again only if the experts' launch gets free registers, or if the shared expert becomes the last part to finish.
+* **Join the shared expert by a flag in memory instead of a graph edge.** **Rejected** (2026-12-31, bench on two GPUs). The edge costs only 1.4 us a
+  layer more than the flag. And the transition would hold every SM while it waits: if the shared expert's last launch starts late it finds no
+  room, and the GPU would hang. That happened even at 6 rows; the bench had a time limit in its kernel.
 
 ### Other attempts inside the experts' kernel
 
@@ -504,6 +507,10 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   request.
 * **A 4-bit or cut-down output matrix for the drafter.** **Not pursued.** Estimate: at most 0.4% at one stream, and it
   would lose accepted drafts.
+* **Search the next round's copy behind the drafts that are still being verified** (`eb9976e7`, not in the product). **Not adopted** (2026-12-31, one
+  server by turns). The next launch waited 0.6 ms on average for those drafts, never too long. Rounds fell by 1.2%, but a round took 1.0%
+  longer, because more of them carried 16 rows. Tokens/s: greedy agent turns x1.0024 (0.0030), sampled x1.0031 (0.0030), essays x1.0006
+  (0.0006), rewrites of files x1.016 (0.009).
 * **Drop the rows behind a lost draft halfway through the layers.** **Ruled out by numbers** (2026-12-31, offline). In 45,000 streams'
   parts of verify rounds, 24% of 102,000 drafts were lost. How well a lost draft is recognized (area under the curve): by the drafter's
   confidence alone 0.915, with the state before layer 20 0.926, with the last layer's state 0.939. At the best threshold the halfway state
@@ -587,6 +594,14 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
   chunk); decode a chunk's rows in pieces (72 MiB a GPU).
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
+* **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
+  prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
+  446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
+  -0.4% (0.7). At most one group runs between two rounds, as before.
+* **Grouped experts from about 100 prompt rows instead of 128.** **Rejected** (2026-12-31, one GPU, a real layer a format). At 96 to 127 rows they are
+  2 to 10% faster only with IQ2_XXS experts; with IQ1_M they are 8 to 20% slower and with IQ2_XS 4 to 14%.
+* **Dense products of 96 to 450 prompt rows straight from the packed weights.** **Rejected** before a kernel was written: restoring the weights takes
+  147 us a layer, of 391 to 666 us for the whole products. The limit set before was 250.
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
   7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
   sums 9%, the transitions 4%. No single operation stands out.
