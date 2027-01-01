@@ -337,7 +337,7 @@ class DS41Engine:
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
             raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 in CUDA serving")
         # Planned capacity: "auto" funds a full context window for every lane; N guarantees N concurrent full windows
-        # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
+        # and lets the other lanes share the pool (pages for a reply are taken as it grows: ``reply_pages``).
         full_windows_auto = kv_full_windows is not None
         guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
         if dspark_fixed_depth is not None:
@@ -2084,6 +2084,10 @@ class Decoder(PrefixOwner):
     def live(self) -> int:
         return len(self.streams) + len(self.filling)
 
+    def decoding(self) -> list:
+        """The streams that the next rounds decode: not those paused for pages (``_lengthen_replies``)."""
+        return [s for s in self.streams.values() if not s.done and not s.waiting]
+
     def idle(self) -> bool:
         """No prompt, decode or image work remains. The decode batch in flight may still be set: the run-ahead
         successor of a stream that an EOS or cancellation retired (drain_idle_work fences it)."""
@@ -2217,10 +2221,10 @@ class Decoder(PrefixOwner):
         if len(s.prompt) + s.count > e.context:
             raise ValueError(f"prompt and reply exceed the {e.context}-token admitted context")
         # with the pages for a whole verify frame at the reply's last tokens (within the context)
-        capacity = self._cap(len(s.prompt) + s.count + self.draft_room)
-        if e.slot_bytes(capacity) > e.budget:
+        claim = self._cap(len(s.prompt) + s.count + self.draft_room)
+        if e.slot_bytes(claim) > e.budget:
             raise ValueError(f"a {len(s.prompt)}-token prompt with {s.count} reply tokens needs "
-                             f"{-(-capacity // 64)} KV pages per GPU; {e.pages} exist")
+                             f"{-(-claim // 64)} KV pages per GPU; {e.pages} exist")
         # Prompt reuse: eligible requests, image prompts included (their content-derived span ids key the cache);
         # a teacher-forcing sink only when it asks to borrow (it
         # scores the rows it computes). Sampling does not change prompt state.
@@ -2228,7 +2232,7 @@ class Decoder(PrefixOwner):
         if hasattr(s.probabilities, "add_prompt") and not getattr(s.probabilities, "reuse", False):
             reuse = False
         try:
-            self.place(s, capacity, reuse, publish=s.publish)
+            self.place(s, claim, reuse, publish=s.publish)
         except NoRoom:
             self.memory_waits += 1
             raise
@@ -2293,18 +2297,42 @@ class Decoder(PrefixOwner):
 
     # ------------------------------------------------------------------------------------------ rounds
     def round(self) -> list:
-        """One turn of the Scheduler: a prompt group that goes first (``_lead``), then the decode batches and the next
-        group (``_round``); under ``fencing`` a ``fence`` instead. Returns the streams that ended."""
+        """One turn of the Scheduler: pages for the replies that need more (``_lengthen_replies``), a prompt group that goes
+        first (``_lead``), then the decode batches and the next group (``_round``); under ``fencing`` a ``fence`` instead.
+        Returns the streams that ended."""
         if self.fencing:
             return self.fence()
         self._check()
-        return self._lead() + self._round()
+        return self._lengthen_replies() + self._lead() + self._round()
+
+    def _lengthen_replies(self) -> list:
+        """The next pages for each reply that could pass its last one this round, the oldest request's first
+        (``PrefixOwner.lengthen``). Where they stay with older requests, the reply pauses: rounds already launched are
+        collected, but none starts with it (``decoding``) until the pages are there, tried again every round. Its slot
+        keeps its state. Returns the paused streams whose clients left."""
+        # Rows a round can feed past the tokens known now: what is in flight, the next launch and its run-ahead successor.
+        reach = 3 * (self.draft_room + 1)
+        short = [s for s in self.streams.values() if (rows := s.st.capacity) < s.claim
+                 and rows - len(s.prompt) - len(s.out) < reach]
+        left = []
+        try:
+            for s in sorted(short, key=lambda s: s.sid):
+                if s.waiting and s.cancel is not None and s.cancel.is_set():
+                    s.done, s.finished = True, time.perf_counter()
+                    left.append(s)
+                    continue
+                waits = not self.lengthen(s)
+                self.pauses += waits and not s.waiting
+                s.waiting = waits
+        except BaseException as error:
+            self.broken = error
+            raise
+        return left
 
     def _leads(self) -> bool:
         """Whether a prompt's group goes before the next decode batch: a prompt waits, streams decode, and no group is
         behind their last batch. So at most one group runs between two batches, whatever arrives."""
-        return (not self.grouped and bool(self.filling) and any(not s.done for s in self.streams.values())
-                and not self._held())
+        return not self.grouped and bool(self.filling) and bool(self.decoding()) and not self._held()
 
     def _lead(self) -> list:
         """Launch the group that the last round would have ended with, had its prompt been here (``_leads``): it does not
@@ -2339,7 +2367,7 @@ class Decoder(PrefixOwner):
                 decided = self._collect() if self.inflight is not None else []
                 self.inflight, self.ahead = self.ahead, None
                 ending = {id(s) for s, chosen in decided if chosen is None or self._ends_after(s, chosen)}
-                live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
+                live = [s for s in self.decoding() if id(s) not in ending]
                 if live and self.inflight is None and finishing is None:
                     self._launch(live, {id(s): chosen for s, chosen in decided if chosen is not None})
                 for s, chosen in decided:
@@ -2350,7 +2378,7 @@ class Decoder(PrefixOwner):
                 if finishing is not None:
                     if finishing[0] is not None:
                         done += self._filled(*finishing)
-                    live = [s for s in self.streams.values() if not s.done and id(s) not in ending]
+                    live = [s for s in self.decoding() if id(s) not in ending]
                     if live and self.inflight is None:
                         self._launch(live, {})          # every decided token is delivered: none pending
                 self.grouped = False
@@ -2366,7 +2394,7 @@ class Decoder(PrefixOwner):
 
     def _held(self) -> bool:
         """Every waiting prompt is a background one that foreground streams hold back this round."""
-        return self.turns.held(self.filling, self.streams.values())
+        return self.turns.held(self.filling, self.decoding())
 
     def _fill(self, s=None) -> list:
         """Run one group of prompt work: of ``s`` (default: the stream whose turn it is), continuing its paused chunk
@@ -2374,7 +2402,7 @@ class Decoder(PrefixOwner):
         choice, and a request admitted meanwhile, never waits for more than those."""
         e = self.e
         if s is None:
-            s = self.turns.next(self.filling, self.streams.values(), self.paused)
+            s = self.turns.next(self.filling, self.decoding(), self.paused)
             if s is None:                           # background prompts, held back by foreground streams
                 return []
         if len(self.groups) == GROUPS_AHEAD:
@@ -2437,7 +2465,7 @@ class Decoder(PrefixOwner):
         self.grouped = True
         if timing[1]:
             self.groups.append(timing[1][-1][1][-1])
-        self.turns.ran(s, sum(self.costs.predict(timing[0])[at:stop]), self.filling, self.streams.values())
+        self.turns.ran(s, sum(self.costs.predict(timing[0])[at:stop]), self.filling, self.decoding())
         if stop < self.e.units:
             self.paused[s.sid] = (s, chunk, stop, timing)
         else:
@@ -2500,7 +2528,7 @@ class Decoder(PrefixOwner):
             end = min(LAYERS, done + max(1, int(self._group_ms(s) // max(block, 1e-3))))
             self.groups.append(e.tower_run(handle, end))
             self.grouped = True
-            self.turns.ran(s, block * (end - done), self.filling, self.streams.values())
+            self.turns.ran(s, block * (end - done), self.filling, self.decoding())
             if end < LAYERS:
                 s.encoding = (i, handle, end)
             else:                                  # the aligner closes this group
@@ -2532,7 +2560,7 @@ class Decoder(PrefixOwner):
         from providerone.cuda.geometry import group_target
         if not self.streams:
             return GROUP_MS
-        if s.background and self.turns.foreground(self.streams.values()):
+        if s.background and self.turns.foreground(self.decoding()):
             return BACKGROUND_GROUP_MS
         return group_target(self.GAP_MS - self.companion_ms(), self._prefill_round_ms())
 
@@ -2647,14 +2675,14 @@ class Decoder(PrefixOwner):
         greedy (its token is the packet's argmax: ``round_sampling.plain``), still decoding, with at least two reply
         tokens left (no count-based end after this batch), the batch a graph replay and no stream added since its
         launch. A stream that ends on an end token in the batch in flight wastes its run-ahead row: that row writes the
-        stream's state one position past its reply, inside its admitted pages, as a reply token would (the slot is
-        retired behind it in stream order; ``s.fed`` counts that row, so ``keep_reply`` keeps the state there
+        stream's state one position past its reply, inside its pages (``_lengthen_replies``), as a reply token would (the
+        slot is retired behind it in stream order; ``s.fed`` counts that row, so ``keep_reply`` keeps the state there
         exactly)."""
         from .round_sampling import device_decided
         live, compact = self.inflight[0], self.inflight[2]
         if compact is None or self.e.graphs is None:
             return False
-        current = [s for s in self.streams.values() if not s.done]
+        current = self.decoding()
         if len(current) != len(live) or any(a is not b for a, b in zip(current, live)):
             return False
         return all(device_decided(s) and s.constraint is None and len(s.out) + 2 <= s.count for s in live)
@@ -2878,9 +2906,7 @@ class FixedDraftDecoder(Decoder):
 
     def _decode_groups(self):
         ready, ordinary, cancelled = [], [], []
-        for s in self.streams.values():
-            if s.done:
-                continue
+        for s in self.decoding():
             if s.cancel is not None and s.cancel.is_set():
                 s.done, s.finished = True, time.perf_counter()
                 cancelled.append(s)
@@ -2889,7 +2915,7 @@ class FixedDraftDecoder(Decoder):
             if s.draft_seed and s.out:
                 entry = self._draft_entry(s)
                 if entry is None:
-                    s.draft_seed = False            # the draft room only shrinks: target-only decoding from here
+                    s.draft_seed = False            # its claim has no room for a whole frame more: target-only from here
             if entry is None:
                 ordinary.append(s)
             else:
@@ -2965,7 +2991,7 @@ class FixedDraftDecoder(Decoder):
 
     def _next_round_ms(self) -> float:
         """The device time to expect of a round over the streams that decode now."""
-        live = [s for s in self.streams.values() if not s.done]
+        live = self.decoding()
         drafted = min(sum(s.draft_seed for s in live), self.e._draft_verify.bucket)
         ordinary = len(live) - drafted
         return ((self.verifies.estimate(drafted) if drafted else 0.0)
@@ -2987,7 +3013,7 @@ class FixedDraftDecoder(Decoder):
         finishing = self.finishing
         joining = finishing[0] if finishing is not None else None
         if self.vector is None and not ((joining is not None and joining.draft_seed)
-                                        or any(s.draft_seed and not s.done for s in self.streams.values())):
+                                        or any(s.draft_seed for s in self.decoding())):
             # Preserve the target-only run-ahead path when no draft lane can
             # join this turn.
             done = self._settle()
@@ -3235,11 +3261,11 @@ class FixedDraftDecoder(Decoder):
                 or self.filling and not self._held()):
             return False
         lanes = {id(s) for s in vector.live}
-        if any(id(s) not in lanes for s in self.streams.values() if not s.done):
+        if any(id(s) not in lanes for s in self.decoding()):
             return False
         for i, (s, (slot, at, _)) in enumerate(zip(vector.live, vector.entries, strict=True)):
             end = at + vector.width                  # the successor's furthest anchor position
-            if (s.done or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
+            if (s.done or s.waiting or (s.cancel is not None and s.cancel.is_set()) or not s.draft_seed
                     or isinstance(vector.kept.get(i), Exception) or s.count - len(s.out) <= vector.width
                     or max(end + DRAFT_BLOCK, end + owner.depth + 1) > e.context
                     or end + owner.depth + 1 > len(e.target.pool.owned[slot]) * BLOCK):
@@ -3420,12 +3446,12 @@ class LoadAdaptiveDraftDecoder(FixedDraftDecoder):
         # The fill width applies to a long fill: a prompt chunk paused across turns (``_stop``), or a prompt with
         # more than a chunk cap of rows left (its chunk boundaries too). A prompt whose chunk runs within one turn
         # (a cached resume's short tail) leaves the decoding streams drafting.
-        beside = self.turns.foreground(self.streams.values())
+        decoding = self.decoding()
+        beside = self.turns.foreground(decoding)
         filling = [s for s in self.filling if not (beside and s.background)]
         long_fill = any(s.sid in self.paused or len(s.prompt) - s.pos > self.e.prompt_rows for s in filling)
         limit = self.draft_fill_bypass_width if long_fill else self.draft_bypass_width
-        return limit <= sum(not s.done and (s.cancel is None or not s.cancel.is_set())
-                            for s in chain(self.streams.values(), filling))
+        return limit <= sum(s.cancel is None or not s.cancel.is_set() for s in chain(decoding, filling))
 
     def _next_round_ms(self) -> float:
         return Decoder._prefill_round_ms(self) if self._bypasses() else super()._next_round_ms()

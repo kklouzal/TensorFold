@@ -261,7 +261,7 @@ def _decoder(units=8, streams=1):
 
 
 def _prompt(background=False):
-    return SimpleNamespace(background=background, done=False)
+    return SimpleNamespace(background=background, done=False, waiting=False)
 
 
 def test_a_cut_without_decoding_streams_leaves_room_for_the_next_prompt():
@@ -631,7 +631,8 @@ class _Stream:
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
         self.done, self.stop_eos, self.out, self.times = False, False, [], []
-        self.cancel, self.draft_seed = None, True
+        self.cancel, self.draft_seed, self.waiting = None, True, False
+        self.st, self.claim = SimpleNamespace(capacity=rows + count), rows + count      # its whole claim (``reply_pages``)
         self.fill_started = self.started = self.ready = self.first_taken = 0.0    # Stream's prefill timeline
         self.prefill_device_s = self.prefill_marks = self.prefill_gpu = None
 

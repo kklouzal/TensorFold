@@ -20,6 +20,8 @@ from tests.cpu_sampling_fixture import effective_rows_on_cpu  # noqa: F401 - pyt
 
 # DSparkHead's host ring bookkeeping for decoder fakes (no rows held: short tails stay blocked).
 _RING_HEAD = SimpleNamespace(note_rows=lambda *args: None, covers=lambda *args: False, masks=lambda *args: False)
+# A slot that holds its request's whole claim (0 rows are always enough): no round asks for more pages (``reply_pages``).
+_WHOLE = SimpleNamespace(capacity=0)
 
 
 def clean(compact, drawn=None):
@@ -1341,8 +1343,8 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     decoder.e = SimpleNamespace(_draft_verify=SimpleNamespace(head=_RING_HEAD, bucket=4), settle_draft=lambda: None)
     decoder._broken = decoder.inflight = None
     decoder.streams, decoder.paused, decoder.turns = {}, {}, PromptTurns()
-    decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10], background=False)
-                       for i in range(3)]
+    decoder.filling = [SimpleNamespace(sid=i, draft_seed=True, done=False, cancel=None, out=[10], background=False,
+                                       st=_WHOLE, claim=0, waiting=False) for i in range(3)]
     first, second, third = decoder.filling
     decoder.finishing, decoder.grouped = (first, ()), True
 
@@ -1383,7 +1385,7 @@ def test_fixed_scheduler_verifies_disjoint_lanes_through_a_paused_prompt(monkeyp
     # A fourth filling request does not invalidate any ready draft rings, and with no group behind the last verify its own
     # goes before the next one.
     decoder.filling.append(SimpleNamespace(sid=3, draft_seed=True,
-                                          done=False, cancel=None, out=[10], background=False))
+                                          done=False, cancel=None, out=[10], background=False, st=_WHOLE, claim=0, waiting=False))
     assert decoder.round() == []
     assert calls[-4:] == [("verify-and-commit", 3), ("one-prompt-group", 3), ("publish-first", 3), ("verify-and-commit", 4)]
 
@@ -1424,7 +1426,7 @@ def test_load_adaptive_round_switch_drains_runahead_then_restarts_before_verifyi
         policy = Sampling(4 + slot, temperature=1.0, top_k=0, top_p=0.95) if sampled else None
         s = Stream([1] * 12, 30, sampling=policy, sid=slot, out=[anchor], cancel=cancel,
                    emit=lambda values: calls.append(("emit", slot, tuple(values))))
-        s.slot, s.forced, s.draft_seed, s.draft_stale = slot, None, True, False
+        s.slot, s.forced, s.draft_seed, s.draft_stale, s.st, s.claim = slot, None, True, False, _WHOLE, 0
         return s
 
     first, second, prompt = stream(0, 10), stream(1, 30), stream(2, 50, cancel=Event())
@@ -1543,7 +1545,7 @@ def test_load_adaptive_width_ignores_client_cancellation(monkeypatch):
     decoder.draft_bypass_rounds, decoder.paused, decoder.turns = 0, {}, PromptTurns()
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
     decoder.grouped = True                                  # no group goes first
-    decoder.streams = {0: SimpleNamespace(sid=0, done=False, cancel=None, background=False)}
+    decoder.streams = {0: SimpleNamespace(sid=0, done=False, cancel=None, background=False, waiting=False, st=_WHOLE, claim=0)}
     decoder.filling = [SimpleNamespace(sid=1, done=False, cancel=cancelled, prompt=[0] * 100, pos=0, background=False)]
     monkeypatch.setattr(Decoder, "_round", lambda self: ["ordinary"])
     monkeypatch.setattr(FixedDraftDecoder, "_round", lambda self: ["draft"])
@@ -1561,7 +1563,8 @@ def test_load_adaptive_draft_fill_width_applies_only_while_a_prompt_fills(monkey
     decoder._broken, decoder.e = None, SimpleNamespace(settle_draft=lambda: None, prompt_rows=8192)
     decoder.grouped = True                                  # no group goes first
     lane = lambda sid=7, background=False: SimpleNamespace(                          # noqa: E731
-        sid=sid, done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=background)
+        sid=sid, done=False, cancel=None, prompt=[0] * 8300, pos=8200, background=background,
+        st=_WHOLE, claim=0, waiting=False)
     decoder.streams = {i: lane(i) for i in range(2)}
     decoder.filling = [lane()]
     monkeypatch.setattr(Decoder, "_round", lambda self: ["ordinary"])
@@ -1675,7 +1678,7 @@ def test_vision_prefill_does_not_disable_ready_text_draft_rounds(monkeypatch):
     decoder.paused, decoder.turns = {}, PromptTurns()
     options = dict(draft=True, background=False, token_limit=None, head=None, pos=0, prompt=[1, 2],
                    forced=None, constraint=None, history=None, probabilities=None, sampling=None,
-                   done=False, cancel=None, out=[10])
+                   done=False, cancel=None, out=[10], st=_WHOLE, claim=0, waiting=False)
     text = SimpleNamespace(sid=0, vision=None, **options)
     image = SimpleNamespace(sid=1, vision=object(), **options)
     decoder._admitted(text)
@@ -1723,7 +1726,7 @@ def test_mixed_round_drains_old_ordinary_work_then_admits_draft_and_advances_bac
 
     def stream(sid, out, *, draft_seed=False, **options):
         value = Stream([1] * (63 if sid == 2 else 12), 9, sid=sid, out=out, **options)
-        value.slot, value.forced = sid, None
+        value.slot, value.forced, value.st, value.claim = sid, None, _WHOLE, 0
         value.draft_seed = draft_seed
         return value
 
@@ -2329,7 +2332,7 @@ def test_fixed_round_runs_the_next_verify_ahead_on_device_decisions_until_a_lane
     decoder._broken = decoder.inflight = decoder.finishing = None
     decoder.filling, decoder.paused = [], {}
     lane = Stream([1] * 10, 12, out=[5])
-    lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = 0, True, None, False
+    lane.slot, lane.draft_seed, lane.forced, lane.draft_stale, lane.st, lane.claim = 0, True, None, False, _WHOLE, 0
     decoder.streams = {0: lane}
     target = lambda q: 100 + q          # the target's token after position q; each block keeps two drafts
     sent, device = [], {}
@@ -2410,7 +2413,7 @@ def _idle_grammar_lanes(fail_at=None, trigger=115):
     free = Stream([1] * 10, 40, out=[5])
     ruled = Stream([1] * 10, 40, constraint=Grammar(), out=[5])
     for slot, lane in enumerate((free, ruled)):
-        lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
+        lane.slot, lane.draft_seed, lane.forced, lane.draft_stale, lane.st, lane.claim = slot, True, None, False, _WHOLE, 0
     decoder.streams = {0: free, 1: ruled}
     _timed(decoder)
     sent, at = [], [10, 10]
@@ -3102,7 +3105,7 @@ def test_replies_do_not_depend_on_how_a_vectors_rows_are_shared(cpu_effective_ro
             if copying:
                 lane.copies, lane.copied = CopySource(array.array("i", prompt), lane.count, 8), None
                 lane.copies.index()
-            lane.slot, lane.draft_seed, lane.forced, lane.draft_stale = slot, True, None, False
+            lane.slot, lane.draft_seed, lane.forced, lane.draft_stale, lane.st, lane.claim = slot, True, None, False, _WHOLE, 0
             decoder.streams[slot], reply = lane, lane.out[:]
             while len(reply) < lane.count and (len(reply) == 1 or reply[-1] not in decoder.eos):
                 at = len(lane.prompt) + len(reply) - 1
