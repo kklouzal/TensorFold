@@ -13,6 +13,7 @@ import torch
 from providerone.cuda.sm70 import ds41_reject, ds41_round
 from providerone.cuda.tp_rows import compact_packet
 
+from . import ab    # experiment only
 from .dspark_serving import proposal_law
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class, verify_classes
@@ -398,6 +399,12 @@ class SpecShape:
             for size in fewer) + (self.step,)
         for step in self.steps:
             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
+        self.variant = ab.building                      # experiment only
+        self.told = self.drafted = None
+        if ab.LANES and engine.rank == 0:               # experiment only: what the layout reads, for the log
+            own = bucket, min(depth, DRAFT_BLOCK)
+            self.told = torch.empty(own, dtype=torch.float32, device=device)
+            self.drafted = torch.empty(own, dtype=torch.int64, device=device)
         self.graph = None
         self._graph_out = None
         self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
@@ -626,6 +633,9 @@ class SpecShape:
         staged = self._staged
         if self.recorder is not None:
             self.recorder.confidence[:self.bucket].copy_(confidence)
+        if self.told is not None:           # experiment only
+            self.told.copy_(confidence)
+            self.drafted.copy_(drafts)
         if staged.is_cuda:
             step = self.step
             ds41_round.extension().layout(
@@ -882,6 +892,7 @@ class FixedVerifyOwner:
                        for key, s in self._plain.items())):
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
                              "index classes")
+        self.alternates: dict[int, tuple[dict, dict]] = {}    # experiment only: each variant's shapes, as the two above
         self.copies = copies
         self.recorder = recorder                              # the shapes' own (``ds41_reject.Recorder``), for /stats
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
@@ -939,6 +950,8 @@ class FixedVerifyOwner:
         self.copies.since[slot].copy_(words[0], non_blocking=True)
         self.copies.rows[slot].copy_(words[1:], non_blocking=True)
         (self.copying.add if len(tokens) else self.copying.discard)(slot)
+        if ab.log is not None and self.shape.engine.rank == 0:      # experiment only
+            ab.log.copy(slot, position - matched, position, tokens)
 
     def _width(self, count: int) -> int:
         return count if len(self._widths) > 1 else self._widths[0]
@@ -949,7 +962,10 @@ class FixedVerifyOwner:
         past every class."""
         width = self._width(len(slots))
         key = width, smallest_class(self.classes[width], end)
-        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
+        # experiment only: the variant whose turn the next frame is, among those with a shape for this key
+        forms = [0, *(number for number, (by_key, _) in self.alternates.items() if key in by_key)]
+        by_key, plain = {0: (self._by_key, self._plain), **self.alternates}[ab.turn(self.next_sequence, forms)]
+        return by_key[key] if not self.copying.isdisjoint(slots) else plain.get(key, by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
@@ -973,6 +989,18 @@ class FixedVerifyOwner:
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
+        for number, (by_key, plain) in self.alternates.items():       # experiment only
+            before = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up
+            # runs cross-rank sums.
+            own = sorted({*by_key.values(), *plain.values()}, key=lambda s: (-s.tokens, s.bucket, -len(s.sizes)))
+            for shape in own:
+                shape.capture(pool, stream, outer)
+            torch.cuda.synchronize()
+            after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            count = sum(len(s.sizes) for s in own)
+            print(f"[providerone] A/B variant {number} {ab.VARIANTS[number]}: rank {self.shape.engine.rank}, {len(own)} shapes, "
+                  f"{count} forwards, {(before - after) / (1 << 20):.0f} MiB of {(ab.FORWARD_BYTES * count) >> 20}", flush=True)
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
             posted.restart()
@@ -1097,6 +1125,9 @@ class FixedVerifyOwner:
             successor.flagged = shape.flagged
         self._landed()
         output = successor.replay()
+        if ab.log is not None and shape.engine.rank == 0:       # experiment only
+            slots = self.pending[1]
+            ab.log.frame(sequence, successor, True, len(slots), not self.copying.isdisjoint(slots))
         self.pending = sequence, self.pending[1]
         self.pending_shape = successor
         self._pending_positions = None
@@ -1138,6 +1169,8 @@ class FixedVerifyOwner:
                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
         self._landed()
         output = shape.run(entries, expert_sample=self._take_expert_flag())
+        if ab.log is not None and shape.engine.rank == 0:       # experiment only
+            ab.log.frame(sequence, shape, False, count, not self.copying.isdisjoint(entry.slot for entry in entries))
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}

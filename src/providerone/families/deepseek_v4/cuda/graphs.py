@@ -296,6 +296,9 @@ class DecodeGraphs:
         rows = self.e.coll.gather(shape.local[:n]) if full else None
         if self.e.rank != 0:
             return None
+        from . import ab    # experiment only
+        if ab.log is not None and compact:
+            ab.log.round(n, bucket, ahead)
         if not compact:
             return rows
         host, tokens = shape.host_compact[shape.flip], shape.host_ids[shape.flip]

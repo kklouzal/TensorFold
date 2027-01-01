@@ -145,7 +145,24 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                   menu=menu, copies=copies, posted=posted, rejection=rejection, recorder=recorder)
         for bucket, depth, tokens, menu in widths
         for index_context in verify_classes(engine.context))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+    # Experiment only: each variant's own shapes, at one index class of each of its widths.
+    from . import ab
+    from .engine import copy_depth
+    from .graphs import smallest_class
+
+    def by_key(widths):
+        return {(bucket, context): SpecShape(engine, head, spec, bucket, depth, context, use_prepared_embedding=True,
+                                             tokens=tokens, menu=menu, copies=copies, posted=posted, rejection=rejection)
+                for bucket, depth, tokens, menu in widths if bucket in owner.classes
+                for context in [smallest_class(owner.classes[bucket], ab.END)]}
+
+    for number, own in enumerate(ab.tables(shapes, copy_depth()), 1):
+        ab.building = number
+        owner.alternates[number] = by_key(own), by_key([(bucket, depth, *rows) for bucket, depth, tokens, menu in own
+                                                        if (rows := own_rows(bucket, depth, tokens, menu)) is not None])
+    ab.building = 0
+    return owner
 
 
 def decide(choices, anchor, proposed, room, eos):
