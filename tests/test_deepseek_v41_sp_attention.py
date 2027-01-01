@@ -255,7 +255,7 @@ def test_a_rank_projects_up_to_192_rows_in_the_decode_rows_passes():
         for rank in (0, 7):
             calls, t, shard = [], object.__new__(target.Target), target.Shard.of(tokens, rank, WORLD)
             t._norm, t.c = lambda x, weight: x, SimpleNamespace(gather_rows=lambda rows, shard: rows)
-            ly = SimpleNamespace(qa_kv=lambda x, **more: calls.append(more) or (x, x), q_norm=None, kv_norm=None)
+            ly = SimpleNamespace(qa_kv=lambda x, calls=calls, **more: calls.append(more) or (x, x), q_norm=None, kv_norm=None)
             t._latents(ly, torch.zeros(shard.rows, 1), shard)
             assert calls == [options], (tokens, rank)
 
