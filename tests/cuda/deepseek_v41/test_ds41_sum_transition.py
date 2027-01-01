@@ -109,7 +109,7 @@ def check(c, rank):
         later, now = embeddings(c, rank, rows)
         a, b = residual.clone(), residual.clone()
         want, got = (ds41_hc.transition(r, y, gate=gate, **{**rest, "mix": None}) for r, y in ((a, now), (b, later)))
-        if torch.is_tensor(later) or not same((*got, b), (*want, a)) or not now.any(1)[0]:
+        if later is None or not same((*got, b), (*want, a)) or not now.any(1)[0]:
             errors.append(f"embedding of {rows} rows")
         cases += 1
     # New partials in every call of a graph, both forms on the same ones: a sum taken before its lines are there, or a mix
