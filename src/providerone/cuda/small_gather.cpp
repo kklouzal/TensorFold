@@ -333,7 +333,7 @@ class SmallGather {
                 "to ", kMaxBulkBytes, " FP32 bytes");
     h128_slot_ = 8 * h128_units(rows, dims);
     const int row_pairs = int((dims / half + kPairColumns - 1) / kPairColumns);
-    const size_t lines = hier128_lines(half, h128_slot_) + 2 * half * hier128_row_lines(h128_slot_, row_pairs);
+    const size_t lines = hier128_lines(half, h128_slot_) + kRowSlots * half * hier128_row_lines(h128_slot_, row_pairs);
     const size_t total = lines * kLineBytes + 3 * sizeof(uint64_t);
     check(cudaMalloc(&h128_own_, total), "128-byte-line mailbox allocation");
     check(cudaMemset(h128_own_, 0, total), "128-byte-line mailbox clear");
@@ -453,6 +453,20 @@ class SmallGather {
   // mailbox (sum_unit's kLand false): there is no recv.
   py::bytes hier128_call(int64_t send, int64_t rows, int64_t dims, int64_t addend, int64_t weights) const {
     const Hier128Params q = hier128_params(send, 0, rows, dims, false, addend, weights);
+    return py::bytes(reinterpret_cast<const char*>(&q), sizeof(q));
+  }
+
+  // The mailbox and routes of these calls without a sum, for a kernel of another module that makes one of their sequence with lines
+  // of its own (sm70/ds41_hc_quarter.cu's taps).
+  py::bytes hier128_box() const {
+    TORCH_CHECK(h128_connected_ && !released_, "the 128-byte-line mailbox is not connected");
+    Hier128Params q{};
+    for (int r = 0; r < kMaxWorld; ++r) q.box[r] = h128_box_[r];
+    q.state = h128_state_;
+    q.abort = abort_device_;
+    q.slot = h128_slot_;
+    q.rank = rank_;
+    q.world = world_;
     return py::bytes(reinterpret_cast<const char*>(&q), sizeof(q));
   }
 
@@ -801,6 +815,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("connect_hier128", &SmallGather::connect_hier128)
       .def("hier128_units", &SmallGather::hier128_units, py::arg("rows"), py::arg("dims"), py::arg("f32") = false)
       .def("hier128_call", &SmallGather::hier128_call)
+      .def("hier128_box", &SmallGather::hier128_box)
       .def("allreduce_hier128", &SmallGather::allreduce_hier128, py::arg("send"), py::arg("recv"), py::arg("rows"),
            py::arg("dims"), py::arg("stream"), py::arg("f32") = false, py::arg("addend") = 0, py::arg("weights") = 0)
       .def("open_gather128", &SmallGather::open_gather128)

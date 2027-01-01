@@ -82,8 +82,9 @@ struct Hier128Params {
   int rank, world;
 };
 
-// Its mailbox's lines: two parities of stage-1, -2 and -3 slots, and behind them, for sm70/ds41_hc_quarter.cu, two parities of a
-// line for each row of each half-member, with a generation of their own in state[2].
+// Its mailbox's lines: two parities of stage-1, -2 and -3 slots, and behind them, for sm70/ds41_hc_quarter.cu, kRowSlots slots for
+// each half-member of a line a row: two parities with a generation of their own in state[2], and one of the sum's generations.
+constexpr int kRowSlots = 3;
 constexpr long long hier128_lines(int half, long long slot) { return 2 * ((half + 1) * slot + half * (slot / 2)); }
 constexpr long long hier128_row_lines(long long slot, int row_pairs) { return slot / (2 * row_pairs); }
 
