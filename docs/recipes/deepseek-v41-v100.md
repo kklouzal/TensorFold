@@ -695,6 +695,10 @@ GPUs.
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
+- **Shorter prompts** of 65 to 575 rows keep all rows on each GPU, except for two steps of a layer: the first projections of the
+  attention and the choice of the experts. Each GPU computes them for an eighth of the rows, in the kernels of the replies, and the
+  GPUs exchange the results. For up to 80 rows one launch chooses the experts of all rows on each GPU. Rows with images choose
+  theirs on every GPU.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. ProviderOne's
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.

@@ -53,11 +53,12 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
     def projection(rows, gate, shift):
-        assert not (fused and shard.small and image_rows[0] is None)
+        assert not (fused and shard.size <= target.ROUTE_ROWS_MAX and image_rows[0] is None)
         return shard.take(logits)
 
     def one_launch(rows, gate, shift, bias, top_k, scale, start, n, *, meeting, expert_to_local):
-        assert fused and shard.small and (start, n, expert_to_local) == (0, experts, None) and len(rows) == shard.rows
+        assert fused and shard.size <= target.ROUTE_ROWS_MAX and len(rows) == shard.rows
+        assert (start, n, expert_to_local) == (0, experts, None)
         routes.append(rows)
         weights, ids = _route(shard.take(logits), bias, top_k, scale)
         return ids.int(), weights
@@ -130,7 +131,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
 
     invoke(None)
     invoke(rows % 3 == 0)  # Exercise both bias vectors on every shard, including the ragged tail.
-    assert len(routes) == (fused and shard.small)
+    assert len(routes) == (fused and shard.size <= target.ROUTE_ROWS_MAX)
 
 
 @pytest.mark.parametrize("tokens", (577, 1025))
@@ -139,10 +140,10 @@ def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank, to
     _exercise_sp_routes(monkeypatch, rank, "cpu", tokens=tokens)
 
 
-@pytest.mark.parametrize("tokens", (330, 576, 577))
+@pytest.mark.parametrize("tokens", (330, 576, 577, 1024, 1025))
 @pytest.mark.parametrize("rank", [0, 7])
-def test_small_shards_route_their_rows_in_one_launch(monkeypatch, rank, tokens):
-    """The launch takes the routes to every expert, so the gathered ids are global; image rows keep the separate kernels."""
+def test_shards_of_up_to_128_rows_route_them_with_ds41_route(monkeypatch, rank, tokens):
+    """It takes the routes to every expert, so the gathered ids are global; image rows keep the separate kernels."""
     _exercise_sp_routes(monkeypatch, rank, "cpu", tokens=tokens, fused=True)
 
 
@@ -257,6 +258,100 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     else:
         assert events == ["side waits main", *(f"{n}@side" for n in branch), "router@main", "experts@main",
                           "main waits side", "add@main", "sum@main"]
+
+
+
+@pytest.mark.parametrize("rank", (0, 7))
+@pytest.mark.parametrize("image", (False, True))
+@pytest.mark.parametrize("rows", (72, 80, 81, 127, 128, 312, 575))
+def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, rank):
+    """More than one launch's rows: each rank routes its eighth, to every expert, and the gathered routes are mapped to this
+    rank's experts and all counted once. Up to 80: one launch for all rows, which counts them itself. The router goes before
+    the shared expert's fork. Image rows: the separate kernels, on every row."""
+    from providerone.cuda.sm70 import ds41_lattice_moe, ds41_route, onecat_ds41
+    from providerone.families.deepseek_v4.cuda import target, vision
+    from providerone.families.deepseek_v4.cuda.kernels import band, mhc
+
+    events, counted = [], []
+    gate = torch.rand(rows, 384, generator=torch.Generator().manual_seed(3))
+    weights, ids = _route(gate, torch.zeros(384), 6, 1.5)
+    first, experts = (0, 192) if rank < 4 else (192, 192)
+    x = torch.arange(rows, dtype=torch.float16)[:, None].repeat(1, 4)        # a row's number is its content
+
+    def launch(rows_, gate_, shift, bias, top_k, scale, start, count, *, meeting, expert_to_local, expert_counts=None, **_):
+        events.append("router")
+        at = rows_[:, 0].long()
+        if expert_counts is not None:
+            counted.append(ids[at])
+        assert expert_to_local is None and (start, count) == ((first, experts) if rows <= 80 else (0, 384))
+        assert len(at) == (rows if rows <= 80 else target.Shard.of(rows, rank, 8).rows)
+        return (ids[at].int(), weights[at]) if rows > 80 else _local_bank(ids[at], weights[at], start, count)
+
+    def gather(part, shard):
+        whole = (weights if part.dtype.is_floating_point else ids).to(part.dtype)
+        assert rows > 80 and not image and torch.equal(part, shard.take(whole)) and shard == target.Shard.of(rows, rank, 8)
+        return whole
+
+    def routed(y, local, w, *_, **__):
+        events.append("experts")
+        assert torch.equal(local, want[0]) and torch.equal(w, want[1])
+        return y
+
+    def vision_route(logits, bias, image_bias, mask, top_k, scale):
+        events.append("router")
+        assert image and len(logits) == len(mask) == rows
+        return weights, ids
+
+    want = _local_bank(ids, weights, first, experts)
+    stream = SimpleNamespace(wait_stream=lambda other: None)
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
+    monkeypatch.setattr(torch.cuda, "stream", lambda s: pytest.MonkeyPatch.context())
+    monkeypatch.setattr(ds41_route, "route", launch)
+    monkeypatch.setattr(vision, "route_with_vision", vision_route)
+    monkeypatch.setattr(mhc, "fp32_projection", lambda y, *_, **__: gate[y[:, 0].long()])
+    monkeypatch.setattr(band, "add_halves", lambda a, b: a.float() + b.float())
+    monkeypatch.setattr(ds41_lattice_moe, "experts", routed)
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda a, b: events.append("shared expert") or a)
+    layer = SimpleNamespace(index=0, gate=None, gate_shift=0, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: (y, y), sh_down=None)
+    usage = SimpleNamespace(counts=torch.zeros(2, 1, 384), count_routes=lambda got, *, layer, phase: counted.append(got))
+    owner = SimpleNamespace(c=SimpleNamespace(gather_rows=gather, sums_terms=lambda *_: False,
+                                              sum_parts_pair=lambda a, b: a), bias_vl=torch.zeros(1, 384), slots=2,
+                            g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=384), local=range(first, first + experts),
+                            w=SimpleNamespace(compact_expert_down=False, rank=rank), shared_stream=stream, lattice=None,
+                            fp32_sp=False, meeting=None, expert_usage=usage, _linear=lambda y, _: y,
+                            decode_moe=SimpleNamespace(experts=routed))
+    owner._route = lambda *a: target.Target._route(owner, *a)
+    step = SimpleNamespace(round_w576_routed=None, spec=None, expert_sample="sampled", expert_prefill_phase=0,
+                           single_token_slots=False)
+    mask = torch.arange(rows) % 2 == 0 if image else None
+    out = target.Target.moe(owner, layer, x, mask, None, target.Shard.of(rows, rank, 8).take(x), step=step)
+    assert torch.equal(out, x)
+    (count,), routes = counted, ids
+    assert torch.equal(count, routes)
+    order = ["shared expert", "router", "experts"] if image else ["router", "shared expert", "experts"]
+    assert events == (order if rows < 128 else ["router", "experts", "shared expert"])
+
+
+def test_the_router_takes_a_shards_rows_in_several_launches(monkeypatch):
+    from providerone.cuda.sm70 import ds41_route
+
+    launches = []
+
+    def native(x, gate, bias, parts, local, weights, meeting, scale, first, count, *more):
+        assert parts.shape == (len(x), 8, 384) and local.shape == weights.shape == (len(x), 6)
+        launches.append(len(x))
+        local.copy_(x[:, :1].int()), weights.copy_(x[:, :1].float() * scale)
+
+    monkeypatch.setattr(ds41_route, "extension", lambda: SimpleNamespace(route=native, PARTS=8))
+    for rows, want in ((1, [1]), (80, [80]), (81, [80, 1]), (128, [80, 48])):
+        launches.clear()
+        x = torch.arange(rows, dtype=torch.float16)[:, None].repeat(1, 4)
+        local, weights = ds41_route.route(x, None, 0, None, 6, 1.5, 0, 384, meeting=None)
+        assert launches == want and torch.equal(local, x[:, :1].int().expand(-1, 6)) and torch.equal(weights[:, 0], x[:, 0] * 1.5)
+    with pytest.raises(ValueError):
+        ds41_route.route(x, None, 0, None, 6, 1.5, 0, 384, meeting=None, req_slot=x)
+
 
 def run_native(rank, world, master, port):
     import os

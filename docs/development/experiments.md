@@ -637,6 +637,14 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   In a server, switched from prompt to prompt: the first token of 66 to 127 new tokens comes 2.2 ms (0.2) sooner, no size later. Last bits
   change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
   the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
+* **An eighth of the rows a GPU for the attention's first projections and the routing of short prompts** (`Target._eighth`, `LATENT_ROWS_MAX`,
+  `ROUTE_ROWS_MAX` in `target.py`). **Built, not yet measured in a server.** In a chunk of 65 to 575 rows every rank computed both for all
+  rows, in the prompt rows' kernels: at 66 to 189 rows a profile with a stamp at each operation has 107 to 148 us a layer for the router's product
+  and 17 to 30 for its choice. Now each rank takes an eighth in the decode rows' kernels (the one for routing: 38 us at 64 rows) and gathers;
+  65 to 80 rows are one routing launch without an exchange. Shards of 73 to 192 rows project in passes of 64 rows, those of 73 to 128
+  route in launches of 80. Expected before the measurement: 4 to 9 ms of about 100 at 65 to 127 new rows, 6 to 12 of 108 to 119 at 129 to
+  217, 10 to 16 of 147 to 170 at 300 to 411, 6 to 7 of 184 to 217 at 577 to 1,024 and 2 to 3 of 240 to 300 up to 1,536. Last bits change. The
+  decision needs at least 2 ms at 216 rows and the loss limits of +0.002 nats a token (first 64 reply tokens +0.010).
 * **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
   rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
   256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,

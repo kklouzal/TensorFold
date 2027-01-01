@@ -1,5 +1,5 @@
-"""ds41_route.route (gate projection and routing in one launch) against FP64 routing, the two separate kernels, itself on
-fewer tokens and in graphs."""
+"""ds41_route.route (gate projection and routing, a launch for every 80 rows) against FP64 routing, the two separate kernels,
+itself on fewer tokens and in graphs."""
 
 import json
 import statistics
@@ -59,6 +59,12 @@ def test_routes_are_the_exact_ones_as_often_as_the_separate_kernels(spread):
 
 
 def test_a_token_does_not_depend_on_its_batch_and_ties_take_the_lowest_expert():
+    for tokens in (81, 128, 160):                                 # a shard's: in launches of 80
+        x, gate, bias = operands(tokens, 3)
+        ids, weights = fused(x, gate, bias)
+        for a in range(0, tokens, 32):
+            part = fused(x[a:a + 32].contiguous(), gate, bias)
+            assert torch.equal(part[0], ids[a:a + 32]) and torch.equal(part[1], weights[a:a + 32])
     x, gate, bias = operands(64, 3)
     ids, weights = fused(x, gate, bias)
     for a, b in ((0, 1), (1, 7), (7, 40), (40, 64), (63, 64)):
@@ -110,8 +116,10 @@ def test_refuses_what_it_cannot_serve():
     x, gate, bias = operands(2)
     with pytest.raises(RuntimeError, match="BFloat16"):
         fused(x, gate.float(), bias, shift=0)
-    with pytest.raises(RuntimeError, match="1..80 tokens"):
-        fused(*operands(81))
+    count = dict(expert_counts=torch.zeros(2, E, dtype=torch.int64, device="cuda"), scratch_slot=1,
+                 expert_sample=torch.ones(1, dtype=torch.int64, device="cuda"))
+    with pytest.raises(ValueError, match="at most 80, not 81"):
+        fused(*operands(81), req_slot=torch.zeros(81, dtype=torch.int32, device="cuda"), **count)
 
 
 def bench(path):

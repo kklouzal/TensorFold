@@ -128,7 +128,7 @@ class _Forward:
         monkeypatch.setattr(T, "SP_MIN", 1 << 30)                # one rank holds every row
         self.t = t = object.__new__(T.Target)
         params = ("attn_fn", "attn_scale", "attn_base", "ffn_fn", "ffn_scale", "ffn_base")
-        t.w = SimpleNamespace(norm=5, head=None, layers=[SimpleNamespace(
+        t.w = SimpleNamespace(norm=5, head=None, rank=0, layers=[SimpleNamespace(
             index=i, engram_wkv=None, ratio=0, owns_kv=i == T.DECODER_FIRST, attn_norm=i + 2, ffn_norm=i + 3,
             hc=dict(zip(params, draw(6).tolist(), strict=True))) for i in range(LAYERS)])
         t.g = SimpleNamespace(hidden=2, hc=4)

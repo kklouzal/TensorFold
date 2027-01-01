@@ -1,6 +1,6 @@
 """Sequence-parallel prompt rows. Attention (Target._prompt_rows): every rank projects only its own rows and gathers the
-projections. The tensors each attention consumer receives must equal the former path's (all rows gathered first,
-every projection on every row). Eight ranks run as threads over a barrier all-gather through the real
+projections; in an unsplit chunk so the q_a / kv ones (Target._eighth). The tensors each attention consumer receives must
+equal those of every projection on every row. Eight ranks run as threads over a barrier all-gather through the real
 Collectives.gather_rows (short last shard included); operands are small integers, so every product and sum is exact
 and the comparison is bitwise whatever the CPU kernels' summation order. Target._trim, on the same ranks: the rows a chunk
 goes on with are its last ones, sharded anew."""
@@ -180,8 +180,8 @@ def _cold(t, ly, tokens, record):
     return shared
 
 
-@pytest.mark.parametrize("tokens,cold", ((257, True), (330, False), (576, False), (577, True), (1023, True),
-                                         (1024, False), (1025, False)))
+@pytest.mark.parametrize("tokens,cold", ((65, False), (123, True), (257, True), (330, False), (576, False), (577, True),
+                                         (1023, True), (1024, False), (1025, False)))
 @pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
 def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens, cold):
     from providerone.families.deepseek_v4.cuda import target
@@ -194,16 +194,30 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
     record = _patch_kernels(monkeypatch, seen)
 
     def reference(rank):
-        """The former path: all rows on every rank, this rank's 4 indexer heads."""
+        """All projections of all rows on every rank, this rank's 4 indexer heads."""
         if ly.has_indexer:
             ly.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
         seen.local.log = {}
         sums = SimpleNamespace(part_dtype=lambda *_: torch.float16, sum_parts=lambda partial, dtype: partial.clone(),
                                world=SimpleNamespace(all_gather=None))
         owner = _owner(ly, rank, record, sums)
+        owner._eighth = lambda *_: None
         shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, x, step, "table", shared)
         return seen.local.log, out
+
+    def unsplit(rank, c):
+        seen.local.log, projected = {}, []
+        c.part_dtype, c.sum_parts = lambda *_: torch.float16, lambda partial, dtype: partial.clone()
+        owner = _owner(SimpleNamespace(**vars(ly)), rank, record, c)
+        mine = SimpleNamespace(**vars(ly))
+        mine.qa_kv = lambda rows, **_: projected.append(len(rows)) or ly.qa_kv(rows)
+        if ly.has_indexer:
+            mine.idx_proj = ly.idx_proj_all[rank * HEADS:(rank + 1) * HEADS]
+        shared = _cold(owner, mine, tokens, record) if cold else {"topk": "previous"}
+        out = target.Target.attention(owner, mine, x, step, "table", shared)
+        assert projected == [target.Shard.of(tokens, rank, WORLD).rows]
+        return None, seen.local.log, out
 
     def sequence_parallel(rank, c):
         seen.local.log = {}
@@ -216,7 +230,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
 
     if ly.has_indexer:
         ly.idx_proj = ly.idx_proj_all[:HEADS]      # the rank's view; _prompt_rows reads its row count only
-    results = _on_ranks(sequence_parallel)
+    results, whole = _on_ranks(sequence_parallel), _on_ranks(unsplit)
     expected_consumers = {"qr", "window"} | ({"head"} if ly.has_indexer else set()) | (
         {"latent"} if ly.owns_kv else set()) | ({"c2"} if ly.owns_kv and ly.ratio == 2 else set()) | (
         {"packed"} if cold else set()) | ({"pages"} if cold and ly.owns_kv else set())
@@ -228,6 +242,32 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
             assert got.dtype == wanted.dtype and torch.equal(got, wanted), f"{kind} rank {rank}: {name} differs"
         assert out.dtype == want_out.dtype == torch.float16
         assert torch.equal(out, shard.take(want_out)), f"{kind} rank {rank}: output rows differ"
+        _, log, out = whole[rank]
+        assert set(log) == set(want) and all(torch.equal(log[name][0], want[name][0]) for name in want)
+        assert torch.equal(out, want_out)
+
+
+def test_a_rank_projects_up_to_192_rows_in_the_decode_rows_passes():
+    """The limit is the shard's, so that every rank runs the same kernel, the last one's fewer rows too."""
+    from providerone.families.deepseek_v4.cuda import target
+
+    for tokens, options in ((65, {"max_rows": 192}), (577, {"max_rows": 192}), (1536, {"max_rows": 192}), (1537, {})):
+        for rank in (0, 7):
+            calls, t, shard = [], object.__new__(target.Target), target.Shard.of(tokens, rank, WORLD)
+            t._norm, t.c = lambda x, weight: x, SimpleNamespace(gather_rows=lambda rows, shard: rows)
+            ly = SimpleNamespace(qa_kv=lambda x, **more: calls.append(more) or (x, x), q_norm=None, kv_norm=None)
+            t._latents(ly, torch.zeros(shard.rows, 1), shard)
+            assert calls == [options], (tokens, rank)
+
+
+def test_verify_frames_and_decode_rows_project_every_row_on_every_rank():
+    from providerone.families.deepseek_v4.cuda import target
+
+    t = object.__new__(target.Target)
+    t.w = SimpleNamespace(rank=7)
+    prompt, frame = SimpleNamespace(spec=None), SimpleNamespace(spec="a verify frame's")
+    assert t._eighth(prompt, 64) is None and t._eighth(frame, 96) is None
+    assert t._eighth(prompt, 65) == target.Shard(65, 9, 63, 2)
 
 
 class _NoHostCopies(torch.overrides.TorchFunctionMode):
@@ -265,6 +305,7 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
         record = _patch_kernels(monkeypatch, seen)
         seen.local.log = {}
         owner = _owner(ly, 0, record, SimpleNamespace(sum=lambda partial, dtype=None: partial,
+                                                      gather_rows=lambda rows, own: rows[:1].expand(own.tokens, -1),
                                                       part_dtype=lambda *_: torch.float16,
                                                       sum_parts=lambda partial, dtype: partial))
         shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
@@ -460,7 +501,7 @@ def test_prompt_wo_b_writes_the_partial_that_the_sum_takes(monkeypatch, dtype):
     calls = []
     sums = SimpleNamespace(part_dtype=lambda *shape: dtype if shape == (tokens, HIDDEN) else None,
                            sum_parts=lambda partial, to: calls.append((partial, to)) or "summed",
-                           world=SimpleNamespace(all_gather=None))
+                           gather_rows=lambda rows, own: rows.new_zeros(own.tokens, rows.shape[1]))
     owner = _owner(ly, 0, lambda *_: None, sums)
     out = target.Target.attention(owner, ly, _ints(g, tokens, HIDDEN), _step(tokens), "table", {"topk": "previous"})
     (partial, to), = calls

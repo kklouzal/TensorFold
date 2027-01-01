@@ -313,7 +313,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
-| `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
+| `ds41_gate`, `ds41_route` | Router projection; router of up to 80 rows in one launch, for decode rows and for a rank's part of a prompt's (up to `ROUTE_ROWS_MAX`) |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
 | `ds41_lattice_moe` with `ds41_lattice/` | Routed experts of prompt rows |
 | `ds41_dense`, `onecat_ds41` | Quantized dense projections; shared adopted expert code |
@@ -340,6 +340,8 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EM
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
 - **Sequence parallelism for prompts.** From `SP_MIN` rows on, each rank keeps 1/8 of the rows of the residual (`Shard`)
   and gathers only what every rank needs. Shards of up to `SMALL_SHARD` rows run their own rows in the decode rows' kernels.
+  Prompt chunks of 65 rows up to there keep the residual whole on each rank and share two steps only (`Target._eighth`): the
+  q_a / kv projections and, from 81 rows on, the routing.
 - **Expert balance** (on unless `--no-expert-balance`). The placement decides which group owns an expert. Rank 0 counts
   routes on sampled frames, plans a better placement, and applies it at a *fence* between rounds (`Decoder.fence`,
   `LiveExpertPlacement`). Captured graphs read the banks and maps in place, so they stay valid.

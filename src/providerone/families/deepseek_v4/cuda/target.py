@@ -70,6 +70,11 @@ SP_MIN = 576
 # One V100, us a launch at 64 rows, decode rows' kernel / prompt rows': transition 43 / 52, input projections 66 / 146 (at
 # 80 to 90 rows, in serving), routing 38 / 58.
 SMALL_SHARD = 72
+# Most rows a rank whose input projections run in passes of ``dense_rows`` (64 rows each) and whose routing runs in launches of
+# ``ds41_route`` (80 rows each), in a shard as in an unsplit prompt chunk, whose ranks share these two (``Target._eighth``).
+# Estimates from one pass and one launch above, not yet measured: at 73 to 128 rows two passes should take about 120 us, where
+# the GEMM took 257 in serving.
+LATENT_ROWS_MAX, ROUTE_ROWS_MAX = 192, 128
 # Rows from which a cold prompt (one chunk from position 0) leaves the FP8 window and E2M1 compact operands of
 # ``Target.begin``'s ``rotor_cold_legacy`` for the stored RotorQuant ones, sharded or not.
 COLD_MAX = 1024
@@ -419,7 +424,8 @@ class Target:
     # ---- attention (patch 87 attention_forward)
     def attention(self, ly, x, step: Step, table, shared, shard=None):
         """Attention sublayer of FP16 input rows ``x`` [T, hidden]; with ``shard``, ``x`` holds only this rank's
-        rows and their row-wise projections are gathered (``_prompt_rows``)."""
+        rows and their row-wise projections are gathered (``_prompt_rows``). The ranks share the q_a / kv projections of an
+        unsplit prompt chunk too (``_eighth``)."""
         from .kernels import quant_rope as qr_ops
         from .kernels import mu_packed as pk
         from .kernels import index_shard
@@ -432,7 +438,9 @@ class Target:
         if shard is None:
             tokens = x.shape[0]
             qr = normalized_window = head = compressed = index_query = None
-            if fused is None:
+            if (own := self._eighth(step, tokens)) is not None:
+                qr, normalized_window = self._latents(ly, own.take(x), own)
+            elif fused is None:
                 q_low, kv_low = ly.qa_kv(x)
                 qr = self._norm(q_low, ly.q_norm)
         else:
@@ -571,11 +579,26 @@ class Target:
         ly.wo_b.gemm(projected, [partial])
         return self.c.sum_parts(partial, torch.float16)
 
+    def _eighth(self, step, rows: int) -> Shard | None:
+        """This rank's share of the ``rows`` rows of an unsplit prompt chunk (more than ``ds41_dense.ROWS_BAND``), whose q_a / kv
+        projections and routes each rank computes for its own rows and gathers; the residual stays whole. None: a verify
+        frame, or so few rows that every rank computes them all."""
+        from providerone.cuda.sm70.ds41_dense import ROWS_BAND
+
+        return Shard.of(rows, self.w.rank, WORLD) if rows > ROWS_BAND and step.spec is None else None
+
+    def _latents(self, ly, x, shard: Shard):
+        """(normalized q_a, normalized kv) of all rows of a prompt chunk from this rank's rows ``x``. Both projections are
+        Q8_0, so ``dense_rows`` and the GEMM multiply the same weights."""
+        q_low, kv_low = ly.qa_kv(x, max_rows=LATENT_ROWS_MAX) if shard.size <= LATENT_ROWS_MAX else ly.qa_kv(x)
+        return (self.c.gather_rows(self._norm(q_low, ly.q_norm), shard),
+                self.c.gather_rows(self._norm(kv_low, ly.kv_norm), shard))
+
     def _prompt_rows(self, ly, x, shard: Shard, stores_kv=True):
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
         rows ``x`` [shard.rows, hidden], and the results, not the 5120-wide input, are gathered whole (exact
         copies; 1792 instead of 5120 FP16 per row in most layers): the q_a / kv projections after their RMS
-        norms; in indexer layers the head weights of all 8 ranks' heads (then this rank's heads of every row are
+        norms (``_latents``); in indexer layers the head weights of all 8 ranks' heads (then this rank's heads of every row are
         kept); in KV-source layers the compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values
         and scores, the band the whole forward takes). A small shard's rows take the decode rows' kernels
         (``SMALL_SHARD``). A larger one's exceed every row-count band (rms_norm 64, head_weights 64; of 577 rows the
@@ -583,18 +606,14 @@ class Target:
         rank's heads; cuBLAS may pick another tiling for the smaller M (the only possible bit difference). Returns
         (normalized q_a, normalized kv, head weights or None, compressor projection or None), every tensor
         [shard.tokens, ...]."""
-        def gather(rows):
-            return self.c.gather_rows(rows, shard)
-
-        q_low, kv_low = ly.qa_kv(x, max_rows=SMALL_SHARD) if shard.small else ly.qa_kv(x)
-        qr, kv = gather(self._norm(q_low, ly.q_norm)), gather(self._norm(kv_low, ly.kv_norm))
+        qr, kv = self._latents(ly, x, shard)
         head = compressed = None
         if ly.has_indexer:
             from .kernels import index_shard
             heads = ly.idx_proj.shape[0]
             rows = index_shard.head_weights(x, ly.idx_proj_all) if shard.small else torch.cat(
                 [index_shard.head_weights(x, ly.idx_proj_all[r * heads:(r + 1) * heads]) for r in range(WORLD)], dim=1)
-            head = gather(rows).view(shard.tokens, WORLD, heads)[:, self.w.rank].contiguous()
+            head = self.c.gather_rows(rows, shard).view(shard.tokens, WORLD, heads)[:, self.w.rank].contiguous()
         if ly.owns_kv and stores_kv:
             compressed = self._compressor_rows(ly, x, shard)
         return qr, kv, head, compressed
@@ -812,7 +831,7 @@ class Target:
 
     # ---- MoE
     def _route(self, ly, x, step, first, count, expert_to_local):
-        """fp32_projection + route_local of a captured text step's rows, or of a small shard's, in one launch (ds41_route)."""
+        """fp32_projection + route_local of ``x``'s text rows in ds41_route's launches, one for up to 80 of them."""
         from providerone.cuda.sm70 import ds41_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
@@ -826,7 +845,9 @@ class Target:
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
-        routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
+        routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows. An
+        unsplit chunk's ``x_rows``, if fewer than ``x`` (``_eighth``), are routed so too where one launch cannot take ``x``."""
+        from providerone.cuda.sm70 import ds41_route
         from providerone.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from providerone.cuda.sm70 import onecat_ds41 as native
         from providerone.cuda.sm70.ds41_dense import ROWS_BAND
@@ -842,6 +863,24 @@ class Target:
                  and self.c.sums_terms(*x.shape))
         first, count, expert_to_local = ((0, g.experts, None) if added else
                                          (self.local.start, len(self.local), getattr(ly, "expert_to_local", None)))
+        own = shard         # whose routes this rank finds for all of them
+        if (shard is None and image is None and ly.gate_shift is not None and x.shape[0] > ds41_route.MAX_TOKENS
+                and x_rows is not None and x_rows.shape[0] < x.shape[0]):
+            own = Shard.of(x.shape[0], self.w.rank, WORLD)
+
+        def launched():
+            """ds41_route's routes, or None where the separate kernels make them."""
+            if image is not None or ly.gate_shift is None:
+                return None
+            if own is not None:         # to every expert: the global ids, which are gathered below
+                return self._route(ly, x_rows, None, 0, g.experts, None) if own.size <= ROUTE_ROWS_MAX else None
+            return (self._route(ly, x, step, first, count, expert_to_local)
+                    if ROUTE_MIN <= x.shape[0] <= ds41_route.MAX_TOKENS else None)
+
+        # Each block of the router's launch needs a whole SM. A prompt's goes before the shared expert's fork, which ends
+        # about half a millisecond before the routed experts there; decode rows' beside it.
+        decode = x.shape[0] <= ROWS_BAND
+        routed = None if decode else launched()
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
         # (one forward stream at a time, as the dense Scratch already requires): x was written on the current stream
@@ -856,17 +895,13 @@ class Target:
             side.wait_stream(main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        routed = None
-        if image is None and ly.gate_shift is not None:
-            if shard is None and ROUTE_MIN <= x.shape[0] <= 64:
-                routed = self._route(ly, x, step, first, count, expert_to_local)
-            elif shard is not None and shard.small:         # to every expert: the global ids, which are gathered below
-                routed = self._route(ly, x_rows, None, 0, g.experts, None)
-        logits = fp32_projection(x if shard is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
+        if decode:
+            routed = launched()
+        logits = fp32_projection(x if own is None else x_rows, ly.gate, shift=ly.gate_shift) if routed is None else None
         mask = image if image is None or shard is None else shard.take(image)
-        if routed is not None and shard is None:
+        if routed is not None and own is None:
             local, weights = routed
-        elif mask is None and shard is None:
+        elif mask is None and own is None:
             # The router epilogue maps global IDs to this group's local experts (``added``: to themselves).
             if step is not None and step.expert_sample is not None:
                 # Padding rows sit at the scratch slot: one row per request in the decode graph and a depth-0 verify
@@ -896,10 +931,10 @@ class Target:
                 probabilities, ids = route_with_vision(logits, ly.gate_bias, self.bias_vl[ly.index], mask,
                                                        g.top_k, g.routed_scale)
             ids = ids.to(torch.int32)
-            if shard is not None:
+            if own is not None:
                 # Share global routes before applying the receiving rank's own expert mapping.
-                ids = self.c.gather_rows(ids, shard)
-                probabilities = self.c.gather_rows(probabilities, shard)
+                ids = self.c.gather_rows(ids, own)
+                probabilities = self.c.gather_rows(probabilities, own)
             if step is not None and step.expert_prefill_phase is not None:
                 self.expert_usage.count_routes(ids, layer=ly.index, phase=step.expert_prefill_phase)
             if expert_to_local is None:
@@ -1125,6 +1160,8 @@ class Target:
             else:
                 inputs, ffn_mix, rows = half
                 half = None
+                if shard is None and (own := self._eighth(step, rows.shape[0])) is not None:
+                    rows = own.take(rows)
                 if moe_step is None:
                     y = self.moe(ly, inputs, st["image"], shard, rows)
                 else:
