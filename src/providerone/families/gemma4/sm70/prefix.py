@@ -187,9 +187,10 @@ class PrefixOwner:
     def _bytes(self, st: Slot) -> int:
         return self.e.slot_bytes(st.capacity) if st.capacity else 0
 
-    def _room(self, need: int, *spared) -> bool:
+    def _room(self, need: int, *spared, rows: int = 0) -> bool:
         """Make ``need`` more ledger bytes available: free slots' caches first, then the least valuable idle chain
-        (never ``spared``). False when the live streams hold the rest."""
+        (never ``spared``). False when the live streams hold the rest. ``rows``: the capacity the first ``spared`` slot
+        has with them (0: they are for snapshots), which an owner with a rule of its own reads (DeepSeek-V4.1)."""
         budget = self.e.budget
         while self.held + need > budget:
             idle = next((st for st in self.free if st.capacity and all(st is not x for x in spared)), None)
@@ -226,7 +227,7 @@ class PrefixOwner:
         if st.capacity >= cap:
             return True
         need = self.e.slot_bytes(cap) - self._bytes(st)
-        if not self._room(need, st, protect):
+        if not self._room(need, st, protect, rows=cap):
             return False
         if st.capacity:
             self.e.announce(OP_GROW, st.index, cap, st.capacity)
@@ -314,7 +315,7 @@ class PrefixOwner:
                 cached = 0
                 if st.capacity != capacity:
                     need = self.e.slot_bytes(capacity) - self._bytes(st)
-                    if need > 0 and not self._room(need, st):
+                    if need > 0 and not self._room(need, st, rows=capacity):
                         self.free.append(st)
                         raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
                     self.held += need
@@ -586,7 +587,8 @@ class PrefixOwner:
         """/stats' KV-memory, prefix-cache and memory-wait readings.
 
         The ledger (``held``) is every attached slot cache plus every snapshot. Live requests (decoding or filling)
-        reserve their slot's cache at admission (prompt + max_tokens); the rest of ``held`` is the prefix cache (idle
+        reserve their slot's cache at admission (prompt + max_tokens; DeepSeek-V4.1: the reply's as it grows,
+        ``reply_pages``); the rest of ``held`` is the prefix cache (idle
         kept chains, released slots' caches, snapshots), which admission evicts on demand. So a new request can
         reserve up to ``available_tokens`` = pool - reserved. Snapshots kept on a live stream's slot are not
         evictable (``prefixes.evict`` skips busy slots) until it finishes, so they count as reserved, not cache.
@@ -597,7 +599,7 @@ class PrefixOwner:
         derived figures are clamped, so a reading taken mid-update is momentarily inexact but never fails."""
         return {"kv": self.kv_usage(), "prefix_cache": self.prefix_usage(),
                 # Admission attempts refused for KV room; a live stream never stops for memory (it owns its
-                # reservation), so stops stay 0.
+                # reservation; DeepSeek-V4.1's pauses at most), so stops stay 0.
                 "memory_waits": self.memory_waits, "memory_stops": 0}
 
     def kv_usage(self) -> dict:
