@@ -172,7 +172,8 @@ parts.
     with a shared residual runs without a pause. Prompt chunks may pause between two layer halves and keep whole residuals; so do steps of more than 64 rows and ETP1 and ETP2.
   * *On eight emulated GPUs* (a CPU runs the kernel sources as they are, launches start apart, GPUs run at different speeds): chains of seven transitions with an Engram layer, draft taps and a probe.
     With equal speeds 1 to 64 rows passed. With unequal ones a fault showed: a GPU reads its own line of gate sums in the launch that writes it, and saw the line's flag before its numbers, so one GPU's
-    gate was wrong and every later row with it. That line's flag now follows by a release, as in the GPU's own stage-3 lines; the run that failed passes (6 rows, 97 wrong results before, none after).
+    gate was wrong and every later row with it (6 rows: 97 wrong results). That line's flag now follows by a release, as in the GPU's own stage-3 lines. Since then, at unequal speeds: the same bits on every
+    GPU at 1, 3, 5, 6, 8, 12, 16, 24, 32 and 64 rows, and where one GPU leaves out a launch (five cases) every wait ends by the abort. Not yet run on GPUs.
   * *Expected, not measured.* 81 transitions of the model and 7 of the drafter at the kernel's times, and some 20 us less for each Engram layer (estimated from the launches that go): 3 to 4% of a round
     at 1 stream, 5 to 6% at 2 and 4, 4 to 5% at 8. Less if the GPUs then wait elsewhere.
   * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them. Keep the whole residual everywhere and
