@@ -367,6 +367,16 @@ beside the router and the routed experts. The routed experts are the largest par
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
   only 65 to 128 rows, so the question is mostly gone.
+* **Start the tiles when the work before them is done, not when all 80 blocks are there** (2027-01-01). **Built, not yet measured on a
+  GPU.** The launch first rounds its input to 8 bits and groups the routes. Until now every block took a fixed part of that, and all waited for
+  all: one block that got its SM late, because the shared expert's first launch still held it, kept the other 79 waiting. Now the blocks take
+  the parts in the order in which they arrive and wait for finished parts, so a late block finds the work done. This saves at most the time
+  between the first and the last SM that the shared expert frees. Most of the wait itself had another cause, the [router](#router).
+  Same bits in an emulator of the launch on the CPU, also with up to 74 blocks that arrive after everything was ready.
+* **Two ideas for the same wait that are only in the bench so far** (2027-01-01). **Open.** A router with 80 registers a thread for up to 16 rows, so
+  that the shared expert's first blocks find room beside it on the same SM: on paper up to 5 us a layer at 6 rows, if the GPU does place the
+  blocks of two kernels on one SM here. And 8 to 16 of the experts' blocks that leave before the last tiles, so that the shared expert's last launch
+  starts sooner: on paper at most 2.5 us at 16 rows and 5 at 32, less what the missing blocks cost.
 
 * **One kernel for the nine pairs of weight formats** (`ccca0f8b` (a)), because eight variants are 1.65 MB of the 2.9 MB of machine
   code that a round loads. **Rejected** (2026-12-30): with formats as run-time values the code is 0.5 MB, but every cell was slower,
