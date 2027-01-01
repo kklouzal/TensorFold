@@ -555,12 +555,6 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   equality, and the test would have to wait for the mask of every row.
 * **The drafter's context rows behind the end of the round.** **Not pursued.** The graph still ends with them, so only the finishing launch is
   hidden: about 8 us of a round of 10 ms.
-* **The drafter's context in two parts beside the target.** **Open** (2026-12-31): built, not timed. In a trace of one stream the context rows
-  ended 53 us after the output head, in a round of about 10 ms. They began late: their projection was launched right before the head, whose
-  505 blocks came first, and their gather and the rows wait for it. Now the projection runs beside layer 39's attention, right behind that
-  layer's query launch (the two do not fit into an SM together), and the gather is launched before the head. The gather goes even before the
-  stored window rows: in a captured graph the head, next on the same stream, can start before a branch that was recorded earlier. Same
-  kernels, same bits. Estimate: 25 to 45 us of a round at one stream.
 * **Turn the drafter off, or replace it.** Drafter kept, project decision.
 
 ## Scheduling and prompts

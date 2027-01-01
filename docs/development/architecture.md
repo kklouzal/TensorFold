@@ -253,7 +253,9 @@ What a layer reads and writes:
 - **Position encoding.** Window rows use plain RoPE. Compressed rows use YaRN (`Geometry.rope_parameters`).
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
-expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit.
+expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
+decode rounds of 3 to 64 rows project the Engram rows ahead, and read them ahead while they are few, on a second stream beside
+earlier layers' attention (`Target._engram_ahead`).
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -322,7 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `ENGRAM_AHEAD_ROWS`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
@@ -435,9 +437,6 @@ More rules:
 
 - **Copied drafts.** Where a reply repeats earlier text, up to 26 more drafts come from that text (`cuda/copy_ahead.py`,
   `COPY_MATCH`, `COPY_WIDTH`, `COPY_DEPTH`).
-- **Context beside the target.** The drafter's own window gets a row for every verified token. A frame makes these rows on the
-  target's second stream (`SpecShape._verify`): it projects the taps beside the rest of layer 39's attention, gathers the
-  parts of the eight GPUs right behind the last transition, and stores the rows beside the output head.
 - **Bypass.** With many requests, plain rounds are faster. `LoadAdaptiveDraftDecoder` stops drafting at
   `DRAFT_BYPASS_WIDTH` requests, and at `DRAFT_FILL_BYPASS_WIDTH` while a long prompt runs.
 - **Requests that never draft.** `engine.draft_blockers` lists the reasons, for example penalties.

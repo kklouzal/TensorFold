@@ -219,33 +219,6 @@ def test_the_layers_compute_what_a_full_forward_computes(monkeypatch, chunks, po
         assert torch.equal(logits, want) and torch.equal(rings, want_rings), point
 
 
-@pytest.mark.parametrize("skipped", [0, 100])
-def test_the_taps_of_a_step_that_skips_no_row_launch_their_own_kernels_only(monkeypatch, skipped):
-    import torch
-    from torch.utils._python_dispatch import TorchDispatchMode
-
-    from providerone.families.deepseek_v4.cuda.kernels import band
-
-    class Launches(TorchDispatchMode):
-        def __torch_dispatch__(self, op, types, args=(), kwargs=None):
-            out = op(*args, **(kwargs or {}))
-            if not op.is_view:
-                launches.append(op.overloadpacket.__name__)
-            return out
-
-    launches, read = [], []
-    monkeypatch.setattr(band, "draft_tap", lambda hidden, rows, out: read.append(rows))
-    t = object.__new__(_model().Target)
-    t.w = SimpleNamespace(layers=[SimpleNamespace(index=i, engram_wkv=None) for i in range(LAYERS)])
-    t.g, t.device = SimpleNamespace(hidden=2), torch.device("cpu")
-    t.layers = lambda st, stop, marks=None: st.update(next=stop)
-    rows, out = torch.tensor([105, 100, 103]), torch.empty(3, 6, dtype=torch.float16)
-    with Launches():
-        t.layers_with_draft_taps({"next": 0, "hidden": None, "shard": None, "skipped": skipped}, 2 * LAYERS, rows, out)
-    assert launches == ["sub"] * 3 * bool(skipped)
-    assert [r.tolist() for r in read] == [[105 - skipped, 100 - skipped, 103 - skipped]] * 3
-
-
 def test_the_rows_of_each_layer_and_unit():
     target = _model()
     rows = lambda *a: target.prompt_rows(*a, LAYERS)

@@ -15,14 +15,13 @@ accepted from it (-1: unknown). It writes 512 frames at a time and keeps the las
 
 This branch's features:
 
-  tap     the drafter's taps projected beside layer 39 and gathered before the head (``dspark_graph.SpecShape._verify``);
-          every variant without it has the order before
-  sum     the transition and the indexer whose polls load all their lines together (the communicator keeps its kernels)
-  values  the attention's values launch whose reads leave together
-  qwin    the query launch with its window rows before the second meeting; qwinup: only launches of up to 8 rows
-  none    the old code of all four of those modules, loaded once more: what a kernel's place in memory alone does
+  eng     Engram rows and their projections beside earlier layers, in steps of up to 6 rows or from 24 on
+          (``target.Target._engram_ahead``); every variant without it reads them where they are added
+  sum     the transition that makes its sum with one flag a lane polled, its lines loaded together and its weights asked
+          for behind the second hop; sumfirst: without the last commit, which reads the sums by strong loads
+  none    the server's own transition, loaded once more: what a kernel's place in memory alone does
 
-All but tap are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
+All but eng are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
 their own and loaded beside the server's (``install``). Digits behind such a name, as in "sum2", are one more copy of it, at
 another place. The modules are built beforehand, into PROVIDERONE_DS41_AB_EXT."""
 
@@ -38,9 +37,7 @@ WIDTHS = tuple(int(width) for width in os.environ.get("PROVIDERONE_DS41_AB_WIDTH
 END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
 WRITE = 512
-ARMS = {"sum": ("ds41_hc", "ds41_indexer"), "values": ("ds41_sparse_attention",), "qwin": ("ds41_query",),
-        "qwinup": ("ds41_query",)}
-ARMS["none"] = ("ds41_hc", "ds41_indexer", "ds41_sparse_attention", "ds41_query")
+ARMS = dict.fromkeys(("sum", "sumfirst", "none"), ("ds41_hc",))
 PACKAGE = Path(__file__).resolve().parents[3] / "cuda"
 current = VARIANTS[0]
 calls = Counter()       # (variant, module of an arm): how often the variant's capture called for it
@@ -85,29 +82,19 @@ def load(feature: str, name: str):
             os.environ["TORCH_EXTENSIONS_DIR"] = shared
 
 
-def install(device) -> None:
+def install() -> None:
     """Load the modules of every arm in VARIANTS, behind the server's own, and let the wrappers' ``extension`` follow
     ``current``. Call it on one thread, before the first variant is built."""
-    from providerone.cuda.sm70 import ds41_indexer
-    import torch
-
     features = list(dict.fromkeys(feature for variant in VARIANTS[1:] if not variant.startswith("rows:")
                                   for feature in variant.split("+")))
     for feature in features:
-        if feature != "tap" and arm(feature) is None:
+        if feature != "eng" and arm(feature) is None:
             raise ValueError(f"PROVIDERONE_DS41_AB names the unknown feature {feature!r}")
     for name in ARMS["none"]:
         wrapper = import_module(f"providerone.cuda.sm70.{name}")
         modules = {feature: load(feature, name) for feature in features if arm(feature) and name in ARMS[arm(feature)]}
-        if not modules:
-            continue
-        wrapper.extension = follow(name, wrapper.extension, modules)
-        if wrapper is ds41_indexer:     # its ``_ready`` keeps the first module it saw
-            ds41_indexer._ready(device)
-            with torch.cuda.device(device):
-                for module in modules.values():
-                    module.prepare()
-            ds41_indexer._ready = lambda _: ds41_indexer.extension()
+        if modules:
+            wrapper.extension = follow(name, wrapper.extension, modules)
 
 
 def follow(name, own, modules):

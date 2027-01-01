@@ -155,7 +155,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
         return {(s.bucket, s.index_context): s for s in made
                 if s.index_context == smallest_class(owner.classes[s.bucket], ab.END)}
 
-    ab.install(engine.target.device)
+    ab.install()
     for number, variant in enumerate(ab.VARIANTS[1:], 1):
         ab.choose(variant)
         table = verify_shapes(variant[len("rows:"):], copy_depth()) if variant.startswith("rows:") else shapes
