@@ -19,10 +19,10 @@ This branch's features:
           every variant without it has the order before
   sum     the transition and the indexer whose polls load all their lines together (the communicator keeps its kernels)
   values  the attention's values launch whose reads leave together
-  qwin    the query launch with its window rows before the second meeting
+  qwin    the query launch with its window rows before the second meeting; qwinup: only launches of up to 8 rows
   none    the old code of all four of those modules, loaded once more: what a kernel's place in memory alone does
 
-The last four are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
+All but tap are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
 their own and loaded beside the server's (``install``). Digits behind such a name, as in "sum2", are one more copy of it, at
 another place. The modules are built beforehand, into PROVIDERONE_DS41_AB_EXT."""
 
@@ -38,8 +38,9 @@ WIDTHS = tuple(int(width) for width in os.environ.get("PROVIDERONE_DS41_AB_WIDTH
 END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
 WRITE = 512
-ARMS = {"sum": ("ds41_hc", "ds41_indexer"), "values": ("ds41_sparse_attention",), "qwin": ("ds41_query",)}
-ARMS["none"] = tuple(name for names in ARMS.values() for name in names)
+ARMS = {"sum": ("ds41_hc", "ds41_indexer"), "values": ("ds41_sparse_attention",), "qwin": ("ds41_query",),
+        "qwinup": ("ds41_query",)}
+ARMS["none"] = ("ds41_hc", "ds41_indexer", "ds41_sparse_attention", "ds41_query")
 PACKAGE = Path(__file__).resolve().parents[3] / "cuda"
 current = VARIANTS[0]
 calls = Counter()       # (variant, module of an arm): how often a launch was made from it while the variant was captured

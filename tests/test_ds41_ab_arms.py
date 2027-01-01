@@ -83,11 +83,11 @@ def test_a_server_without_variants_keeps_its_modules_and_a_wrong_name_is_refused
         ab.install("gpu")
 
 
-@pytest.mark.parametrize("feature", ["sum", "values", "qwin"])
+@pytest.mark.parametrize("feature", ["sum", "values", "qwin", "qwinup"])
 def test_an_arm_differs_from_the_servers_sources_only_where_its_branch_does(feature):
     root = ab.PACKAGE / "arms" / feature
     differ = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
               and path.read_bytes() != (ab.PACKAGE / path.relative_to(root)).read_bytes()}
+    query = {"sm70/ds41_query.cu", "sm70/ds41_query_launch.h", "sm70/ds41_row_ops.cuh"}
     assert differ == {"sum": {"small_gather_launch.h", "small_gather_lines128.cuh", "sm70/ds41_indexer.cu"},
-                      "values": {"sm70/ds41_sparse_attention.cu"},
-                      "qwin": {"sm70/ds41_query.cu", "sm70/ds41_query_launch.h", "sm70/ds41_row_ops.cuh"}}[feature]
+                      "values": {"sm70/ds41_sparse_attention.cu"}, "qwin": query, "qwinup": query}[feature]
