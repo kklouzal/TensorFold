@@ -37,7 +37,8 @@
 // sums were made in between. Reuse: a GPU writes those of parity m again in its launch m + 2, after its launch m + 1 had every
 // stage-3 line of a peer, which the peer's CTAs sent after they had solved the mixes from the lines of launch m.
 // Within the GPU a partial dot is a word of Args::parts, its FP32 value beside the launch's number: who sees the number has the
-// value, without an order of any two stores. The number's low half is enough by the same count of days.
+// value, without an order of any two stores. The number counts the launches of Args::gate, not a communicator's, whose successor
+// starts again at one and would take its words for new ones. Its low half is enough by the same count of days.
 //
 // Progress: all CTAs are resident together (the binding checks it). A CTA waits for lines of logits, sent by launches that are over
 // or wait for no later one; then for its units' peers, whose units wait for no CTA of their own GPU; then for its GPU's words and
@@ -547,7 +548,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     }
     __barrier_sync_count(1u, 32u * (kWarps - roles.solvers));
   }
-  const uint32_t number = uint32_t(taken) + 1u;
+  const uint64_t count = *const_cast<const volatile uint64_t*>(a.gate);      // used behind the barrier: before it, it would be waited for here
 
   const Finish finish = finish_of(a);
   Eight eight = eight_of(finish.share + warp * finish.shares);
@@ -609,6 +610,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     }
   }
   __syncthreads();
+  const uint32_t number = uint32_t(count / kTurn) + 1u;      // the launch's: the gate's turn is not over before this CTA counts
 
   if (owns) {     // its stage-3 lines, and only then what nobody waits for
     float4 c[2];

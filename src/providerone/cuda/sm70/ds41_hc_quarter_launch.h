@@ -28,9 +28,9 @@ struct Args {
   const float* base;     // [24] of the logits in the mailbox, which the launch before left there; null: a new residual, which
                          // starts as the sum in every stream (its stored values unread, pre = (1, 0, 0, 0))
   __half* out;           // [M][5120] the finished rows
-  uint64_t* parts;       // [64][22][32] a CTA's 24 dots and its residual's squares, FP32 | the launch's number << 32. Of all launches of
-                         // a communicator, zeros before the first: a word of another launch has another number
-  uint64_t* gate;        // a meeting's counter: here the CTAs that have read the generations
+  uint64_t* parts;       // [64][22][32] a CTA's 24 dots and its residual's squares, FP32 | the launch's number << 32. Of all launches with
+                         // this `gate`, zeros before the first: a word of another launch has another number
+  uint64_t* gate;        // a meeting's counter: here the CTAs that have read the generations and it. Its full turns number the launches
   int tokens, iters;
   float norm_eps, hc_eps;
   long long logits;      // the mailbox's first line of logits

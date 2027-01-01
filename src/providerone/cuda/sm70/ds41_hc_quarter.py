@@ -4,8 +4,8 @@ collapsed rows instead of the sum, so that every GPU gets the whole normalized r
 communicator's mailbox, as four partial sums a row, for the next ``transition``.
 
 For a decode step of up to ``extension().MAX_TOKENS`` rows over eight GPUs, whose every sum is a ``Collectives.pending``. Every rank
-makes the same calls. ``State`` is what the launches of one communicator share within a GPU: the meetings' counter and the words in
-which a launch's CTAs hand each other the partial dots. The caller retains operands until current-stream completion.
+makes the same calls. ``State`` is what the launches share within a GPU: the meetings' counter, which also numbers them, and the
+words in which a launch's CTAs hand each other the partial dots. The caller retains operands until current-stream completion.
 """
 
 from functools import lru_cache
@@ -32,8 +32,7 @@ def extension():
 
 
 class State:
-    """One per communicator and the one stream order of its calls. A new communicator counts its launches from one again, so it needs a
-    new ``State``: the words of the old one would pass for its own."""
+    """One per device and stream order of the calls."""
 
     def __init__(self, device):
         native = extension()
