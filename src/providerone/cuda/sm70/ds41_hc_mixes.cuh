@@ -61,44 +61,56 @@ struct Logits {     // a lane's: row r of a token
   float4 m;
 };
 
+// u[k] of lane r, in each four lanes: with lane r ^ k. A 4 x 4 matrix whose lane r holds row r as u[k] = value [r][r ^ k] then has
+// column r there, u[k] = value [r ^ k][r]; once more, and its rows are back.
+__device__ __forceinline__ void turn(float (&u)[4]) {
+#pragma unroll
+  for (int k = 1; k < 4; ++k) u[k] = __shfl_xor_sync(0xffffffffu, u[k], k);
+}
+
+// (0 + 2) + (1 + 3), by index of the row or column that `u` holds: u's own pairs are these for every r.
+__device__ __forceinline__ float total(const float (&u)[4]) { return __fadd_rn(__fadd_rn(u[0], u[2]), __fadd_rn(u[1], u[3])); }
+
+constexpr int kPasses = 13;       // of a round of solve's loop, whose end takes as long as half a pass: 39 of 20 iterations are three
+
 // The mixes of tokens first .. first + 7 (of `tokens`) by one warp: lanes 4 g + r solve row r of token first + g. All lanes take every
-// step, so the warp stays together.
+// step, so the warp stays together. store(t, r, pre, post, comb): comb[k] goes from source r ^ k to output r.
 template <class Store>
 __device__ __forceinline__ void solve(int first, int tokens, float hc_eps, int iters, const Logits& x, Store store) {
   const int lane = threadIdx.x & 31, r = lane & 3, t = first + (lane >> 2);
   const float p = x.p, q = x.q;
   const float4 m = x.m;
-  float v[4];
   const float top = fmaxf(fmaxf(m.x, m.y), fmaxf(m.z, m.w));
+  const float two[4] = {r & 1 ? m.y : m.x, r & 1 ? m.x : m.y, r & 1 ? m.w : m.z, r & 1 ? m.z : m.w};
+  float u[4] = {r & 2 ? two[2] : two[0], r & 2 ? two[3] : two[1], r & 2 ? two[0] : two[2], r & 2 ? two[1] : two[3]};    // m[r ^ k]
 #pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(at(m, c), top));
-  const auto total = [&] { return __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3])); };
-  const auto columns = [&] {  // three shuffles side by side: two after one another take longer
-    float s[4][3];
+  for (int k = 0; k < 4; ++k) u[k] = exp_of(__fsub_rn(u[k], top));
+  // The first pass normalizes the exponentials' rows and then adds eps; the later ones, columns and rows by turns, add it to the sum.
+  const float first_row = rcp(total(u));
 #pragma unroll
-    for (int c = 0; c < 4; ++c)
+  for (int k = 0; k < 4; ++k) u[k] = __fmaf_rn(u[k], first_row, hc_eps);
+  const auto pass = [&] {
+    turn(u);
+    const float by = rcp(__fadd_rn(total(u), hc_eps));
 #pragma unroll
-      for (int k = 0; k < 3; ++k) s[c][k] = __shfl_xor_sync(0xffffffffu, v[c], k + 1);
-#pragma unroll
-    for (int c = 0; c < 4; ++c) {
-      const float column = __fadd_rn(__fadd_rn(v[c], s[c][1]), __fadd_rn(s[c][0], s[c][2]));
-      v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, hc_eps)));
-    }
+    for (int k = 0; k < 4; ++k) u[k] = __fmul_rn(u[k], by);
   };
-  // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
-  const float first_row = rcp(total());
-#pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(v[c], first_row, hc_eps);
-  columns();
+  int left = 2 * iters - 1;
 #pragma unroll 1
-  for (int it = 1; it < iters; ++it) {
-    const float row = rcp(__fadd_rn(total(), hc_eps));
+  for (; left >= kPasses; left -= kPasses)
 #pragma unroll
-    for (int c = 0; c < 4; ++c) v[c] = __fmul_rn(v[c], row);
-    columns();
-  }
-  if (t < tokens)
-    store(t, r, __fadd_rn(sigmoid(p), hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
+    for (int i = 0; i < kPasses; ++i) pass();
+#pragma unroll 1
+  for (; left > 0; --left) pass();
+  if (t < tokens) store(t, r, __fadd_rn(sigmoid(p), hc_eps), __fmul_rn(2.f, sigmoid(q)), u);
+}
+
+// What solve hands to its `store`, as a token's mixes.
+__device__ __forceinline__ void store_mixes(Mixes& to, int r, float pre, float post, const float (&comb)[4]) {
+  reinterpret_cast<float*>(&to.pre)[r] = pre;
+  reinterpret_cast<float*>(&to.post)[r] = post;
+#pragma unroll
+  for (int k = 0; k < 4; ++k) reinterpret_cast<float*>(&to.comb[r ^ k])[r] = comb[k];
 }
 
 }  // namespace

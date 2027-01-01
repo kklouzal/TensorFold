@@ -18,15 +18,13 @@ HIDDEN, PART = ds41_hc_quarter.HIDDEN, ds41_hc_quarter.PART
 
 
 class Native:
-    PAIRS, LINE = 22, 32
-
     def __init__(self):
         self.calls, self.refuse = [], False
 
-    def transition(self, residual, sums, norm, fn, scale, base, out, parts, *rest):
+    def transition(self, residual, sums, norm, fn, scale, base, out, parts, dots, arrived, gate, engram, tap, probe, *constants):
         if self.refuse:
             raise ValueError("refused")
-        self.calls.append((residual, sums, fn, scale, base, None if parts is None else tuple(parts.shape), *rest[2:5]))
+        self.calls.append((residual, sums, fn, scale, base, (parts, dots, arrived, gate), engram, tap, probe))
 
     def joined(self, part, box, out, gate):
         self.calls.append(("joined", part, box, out))
@@ -45,6 +43,14 @@ class Sum:
         yield b"sum"
 
 
+def test_the_words_of_a_new_state_are_of_no_launch():
+    """A word holds the number of its launch, and the first is launch 1: storage that was not zeroed could pass for its words."""
+    state = ds41_hc_quarter.State("cpu")
+    assert not state.gate.any() and not state.arrived.any() and not state.parts.any()
+    assert (state.parts.shape, state.dots.shape) == ((24, 22, 32), (128, 22, 32))       # a row's logits, and its gates in the second half
+    assert [x.dtype for x in (state.gate, state.parts, state.dots, state.arrived)] == [torch.int64, torch.int64, torch.float32, torch.int32]
+
+
 def test_a_chain_is_of_one_residual_from_its_first_transition_to_its_last(native):
     state, norm = ds41_hc_quarter.State("cpu"), object()
     one, other = (ds41_hc_quarter.Residual(rows, state) for rows in (3, 5))
@@ -60,7 +66,8 @@ def test_a_chain_is_of_one_residual_from_its_first_transition_to_its_last(native
     assert all(call[0] is one.columns and call[1] == b"sum" for call in native.calls)
     # every launch solves the mixes whose logits the one before left: with that one's scale and base
     assert [call[2:5] for call in native.calls] == [(first[0], None, None), (second[0], *first[1:]), (None, *second[1:])]
-    assert [call[5] for call in native.calls] == [(3, 22, 32), (6, 22, 32), None]
+    shared = state.parts, state.dots, state.arrived, state.gate     # of every launch, whatever its rows and form
+    assert all(mine is given for call in native.calls for mine, given in zip(shared, call[5], strict=True))
     assert [call[6:] for call in native.calls] == [(None, None, None), ("rows", None, None), (None, None, "weights")]
     with pytest.raises(RuntimeError, match="after its last one"):
         one.transition(Sum(), norm, *first)

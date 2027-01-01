@@ -39,7 +39,7 @@ lines::Hier128Params mailbox(const std::string& bytes, int64_t tokens) {
 // engram: the ranks' columns of the rows' keys and value, the keys' weights, the live rows. tap: [M, 1280], one of a token's kTaps
 // rows each. probe: a row's weights, its partial sums.
 void transition(Tensor residual, const std::string& sum, const Tensor& norm, const std::optional<Tensor>& fn,
-                const std::optional<Tensor>& scale, const std::optional<Tensor>& base, Tensor out, const std::optional<Tensor>& parts,
+                const std::optional<Tensor>& scale, const std::optional<Tensor>& base, Tensor out, Tensor parts, Tensor dots,
                 Tensor arrived, Tensor gate, const std::optional<std::tuple<Tensor, Tensor, Tensor>>& engram,
                 const std::optional<Tensor>& tap, const std::optional<std::tuple<Tensor, Tensor>>& probe, double norm_eps, double hc_eps,
                 int64_t iters) {
@@ -61,9 +61,9 @@ void transition(Tensor residual, const std::string& sum, const Tensor& norm, con
     a.base = operand<float>(*base, at::kFloat, {kFnRows}, device, "base");
   }
   a.out = operand<__half>(out, at::kHalf, {m, kHidden}, device, "out");
-  TORCH_CHECK(parts.has_value() == fn.has_value() && (fn || !engram) && !(fn && probe),
-              "HC quarter transition: the last one has no parts and no Engram layer behind it, and alone has a probe");
-  if (parts) a.parts = operand<float>(*parts, at::kFloat, {engram ? 2 * m : m, kPairs, kLine}, device, "parts");
+  TORCH_CHECK((fn || !engram) && !(fn && probe), "HC quarter transition: the last one has no Engram layer behind it, and alone has a probe");
+  a.parts = reinterpret_cast<uint64_t*>(operand<int64_t>(parts, at::kLong, {2 * kFewTokens, kPairs, kWords}, device, "parts"));
+  a.dots = operand<float>(dots, at::kFloat, {2 * kMaxTokens, kPairs, kWords}, device, "dots");
   a.arrived = operand<uint32_t>(arrived, at::kInt, {kGroups}, device, "arrived");
   a.gate = ds41_meeting::counter(gate, device);
   a.tokens = static_cast<int>(m);
@@ -72,6 +72,8 @@ void transition(Tensor residual, const std::string& sum, const Tensor& norm, con
   a.hc_eps = static_cast<float>(hc_eps);
   a.row_lines = lines::hier128_lines(kMembers, call.slot);
   a.line_rows = static_cast<int>(lines::hier128_row_lines(call.slot, kPairs));
+  a.shares = shares_of(a.tokens);
+  a.over_shares = inverse(a.shares);
   if (engram) {
     const auto& [rows, weight, live] = *engram;
     a.engram = operand<__half>(rows, at::kHalf, {2 * kMembers, m, kEngramPart}, device, "engram rows");
@@ -119,8 +121,9 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.attr("PART") = kPart;
   m.attr("PAIRS") = kPairs;
   m.attr("GROUPS") = kGroups;
-  m.attr("LINE") = kLine;
+  m.attr("WORDS") = kWords;
   m.attr("QUADS") = kQuads;
   m.attr("TAPS") = kTaps;
   m.attr("MAX_TOKENS") = kMaxTokens;
+  m.attr("FEW_TOKENS") = kFewTokens;
 }
