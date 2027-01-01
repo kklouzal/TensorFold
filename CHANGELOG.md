@@ -18,6 +18,8 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: drafting takes less time, a round 0.3 to 0.4% less.** The draft model's experts now really multiply while their next weights are on the way;
+  the compiler had made them wait first. 44 to 67 us of each round with one to eight streams. Same results bit for bit, 7.5 MiB less a GPU.
 - **DeepSeek-V4.1 on V100: a prompt's experts are grouped in one step.** From 128 new tokens on, every layer sorts its tokens by expert before it multiplies.
   One small GPU program now does this instead of a general sort and five others around it. That saves 65 to 81 us a layer, 2.6 to 3.2 ms
   a chunk: 8% of the experts' time at 128 new tokens, 4% at 575, 0.5% at 8,192 (one V100). Same results bit for bit.

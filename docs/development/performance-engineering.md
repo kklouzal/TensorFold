@@ -120,6 +120,10 @@ The address of a kernel's code changes the time of a round, probably because hot
 * **Registers.** 65,536 an SM, in four banks of 16,384. A warp lives in one bank. The experts use 384 threads with 168
   registers: 64,512. Check `ptxas` output after every change: one more parameter raised a dense kernel from 128 to 154
   registers and made it 3 to 11% slower. Spills of 48 to 128 bytes a thread ended the 448-thread variant.
+* **Reads ahead.** A source that asks for the next weights before it multiplies does not show that the kernel does so. ptxas waits for a read at once when its
+  register also gets a value on another path: a read inside an `if`, a placeholder such as `{}`, two register sets that take turns. Read a group as a whole, without
+  a condition, into names of its own, and look in the machine code (`cuobjdump -sass`, the wait masks of the control words) at how many products stand between each
+  read and the wait for it.
 * **Pipes.** Cycles for one warp instruction, sustained:
 
   | Instructions | Cycles |

@@ -19,6 +19,7 @@ import torch
 
 EXPERTS, TOP, HIDDEN, INNER, MAX_TOKENS = 64, 3, 5120, 576, 80
 SHIFT = 8           # weights are multiplied by 2^SHIFT inside the kernels
+GATE_UP_GROUP, DOWN_GROUP, SCALE_BITS = 4, 6, 5     # steps of 32 inputs that a warp loads together; a step's scale field
 CUDA_FLAGS = ("-O3",)
 
 
@@ -39,13 +40,16 @@ def prepare():
     return extension()
 
 
-def planes(codes, scales):
-    """uint8 codes [E, N, K / 2] (low nibble: even input) and scales [E, N, K / 32] -> the kernels' flat planes:
-    [tile][32-input step][lane][16] codes and [tile][4 steps][lane][4] scale fields (steps past K: 1)."""
+def planes(codes, scales, group):
+    """uint8 codes [E, N, K / 2] (low nibble: even input) and scales [E, N, K / 32] -> the kernels' flat planes, as bytes:
+    [tile][32-input step][lane][16] codes and [tile][``group`` steps][lane] words with SCALE_BITS a step's scale field, the
+    first step's lowest."""
     experts, rows, _ = codes.shape
     steps = scales.shape[2]
     if codes.dtype != torch.uint8 or scales.dtype != torch.uint8 or codes.shape[2] != 16 * steps or rows % 32:
         raise ValueError("MXFP4 banks are uint8 codes [E, N, K / 2] with one scale per 32 inputs, N a multiple of 32")
+    if steps % group or group * SCALE_BITS > 32:
+        raise ValueError("a word holds the scale fields of a group, and the groups make up the steps")
     live = codes.view(experts, rows, steps, 16).bitwise_and(0x77).amax(-1) != 0
     field = torch.where(live, scales.int() - 127 + 15 + SHIFT, 1)
     if bool(((field < 1) | (field > 28)).any()):
@@ -53,11 +57,11 @@ def planes(codes, scales):
     lane = torch.arange(32, device=codes.device)
     lane = ((lane >> 2) & 3) * 8 + (lane & 3) + (lane >> 4) * 4       # the weight row of a warp's lane
     tiled = codes.view(experts, rows // 32, 32, steps, 16)[:, :, lane].permute(0, 1, 3, 2, 4)
-    groups = -(-steps // 4)
-    padded = torch.ones(experts, rows, groups * 4, dtype=torch.uint8, device=codes.device)
-    padded[:, :, :steps] = field.to(torch.uint8)
-    padded = padded.view(experts, rows // 32, 32, groups, 4)[:, :, lane].permute(0, 1, 3, 2, 4)
-    return tiled.reshape(-1), padded.reshape(-1)
+    word = field[..., ::group].clone()
+    for step in range(1, group):
+        word |= field[..., step::group] << SCALE_BITS * step
+    word = word.view(experts, rows // 32, 32, steps // group)[:, :, lane].transpose(2, 3).contiguous()
+    return tiled.reshape(-1), word.view(torch.uint8).reshape(-1)
 
 
 class Bank:
@@ -68,8 +72,9 @@ class Bank:
         if gate.shape != (EXPERTS, INNER, HIDDEN // 2) or up.shape != gate.shape or down.shape != (
                 EXPERTS, HIDDEN, INNER // 2):
             raise ValueError("draft expert banks are 64 experts' ETP4 slices")
-        self.gate_up, self.gate_up_scale = planes(torch.cat((gate, up), 1), torch.cat((gate_scale, up_scale), 1))
-        self.down, self.down_scale = planes(down, down_scale)
+        self.gate_up, self.gate_up_scale = planes(torch.cat((gate, up), 1), torch.cat((gate_scale, up_scale), 1),
+                                                   GATE_UP_GROUP)
+        self.down, self.down_scale = planes(down, down_scale, DOWN_GROUP)
 
     @property
     def nbytes(self):
