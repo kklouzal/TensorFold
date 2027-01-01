@@ -704,6 +704,10 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
   7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
   sums 9%, the transitions 4%. No single operation stands out.
+* **One gather for the drafter's three taps of a prompt, or only the owners' rows.** **Ruled out by numbers** (2027-01-01, from a stored profile). Three times every
+  GPU sends 128 rows, of which at most 80 are its own. But only a last chunk of 576 to 636 rows gathers them at all: from 637 rows on, layers 36 to 39 run at
+  most 509 rows, which every GPU holds whole (`prompt_rows`, `SP_MIN`), and the taps are read in place. In the profile's chunk of 576 rows a gather of 72 rows of the
+  same width takes 80 us and one of 72 rows of 512 values 19, so the three take about 0.4 ms. The owners' rows alone would save about 0.16 ms, in one gather 0.18, of 204.
 * **Chunks of 12,288 or 16,384 rows.** **Not pursued.** At most 5.1% faster on long prompts, by a straight line nobody measured above 8,192 rows,
   for about 16% of the KV pool. Turns with fewer new rows gain nothing.
 * **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so
