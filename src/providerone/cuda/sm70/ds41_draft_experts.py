@@ -75,6 +75,8 @@ class Bank:
         self.gate_up, self.gate_up_scale = planes(torch.cat((gate, up), 1), torch.cat((gate_scale, up_scale), 1),
                                                    GATE_UP_GROUP)
         self.down, self.down_scale = planes(down, down_scale, DOWN_GROUP)
+        from providerone.families.deepseek_v4.cuda import ab    # experiment only: the old kernels' scale planes
+        self.old = ab.planes(self) if len(ab.VARIANTS) > 1 else None
 
     @property
     def nbytes(self):
@@ -85,5 +87,8 @@ class Bank:
         inner = torch.empty(tokens * TOP, INNER, dtype=torch.float16, device=device)
         rows = torch.empty(tokens * TOP, HIDDEN, dtype=torch.float16, device=device)
         out = torch.empty(tokens, HIDDEN, dtype=torch.float16, device=device)
+        from providerone.families.deepseek_v4.cuda import ab    # experiment only
+        if ab.experts(self, x, ids, probs, inner, rows, out):
+            return out
         extension().experts(x, ids, probs, self.gate_up, self.gate_up_scale, self.down, self.down_scale, inner, rows, out)
         return out
