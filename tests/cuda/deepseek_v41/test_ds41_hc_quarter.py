@@ -10,7 +10,7 @@ import pytest
 import torch
 from test_ds41_sum_transition import boundary, run_ranks, sums
 
-# Up to 12 rows, 36 and more: the shapes of the kernel.
+# Up to 12 rows and more: two kernels. Groups of up to 4, 8 and 12 rows: the shapes of the second.
 ROWS, KINDS, STEPS, REPLAYS = (1, 2, 3, 5, 6, 8, 9, 12, 13, 16, 22, 25, 32, 37, 48, 64), ("FP32", "pair", "weighted"), 6, 100
 WORLD, PART = 8, 1280
 
@@ -114,7 +114,7 @@ def check(c, rank):
                 if int(wrong):
                     errors.append(f"{kind} {rows} rows: {int(wrong)} results of {REPLAYS} replays differ")
                 del graph
-    if int(state.gate) % 1024:
+    if int(state.gate) % 1024 or int((state.arrived % 1024).any()):
         errors.append("a meeting did not end")
     return report
 

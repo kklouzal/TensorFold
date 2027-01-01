@@ -24,7 +24,7 @@ T* operand(const at::Tensor& t, at::ScalarType type, at::IntArrayRef shape, c10:
 
 void transition(at::Tensor residual, const std::string& sum, const at::Tensor& norm, const at::Tensor& fn,
                 const std::optional<at::Tensor>& scale, const std::optional<at::Tensor>& base, at::Tensor out, at::Tensor parts,
-                at::Tensor gate, double norm_eps, double hc_eps, int64_t iters) {
+                at::Tensor dots, at::Tensor arrived, at::Tensor gate, double norm_eps, double hc_eps, int64_t iters) {
   namespace lines = providerone::small_gather;
   TORCH_CHECK(residual.is_cuda() && residual.dim() == 3, "HC quarter transition: residual must be CUDA FP32 [M, 4, 1280]");
   const auto device = residual.device();
@@ -46,7 +46,9 @@ void transition(at::Tensor residual, const std::string& sum, const at::Tensor& n
     a.base = operand<float>(*base, at::kFloat, {kFnRows}, device, "base");
   }
   a.out = operand<__half>(out, at::kHalf, {m, kHidden}, device, "out");
-  a.parts = reinterpret_cast<uint64_t*>(operand<int64_t>(parts, at::kLong, {kMaxTokens, kPairs, kWords}, device, "parts"));
+  a.parts = reinterpret_cast<uint64_t*>(operand<int64_t>(parts, at::kLong, {kFewTokens, kPairs, kWords}, device, "parts"));
+  a.dots = operand<float>(dots, at::kFloat, {kMaxTokens, kPairs, kWords}, device, "dots");
+  a.arrived = operand<uint32_t>(arrived, at::kInt, {kGroups}, device, "arrived");
   a.gate = ds41_meeting::counter(gate, device);
   a.tokens = static_cast<int>(m);
   a.iters = static_cast<int>(iters);
@@ -68,6 +70,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("transition", &transition);
   m.attr("PART") = kPart;
   m.attr("PAIRS") = kPairs;
+  m.attr("GROUPS") = kGroups;
   m.attr("WORDS") = kWords;
   m.attr("MAX_TOKENS") = kMaxTokens;
+  m.attr("FEW_TOKENS") = kFewTokens;
 }
