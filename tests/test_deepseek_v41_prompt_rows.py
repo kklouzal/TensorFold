@@ -1,4 +1,5 @@
-"""Which prompt rows DeepSeek-V4.1's decoder layers run (``target.prompt_rows``), against the reads of each layer."""
+"""Which prompt rows DeepSeek-V4.1's decoder layers run (``target.prompt_rows``), against the reads of each layer: with the
+rows that a layer reads (EXACT) the states of a full forward, with fewer only rows that are there."""
 import random
 from types import SimpleNamespace
 
@@ -6,11 +7,22 @@ import numpy as np
 import pytest
 
 LAYERS, WINDOW = 40, 128
+EXACT = 127, 2541                                            # rows a layer more, rows at most
 
 
 def _model():
     from providerone.families.deepseek_v4.cuda import target
     return target
+
+
+def _halo(monkeypatch, step, most):
+    monkeypatch.setattr(_model(), "HALO_STEP", step)
+    monkeypatch.setattr(_model(), "HALO_MOST", most)
+
+
+@pytest.fixture
+def exact(monkeypatch):
+    _halo(monkeypatch, *EXACT)
 
 
 class _Rings:
@@ -20,7 +32,7 @@ class _Rings:
     def __init__(self, positions):
         self.exact = np.zeros((LAYERS, positions), bool)
 
-    def run(self, start, stop, after, target):
+    def run(self, start, stop, after, gap, target):
         rows = target.prompt_rows(stop - start, after, LAYERS)
         inputs = np.ones(stop - start, bool)                 # of the rows still running
         keys = 0
@@ -32,7 +44,7 @@ class _Rings:
             if not left:
                 return None
             if after is not None and i in target.DECODER_TRIMS:
-                floor = target.window_from(i, stop, left, after, LAYERS)
+                floor = target.window_from(i, stop, left, after, LAYERS) if gap or left < stop - start else 0
                 assert 0 <= floor <= stop - left
             elif i < target.DECODER_FIRST:
                 floor = 0
@@ -60,7 +72,7 @@ def _check(chunks, points, resume=0):
     start = resume
     for stop in chunks:
         after = next(p for p in points if p >= stop) - stop
-        out = rings.run(start, stop, after if stop - start > 64 else None, target)
+        out = rings.run(start, stop, after if stop - start > 64 else None, start not in (resume, *points), target)
         if not after:
             assert out is not None and out[-1]
             assert rings.exact[:, max(0, stop - WINDOW, 0):stop].all()
@@ -71,11 +83,11 @@ def _check(chunks, points, resume=0):
 
 
 @pytest.mark.parametrize("n", [1, 5, 64, 65, 200, 700, 1100, 2541, 2600, 2700, 8192])
-def test_one_chunk_leaves_the_states_of_a_full_forward(n):
+def test_one_chunk_leaves_the_states_of_a_full_forward(n, exact):
     _check([n], [n])
 
 
-def test_chunks_leave_the_states_of_a_full_forward_wherever_one_is_needed():
+def test_chunks_leave_the_states_of_a_full_forward_wherever_one_is_needed(exact):
     rng = random.Random(5)
     for _ in range(60):
         chunks, points, at = [], [], rng.choice([0, 0, 1, 100, 5000])
@@ -177,11 +189,12 @@ class _Forward:
         for stop in chunks:
             rows = stop - start
             after = None if points is None or rows <= 64 else next(p for p in points if p >= stop) - stop
+            gap = points is not None and start not in (0, *points)
             step = T.Step(ids=ids[start:stop], positions=torch.arange(start, stop), valid=torch.ones(rows, dtype=torch.bool),
                           token_req=torch.zeros(rows, dtype=torch.int32), qsl=torch.tensor([0, rows], dtype=torch.int32),
                           qsl_cpu=[0, rows], num_reqs=1, req_slot=torch.zeros(9, dtype=torch.int32), decode_index=None,
                           block_table=torch.zeros(1, 1, dtype=torch.int32),
-                          prefill=[(0, 0, rows, stop - 1)] if rows > T.DECODE_MAX else [])
+                          prefill=[(0, 0, rows, stop - 1)] if rows > T.DECODE_MAX else [], gap=gap)
             st = t.begin(step, after)
             tapped = torch.arange(min(rows, max(0, chunks[-1] - WINDOW - start)), rows)
             out = torch.zeros((len(tapped), 6), dtype=torch.float16)
@@ -197,15 +210,18 @@ class _Forward:
         return states, torch.cat(taps), self.stored
 
 
-@pytest.mark.parametrize("chunks, points, cuts", [
+CHUNKS = [
     ([3000], [3000], ()),
     ([700], [700], (40, 72, 73, 74)),                                   # the first rows left out: layer 36
     ([2048, 4096, 4100], [4100], (1, 40, 41, 47, 48, 49, 75)),          # two chunks before the last leave rows to it
     ([2048, 2700, 4748, 5400, 5440], [2700, 5440], (13, 56)),           # a kept point inside, a short last chunk
     ([1500, 1540, 2440, 2441], [1540, 2440, 2441], (66,)),
     ([4096, 6144, 6700], [6700], ()),                                   # the first ends after layer 20's compressed KV
-])
-def test_the_layers_compute_what_a_full_forward_computes(monkeypatch, chunks, points, cuts):
+]
+
+
+@pytest.mark.parametrize("chunks, points, cuts", CHUNKS)
+def test_the_layers_compute_what_a_full_forward_computes(monkeypatch, exact, chunks, points, cuts):
     import torch
 
     ids = torch.randint(0, 1000, (chunks[-1],), generator=torch.Generator().manual_seed(chunks[0]))
@@ -219,7 +235,47 @@ def test_the_layers_compute_what_a_full_forward_computes(monkeypatch, chunks, po
         assert torch.equal(logits, want) and torch.equal(rings, want_rings), point
 
 
-def test_the_rows_of_each_layer_and_unit():
+@pytest.mark.parametrize("halo", [(127, 1024), (127, 640), (24, 2541)])
+@pytest.mark.parametrize("chunks, points, cuts", [
+    *CHUNKS, ([8192, 8192 + 700], [8192 + 700], ()), ([640, 1152, 1400], [640, 1400], ()), ([4096, 4096 + 64], [4096 + 64], ()),
+    ([4096, 4096 + 1], [4096 + 1], ()), ([2048, 2048 + 150, 2048 + 150 + 30], [2048 + 150 + 30], ())])
+def test_fewer_rows_read_only_rows_that_are_there(monkeypatch, halo, chunks, points, cuts):
+    # (_Forward's attention refuses a ring row of another position, as a stale one would be.)
+    import torch
+
+    _halo(monkeypatch, *halo)
+    ids = torch.randint(0, 1000, (chunks[-1],), generator=torch.Generator().manual_seed(chunks[0]))
+    forward = _Forward(monkeypatch)
+    states, taps, kv = forward.run(ids, chunks, points, cuts)
+    assert len(kv) == chunks[-1] and len(taps) == WINDOW and list(states) == points     # every row's compressed KV
+    assert (forward.held.sort(1).values == torch.arange(chunks[-1] - WINDOW, chunks[-1])).all()     # whole rings at the end
+
+
+@pytest.mark.parametrize("halo", [(127, 1024), (127, 640), (24, 2541)])
+def test_a_chunk_that_leaves_no_row_out_reads_the_whole_rings_behind_it(monkeypatch, halo):
+    import torch
+
+    _halo(monkeypatch, *halo)
+    first = 190 if halo[0] < 127 else 600                    # no more than every layer runs
+    chunks = [first, 2 * first, 2 * first + 90]
+    assert _model().prompt_rows(first, 0, LAYERS) == [first] * LAYERS
+    ids = torch.randint(0, 1000, (chunks[-1],), generator=torch.Generator().manual_seed(7))
+    full, _, _ = _Forward(monkeypatch).run(ids, chunks, None)
+    states, _, _ = _Forward(monkeypatch).run(ids, chunks, chunks)
+    for point, (logits, rings) in states.items():
+        assert torch.equal(logits, full[point][0]) and torch.equal(rings, full[point][1]), point
+
+
+@pytest.mark.parametrize("after", [0, 1, 300, 8192])
+def test_the_rows_that_the_server_runs_reach_the_next_state(after):
+    rows = _model().prompt_rows(8192, after, LAYERS)
+    assert rows[:20] == [8192] * 20 and rows == sorted(rows, reverse=True)
+    assert all(r == 0 or r >= WINDOW for r in rows) and (after or rows[-1] >= WINDOW)
+    assert all(r <= 2541 for r in rows[20:])
+    assert _model()._needed(36, LAYERS) >= 127 + 64         # a chunk of up to 64 rows behind this one reads whole windows
+
+
+def test_the_rows_of_each_layer_and_unit(exact):
     target = _model()
     rows = lambda *a: target.prompt_rows(*a, LAYERS)
     assert rows(8192, None) == [8192] * LAYERS

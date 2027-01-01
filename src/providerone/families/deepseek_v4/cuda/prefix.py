@@ -19,8 +19,8 @@ of its first h tokens only (patch 85's slot semantics; every kernel resolves its
     state); DeepSeek-V4.1's compress ratios are 0/1/2 (no ratio 4 / 128 groups to align to).
 
 So the state at any forward boundary of a slot is exact, and a point may be kept wherever a forward ends, provided its
-decoder layers ran the rows the point needs (``target.prompt_rows``: about 2,500 rows before it in layer 20, fewer in
-each later one; a forward whose end keeps no point leaves them to the next).
+decoder layers ran the rows the point needs (``target.prompt_rows``: the last ones before it, fewer in later layers; a
+forward whose end keeps no point leaves them to the next).
 Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
 prompt is split only where a later request is likely to resume (``chunk_splits``, ``wanted_points``), and every
 such split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
@@ -28,7 +28,7 @@ and a shared preamble's boundaries: agent sub-sessions share tens of thousands o
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
 re-rendered turn resumes there), every eighth of the ``prompt_rows`` (8192) chunk caps in a row (``POINT_ROWS``: what a
 prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap
-makes every chunk run the decoder layers for the 2,541 rows below it) and, for a thinking prompt without tools, n - 1
+makes every chunk run the decoder layers for the rows below it) and, for a thinking prompt without tools, n - 1
 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as ``</think>``, so
 it shares n - 1 ids, not the exact end; without that split it resumed at the last split below, recomputing its last
 message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at its exact end
@@ -75,6 +75,7 @@ import torch
 
 from providerone.cuda import kv_persist
 from providerone.cuda.host_arena import HostArena, capturing
+from providerone.cuda.memory_gate import NoRoom
 from providerone.families.gemma4.sm70 import prefix as _gemma
 from providerone.families.gemma4.sm70 import prefix_host as _gemma_host
 from providerone.families.gemma4.sm70.ops import (OP_COPY, OP_DROP, OP_GROW, OP_HPERSIST, OP_HRESTORE, OP_HSPILL,
@@ -83,6 +84,7 @@ from providerone.families.qwen4_exp.cuda import prefixes
 from providerone.families.qwen4_exp.cuda.prefix_host import BLOCK_BYTES
 
 from .kernels.kv_pack import I_ROW
+from .reply_pages import REPLY_STEP, spare
 from .target import BLOCK
 from .tier_index import TierIndex
 
@@ -201,7 +203,7 @@ def full_window_plan(free_bytes, context, ceiling, keep_slots, layout, ring_byte
                      windows=None):
     """Choose the most lanes (up to ``ceiling``) whose shared pool funds the guaranteed full windows and the stable
     prefix points. ``windows`` None guarantees a window per lane; N guarantees N concurrent full windows, and the
-    remaining lanes share the pool through admission reservations (prompt + max_tokens per request). DSpark serving's
+    remaining lanes share the pool, their pages growing with their replies (``reply_pages``). DSpark serving's
     ``draft_graph_bytes(lanes)`` and ``draft_state_bytes(slots)`` come out of the free memory too."""
     from .graphs import shape_keys
 
@@ -306,6 +308,8 @@ class PrefixOwner(_gemma.PrefixOwner):
         self.rerendered = rerendered                     # prompts_v41.rerendered_header, or None
         self.reply_rerendered = None                     # every reply end is kept (``keep_reply``)
         self.held = 0                                    # ledger bytes: attached slot pages + snapshot pages
+        self.claim = 0                                   # the whole claim (rows) of the request being placed
+        self.pauses = 0                                  # times a reply paused for pages (``kv_usage``)
         self.snap_bytes = engine.snap_bytes
         self.snap_ids: set[int] = set()
         self.next_snap = 0
@@ -317,19 +321,90 @@ class PrefixOwner(_gemma.PrefixOwner):
     def _cap(self, rows: int) -> int:
         return min(self.e.context, -(-rows // BLOCK) * BLOCK)
 
-    def place(self, s, capacity: int, reuse: bool, publish: bool = True) -> None:
-        """Gemma's placement; a prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
+    # ---- pages for the replies (``reply_pages``: the rule and why no request waits for ever)
+    def _bank(self, *pinned, before=None) -> tuple[int, list]:
+        """(ledger bytes that neither the live requests nor the slots ``pinned`` hold, the live requests' (bytes still to
+        take, bytes held), oldest first; ``before``: only those older than that one). HTTP threads read it too: each
+        shared field once."""
+        snaps: dict[int, set] = {}
+        for _ids, st, snap, _tail in list(self.kept):
+            own = snaps.setdefault(id(st), set())
+            own.add(snap["sid"])
+            if (end := snap.get("prompt_end")) is not None:
+                own.add(end["state"]["sid"])
+        free, seen, live = self.e.budget, set(), []
+        for s in sorted((*self.streams.values(), *self.filling), key=lambda s: s.sid):
+            if (st := s.st) is None:
+                continue
+            pages = self._bytes(st)
+            held = pages + len(snaps.get(id(st), ())) * self.snap_bytes
+            seen.add(id(st))
+            free -= held
+            if before is None or s.sid < before.sid:
+                live.append((max(0, self.e.slot_bytes(s.claim) - pages), held))
+        for st in pinned:
+            if st is not None and id(st) not in seen:
+                seen.add(id(st))
+                free -= self._bytes(st) + len(snaps.get(id(st), ())) * self.snap_bytes
+        return free, live
+
+    def _room(self, need: int, *spared, rows: int = 0) -> bool:
+        """Gemma's, where the rule allows ``need`` more bytes: for a live request's snapshot, or for the request being
+        placed in the first ``spared`` slot (the youngest; ``rows``: its capacity with them)."""
+        free, live = self._bank(*spared)
+        st = spared[0]
+        if all(st is not s.st for s in (*self.streams.values(), *self.filling)):
+            has = self.e.slot_bytes(rows) if rows else self._bytes(st)
+            live.append((max(0, self.e.slot_bytes(self.claim) - has), 0))
+        return need <= spare(free, live, self.e.slot_bytes(REPLY_STEP)) and super()._room(need, *spared)
+
+    def _grow(self, st, rows: int, protect=None) -> bool:
+        """Gemma's; a kept chain with pages enough also needs the rule's leave: once a request resumes it, the others can
+        no longer evict it."""
+        if st.capacity >= self._cap(max(rows, self._extent)) and not self._room(0, st, protect):
+            return False
+        return super()._grow(st, rows, protect)
+
+    def lengthen(self, s) -> bool:
+        """The next ``REPLY_STEP`` tokens of pages for the live request ``s``, at most its claim; False: they stay with
+        the older requests, and the reply waits."""
+        st = s.st
+        rows = min(s.claim, st.capacity + REPLY_STEP)
+        need = self.e.slot_bytes(rows) - self._bytes(st)
+        free, older = self._bank(before=s)
+        if need > spare(free, older, 0) or not super()._room(need, st):
+            # The oldest request always gets its step, at the latest once a prompt cancelled in this very pass has given
+            # back its slot (``Decoder.cancel``, then ``retire_slot``).
+            settled = {id(x) for x in (*self.free, *(k[1] for k in self.kept))} | self._busy()
+            if not older and all(id(x) in settled for x in self.slots if x.capacity):
+                raise RuntimeError(f"the KV page ledger has no {need} bytes for the oldest request")
+            return False
+        self.e.announce(OP_GROW, st.index, rows, st.capacity)
+        self.held += need
+        st.capacity = rows
+        return True
+
+    def place(self, s, claim: int, reuse: bool, publish: bool = True) -> None:
+        """Gemma's placement with the pages of the prompt and the first ``REPLY_STEP`` tokens of the reply; ``claim``: the
+        rows the request may fill in all. NoRoom at once, before any lookup, where the rule refuses even those pages.
+        A prompt that keeps nothing (``reuse`` False) also gets its chunk splits (``_splits``).
         ``s.whole``: the splits that keep a point, whose state the decoder layers must complete (``Decoder._fill``).
         ``s.admission`` (``streams.ADMISSION``, the ``done`` line): held attempts' walks included, as in ``admit_s``."""
         tier, seen = self.host_tier, {"image": getattr(s, "vision", None) is not None}
         if tier is not None:
             before = tier.scan_s - getattr(s, "admission", {}).get("host_scan_s", 0.0)
+        s.claim = self.claim = claim
+        first = min(claim, self._cap(len(s.prompt) + REPLY_STEP))
+        rest = self.e.slot_bytes(claim) - self.e.slot_bytes(first)
         try:
-            super().place(s, capacity, reuse, publish)
+            free, live = self._bank()
+            if self.e.slot_bytes(first) > spare(free, [*live, (rest, 0)], self.e.slot_bytes(REPLY_STEP)):
+                raise NoRoom(f"a {len(s.prompt)}-token prompt waits for KV memory until a live stream finishes")
+            super().place(s, first, reuse, publish)
         finally:
             if tier is not None:
                 seen.update(host_entries=len(tier.entries), host_scan_s=round(tier.scan_s - before, 6))
-            s.admission = seen
+            s.admission, self.claim = seen, 0
         if not reuse:
             s.bounds = self._splits(s)
         s.whole = tuple(s.stops)
@@ -352,6 +427,15 @@ class PrefixOwner(_gemma.PrefixOwner):
     def _reply_fed(self, s, n: int) -> int | None:
         """The positions the slot's state holds, counted as the rows were fed (``Decoder``: ``s.fed``)."""
         return getattr(s, "fed", None)
+
+    def kv_usage(self) -> dict:
+        """Gemma's record, where ``available_tokens`` and its twins are what the rule leaves for a new request: one of at
+        most that many tokens, prompt and ``max_tokens``, is admitted now, and a longer one whose prompt and next two
+        ``REPLY_STEP`` fit. ``pauses``: how often a reply paused for pages so far."""
+        out = super().kv_usage()
+        tokens = max(0, spare(*self._bank(), self.e.slot_bytes(REPLY_STEP))) // self.e.token_bytes
+        return {**out, "available_tokens": tokens, "free_tokens_estimate": tokens,
+                "max_request_tokens": min(self.e.context_window, tokens), "pauses": self.pauses}
 
 
 state_at = _gemma.state_at                       # (the Gemma base's: an exact end's state is one row past it)
@@ -673,6 +757,10 @@ class SlotState:
         self.unsettled = False          # shared: spills whose copies no ``_settle`` has followed yet (equal on every rank)
         self.gather = gather            # one collective: this rank's int list -> every rank's (hpin, OP_HPERSIST)
         self.persist = persist          # kv_persist.Persist (OP_HPERSIST), or None
+        # A slot's state in the order a snapshot holds it: every tensor as [slots, bytes]. Graphs hold their addresses.
+        state = [*self.pool.rings, *(tensor for _, c2 in sorted(target.c2.items()) for tensor in (c2.partial, c2.committed)),
+                 target.hash_state.history]
+        self.state = [tensor.view(len(tensor), -1).view(torch.uint8) for tensor in state]
         ring_bytes = sum(ring.nbytes // ring.shape[0] for ring in self.pool.rings)
         self.raw = snapshot_bytes(ring_bytes, len(target.c2))
         self.pages = -(-self.raw // self.pool.layout.page_bytes)     # pool pages per snapshot
@@ -705,12 +793,7 @@ class SlotState:
 
     # ---- slot state
     def _parts(self, slot: int) -> list:
-        t = self.target
-        parts = [ring[slot] for ring in self.pool.rings]
-        for layer in sorted(t.c2):
-            parts += [t.c2[layer].partial[slot], t.c2[layer].committed[slot]]
-        parts.append(t.hash_state.history[slot])
-        return [p.reshape(-1).view(torch.uint8) for p in parts]      # views of the live tensors
+        return [rows[slot] for rows in self.state]                   # views of the live tensors
 
     def _index(self, pages) -> torch.Tensor:
         """``pages`` on the device, as an index, without waiting for the device: at four bytes a page a full window's
@@ -725,10 +808,8 @@ class SlotState:
         return buf
 
     def _unpack(self, slot: int, buf: torch.Tensor) -> None:
-        at = 0
-        for part in self._parts(slot):
-            part.copy_(buf[at:at + part.numel()])
-            at += part.numel()
+        parts = self._parts(slot)
+        torch._foreach_copy_(parts, buf[:self.raw].split([part.numel() for part in parts]))      # one launch
 
     def snap(self, slot: int, pos: int, sid: int) -> None:
         """Keep ``slot``'s state (at a forward boundary, position ``pos``) in fresh pool pages."""

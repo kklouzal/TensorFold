@@ -7,12 +7,14 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
+#include "ds41_lattice/ds41kern_launch.h"
 #include "ds41_lattice_moe_launch.h"
 
 namespace ds41kern {
 void gemm_gate_up(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
-                  const torch::Tensor&, int64_t, int64_t);
-void gemm_down(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t, int64_t);
+                  const torch::Tensor&, const torch::Tensor&, int64_t);
+void gemm_down(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t);
 }  // namespace ds41kern
 namespace {
 
@@ -45,68 +47,41 @@ void ds41_lattice_group(const torch::Tensor& ids, const torch::Tensor& probabili
                                inverse.data_ptr<int32_t>(), at::cuda::getCurrentCUDAStream()));
 }
 
-void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights, const torch::Tensor& valid,
-                         torch::Tensor hidden, double limit) {
-  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&weights, &valid, &hidden})
-    same_device(proj, *t);
-  const int64_t routes = proj.size(0), width = hidden.size(1);
-  TORCH_CHECK(proj.scalar_type() == torch::kFloat && hidden.scalar_type() == torch::kHalf &&
-                  weights.scalar_type() == torch::kFloat && valid.scalar_type() == torch::kInt && proj.is_contiguous() &&
-                  hidden.is_contiguous() && weights.is_contiguous() && weights.numel() == routes &&
-                  hidden.size(0) == routes && proj.size(1) == 2 * width,
-              "ds41 lattice MoE SwiGLU: FP32 [R, 2W] -> FP16 [R, W], FP32 weights [R]");
-  if (!routes) return;
-  const c10::cuda::CUDAGuard guard(proj.device());
-  const auto stream = at::cuda::getCurrentCUDAStream();
-  half* out = reinterpret_cast<half*>(hidden.data_ptr<at::Half>());
-  C10_CUDA_CHECK(launch::swiglu(proj.data_ptr<float>(), weights.data_ptr<float>(), valid.data_ptr<int32_t>(), out, routes,
-                                int(width), float(limit), stream));
+// The GEMMs' tiles for a call of `routes` routes (ds41_lattice_moe_launch.h): int32 [1 + N, 2], N at least their number.
+torch::Tensor ds41_lattice_tiles(const torch::Tensor& offsets, int64_t routes) {
+  const int64_t experts = offsets.numel() - 1;
+  TORCH_CHECK(offsets.is_cuda() && offsets.scalar_type() == torch::kInt && offsets.is_contiguous() && experts >= 1 &&
+                  experts <= launch::kMaxExperts && routes >= 1 && routes <= int64_t(launch::kMaxTokens) * launch::kTop,
+              "ds41 lattice MoE tiles: int32 CUDA offsets [E + 1] of at most ", launch::kMaxExperts, " experts, and the routes of "
+              "at most ", launch::kMaxTokens, " tokens");
+  const c10::cuda::CUDAGuard guard(offsets.device());
+  const int64_t most = routes / ds41kern::kHeights[std::size(ds41kern::kHeights) - 1] + experts;
+  torch::Tensor tiles = torch::empty({1 + most, 2}, offsets.options());
+  C10_CUDA_CHECK(launch::tiles(offsets.data_ptr<int32_t>(), int(experts), tiles.data_ptr<int32_t>(),
+                               at::cuda::getCurrentCUDAStream()));
+  return tiles;
 }
 
+// out[t] = fp16((routed[t] + out[t]) * scale) (ds41_lattice_moe_launch.h).
 void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& inverse, const torch::Tensor& valid,
-                          torch::Tensor out, int64_t top) {
-  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
+                          torch::Tensor out, double scale, bool exact) {
+  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out}) {
     same_device(down, *t);
+    TORCH_CHECK(t->is_contiguous(), "ds41 lattice MoE sum: contiguous tensors");
+  }
+  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&down, &out})
+    TORCH_CHECK(t->dim() == 2 && t->scalar_type() == torch::kHalf && reinterpret_cast<uintptr_t>(t->data_ptr()) % 16 == 0,
+                "ds41 lattice MoE sum: 16-byte aligned FP16 rows");
   const int64_t tokens = out.size(0), hidden = out.size(1);
-  TORCH_CHECK(down.scalar_type() == torch::kHalf && out.scalar_type() == torch::kHalf &&
-                  inverse.scalar_type() == torch::kInt && valid.scalar_type() == torch::kInt &&
-                  down.is_contiguous() && out.is_contiguous() && down.size(1) == hidden && hidden % 8 == 0 &&
-                  inverse.numel() == tokens * top && down.size(0) == tokens * top,
-              "ds41 lattice MoE combine: FP16 [T * top, H] -> [T, H]");
-  if (!tokens) return;
+  TORCH_CHECK(down.is_contiguous() && inverse.scalar_type() == torch::kInt && valid.scalar_type() == torch::kInt &&
+                  tokens >= 1 && tokens <= launch::kMaxTokens && hidden % 8 == 0 && hidden <= 1 << 16 &&
+                  inverse.numel() == tokens * launch::kTop && reinterpret_cast<uintptr_t>(inverse.data_ptr()) % 8 == 0 &&
+                  down.size(0) == tokens * launch::kTop && down.size(1) == hidden && valid.numel() == 1 && !out.is_alias_of(down),
+              "ds41 lattice MoE sum: FP16 [T * 6, H] onto other rows [T, H], int32 places [T * 6] and their number");
   const c10::cuda::CUDAGuard guard(down.device());
   C10_CUDA_CHECK(launch::combine(reinterpret_cast<const half*>(down.data_ptr<at::Half>()), inverse.data_ptr<int32_t>(),
-                                 valid.data_ptr<int32_t>(), reinterpret_cast<half*>(out.data_ptr<at::Half>()), tokens,
-                                 int(hidden), int(top), at::cuda::getCurrentCUDAStream()));
-}
-
-void ds41_lattice_combine_fp32_sp(const torch::Tensor& down, const torch::Tensor& inverse,
-                                  const torch::Tensor& valid, torch::Tensor out) {
-  constexpr int hidden = 5120, top = 6, max_tokens = 8192;
-  for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&inverse, &valid, &out})
-    same_device(down, *input);
-  TORCH_CHECK(out.dim() == 2 && out.size(1) == hidden && out.size(0) >= 1 && out.size(0) <= max_tokens &&
-                  out.scalar_type() == torch::kFloat && out.is_contiguous(),
-              "ds41 SP lattice FP32 combine needs contiguous [1..8192, 5120] output");
-  const int64_t tokens = out.size(0), routes = tokens * top;
-  TORCH_CHECK(down.dim() == 2 && down.size(0) == routes && down.size(1) == hidden &&
-                  down.scalar_type() == torch::kHalf && down.is_contiguous() &&
-                  inverse.scalar_type() == torch::kInt && inverse.is_contiguous() && inverse.numel() == routes &&
-                  valid.scalar_type() == torch::kInt && valid.is_contiguous() && valid.numel() == 1,
-              "ds41 SP lattice FP32 combine needs matching half routes and int32 index and valid buffers");
-  const auto destination = reinterpret_cast<uintptr_t>(out.data_ptr());
-  TORCH_CHECK(destination % 16 == 0 && reinterpret_cast<uintptr_t>(down.data_ptr()) % 16 == 0,
-              "ds41 SP lattice FP32 combine needs aligned route rows and output");
-  for (const torch::Tensor* input : std::initializer_list<const torch::Tensor*>{&down, &inverse, &valid}) {
-    const auto source = reinterpret_cast<uintptr_t>(input->data_ptr());
-    TORCH_CHECK(source < destination ? destination - source >= static_cast<uintptr_t>(input->nbytes())
-                                     : source - destination >= static_cast<uintptr_t>(out.nbytes()),
-                "ds41 SP lattice FP32 combine needs disjoint inputs and output");
-  }
-  const c10::cuda::CUDAGuard guard(down.device());
-  C10_CUDA_CHECK(launch::combine_fp32(reinterpret_cast<const half*>(down.data_ptr<at::Half>()),
-                                      inverse.data_ptr<int32_t>(), valid.data_ptr<int32_t>(), out.data_ptr<float>(),
-                                      tokens, hidden, top, at::cuda::getCurrentCUDAStream()));
+                                 valid.data_ptr<int32_t>(), reinterpret_cast<half*>(out.data_ptr<at::Half>()), int(tokens),
+                                 int(hidden), float(scale), exact, at::cuda::getCurrentCUDAStream()));
 }
 
 // Sets the int32 error word if input columns [left, left + columns) of the uint8 banks [E, rows, bytes] hold a weight that
@@ -141,7 +116,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("gemm_down", &ds41kern::gemm_down);
   m.def("check", &ds41_lattice_check);
   m.def("group", &ds41_lattice_group);
-  m.def("swiglu", &ds41_lattice_swiglu);
+  m.def("tiles", &ds41_lattice_tiles);
   m.def("combine", &ds41_lattice_combine);
-  m.def("combine_fp32_sp", &ds41_lattice_combine_fp32_sp);
 }

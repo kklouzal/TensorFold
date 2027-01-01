@@ -390,3 +390,167 @@ def test_concurrent_control_authority_change_does_not_publish_stale_positions():
     assert enc._controls == frozenset({0})
     assert list(enc.cache) == [inner]
     assert enc.held == sum(_size(text, ids) for text, ids in enc.cache.items()) <= enc.limit
+
+
+USER, THINK = "<｜User｜>", "<think>"            # DeepSeek-V4's message opener, and a control token in the text
+# What may stand around a cut: line breaks and runs of them, every kind of white space, characters no split takes, digits
+# and ideographs (the splits before the lines'), marks, and added tokens, whole and in parts
+AROUND = ["\n", "\n", "\n\n", "\r\n", "\r", "\n \n", " \n", "\n ", "  ", "    ", "\t", "\x0b", "\x0c", "\x1c", "\x1f", "\x85",
+          "\xa0", "\u2028", "\u2029", "\u3000", "\u200b", "\ufeff", "\x00", "\x7f", "a", "def", " word", "é", "e\u0301", "\u0301",
+          "1", "1234567", "٣", "Ⅷ", "日本語", "かな", "カナ", ".", "...", " !", '",', "#include", "_x", "+", "€", "🙂", "👩\u200d💻",
+          USER, THINK, "</think>", "<think", "｜User", "｜>", "<", "x" * 30]
+
+
+def line_tokenizer(rule=None):
+    """DeepSeek-V4's tokenizer but for its vocabulary, which is trained here: its normalizer, pre-tokenizer and
+    post-processor, and some of its added tokens, which its text may spell."""
+    from copy import deepcopy
+    import json
+
+    from providerone.server import segments
+
+    processors = tokenizers.processors
+    made = bpe().to_str()
+    made = json.loads(made)
+    made["normalizer"] = {"type": "Sequence", "normalizers": []}
+    made["pre_tokenizer"] = deepcopy(segments._LINE_RULE) if rule is None else rule
+    made["added_tokens"] = []
+    for name in [name for name in made["model"]["vocab"] if name in (OPEN, END, THINK, "</think>", "<tool_call>")]:
+        del made["model"]["vocab"][name]
+    tok = tokenizers.Tokenizer.from_str(json.dumps(made))
+    tok.post_processor = processors.ByteLevel(trim_offsets=False)
+    tok.add_special_tokens([tokenizers.AddedToken("<｜end▁of▁sentence｜>", special=True)])
+    tok.add_tokens([tokenizers.AddedToken(name, normalized=True) for name in (USER, THINK, "</think>")])
+    return tok
+
+
+def line_encoders(tok):
+    """(an encoder that cuts long messages, one that never does)"""
+    cutting, whole = (SegmentEncoder(tok, USER, identity_normalized=True) for _ in range(2))
+    assert cutting._lines
+    whole._lines = False
+    return cutting, whole
+
+
+@pytest.fixture(params=["trained", "checkpoint"])
+def line_tok(request):
+    import os
+    from importlib.metadata import version
+    from pathlib import Path
+
+    if version("tokenizers") != "0.23.3":
+        pytest.skip("the identity-normalizer route is proven for one tokenizers version")
+    if request.param == "trained":
+        return line_tokenizer()
+    path = Path(os.environ.get("PROVIDERONE_DS41_MODEL", "")) / "tokenizer.json"
+    if not path.exists():
+        pytest.skip("set PROVIDERONE_DS41_MODEL to the served DeepSeek-V4.1 model directory")
+    return tokenizers.Tokenizer.from_file(str(path))
+
+
+def test_a_long_message_cut_at_lines_has_the_ids_and_controls_of_the_whole(line_tok, monkeypatch):
+    from providerone.server import segments
+    from providerone.server.prompt_origin import OriginText, trusted
+
+    monkeypatch.setattr(segments, "PIECES", 1000)            # as many cuts as the floor below allows
+    cutting, whole = line_encoders(line_tok)
+    controls = {line_tok.token_to_id(name) for name in (USER, THINK, "</think>")}
+    literal = {token: [1, 2] for token in controls}          # a control the request's own text spells
+    rng, cuts = random.Random(11), 0
+    for turn in range(500):
+        monkeypatch.setattr(segments, "PIECE_CHARS", rng.choice((1, 2, 5, 20)))
+        text = (USER if rng.random() < .8 else "") + "".join(rng.choices(AROUND, k=rng.randrange(1, 60)))
+        cuts += sum(map(len, cutting._pieces([text]))) - 1
+        for origin in (trusted(text), OriginText(text)):
+            got = cutting.encode_origin(origin, controls, literal, None)
+            assert got == whole.encode_origin(origin, controls, literal, None), (turn, text)
+        assert cutting.encode(text) == line_tok.encode(text, add_special_tokens=False).ids, (turn, text)
+    assert cuts > 600
+    for text, entry in cutting.cache.items():
+        assert whole.cache[text].controls == entry.controls and whole.cache[text].ids == entry.ids
+
+
+def test_every_character_that_may_follow_a_cut_starts_a_pre_token():
+    """Behind a line feed, whatever precedes it: no character that ``_LINE`` takes for visible is white space to the
+    tokenizer's own rule (both planes that hold any)."""
+    from providerone.server import segments
+
+    every = [chr(c) for c in range(0x20000) if not 0xD800 <= c < 0xE000]
+    for before in ("a\n", ".\n", " \r\n\n"):
+        text = "".join(before + c for c in every)
+        starts = {start for _, (start, _) in line_tokenizer().pre_tokenizer.pre_tokenize_str(text)}
+        cuts = {match.end() for match in segments._LINE.finditer(text)}
+        assert len(cuts) >= sum(not c.isspace() for c in every) and cuts <= starts
+
+
+def test_pieces_are_few_long_and_end_at_lines(line_tok):
+    from providerone.server import segments
+
+    cutting, whole = line_encoders(line_tok)
+    line = "A line of a file, with some words in it: 12345.\n"
+    text = USER + line * 2000
+    (pieces,) = cutting._pieces([text])
+    assert "".join(pieces) == text and len(pieces) == segments.PIECES
+    assert all(piece.endswith("\n") and len(piece) >= segments.PIECE_CHARS for piece in pieces)
+    long, short = cutting._pieces([text, USER + line * 90])   # only what is longer than an equal part is cut
+    assert len(long) == segments.PIECES and short == [USER + line * 90]
+    (two,), (one,) = (cutting._pieces([USER + line * count]) for count in (90, 80))
+    assert len(two) == 2 and len(one) == 1                  # two pieces of the least length, or none
+    for endless in (USER + "x" * 50_000, USER + " " * 50_000 + "\n" * 50_000, USER + "a\n " * 20_000, ""):
+        assert cutting._pieces([endless]) == [[endless]]   # no line that starts with a visible character
+    assert cutting.encode(text) == whole.encode(text) == line_tok.encode(text, add_special_tokens=False).ids
+
+
+def test_a_memory_accounting_caller_gets_whole_messages():
+    tok, batches = line_tokenizer(), []
+
+    class Recorded:
+        def __getattr__(self, name):
+            return getattr(tok, name)
+
+        def encode_batch(self, texts, **options):
+            batches.append(texts)
+            return tok.encode_batch(texts, **options)
+
+    encoder = SegmentEncoder(tok, USER, limit=0, identity_normalized=True)
+    encoder.tok = Recorded()
+    text = USER + "one line\n" * 1000
+    plain = encoder.encode(text)
+    assert encoder.encode(text, ids_credit=lambda *args, **kw: None) == plain
+    assert len(batches[0]) > 1 and batches[1] == [text]
+
+
+@pytest.mark.parametrize("change", ["another rule", "no rule", "a token with a line feed"])
+def test_a_tokenizer_the_line_rule_is_not_proven_for_is_never_cut(change):
+    from copy import deepcopy
+
+    from providerone.server import segments
+
+    rule = deepcopy(segments._LINE_RULE)
+    if change == "another rule":
+        rule["pretokenizers"][2]["pattern"]["Regex"] += "|\\n(?=a)"
+    tok = line_tokenizer(rule)
+    if change == "no rule":
+        tok.pre_tokenizer = None
+    elif change == "a token with a line feed":
+        tok.add_tokens([tokenizers.AddedToken("\nEND", normalized=True)])
+    encoder = SegmentEncoder(tok, USER, identity_normalized=True)
+    assert not encoder._lines
+    text = USER + "one line\nEND\n" * 1000
+    assert encoder.encode(text) == tok.encode(text, add_special_tokens=False).ids
+    raw = bpe()                                             # the raw opener's route, with its own pre-tokenizer
+    assert not SegmentEncoder(raw, OPEN)._lines
+
+
+@pytest.mark.parametrize("change", ["a normalizer", "no normalizer", "another post-processor", "no post-processor", "dropout", "another model"])
+def test_the_normalized_opener_needs_the_components_it_is_proven_for(line_tok, change):
+    assert SegmentEncoder.qualifies(line_tok, USER, identity_normalized=True)
+    if change.endswith("normalizer"):
+        line_tok.normalizer = tokenizers.normalizers.NFC() if change == "a normalizer" else None
+    elif change.endswith("post-processor"):
+        line_tok.post_processor = tokenizers.processors.ByteLevel(trim_offsets=True) if change.startswith("another") else None
+    elif change == "dropout":
+        line_tok.model.dropout = 0.1
+    else:
+        line_tok.model = tokenizers.models.WordLevel({"a": 0}, unk_token="a")
+    assert not SegmentEncoder.qualifies(line_tok, USER, identity_normalized=True)

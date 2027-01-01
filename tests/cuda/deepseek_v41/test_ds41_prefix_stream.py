@@ -184,3 +184,22 @@ def test_slot_resets_leave_queued_work_running(load):
                     lambda i: DSparkHead.restart_window(head, [2, i], [70 + i, 9 + i]))
     assert history.history.tolist() == [[-1, -1, -1, 0]] * 2 + [[7] * 4]
     assert head.window_start.tolist() == [9, 10, 71]
+
+
+def test_a_slots_state_moves_and_empties_as_bytes_and_no_other_slots():
+    """Every tensor of a slot's state, each of its own type and size, through one launch each way."""
+    s = _state(torch.device("cuda"), _slab())               # its own pool: the other tests leave the shared one full
+    pool = s.pool
+    tensors = [*pool.rings, *(t for c2 in s.target.c2.values() for t in (c2.partial, c2.committed)), s.target.hash_state.history]
+    for tensor in tensors:
+        tensor.view(torch.uint8).random_(0, 256)
+    before = [tensor.view(torch.uint8).clone() for tensor in tensors]
+    s.snap(1, 64, 900)
+    assert s.restore(2, 900) == 64
+    for tensor, was in zip(tensors, before, strict=True):
+        now = tensor.view(torch.uint8).view(3, -1)
+        assert torch.equal(now[2], was.view(3, -1)[1]) and torch.equal(now[:2], was.view(3, -1)[:2])
+    pool.reset_ring(1)
+    for ring, was in zip(pool.rings, before):
+        assert not ring[1].any() and torch.equal(ring[0], was[0]) and torch.equal(ring[2], was[1])
+    s.drop(900)

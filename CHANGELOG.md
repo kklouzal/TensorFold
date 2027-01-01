@@ -21,6 +21,10 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: a prompt's experts are grouped in one step.** From 128 new tokens on, every layer sorts its tokens by expert before it multiplies.
   One small GPU program now does this instead of a general sort and five others around it. That saves 65 to 81 us a layer, 2.6 to 3.2 ms
   a chunk: 8% of the experts' time at 128 new tokens, 4% at 575, 0.5% at 8,192 (one V100). Same results bit for bit.
+- **DeepSeek-V4.1 on V100: a prompt's experts take 14 to 26% less time.** An expert's tokens are multiplied in tiles, and the last, half-empty one is now the lowest of four
+  heights that holds them, where a whole prompt used to share one height. The activation is part of the product before it, and the experts' outputs are added up in
+  the buffer that goes to the other GPUs. A layer's experts take 1.33 to 0.98 ms at 320 new tokens, 2.62 to 2.08 at 1,000, 7.56 to 6.13 at 4,000 and 14.20 to 12.18 at 8,192 (one
+  V100): added up over the layers about 14, 18, 36 and 48 ms of a prompt's step. Same results bit for bit, 83 MB less memory for buffers.
 - **DeepSeek-V4.1: long chats that pause stay in host memory.** When the host tier is full, older copies of a chat go first, then the chats with the
   fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens. Before, many quick
   turns of short chats outweighed a long chat that paused. In replays of stored request logs, without a GPU, a busy day computes 3.2M
@@ -35,6 +39,29 @@ Newest first within each part.
   is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
   100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
   [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
+- **DeepSeek-V4.1 on V100: the first token comes 25 to 96 ms sooner after about 1,000 or more new tokens.** The last 20 layers compute at most 640
+  of a prompt's rows and leave out those that reach the reply only over several layers. 1,045 new tokens 248 to 223 ms, 2,400 new tokens 390 to
+  323 ms, 8,300 new tokens 925 to 852 ms (behind a 20K chat); 800 new tokens 10 ms less, 450 the same. Replies change a little; on 365,696 tokens of
+  known texts the loss changed by +0.0001 nats a token (95% interval 0.0000 to +0.0003). [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
+- **DeepSeek-V4.1 on V100: replies are another 1.5% faster with up to four streams.** A layer's router, routed experts and shared expert run side by side and no
+  longer hold each other up: the router picks experts on 8 of a GPU's 80 units instead of one for every token, and the routed experts neither wait for late units
+  nor keep all of them to the end. A round takes 1.5, 1.6 and 1.5% less time with one, two and four streams and 0.4% less with eight. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: a large `max_tokens` no longer keeps other requests waiting.** A request used to take the KV pages of its whole
+  `max_tokens` at once, so ten requests that allow replies up to the end of the window filled the pool, and the next one waited although
+  most of it was never written. Now it takes the pages of its prompt and of the next 16,384 reply tokens, and more as the reply grows. No
+  reply can fail for it and none waits forever: the oldest can always finish, and while a reply waits for pages no new request is admitted.
+  Kept chats also stay on the GPUs longer. Same order of work and same replies where the pool was large enough before. With
+  13 agent chats of 100,000 to 250,000 tokens that allow the rest of the window, 90 of 390 turns waited more than a second before, now none does; the
+  first token came 24% sooner on average, at the same tokens a second within the noise. `/stats` has `kv.pauses`. [Pages for replies](docs/recipes/deepseek-v41-v100.md#pages-for-replies)
+- **DeepSeek-V4.1: long messages are read sooner.** The server turns a long new message into tokens on several CPU cores, where it used one. On eight busy
+  cores a file of 17,000 tokens took 26 ms instead of 57, one of 70,000 tokens 87 instead of 220. Same tokens. In a server,
+  messages of 4,400, 16,000 and 64,000 tokens are ready 7, 20 and 108 ms sooner.
+- **DeepSeek-V4.1: the first chat after a start is ready 0.45 s sooner.** The server wrote out its whole tokenizer twice to check three of its settings.
+- **DeepSeek-V4.1: a chat's next turn is admitted with less work.** The state it goes on from is copied in one GPU launch instead of 47, and its slot is found without
+  a walk over all kept chats. Admission takes 3.9 ms instead of 5.1.
+- **A reply's first token is sent 0.1 ms sooner.** The thread that writes it no longer waits behind the scheduler's next round. All models on CUDA.
+- **Very long chats are read sooner.** Of a chat whose body was sent before, the server parses only the new end. A turn at 300,000 tokens that the client counts first
+  is prepared in 2 ms instead of 16, and its first token comes after 116 ms instead of 133. All models on CUDA.
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
@@ -45,7 +72,7 @@ Newest first within each part.
   longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
   the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
 - **DeepSeek-V4.1 on V100: replies are 5 to 8% faster with two or more streams.** The four linked GPUs of a half share the running state between the layers of a reply's steps: each keeps and
-  updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight and 0.9% with one. The last bits of the results
+  updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight; with one 0.9%, which is within the noise. The last bits of the results
   change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
 - **DeepSeek-V4.1 on V100: a faster kernel between two layer halves for steps of up to 12 rows.** By itself it took 2.1 us less than the one before it with 3 rows, 1.5 with 6 and 2.0 with 12 (of 17 to 22 us).
   Larger steps, prompts and ETP1 and ETP2 keep their kernels, whose mixing factors now need half as many exchanges between threads. Same results bit for bit. Whole rounds are not yet measured.

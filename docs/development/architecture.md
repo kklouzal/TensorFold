@@ -84,8 +84,10 @@ A slow client fills only its own mailbox. It never blocks the scheduler thread.
 The steps below name the DeepSeek-V4.1 parts where a family has its own.
 
 1. **HTTP.** `Handler.do_POST` in `cuda/http.py` counts the request for the shutdown drain, then `_post` reads the
-   bounded body. The Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) translate their
-   request and run the same chat path.
+   bounded body and parses it (`App.chat_body`). Of a long chat that came before only the new end is parsed
+   (`server/long_chats.py`): requests then share message objects, so nothing may write into a request's messages. The
+   Anthropic and Responses routes (`server/anthropic.py`, `server/responses.py`) parse their bodies whole, translate
+   the request and run the same chat path.
 2. **Checks and options.** `App.prepare` in `cuda/server.py` validates the fields: sampling, penalties, stop strings,
    tools, thinking, structured output. A bad field raises `RequestError` (HTTP 4xx) before any stream opens.
    The result is a `PreparedRequest`.
@@ -93,7 +95,8 @@ The steps below name the DeepSeek-V4.1 parts where a family has its own.
    family's own plan (`families/deepseek_v4/strict_tools_v41.py`) and `engine/grammar.py` (compile, masks).
 4. **Prompt rendering and encoding.** `App._chat_ids` returns the token IDs. It first looks for the identical prompt,
    then for a prompt that continues an earlier one (`App._continued`, `cuda/prompt_reuse.py`). Otherwise it renders the
-   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it.
+   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it, a
+   message at a time and a long message in pieces at once (`server/segments.py`).
    Request text can never become a control token: see `server/prompt_literals.py`.
 5. **Submit.** `App.run` calls `engine.generate`. The engine checks the IDs and the context limit and calls
    `Scheduler.submit`. This creates a `Stream` (the request's state) and an `OutputMailbox`, and puts both in the queue.
@@ -336,7 +339,7 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS` and `SP
 - **One sum per unit.** Each rank computes its partial result of the attention or of the routed and shared experts. One
   sum over 8 ranks joins them (`Collectives.sum`, `Collectives.sum_half`, `Collectives.sum_terms_pair`). The sum adds
   FP32 partials and rounds once. Prompt rows beyond the mailboxes send FP16 partials instead, half the bytes, and each hop
-  rounds (`Collectives.sum_parts` and `scatter_sum` for attention; `sum_parts_pair` and `scatter_sum_pair` for the experts, whose
+  rounds (`Collectives.sum_parts` and `scatter_sum` for attention; `sum_parts_pair` and `sum_experts` for the experts, whose
   partials cross the links times `EXPERT_SCALE` to stay in FP16's range).
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
@@ -467,8 +470,12 @@ More detail: [Rows by confidence](../records/deepseek-v41-v100-diary.md#rows-by-
 - **Turns.** `schedule.PromptTurns` picks the next prompt: the shortest rest first, with a fair share for the prompts
   that were passed over, and a small share for background requests. Up to `PAUSED_MAX` chunks can wait paused.
 - **Prompt rows of layers 20-39.** A row needs the 127 rows before it in each layer. So the last layer needs 128 rows
-  before a position that will be read, and each earlier layer needs 127 more. `target.prompt_rows` computes the rows,
-  `Target._trim` drops the others. A chunk far before the next kept position stops after layer 20.
+  before a position that will be read, and each earlier layer needs 127 more. They run fewer: 640 to layer 35 and 509 in the last four
+  (loss +0.0001 [-0.0000, +0.0003] nats a token). `target.prompt_rows` computes the rows,
+  `Target._trim` drops the others. A chunk far before the next kept position stops after layer 20. `HALO_STEP` (rows a
+  layer) and `HALO_MOST` (rows at most) set the number. Lower ones compute less and give up what rows further back had
+  after layer 20. The chunk behind such a chunk says so to all ranks (`F_GAP`, `Step.gap`): its rows then leave the ring's
+  rows before the first needed one out of their windows (`target.window_from`). Behind a kept state the rings are whole.
 - **Points.** A *point* keeps the state at one position. `prefix.wanted_points` and `prefix.kept_splits` choose them:
   early message ends, the last message ends, one in every `POINT_ROWS` rows, and the end of the prompt.
 

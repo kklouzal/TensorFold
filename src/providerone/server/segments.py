@@ -2,22 +2,37 @@
 
 A conversation resends its whole history every turn; encoding it whole held the GIL for seconds at long contexts
 (about 2 s at 724k tokens on a GB10) while the engine thread waited. Messages already seen now come from a cache and
-new ones are encoded together with the GIL released.
+new ones are encoded together with the GIL released, a long one in pieces at once where the tokenizer's rule allows it.
 """
 
 from __future__ import annotations
 
 import json
+import re
 import sys
 import threading
 from array import array
 from collections import OrderedDict
 from dataclasses import dataclass
+from itertools import chain
 from typing import Any
 
 from providerone.server.prompt_origin import PromptEncodingError
 
 LIMIT = 64 << 20         # bytes the cache holds: segment texts and their ids (about 7M tokens of English text)
+PIECES = 8               # a batch's text is encoded in about this many equal parts at once, its long segments cut for it
+PIECE_CHARS = 2000       # a segment is cut only into pieces of this many characters or more: about 1 ms of encoding each,
+                         # several times what waking a thread for one costs
+
+# The pre-tokenizer ``_LINE`` is proven for (DeepSeek-V4's): digits by threes, kana and ideographs, then words,
+# punctuation and white space, each match a pre-token; the bytes of a pre-token are mapped one by one.
+_LINE_SPLITS = (r"\p{N}{1,3}", "[一-龥\u3040-ゟ゠-ヿ]+",
+                "[!\"#$%&'()*+,\\-./:;<=>?@\\[\\\\\\]^_`{|}~][A-Za-z]+|[^\r\n\\p{L}\\p{P}\\p{S}]?[\\p{L}\\p{M}]+|"
+                " ?[\\p{P}\\p{S}]+[\r\n]*|\\s*[\r\n]+|\\s+(?!\\S)|\\s+")
+_LINE_RULE = {"type": "Sequence", "pretokenizers": [
+    *({"type": "Split", "pattern": {"Regex": rule}, "behavior": "Isolated", "invert": False} for rule in _LINE_SPLITS),
+    {"type": "ByteLevel", "add_prefix_space": False, "trim_offsets": True, "use_regex": False}]}
+_LINE = re.compile(r"\n(?=\S)")      # a cut is made behind this line break
 
 
 @dataclass(frozen=True, slots=True)
@@ -45,6 +60,44 @@ class SegmentEncoder:
         self.held = 0
         self.lock = threading.Lock()
         self._controls = frozenset()
+        self._lines = identity_normalized and self._splits_lines(tok)
+
+    @staticmethod
+    def _splits_lines(tok: Any) -> bool:
+        """Whether a text's ids are those of its two parts, cut behind a line feed that a character other than white
+        space follows; ``tok`` has passed ``_identity_normalized_opener``. Called p, the cut's place:
+
+        - An added token's match across p would hold the line feed, which no added token does, and none takes white space
+          or asks for a word's border beside it. So the matches are the same ones, each on its side of p, and the
+          normalizer changes nothing.
+        - The first two splits match no line feed: they cut the text between added tokens in the same places, and p lies
+          in, or at the end of, a part that holds the line feed.
+        - Of the third split's alternatives only ``[\\r\\n]*`` behind punctuation and ``\\s*[\\r\\n]+`` match a line feed,
+          and one of them always does. Both end at p, since the next character is neither: p ends a pre-token. Both
+          white-space alternatives behind them are tried only on a run without a line break, so the character their
+          lookahead reads lies before the line feed. No alternative looks back or matches nothing, so the search goes
+          on from p as from a text's start.
+        - Each pre-token is mapped to bytes and merged by itself (a BPE without dropout).
+
+        Python's white space (``\\S`` in ``_LINE``) holds all of the tokenizer's, and four control characters more."""
+        rule = tok.pre_tokenizer
+        return (rule is not None and json.loads(rule.__getstate__()) == _LINE_RULE
+                and not any("\n" in token.content for token in tok.get_added_tokens_decoder().values()))
+
+    def _pieces(self, segments: list[str]) -> list[list[str]]:
+        """Each segment whole, or cut where ``_splits_lines`` proves the ids the same: a segment longer than one of
+        ``PIECES`` equal parts of the whole batch, at the first line that starts behind each such part, as long as
+        ``PIECE_CHARS`` and more follow it. A long line is never cut."""
+        size = max(PIECE_CHARS, sum(map(len, segments)) // PIECES + 1)
+        out = []
+        for segment in segments:
+            pieces, start = [], 0
+            while (cut := _LINE.search(segment, start + size, len(segment) - PIECE_CHARS + 1)) is not None:
+                pieces.append(segment[start:cut.end()])
+                start = cut.end()
+            pieces.append(segment[start:] if start else segment)
+            out.append(pieces)
+        return out
 
     @staticmethod
     def qualifies(tok: Any, opener: str, *, identity_normalized: bool = False) -> bool:
@@ -77,14 +130,14 @@ class SegmentEncoder:
                 return False
         except PackageNotFoundError:
             return False
-        data = json.loads(tok.to_str())
-        if data.get("normalizer") != {"type": "Sequence", "normalizers": []}:
+        # the components' own states: the whole tokenizer serialized, its vocabulary included, takes 0.2 s
+        model, state = tok.model, lambda part: None if part is None else json.loads(part.__getstate__())
+        if state(tok.normalizer) != {"type": "Sequence", "normalizers": []}:
             return False
-        model = data.get("model", {})
-        if model.get("type") != "BPE" or model.get("dropout") is not None:
+        if type(model).__name__ != "BPE" or model.dropout is not None:
             return False
-        if data.get("post_processor") != {"type": "ByteLevel", "add_prefix_space": True,
-                                          "trim_offsets": False, "use_regex": True}:
+        if state(tok.post_processor) != {"type": "ByteLevel", "add_prefix_space": True,
+                                         "trim_offsets": False, "use_regex": True}:
             return False
         # The raw AddedToken pass precedes the normalized pass. It cannot
         # consume any part of this opener, and matching at its start must
@@ -133,12 +186,18 @@ class SegmentEncoder:
         entries = 4 * len(missing) + len(known)
         if ids_credit is not None:
             ids_credit(0, entries=entries)  # Before batch Encoding wrappers/fresh containers exist.
-        for segment, encoded in zip(missing, self.tok.encode_batch(missing, add_special_tokens=False)):
+        # A caller that accounts its memory counts one encoding a segment, so its segments stay whole.
+        whole = not self._lines or ids_credit is not None or len(raw) < 2 * PIECE_CHARS     # (too short for two pieces)
+        cuts = [[segment] for segment in missing] if whole else self._pieces(missing)
+        encodings = iter(self.tok.encode_batch([piece for pieces in cuts for piece in pieces], add_special_tokens=False))
+        for segment, pieces in zip(missing, cuts):
+            encoded = [next(encodings) for _ in pieces]
             if ids_credit is not None:
-                count = len(encoded)
+                count = len(encoded[0])
                 ids_credit(held_ids + previous_native + 3 * count, entries=entries,
                            positions=held_positions + 4 * count)
-            native_ids = encoded.ids
+            tokens = [encoding.ids for encoding in encoded]
+            native_ids = tokens[0] if len(tokens) == 1 else list(chain.from_iterable(tokens))
             positions = array("i")
             if ids_credit is None:
                 content = content_bounds(segment, native_ids) if content_bounds is not None else None
@@ -148,14 +207,18 @@ class SegmentEncoder:
                     content = content_bounds(segment, native_ids, ids_credit=ids_credit,
                                              credit_base=held_ids + 3 * count,
                                              positions_base=held_positions + 4 * count, entries_base=entries)
-            if authority:
-                for index, token in enumerate(native_ids):
-                    if token in authority:
-                        offsets = encoded.token_to_chars(index) or (0, 0)
-                        automatic = encoded.special_tokens_mask[index] if offsets[0] == offsets[1] else 0
-                        if content is not None:
-                            offsets = content(token, *offsets)
-                        positions.extend((index, *offsets, automatic))
+            first = base = 0                # the piece's first token and first character in the segment
+            for piece, encoding, ids in zip(pieces, encoded, tokens):
+                if authority and not authority.isdisjoint(ids):
+                    for index, token in enumerate(ids):
+                        if token in authority:
+                            start, end = encoding.token_to_chars(index) or (0, 0)
+                            automatic = encoding.special_tokens_mask[index] if start == end else 0
+                            offsets = base + start, base + end
+                            if content is not None:
+                                offsets = content(token, *offsets)
+                            positions.extend((first + index, *offsets, automatic))
+                first, base = first + len(ids), base + len(piece)
             fresh[segment] = _Segment(array("i", native_ids), positions)
             if ids_credit is not None:
                 held_ids += count

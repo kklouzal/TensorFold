@@ -57,7 +57,7 @@ Ordered by expected value. "Unmeasured" means that nobody knows yet; it is not a
 **When is decode speed finished?** The agreed end: every item above is adopted, rejected or ruled out with numbers; a fresh profile shows
 nothing left that could plausibly save more than about 0.3 % of a round; and one full benchmark records the final speeds.
 
-Ideas for later, not started: admit a request with a small KV reserve and grow it; swap a running chat to host memory; share KV
+Ideas for later, not started: swap a running chat to host memory; share KV
 pages between forks of one chat; fetch a chat from host memory while it waits in the queue; continuous saving of chats to disk.
 
 ## Known limits

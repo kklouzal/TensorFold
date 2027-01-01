@@ -60,7 +60,7 @@ branch names.
 | verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
 | copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
-| run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
+| run fewer prompt rows through layers 20 to 39 | 128 to 512 rows rejected (quality); at most 640 rows adopted | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
 | load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
 
@@ -442,6 +442,26 @@ beside the router and the routed experts. The routed experts are the largest par
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
   only 65 to 128 rows, so the question is mostly gone.
+* **Start the tiles when the work before them is done, not when all 80 blocks are there** (2027-01-01). **Adopted**, measured
+  with the next entry. The launch first rounds its input to 8 bits and groups the routes. Until now every block took a fixed part of that, and all waited for
+  all: one block that got its SM late, because the shared expert's first launch still held it, kept the other 79 waiting. Now the blocks take
+  the parts in the order in which they arrive and wait for finished parts, so a late block finds the work done. This saves at most the time
+  between the first and the last SM that the shared expert frees. Most of the wait itself had another cause, the [router](#router).
+  Same bits in an emulator of the launch on the CPU, also with up to 78 blocks that arrive after everything was ready and with threads
+  that fall behind the others.
+* **8 to 16 of the experts' blocks leave before the down tiles** (2027-01-01). **Adopted**, with the two changes above and the [router's](#router). From 25
+  and 49 units on (a unit is four rows of one expert) the shared expert's last launch gets those SMs sooner. The layer's experts alone on one GPU, us less than
+  before, with the first two changes / with all three: 3.4 / 3.5 at 3 rows, 5.6 / 6.3 at 6, 7.5 / 13.0 at 16 (standard errors 0.6 to 1.5). Whole rounds in one
+  server, six copies of each side by turns, all three changes against none (same bits; standard errors in brackets):
+
+  | Streams | 1 | 2 | 4 | 8 |
+  |---|---|---|---|---|
+  | round | -1.52% (0.29) | -1.63% (0.21) | -1.53% (0.12) | -0.37% (0.08) |
+
+  By rows: 3 rows -1.1%, 5 to 16 rows -1.6 to -1.8%, 24 rows -0.7 to -0.9%, 32 rows -0.1 to -0.6%. One copy without the third change ran beside them: with it a round was
+  0.2 to 0.8% shorter at 4 streams, 0.1 to 0.4% at 8, and about the same at 1 and 2.
+* **A router with 80 registers a thread for up to 16 rows**, so that the shared expert's first blocks find room beside it on the same SM. **Rejected**
+  (2027-01-01). On one GPU 6 to 10 us a layer slower than the adopted form at 3 to 16 rows.
 
 * **One kernel for the nine pairs of weight formats** (`ccca0f8b` (a)), because eight variants are 1.65 MB of the 2.9 MB of machine
   code that a round loads. **Rejected** (2026-12-30): with formats as run-time values the code is 0.5 MB, but every cell was slower,
@@ -459,6 +479,7 @@ at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
 | tiles of 8, 16 and 24 rows for small chunks | -9 to -29% at 128 to 768 rows (IQ2_XXS): adopted |
 | the thread that multiplies a column loads and decodes it; no weights in shared memory, no conversion before the call | see below, adopted |
 | tiles of 48 rows | the best from 4,608 rows on: adopted |
+| one launch with tiles of 8, 16, 32 and 48 rows instead of one height by the chunk's rows | see below, not yet measured |
 | tiles of 40 rows; 24 x 32 and 48 x 32 for down | about 1% around 4,096 rows; no gain: not adopted |
 | tiles of 64 rows | -4 to -16% at 8,192 rows with the old decode; with the new one 48 rows are better |
 | tiles of 256 columns | won only for down from 6,144 rows on: not adopted |
@@ -488,6 +509,53 @@ in it. Not built, by estimates:
   routes;
 * keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
 * the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
+
+**The launch that groups the routes asks for more at once** (`990d58c2`, 2027-01-01, same bits). **Rejected.** By its machine code it waited for the memory at every word of 32 routes
+that holds one of the expert. A form that asked for eight words at once in its first pass and read up to four probabilities at once in its second, with 976 instructions instead of 1,104, was
+slower at every size: 73.6 to 84.0 us at 8,192 rows, 13.2 to 17.3 at 1,000. Two estimates from the machine code have now been wrong for this launch.
+
+**One pass from the products to the links** (2027-01-01, same bits). **Adopted.** The gate and up product used to
+write its FP32 sums, a launch turned them into the activation, and another one added a token's six routes into rows that a third added to the shared
+expert's. Now the product's last step is the activation (SwiGLU) and writes its FP16 values; the shared expert's product writes into
+the buffer that crosses the links, and the sum of the routes is added there and rounded once. At 8,192 rows that saves 113 MB written and as much read for the
+activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
+same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Measured with the next entry: 0.34 ms less of a layer's 14.2 at
+8,192 rows, 0.05 at 1,000, nothing beyond the noise at 2,500 (-0.09 to +0.16 by layer).
+
+**Tiles of four heights in one launch** (2027-01-01, same bits). **Adopted.** A tile multiplies rows of one expert, so an expert's last
+tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
+routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average and by up to 24%):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 5,000 | 8,192 |
+|---|---|---|---|---|---|---|---|---|
+| tiles until now, rows | 8 | 8 | 16 | 24 | 32 | 32 | 48 | 48 |
+| padding, % of the tiles' rows | 46 | 29 | 39 | 41 | 29 | 20 | 25 | 16 |
+| padding with four heights, % | 47 | 32 | 25 | 19 | 10 | 7 | 6 | 4 |
+| both products, expected saving, % | 16-18 | 30-32 | 19-23 | 18-23 | 13-15 | 10-13 | 11-12 | 7 |
+
+Now an expert's rows fill tiles of 48 rows, and its last tile is the lowest of 8, 16, 32 or 48 that holds the rest. A small launch lists the tiles, and one launch of
+each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a block of the gate and up product takes 230 to 410 us at every height, so by the model the end of each launch leaves
+most of the GPU idle for about 130 us. For the same reason the short tiles come last. The list has no gaps: of the 102,400 blocks of down's launch at
+8,192 rows about 24,400 had work. All blocks have the registers of the 48-row tile (at most 168 a thread, three blocks an SM),
+where short tiles alone would fit five or six times. Three such blocks also take 74 KB of shared memory. An SM can set aside
+64 or 96 KB for that, nothing between ([NVIDIA's guide for Volta](https://docs.nvidia.com/cuda/volta-tuning-guide/index.html)), so at most 32 of its 128 KB are left for the L1 cache. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
+blocks an SM, the time follows a block's instructions (4% off for gate and up, 6% for down), and adding the number of blocks to the fit does not improve it. But the fitted effect of that
+number is not zero: an 8-row tile would take about 5% longer in gate and up and 11% in down. And low tiles always had few registers in these data, so the two cannot be
+told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could have lost; it did not.
+Nothing depends on the chunk's rows any more, so the table of heights
+is gone, with TurboMind's scheduler and launcher. An older entry rejected a lower last tile ([decode kernels](experiments-before-1214.md)); that was
+another kernel, with one to sixteen rows a pass.
+
+Measured on one V100 with the recorded routes and the real weights of four layers, each state compiled twice, ms of a layer's whole experts call (grouping, both products, sums):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 8,192 |
+|---|---|---|---|---|---|---|---|
+| saved by the four heights, % | 13.0 | 24.6 | 19.2 | 19.2 | 20.4 | 18.6 | 12.2 |
+| with one pass, ms | 0.73 to 0.62 | 1.33 to 0.98 | 1.84 to 1.48 | 2.62 to 2.08 | 4.94 to 3.94 | 7.56 to 6.13 | 14.20 to 12.18 |
+
+That is more than the model said from 1,000 rows on, and less at 128 and 320. Host time of a call 235 to 123 us at 8,192 rows, buffers 644 to 561 MB.
+Tiles of 8, 16 and 32 rows only, whose blocks fit more often on an SM, save 1 to 3% more at 128 and 320 rows, the same at 575 and 2.7% less at 1,000: not worth a second
+launch form. By the model a 24-row tile as a fifth height would save another 0.3% of both products at 8,192 rows and about 1% at 320 to 1,000. Not built.
 
 ### Copies and placement
 
@@ -537,6 +605,15 @@ in it. Not built, by estimates:
   placement](performance-engineering.md#code-placement).
 * **Load the gate in two halves of four instead of two and six** (`357fe4e3`). **Equal**, reverted.
 * **`log1p` for softplus.** **Adopted** for accuracy: [recipe][r-soft].
+* **Route the tokens on 8 blocks, not on one block each** (2027-01-01). **Adopted** together with the changes of the
+  [experts' launch](#experts), where the measurements are. Until now each token kept an
+  SM busy while it picked its experts: in node traces of 2026-12-22 to 24 the router ends 7 to 12 us after the first blocks of the shared
+  expert's first launch have found an SM. That launch has 72 blocks, so from 9 rows on not all of them found one. The last had to wait for the
+  router, and then the routed experts had to wait for them, because their launch needs all 80 SMs. In the same traces the shared expert's launch
+  still runs for 5 to 10 us a layer after the experts' has started at 12 and 16 rows, 14 at 32, and 0 to 3 at 6 and 8 (means of a run). Now 8 blocks route
+  four tokens each (more blocks above 32 rows), and the other 72 end as soon as they have stored their sums. All 384 threads of a block help to
+  pick, by counting how many experts come before theirs. Same bits in an emulator of
+  the launch on the CPU (more than 300 launches against the old kernel, among them equal scores and experts that are switched off).
 
 ## Dense projections
 
@@ -735,6 +812,26 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+  By prompt size the same run says more. 512 rows: +0.0021 [+0.0007, +0.0035] at prompts of 1,000 to 3,000 tokens, -0.0003 [-0.0014, +0.0008]
+  at 3,000 to 9,000. 1,024 rows: +0.0009 [-0.0002, +0.0020] and +0.0003. That is 15,500 and 22,700 tokens, too few to judge a size alone.
+* **A shorter halo, judged by prompt size** (`99fffee1` and the next commit; `HALO_STEP`, `HALO_MOST` in `target.py`). **Adopted:** at most 640 rows
+  (2027-01-01); output changes a little. Most of the rows that layers 20 to 39 run serve windows of windows: a row reads 127 rows back in each layer,
+  so what a row 640 before the end had after layer 20 reaches the last row over six layers' windows at least. All rows stay in the compressed KV,
+  which every one of these layers reads. Known text after prompts in one engine, 314,624, 365,696 and 391,424 tokens in the three arms, loss against the exact number of rows in nats a token
+  (95% intervals; limits set before the run: +0.002, first 64 tokens +0.010):
+
+  | rows kept in layers 20 to 39 | all | first 64 tokens | 330 to 1,150 rows | 1,160 to 3,000 | 3,000 to 9,000 | more than 9,000 | later turns of a chat | verdict |
+  |---|---|---|---|---|---|---|---|---|
+  | at most 1,024 rows | -0.0001 [-0.0002, +0.0001] | -0.0004 [-0.0009, +0.0000] | same rows | -0.0001 [-0.0004, +0.0001] | -0.0001 [-0.0004, +0.0003] | -0.0001 [-0.0004, +0.0002] | +0.0000 [-0.0002, +0.0003] | holds |
+  | at most 640 rows | +0.0001 [-0.0000, +0.0003] | +0.0006 [+0.0002, +0.0010] | +0.0004 [+0.0001, +0.0008] | +0.0000 [-0.0003, +0.0003] | +0.0000 [-0.0003, +0.0004] | -0.0000 [-0.0004, +0.0004] | +0.0002 [-0.0000, +0.0005] | holds |
+  | 128 + 24 rows a layer | +0.0012 [+0.0010, +0.0014] | +0.0029 [+0.0023, +0.0035] | +0.0011 [+0.0008, +0.0015] | +0.0010 [+0.0006, +0.0014] | +0.0013 [+0.0009, +0.0018] | +0.0010 [+0.0006, +0.0015] | +0.0016 [+0.0012, +0.0020] | fails |
+
+  Change of that difference with each turn of a chat: at most 1,024 rows +0.00004 [-0.00013, +0.00023], at most 640 rows +0.00001 [-0.00014,
+  +0.00017], 128 + 24 rows a layer +0.00010 [-0.00020, +0.00037]. First token of new rows behind a 20K chat, prompt by prompt in one server, ms, exact
+  / at most 1,024 rows / at most 640 rows: 450 rows 176 / 177 / 176, 800 rows 218 / 220 / 208, 1,045 rows 248 / 251 / 223, 1,500 rows 300 / 277 / 254,
+  2,400 rows 390 / 344 / 323, 4,000 rows 519 / 467 / 443, 8,300 rows 925 / 872 / 852, 16,000 rows 1458 / 1385 / 1349. Mean gain over 1,045 to 16,000
+  rows: at most 1,024 rows 38.1 ms (standard error 1.9), at most 640 rows 64.0 ms (standard error 2.5).
+
 * **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
   of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
@@ -758,6 +855,18 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   each rank waited for all queued work, and finished rounds lay uncollected. The numbers are now made on the GPU. One server by turns, four
   runs each: p99 252.0 (1.1) to 180.2 (0.2) ms, gaps above 200 ms from 2.8 to 0.3%, a trim's time on the host from 28 to 1.6 ms (median), and
   the whole test as long as before. Look for such copies with PyTorch's `torch.cuda.set_sync_debug_mode`.
+* **Pages for a reply as it grows, instead of its whole `max_tokens` at admission.** **Adopted** (2027-01-01).
+  Clients that leave `max_tokens` at the rest of the window take about a million tokens of the pool each for replies of some hundred
+  tokens: ten of them run, and the next waits. A request now gets its prompt and 16,384 tokens, then steps of 16,384. The rule that keeps
+  every reply able to finish (the banker's rule over the requests in their order, with the proof) is in
+  `families/deepseek_v4/cuda/reply_pages.py`. On the CPU, over a modelled GPU: the same launches in the same order as before where the pool
+  holds every claim; 400 random loads, two thirds with a host tier, over pools of 1.5 to 6 windows end without a failed reply, a row past its pages or a wait
+  without end. **Ruled out by reasoning:** moving a paused reply to host memory. The rule already lets the others finish without its
+  pages, and the copy would cost both ways. **Measured:** 13 agent chats of 100K to
+  250K tokens, five turns each, in one server that changed the rule by turns (six blocks each). Turns that waited over a second for pages: 90 of 390 (434 s in
+  all) with the whole claim, 0 of 390 in steps (15 s). First token 2.90 to 2.19 s on average, 95th percentile 10.6 to 2.0 s. Tokens/s +7.6% with a standard
+  error of 13.4: not shown. 99th percentile gap 207 to 185 ms. Four of the twelve blocks are slow on both sides, because chats lost their pages and were computed
+  again (92 to 96% cached instead of 99). With a pool cut until five replies had to pause, the longest pause was 1.1 s and every reply came out right.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
   700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
   the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not
@@ -821,7 +930,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
   446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
   -0.4% (0.7). At most one group runs between two rounds, as before.
-* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
+* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`, now `sum_experts`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
   a 20K chat, one server by turns, 59 pairs each, one standard error in brackets: 310 rows -3.25% (0.11), 1,010 -3.29% (0.20), 2,510 -4.11% (0.13), 8,010
   -3.52% (0.23). Loss against FP32 sums, nats a token with 95% intervals, limits set before: 250,236 forced tokens after 929 prompts -0.0006 [-0.0015,
   +0.0002], their first 64 tokens -0.0008 [-0.0024, +0.0008], 624,094 prompt tokens -0.0004 [-0.0021, +0.0014]; perplexity 4.555 to 4.552 and 8.778 to 8.775.
@@ -844,11 +953,14 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   for about 16% of the KV pool. Turns with fewer new rows gain nothing.
 * **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so
   at most 0.8 to 2.0% of a prompt. Copies chosen by the decode load might reach half of it.
-* **Send the first token before the bookkeeping at a prompt's end.** **Not pursued.** From the last layer to the token it takes 7 to 9 ms at every
-  chat length; about a third of that could move.
+* **Send the first token before the bookkeeping at a prompt's end.** **Not pursued.** From the last layer to the token it takes 7 to 9 ms at every chat length;
+  about a third of that could move. Looked at again on 2027-01-01 with a limit of 2 ms set before: the tables take 0.2 to 0.4 ms on the CPU and the calls that
+  keep the prompt's state 0.4 to 1. Once every point is taken, as in a server that has run for a while, a next turn's end also gives one up and copies it to
+  host memory: then the tables take 1 to 2.5 ms, and the end as a whole 15 to 17 there, where the processor makes the copy itself. They start right behind the
+  launch of the prompt's last layers, so the GPU should still be computing them. How often it is, and the time in a server, are not yet measured.
 * **Fill bypass by decoding replies instead of admitted requests.** **Not pursued.** First tokens would come 1 to 3% later in a simulation, the
   reason why widths 7 and 13 were refused.
-* **Prepare very long chats faster.** **Not pursued.** Only a chat's new messages are rendered and tokenized. The next turn takes
+* **Prepare very long chats faster.** **Not pursued** before 2027-01-01; then the parsing was ([host side](#host-side): "Parse only the new end"). Only a chat's new messages are rendered and tokenized. The next turn takes
   8 ms of CPU time at 56K tokens, 17 at 335K, 25 at 519K, of a first token after 240 ms or more.
 
 ## KV formats
@@ -912,6 +1024,58 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).
 * **Adopted: long chats stay in host memory longest** (2026-12-31). See [the next section](#which-chats-stay-in-host-memory).
+* **Four changes to the host work before a first token, in one server** (2027-01-01). **Adopted**: the next entries that name this one. Old and new code by turns, one request
+  at a time, every text new, 18 to 180 pairs a size; ids, state bytes, bodies and digests compared on every rank, none differed. ms, before / after:
+
+  | New tokens | 62 to 217 behind 8K | 1,000 | 4,400 | 16,000 | 64,000 | 62 behind 300K, counted first |
+  |---|---|---|---|---|---|---|
+  | prepare | 2.9 / 2.9 | 6.0 / 5.6 | 17.5 / 11.0 | 45.0 / 24.7 | 171.7 / 64.2 | 16.2 / 1.8 |
+  | queue | 0.6 / 0.6 | 0.5 / 0.5 | 0.5 / 0.6 | 0.6 / 0.7 | 1.1 / 1.1 | 3.8 / 4.9 |
+  | admission | 5.1 / 3.9 | 4.7 / 4.2 | 4.5 / 4.3 | 5.3 / 5.2 | 6.1 / 5.3 | 5.3 / 3.9 |
+  | delivery | 0.4 / 0.3 | 0.6 / 0.5 | 0.6 / 0.5 | 0.7 / 0.6 | 0.7 / 0.5 | 0.5 / 0.4 |
+
+  The rule fixed before the run would have rejected them together: no other stage may get longer, and at 300,000 tokens the queue takes 1.1 ms more. It judged a part: the same requests'
+  preparation is 14.4 ms shorter and their first token 16.7 ms sooner (standard error 5.8). Probably the queue is now the first to read the chat's tokens, which the parse before used to
+  bring into the processor's caches. At 16,000 and 64,000 tokens the prompts' GPU time scattered by 75 and 430 ms in so few pairs, so the first tokens there show nothing.
+* **A long message encoded in pieces, all at once.** **Adopted** (the four changes above). A message's text was encoded on one CPU core, 3.2 ms for each
+  1,000 tokens. Now a message of about 4,000 characters or more is cut behind line breaks into up to 8 parts. The ids are the same by the tokenizer's own rule
+  (`SegmentEncoder._splits_lines` has the proof): a line break always ends a pre-token when a visible character follows. Two independent checks, 1.2 million
+  random texts with 11 million cuts and every Unicode character behind a cut, gave the same ids. CPU ms of one message with the 1214 tokenizer, before / after,
+  on 8 busy cores (2027-01-01, averages of 10 to 60 new texts, standard errors up to 5% of the difference and 11 ms at the last size): 1,000 tokens 4.9 / 3.7,
+  4,400 17.6 / 8.2, 17,000 57 / 26, 70,000 220 / 87. Messages of up to 500 tokens stay whole: waking a thread costs as much there as it saves. They take less
+  than 0.01 ms longer than before. A text without such a line break stays whole too.
+* **Check the tokenizer by its parts.** **Adopted.** Whether a chat's next prompt may go on from the last one depends on the tokenizer's normalizer,
+  model type and post-processor. The check wrote the whole tokenizer out as JSON (6 MB) to read them, twice in the first chat request after a start.
+  Reading the three parts alone takes `App.prepare` of that request from 505 to 50 ms on the CPU, and the same check while a server starts from 0.28 to 0.04 s (2027-01-01).
+* **A slot's state copied and cleared in one launch.** **Adopted** (the four changes above). What a conversation goes on from is 47 tensors, 2.7 MB a GPU:
+  the window's 40 rings, the partial rows of the index layers and the Engram history. A resume copied them one by one, a new chat cleared 40 rings one by one.
+  PyTorch's `_foreach_copy_` and `_foreach_zero_` take all of them in one launch when they are bytes. On the CPU, with the real tables and small tensors
+  (2027-01-01, 80 requests a run): a resume makes 5 launches instead of 50 and takes 0.65 ms of calls instead of 0.94; a new chat 9 instead of 48.
+* **Look for the slot a cold prompt would evict only when that can matter.** **Adopted.** A next turn goes on in its chat's slot unless that loses more kept
+  tokens than a cold start. The comparison counted the chat that a cold start would evict, which takes a walk over all kept points, also when the turn loses
+  nothing. Now the walk runs only when the turn loses more than its own start. Same decisions. The tables of an admission with 16 full slots take
+  0.73 ms instead of 1.1 on the CPU (2027-01-01).
+* **Where a short first token spends its time outside the prompt's GPU work** (2027-01-01). Medians of 324 lone requests with 62 to 217 new tokens from a server's
+  log, which rounds to whole ms: prepare 3, queue 1, admission 5, from the GPU's end of the prompt to the chosen token 3, delivery 1; 13 ms together. Nothing on
+  the way polls or sleeps. Up to the engine's call, 62 new tokens behind a chat of 8,000 take about 4 ms on the CPU: connection and thread 0.7, headers 0.2,
+  parsing the body 0.4, the digest that finds the prepared prompt 0.4, template and encoding 1.2, the other checks and the reply's setup 0.7. The log's 5 ms of admission are not broken
+  down yet: with the real tables and small tensors on the CPU, placing a next turn takes 2.2 ms, half of it tables, the other half the calls that copy the chat's
+  state. With full slots it can also start the copy of an evicted chat to host memory. The only fixed wait is
+  the one for Python's lock in the next entry.
+* **The scheduler leaves Python's lock to the writing thread behind a first token.** **Adopted** (the four changes above)
+  for 0.1 ms, less than the 0.5 ms that runs without GPUs promised. The thread that writes a token
+  wakes when the scheduler hands it over, but the scheduler goes on with the next round and keeps Python's lock for its switch interval of 0.5 ms, more than once.
+  Now it sleeps 0.1 ms once, behind a reply's first token only. From the token taken to its bytes written, real HTTP server and scheduler, no GPU, 200 requests a
+  run: median 0.72 to 0.17 ms, mean 0.77 to 0.20 (standard errors 0.01 to 0.03). The scheduler gives up 0.11 to 0.17 ms a reply for it.
+* **Parse only the new end of a long chat's body.** **Adopted** (the four changes above). A client sends its whole chat with each turn, and twice
+  where it counts the prompt first. Now the server keeps the parsed messages of 8 long chats, as far as they stay below 32 MiB together, each bracket counted as
+  64 bytes. Without that limit eight bodies of tiny values held up to 1.9 GB, and a full garbage collection with them stopped the server for 1.8 s; with it 0.4
+  GB and 0.04 s. Eight ordinary chats of 1.3 MB hold about 35 MB, and collections took 20 ms in 480 turns instead of 236, since fewer objects are made. A body
+  whose messages start with the bytes of a kept chat takes them over, and only the rest is parsed; the digest that finds a prepared prompt goes on from the kept
+  one too. A body of 1.25 MB, 300,000 tokens, took 8 ms to parse and 5 to digest, more than the limit of 10 ms set before. Time of `prepare` for a 50-token turn
+  there, counted first, through the real HTTP server without GPUs: 18.6 to 4.6 ms (standard error 0.1, 16 pairs, 2027-01-01). A chat's first body there takes
+  0.5 ms longer than before. Below 128 KiB, about 30,000 tokens, nothing is kept: it would save less than 1 ms. Past 10,000 brackets, which a chat with many
+  tool calls reaches, the check for deep nesting walks the whole text and takes 22 ms of its own at 1.7 MB; the new end alone stays below that.
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round

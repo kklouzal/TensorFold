@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING
 
 import torch
 
-from .collectives import Collectives, PendingSum
+from .collectives import EXPERT_SCALE, Collectives, PendingSum
 from .engram import shared_bytes
 from .weights import WORLD, ETP, Geometry, Weights
 
@@ -82,13 +82,18 @@ DRAFT_TAP_LAYERS = (37, 38, 39)
 # that layer's own (written from every row's input), so a prompt row passes them only for what is read at the next position
 # the slot's state must serve: the last row's logits, the drafter's taps (the last 128 rows before layers 37-39) and each
 # layer's window ring. A row reads the 127 rows before it in every layer, so the last layer needs the last 128 rows, and
-# each layer before it 127 more (``prompt_rows``). DeepSeek runs the last 128 in all of them ("Decoder SWA Bounded
-# Replay", DeepSeek-V4.1 report, 2.2), which reads incomplete windows: measured here, 0.18% more perplexity over the
-# first 512 tokens after a prompt. Rows are dropped where a layer selects its own keys (DECODER_TRIMS), so that no
-# selection of the dropped rows is left over, and only TRIM_MIN or more at a time.
+# each layer before it 127 more, 2,541 in layer 20. The last layer runs 128 rows, each one before it HALO_STEP more, none more
+# than HALO_MOST (``prompt_rows``). With less than 127 and 2,541 the first rows that a layer runs read incomplete windows: what
+# the rows before them had from layer 20 on is missing. The last row could read it only through the windows of several layers;
+# it still reads every row's compressed KV, which layer 20 stores. DeepSeek runs the last 128 rows in all these layers ("Decoder
+# SWA Bounded Replay", DeepSeek-V4.1 report, 2.2): measured here, 0.18% more perplexity over the first 512 tokens after a prompt.
+# Rows are dropped where a layer selects its own keys (DECODER_TRIMS), so that no selection of the dropped rows is left over, and
+# only TRIM_MIN or more at a time. The last of these layers must run 191 rows at least: a chunk of up to 64 rows runs whole and
+# reads whole windows, 127 rows of the chunk before it.
 DECODER_FIRST = 20
 DECODER_TRIMS = (20, 24, 28, 32, 36)
 TRIM_MIN = 128
+HALO_STEP, HALO_MOST = 127, 640
 
 
 @dataclass(frozen=True)
@@ -96,7 +101,7 @@ class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
     ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
     above 56 tokens). Cross-rank sums of row partials are FP16 reduce-scatters (``Collectives.scatter_sum``,
-    ``scatter_sum_pair``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
+    ``sum_experts``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
     projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
 
     tokens: int
@@ -150,6 +155,7 @@ class Step:
     expert_prefill_phase: int | None = None   # eager sampled phase for sequence/vision routing (0 prefill, 1 decode)
     round_w576_routed: torch.Tensor | None = None  # experimental graph scalar: 1 stock local FP16, 0 retain FP32
     window_from: int = 0         # the first position whose window row the decoder layers may read (``prompt_rows``)
+    gap: bool = False            # the chunk before left rows out of the decoder layers: their rings lack those rows
     kv_stored: bool = False      # a trimmed chunk: ``Target._trim`` stored its compressed KV
 
 
@@ -178,13 +184,14 @@ def unit_rows(tokens: int, after: int | None, units: int) -> list[int]:
 
 
 def _needed(layer: int, layers: int) -> int:
-    return 128 + 127 * (layers - 1 - layer)
+    """The last rows before a position whose state must serve that ``layer`` runs (``HALO_STEP``, ``HALO_MOST``)."""
+    return min(128 + HALO_STEP * (layers - 1 - layer), HALO_MOST)
 
 
 def window_from(layer: int, end: int, rows: int, after: int, layers: int) -> int:
     """The first position whose window row a chunk's last ``rows`` rows (up to position ``end``) may read from decoder layer
-    ``layer`` on: the first one needed, or the chunk's own first row if that comes earlier. The ring's rows below it
-    were left out by the chunks before (0: none is within these rows' windows)."""
+    ``layer`` on, where this chunk or the one before left rows out: the first one needed, or the first of these rows if that
+    comes earlier. The ring's rows below it were left out (0: none is within these rows' windows)."""
     first = min(end + after - _needed(layer, layers), end - rows)
     return max(0, first) if first > end - rows - 127 else 0
 
@@ -229,8 +236,7 @@ class Pool:
         self.free += reversed(self.owned.pop(slot, []))
 
     def reset_ring(self, slot: int) -> None:
-        for ring in self.rings:
-            ring[slot].zero_()
+        torch._foreach_zero_([ring[slot] for ring in self.rings])     # one launch
 
 
 ENGRAM_WIDTH = 24 * 256             # FP16 values of a row's Engram lookups
@@ -381,11 +387,12 @@ class Target:
         return rms_norm(x, weight, self.g.eps)
 
     @staticmethod
-    def _linear(x, weight):
+    def _linear(x, weight, out=None):
+        """FP16 x @ weight^T: new rows, or ``out`` (more than ``ROWS_BAND`` rows)."""
         from providerone.cuda.sm70.ds41_dense import Group
         if isinstance(weight, Group):
-            return weight(x)[0]
-        return torch.matmul(x, weight.t())
+            return (weight(x) if out is None else weight.gemm(x, [out]))[0]
+        return torch.matmul(x, weight.t(), out=out)
 
     @staticmethod
     def _fp32_linear(x, *weights, shifts=(), tokens=None):
@@ -921,11 +928,16 @@ class Target:
                                            shared=shared_out, round_routed=round_routed)
             return self._branch_sum(send)
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
-            # (fp32: the routed rows unrounded; the sum's launch adds the shared expert's and rounds once)
+            # The shared expert's rows lie in what will cross the links, and one launch adds each row's routes to them,
+            # rounded once (fp32: the routes' sum is not rounded before).
             fp32 = (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
                     and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens)
-            out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32=fp32)
+            send = x.new_empty(x.shape) if shard is None else shard.send(x.shape[1], x.device)
+            rows = send[:x.shape[0]]
+            self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down, rows)
+            lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down, ly.gate_up_type,
+                                ly.down_type, ly.down_left, self.lattice, rows, scale=EXPERT_SCALE, fp32=fp32)
+            return self.c.sum_experts(send, shard)
         elif added:
             terms, weights = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_place, self.w.group,
                                                          *ly.exp_banks, ly.gate_up_type, ly.down_type, ly.down_left)
@@ -941,8 +953,6 @@ class Target:
             main.wait_stream(side)
         else:
             shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-        if shard is not None:
-            return self.c.scatter_sum_pair(out, shared_out, shard)
         # Above the rows band only prompts: their partials cross NCCL in FP16, as attention's do.
         return (self.c.sum_parts_pair if x.shape[0] > ROWS_BAND else self._branch_sum)(out, shared_out)
 
@@ -1167,7 +1177,10 @@ class Target:
                     if left < step.positions.shape[0]:
                         hidden, inputs, attn_mix = self._trim(st, ly, hidden, inputs, attn_mix, left)
                         shared, shard = st["shared"], st["shard"]
-                    step = st["step"] = replace(st["step"], window_from=window_from(i, end, left, st["after"], len(layers)))
+                    # Without a row left out the rings hold every row before these, needed or not.
+                    step = st["step"]
+                    step = st["step"] = replace(step, window_from=window_from(i, end, left, st["after"], len(layers))
+                                                if st["skipped"] or step.gap else 0)
                     moe_step = for_moe(step)
                 if hidden is not None:
                     table = self.compressed_rope if ly.ratio else self.window_rope

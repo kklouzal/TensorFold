@@ -40,7 +40,8 @@ struct Args {
   int32_t* count;          // [3]: units, and the tickets handed out for gate / up tiles and down items
   int32_t* done;           // [kMaxRoutes]: a unit's finished gate / up blocks
   uint32_t* tiles;         // [kMaxRoutes][kBlocks]: finished tiles, 8 a block and launch, never reset; 0 before the first
-  uint64_t* word;          // the launches' meeting (ds41_meeting.cuh)
+  uint64_t* arrived;       // [kThreads / 32]: arrivals of a CTA's warp; never reset, 0 before the first launch
+  uint64_t* word;          // finished tasks of what comes before the tiles; the same
   uint4* xq;               // [kMaxTokens][10][2][16]: INT8 activations, 16 groups' low halves, then their high ones
   float* xd;               // [kMaxTokens][160]: their scales / 8
   float* projection;       // [kMaxRoutes][kBlocks][2][kBlockRows]: gate and up sums
@@ -48,7 +49,7 @@ struct Args {
   float* down_d;           // [kMaxRoutes][kScaleStride]: their scales / 8
 };
 
-// gate_type (gate and up) and down_type: ggml 16, 17 or 29. The launch's blocks wait for each other: nothing that waits
+// gate_type (gate and up) and down_type: ggml 16, 17 or 29. The launch's blocks wait for work of each other: nothing that waits
 // for this launch, and no other launch whose blocks wait, may be running on the GPU.
 constexpr int kThreads = 384, kRegisters = 168, kMaxShared = 81920;  // of a block; one block runs on every SM
 cudaError_t launch(const Args& args, int gate_type, int down_type, cudaStream_t stream);

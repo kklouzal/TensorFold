@@ -222,7 +222,7 @@ def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):
 @pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
 @pytest.mark.parametrize("tokens", (100, 577))
 def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tokens, routed_dtype):
-    """sum_parts_pair and scatter_sum_pair of eight ranks, NCCL played by NumPy (an FP16 rounding at each of seven
+    """sum_parts_pair and sum_experts of eight ranks, NCCL played by NumPy (an FP16 rounding at each of seven
     hops). Against the exact sums: every rank gets its rows; running sums of 200,000 whose total fits FP16 do not
     overflow; the error is that of fifteen FP16 roundings, or 2**-22 each below 2**-11; a total beyond FP16 is
     infinite."""
@@ -267,7 +267,9 @@ def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tok
 
     def run(rank):
         if tokens >= 576:
-            return c.scatter_sum_pair(routed[rank], shared[rank], shards[rank])
+            send = shards[rank].send(dims, "cpu")         # as the experts' last launch fills it
+            send[:tokens] = (routed[rank].float() + shared[rank].float()) * C.EXPERT_SCALE
+            return c.sum_experts(send, shards[rank])
         return c.sum_parts_pair(routed[rank].half(), shared[rank])
 
     if tokens < 576:
