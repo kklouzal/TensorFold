@@ -372,7 +372,8 @@ beside the router and the routed experts. The routed experts are the largest par
   all: one block that got its SM late, because the shared expert's first launch still held it, kept the other 79 waiting. Now the blocks take
   the parts in the order in which they arrive and wait for finished parts, so a late block finds the work done. This saves at most the time
   between the first and the last SM that the shared expert frees. Most of the wait itself had another cause, the [router](#router).
-  Same bits in an emulator of the launch on the CPU, also with up to 74 blocks that arrive after everything was ready.
+  Same bits in an emulator of the launch on the CPU, also with up to 78 blocks that arrive after everything was ready and with threads
+  that fall behind the others.
 * **Two ideas for the same wait that are only in the bench so far** (2027-01-01). **Open.** A router with 80 registers a thread for up to 16 rows, so
   that the shared expert's first blocks find room beside it on the same SM: on paper up to 5 us a layer at 6 rows, if the GPU does place the
   blocks of two kernels on one SM here. And 8 to 16 of the experts' blocks that leave before the last tiles, so that the shared expert's last launch
@@ -478,7 +479,7 @@ in it. Not built, by estimates:
   had to wait for them, because their launch needs all 80 SMs. In node traces of 2026-12-22 to 24 the two overlap by 6 to 9 us a layer at 12 and 16
   rows, 14 at 32, and below 1 us in two of three runs at 6 and 8 rows. Now 8 blocks route four tokens each (more blocks above 32 rows), and the other 72
   end as soon as they have stored their sums. All 384 threads of a block help to pick, by counting how many experts come before theirs, so four
-  tokens take about as long as one did. By the traces this saves about 5 us a layer at 12 and 16 rows, 8 to 10 at 32 and 1 up to 8 rows. Same bits
+  tokens take about as long as one did. By the traces this should save about 5 us a layer at 12 and 16 rows, 8 to 10 at 32 and 1 up to 8 rows. Same bits
   in an emulator of the launch on the CPU (185 launches against the old kernel, among them equal scores and experts that are
   switched off).
 
