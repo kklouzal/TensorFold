@@ -167,7 +167,10 @@ parts.
   * *What could cost time in whole rounds and does not show alone.* More code in all: a server that changes between steps of up to 12 rows and larger ones keeps two sets of kernels in the instruction caches. And the
     order of loads: the new kernel asks for its weights when it has sent the second hop, the first one right behind its first lines. In the transition of whole residuals a similar change (`c045b43d`) won alone at every
     row count and then lost in whole rounds at 16 rows and 4 streams; at 3 and 6 rows it won there too.
-  * *Checked on eight emulated GPUs:* under way; 1 to 4 and 61 to 64 rows have passed, with the same bits as the first kernel in every form.
+  * *Checked on eight emulated GPUs* (a CPU runs the kernel sources as they are). The row counts 1 to 24 and 61 to 64, in chains of 1 to 7 launches of all forms, Engram layers also at the first launch and behind a tap, plain sums in the
+    same mailbox in between: the kernels here, the first one, and some GPUs of each in one chain give the same bits; a token's bits do not depend on the rows beside it, so both kernels agree; the errors against FP64
+    are as before (residual 4e-7). At some row counts also GPUs of unequal speed, lines that come very late or newest first, a GPU that stands still for a while, and a new communicator over the GPU's old words. Where
+    one GPU leaves out a launch (seven cases, among them the launch with the gates) every wait ends by the abort. Five faults put in on purpose, four of them in the gates' exchange, were all found. On GPUs this form has not yet run.
   * *Found while it was checked.* The last CTA of a launch raised the mailbox's generations after the others had counted, but without an acquire, so by the PTX memory model its stores were not ordered behind their
     loads; no wrong result was seen. The words of the partial dots carried the communicator's launch number, which starts again with a new communicator: with the GPU's old words that gave wrong rows without an error on
     the emulator. They carry the number of the GPU's own counter now.
