@@ -46,7 +46,8 @@ def layer_and_owner():
         p.pack(torch.from_numpy(raw).cuda(), 13, 0)
         return p
 
-    sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch)
+    sh_gu = dense.Group([planes(SHARED, HIDDEN, _q5k_rows(rng, SHARED, HIDDEN)) for _ in range(2)], scratch,
+                        joined=True)
     sh_down = dense.Group([planes(HIDDEN, SHARED, _q5k_rows(rng, HIDDEN, 512))], scratch)
     ext = em.extension()
     down = torch.empty((LOCAL, HIDDEN, ext.compact_down_row_bytes(16)), dtype=torch.uint8)

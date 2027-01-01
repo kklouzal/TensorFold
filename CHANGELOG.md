@@ -32,7 +32,8 @@ Newest first within each part.
   longest pauses stay. [Prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
 - **DeepSeek-V4.1 on V100: prompts are computed faster.** The attention of a prompt takes 23 to 49% less time: it rounds each stored key's eight possible values once
   instead of every value by itself. And the step that carries a prompt's rows from one layer to the next takes 42 to 49% less: eight rows share one read of its weights.
-  Each is about 4% of a long prompt. Same results bit for bit.
+  Each is about 4% of a long prompt, bit for bit as before. The shared expert's first two products run as one, about 1% more; its last bits change at some sizes, without
+  a loss on 874,000 tokens of known texts.
 - **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
   turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
 - **DeepSeek-V4.1 on V100: prompts of more than 80 new tokens take 3 to 4% less GPU time.** The sums of their layers now cross the links between the GPUs in FP16, half
