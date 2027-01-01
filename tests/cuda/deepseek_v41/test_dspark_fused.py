@@ -175,7 +175,7 @@ def test_context_rows_follow_the_oracle(heads, rows):
     head.comm.others = torch.stack([ref.linear(taps, o) for o in others])
     try:
         with torch.inference_mode():
-            head.store_context(slots, taps, positions, padding=scratch)
+            head.store_context(slots, head.project(taps), positions, padding=scratch)
     finally:
         head.comm.others = None
     at = torch.where(slots == 2, scratch[1], positions % dw.RING)
@@ -185,6 +185,52 @@ def test_context_rows_follow_the_oracle(heads, rows):
     written = torch.zeros(head.ring.shape[0], dw.RING, dtype=torch.bool, device="cuda")
     written[slots, at] = True
     assert (head.ring.permute(0, 2, 1, 3)[~written] == 3.0).all()
+
+
+@pytest.mark.parametrize("rows", [2, 6, 13, 40])
+def test_context_rows_made_beside_other_work_are_the_same_bits(heads, rows):
+    """A verify frame's order in a captured graph: the projection on a second stream beside other launches, the gather and
+    the rows there after another fork, beside a product of the other Scratch."""
+    head, _ = heads
+    table, slots, starts, beside = embeds(0), int64(3), int64(4096), head.packed.stages[0].shared_in
+    fill(head, 3, 4096, 0)
+    owners, positions = torch.arange(rows, device="cuda") % 3, 100000 + torch.arange(rows, device="cuda")
+    padding, side = (2, torch.arange(rows, device="cuda")), torch.cuda.Stream()
+    taps = torch.empty(rows, 3 * dw.HIDDEN, dtype=torch.float16, device="cuda")
+
+    def draw(seed):
+        taps.copy_(torch.randn(taps.shape, generator=torch.Generator("cuda").manual_seed(seed), device="cuda") * 0.1)
+
+    def frame(forked):
+        main = torch.cuda.current_stream()
+        on = side if forked else main
+        on.wait_stream(main)
+        with torch.cuda.stream(on):
+            part = head.project(taps)
+        drafts = head.draft_rows(table, slots, starts)
+        on.wait_stream(main)
+        with torch.cuda.stream(on):
+            head.store_context(owners, part, positions, padding=padding)
+        product = beside(table)
+        main.wait_stream(on)
+        return *drafts, *product
+
+    with torch.inference_mode():
+        draw(0)
+        frame(True)
+        torch.cuda.synchronize()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph):
+            got = frame(True)
+        for seed in range(1, 4):
+            draw(seed)
+            head.ring[:3] = 3.0
+            graph.replay()
+            ring, got_now = head.ring.clone(), [x.clone() for x in got]
+            head.ring[:3] = 3.0
+            want = frame(False)
+            assert torch.equal(ring, head.ring) and not torch.equal(ring[0], torch.full_like(ring[0], 3.0))
+            assert all(torch.equal(a, b) for a, b in zip(got_now, want, strict=True))
 
 
 def test_a_captured_draft_follows_its_operands(heads):
@@ -239,7 +285,7 @@ def bench(path):
             rows.append({"requests": requests, "draft_us": timed(lambda: head.draft_rows(table, slots, starts)),
                          "attention_us": timed(lambda: head._attention(stage, planes, table, slots, starts)),
                          "experts_us": timed(lambda: head._experts(planes, table)),
-                         "context_us": timed(lambda: head.store_context(owners, taps, at)),
+                         "context_us": timed(lambda: head.store_context(owners, head.project(taps), at)),
                          "MiB": round(torch.cuda.memory_allocated() / 2**20)})
             print(rows[-1], flush=True)
     with open(path, "w") as f:

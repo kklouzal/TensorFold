@@ -80,11 +80,12 @@ def owners(device):
             return step
 
         @staticmethod
-        def layers_with_draft_taps(step, stop, tap_rows, out):
+        def layers_with_draft_taps(step, stop, tap_rows, out, beside):
             assert stop == Target.units
             assert step.qsl.numel() == step.num_reqs + 1
             values = (step.ids + step.positions).half()
             out.copy_(values.index_select(0, tap_rows)[:, None].expand_as(out))
+            beside()
 
         @staticmethod
         def end(step, tap_rows, out=None):
@@ -133,10 +134,14 @@ def owners(device):
             tokens = project(embed(anchors)).long() + torch.arange(1, depth + 1, device=device)
             return tokens, torch.zeros(tokens.shape, device=device)
 
-        def insert_context(self, owners, out, pos, *, padding):
+        @staticmethod
+        def project(taps):
+            return 2 * taps[:, :1]
+
+        def store_context(self, owners, part, pos, *, padding):
             slot, rows = padding
             destinations = torch.where(owners == slot, rows, pos % 256)
-            self.ring[owners, 0, destinations, 0] = out[:, 0]
+            self.ring[owners, 0, destinations, 0] = part[:, 0] / 2
             self.rotary[owners, destinations] = pos
 
     def gather(packet, out):
