@@ -144,7 +144,7 @@ class _Forward:
 
         table = draw(1000, 2)
         t.hash_state, t.hc_pre0 = Hashes(), draw(1, 4).float()
-        t.embed = lambda ids, transition: table[ids]
+        t.embed = lambda ids: table[ids]
         t._linear = lambda rows, head: rows
         t.moe = lambda ly, x, *_: (x * 7 + ly.index) % PRIME
         t._store_kv = lambda ly, x, step, *_: self.stored.extend(zip(step.positions.tolist(), x.tolist(), strict=True))

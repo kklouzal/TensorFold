@@ -108,6 +108,7 @@ def int64(*values):
 @pytest.mark.parametrize("anchor,seed", [(4096, 1), (130, 2), (40, 3), (20000, 4), (700000, 5)])
 def test_a_stage_follows_the_oracle(heads, anchor, seed):
     from providerone.cuda.sm70 import ds41_hc
+    from providerone.families.deepseek_v4.cuda.dspark_fused import WholeResidual
 
     head, w = heads
     slot, table = seed, embeds(seed)
@@ -118,16 +119,17 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
         flips = 0
         for s, k, plain, window in zip(head.w.stages, head.w.packed.stages, w.stages, windows, strict=True):
             out, next_pre, keys = ref.stage(w, plain, hidden, pre, positions, window, valid)
-            got = hidden.contiguous().clone()
+            residual = WholeResidual(table, head.meeting)
+            got = residual.hidden
             if plain.index:     # the oracle's state: nothing left to add
+                got.copy_(hidden)
                 p = pre.double() - 1e-6
-                boundary = None, torch.cat((torch.log(p / (1 - p)), p.new_zeros(dw.BLOCK, 20)), 1).float()
+                residual.mix = torch.cat((torch.log(p / (1 - p)), p.new_zeros(dw.BLOCK, 20)), 1).float()
             else:
-                boundary = table, None
                 got.fill_(float("nan"))
-            boundary = head.stage(s, k, got, boundary, int64(slot), int64(anchor))
-            final, _ = ds41_hc.transition(got, *boundary, head.w.norm, head.meeting)
-            got_pre = ds41_hc.mixes(boundary[1])[0]
+            y = head.stage(s, k, residual, None if plain.index else table, int64(slot), int64(anchor))
+            final = residual.transition(y, head.w.norm)
+            got_pre = ds41_hc.mixes(residual.mix)[0]
             error = (got - out).flatten(1).norm(dim=1) / (out - hidden).flatten(1).norm(dim=1)
             print(f"\nstage {plain.index} p={anchor}: {[f'{v:.1e}' for v in error.tolist()]}; "
                   f"pre-mix {[f'{v:.1e}' for v in rel(got_pre, next_pre).tolist()]}")
@@ -142,6 +144,12 @@ def test_a_stage_follows_the_oracle(heads, anchor, seed):
         assert flips <= 5
 
 
+def results(drafted):
+    """``Forward.draft_rows``' tensors."""
+    rows, confidence = drafted
+    return rows, *confidence.values()
+
+
 def test_a_request_is_independent_of_the_others(heads):
     head, _ = heads
     anchors = [4096, 130, 40, 20000, 700000, 128, 1, 5000, 129, 64, 900, 901, 902, 903, 904]
@@ -150,10 +158,10 @@ def test_a_request_is_independent_of_the_others(heads):
     table = torch.cat([embeds(i) for i in range(len(anchors))])
     slots, starts = torch.arange(len(anchors), device="cuda"), int64(*anchors)
     with torch.inference_mode():
-        whole = head.draft_rows(table, slots, starts)
+        whole = results(head.draft_rows(table, slots, starts))
         for first, last in ((0, 1), (3, 5), (2, 10), (14, 15)):
             rows = slice(first * dw.BLOCK, last * dw.BLOCK)
-            part = head.draft_rows(table[rows].contiguous(), slots[first:last], starts[first:last])
+            part = results(head.draft_rows(table[rows].contiguous(), slots[first:last], starts[first:last]))
             for a, b in zip(part, whole):
                 assert torch.equal(a, b[rows])
 
@@ -203,7 +211,7 @@ def test_a_captured_draft_follows_its_operands(heads):
             for i, anchor in enumerate(starts.tolist()):
                 fill(head, i, anchor, 10 * turn + i)
             graph.replay()
-            for a, b in zip(out, head.draft_rows(table, slots, starts)):
+            for a, b in zip(results(out), results(head.draft_rows(table, slots, starts))):
                 assert torch.equal(a, b)
 
 

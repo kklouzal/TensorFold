@@ -155,6 +155,21 @@ def worker(rank, world, port, replays, timings):
                     check(f"B{requests} D{steps} keyed={keyed} confident={confident}", tokens, scores, base, anchors,
                           noise if keyed else None, residual, pre)
 
+    # The residual's part of the confidences as the sums that ds41_hc_quarter leaves: any split of the columns will do.
+    for requests, steps in ((1, 5), (3, 2), (12, 5)):
+        base, anchors, noise, residual, pre = inputs(requests, 70 + requests)
+        plain, tokens = (torch.empty((requests, steps), dtype=torch.int64, device="cuda") for _ in range(2))
+        drafter.draft(shard(base), anchors, plain, noise=noise)
+        rows = torch.einsum("rsd,rs->rd", residual.double(), pre.double()) * confidence[0, :HIDDEN].double()
+        sums = torch.stack([part.sum(1) for part in rows.tensor_split(22, 1)], 1).float().contiguous()
+        steady = torch.empty((requests, steps), device="cuda")
+        scores = drafter.draft(shard(base), anchors, tokens, noise=noise, sums=sums, steady=steady)
+        if not torch.equal(plain, tokens):
+            errors.append(f"B{requests}: the confidences' sums moved a token")
+        check(f"B{requests} D{steps} sums", tokens, scores, base, anchors, noise, residual, pre)
+        if not torch.equal(steady[:, 0], scores[:, 0]):
+            errors.append(f"B{requests} D{steps}: the first step's steady confidence is another one")
+
     # What rejection sampling reads: the scores without their noise, and the confidences no draft moves; the tokens stay.
     for requests in (1, 4, 16):
         base, anchors, noise, residual, pre = inputs(requests, 40 + requests)

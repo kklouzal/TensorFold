@@ -71,7 +71,8 @@ def boundary(rows, seed):
 
 
 def embeddings(c, rank, rows):
-    """``Target.embed`` of ids that five ranks own and one that none does: rows for the transition to sum, and summed."""
+    """The embeddings of ids that five ranks own and one that none does: ``Target.embed_terms`` for the transition to sum,
+    and ``Target.embed``, summed."""
     from types import SimpleNamespace
 
     import numpy as np
@@ -80,10 +81,10 @@ def embeddings(c, rank, rows):
     from providerone.families.deepseek_v4.cuda.target import Target
 
     table = torch.from_numpy(_q5k_rows(np.random.default_rng(rank), 50, 5120)).cuda()
-    target = SimpleNamespace(c=c, g=SimpleNamespace(hidden=5120), native_hc=True,
-                             w=SimpleNamespace(embed=table, embed_first=50 * rank))
+    target = Target.__new__(Target)
+    target.c, target.g, target.w = c, SimpleNamespace(hidden=5120), SimpleNamespace(embed=table, embed_first=50 * rank)
     ids = torch.tensor([10, 399, 400, 120, 61, 260], device="cuda")[:rows]
-    return Target.embed(target, ids, transition=True), Target.embed(target, ids)
+    return c.pending(target.embed_terms(ids)), target.embed(ids)
 
 
 def check(c, rank):

@@ -362,7 +362,7 @@ def test_cold_prompts_keep_their_operands_when_they_are_sharded(monkeypatch, tok
     t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=7, layers=[None] * 40)
     t.slots, t.engram_trace, t.native_hc = 3, None, False
     t.hash_state = type("Hashes", (), {"__call__": lambda *_: None, "commit_all": lambda *_: None})()
-    t.embed = lambda ids, transition: torch.arange(2 * len(ids)).view(-1, 2)
+    t.embed = lambda ids: torch.arange(2 * len(ids)).view(-1, 2)
     t.hc_pre0, t.rotor_cache = torch.eye(1, 4), object()
     t.pool = SimpleNamespace(layout=SimpleNamespace(block_size=64))
     step = replace(_step(tokens), positions=torch.arange(first, first + tokens),

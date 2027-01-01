@@ -189,7 +189,7 @@ def _run(t, stops):
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
     st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
-          "half": None, "next": 0, "result": None,
+          "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [6] * len(t.w.layers)}
     for stop in stops:
         t.layers(st, stop)
@@ -222,7 +222,7 @@ def test_marks_time_each_unit(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
     st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
-          "mix": None, "half": None, "next": 0, "result": None,
+          "mix": None, "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [2] * 2}
     marks = []
     t.layers(st, 1, marks)
@@ -348,7 +348,7 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
     t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
     t.scratch = object()
-    t.c = SimpleNamespace(gather=lambda x: x, world=object())
+    t.c = SimpleNamespace(gather_rank_major=lambda x: x[None], world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
@@ -688,12 +688,12 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_index_scan, ds41_index_scores,
+    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores,
                                       ds41_lattice_moe, ds41_pool_scores, ds41_route, ds41_sparse_attention,
                                       onecat_ds41)
     from providerone.families.deepseek_v4.cuda import engine as E
     from providerone.families.deepseek_v4.cuda.kernels import attention_ops
-    for module in (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+    for module in (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
                    ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
     monkeypatch.setattr(attention_ops, "warm_rank_in_blocks", lambda device: None)

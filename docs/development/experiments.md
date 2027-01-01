@@ -143,8 +143,8 @@ parts.
 
 ### Open
 
-* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2026-12-31): the kernel and its test are
-  written, no time was measured yet, and the product does not use it.
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2027-01-01): decode and verify steps of up to 64
+  rows use it in this source, and its kernel passed its rule on the GPUs. Whole rounds and the loss are not yet measured; both decide.
   * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
     launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
     A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
@@ -152,20 +152,30 @@ parts.
   * *The form.* After the second hop each GPU has the sum of its own 1,280 columns. It updates these at once, and the third hop carries the collapsed columns and their squares
     in place of the sum: same lines, same bytes. Every GPU then only normalizes the whole row. A quarter of the residual, a quarter of the matrix. The dot products and the
     residual's squares become four partial sums, a 128-byte line a row, which the next transition adds up before it solves its mixes.
-  * *Who else reads whole residual rows in a decode round.* Two Engram gates: a dot product and a square for each stream, 8 numbers a row, one exchange each. The
-    drafter's taps at the last three layers: a mean over the streams, one gather. About 25 to 30 us a round together (estimated from the gathers' times). Router, query and
-    heads read the normalized row, which stays whole. Nothing of the residual outlives a round. Steps of more than 64 rows would keep the present form.
-  * *Bound.* On paper 1.7, 2.0, 3.3, 4.5 and 7 us a transition at 3, 6, 12, 16 and 32 rows; with 78 such transitions a round and less the exchanges, at most 1.1% of a round
-    at 1 stream, 1.2 to 1.8% at 2 to 4 and 2% at 8. A more cautious reading of the same marks gives 0.4 to 0.6% at 1 stream and 1.3% at 2 to 4. Both are estimates.
-  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. Eight GPUs emulated on a CPU, 1 to 64 rows, two or three transitions against FP64: the normalized rows are as near as the present
-    ones (rms error 2.9e-4, the rounding of FP16), the residual's error falls from 2e-4 to 8e-8, or to
-    3e-7 after six transitions if reciprocals and exponentials are as far off as the instruction set allows. The bits change, so the model's loss needs a check before adoption.
-  * *Rule.* It goes on only if it saves at least 1.5 us a transition at 6 and at 16 rows, timed behind cold weights on eight GPUs, loses more than 0.2 us at no row
-    count up to 32, repeats its bits and ends 41 transitions as near to FP64 as the present form (at most 1.1 times its error). Another change of the present form that is being
-    tried, its sums' loads sent together, saved 0.8 us at 6 rows and 2.0 at 16 in the same bench. It is timed beside both, because part of the two gains may be the same.
-  * *Cheaper forms, on paper.* Send only the finished row while every GPU keeps the whole residual: impossible, the others need the sum to update theirs. Keep the whole
-    residual everywhere and split only the 24 dot products over the four GPUs: some 0.9 us at 6 rows and 1.3 at 16, half the gain, but only the format of the mixes changes. That is the
-    form to try if the quarters fail or their integration costs too much.
+  * *The kernel, measured* (eight V100s, 2026-12-31, the two forms and a copy of each by turns in CUDA graphs, each launch behind reads that leave the L2 cache cold, mean of two
+    kinds of operands; standard errors at most 0.05 us):
+
+    | Rows | 1 | 3 | 6 | 8 | 12 | 16 | 24 | 32 |
+    |---|---|---|---|---|---|---|---|---|
+    | whole residual, us | 17.4 | 19.3 | 23.3 | 25.9 | 30.6 | 36.3 | 45.9 | 53.2 |
+    | shared, us less | 1.07 | 2.52 | 5.23 | 7.01 | 8.30 | 10.61 | 13.03 | 10.95 |
+
+    Where one GPU of a half starts late it is 3.0, 4.5 and 9.1 us less at 3, 6 and 16 rows. The rule, fixed before the run, asked for 1.5 us at 6 and at 16 rows and no count that loses 0.2.
+    Another order of the sum's loads in the whole form saved 1.8 us at 1 row and 1.7 to 3.0 at 3 to 24 in the same run: more than the shared form at 1 row, less at all others. The shared form
+    with that order too: not tried.
+  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. After 41 transitions on the GPUs the normalized rows are as near to FP64 as with whole residuals (rms error 2.9e-4, the
+    rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change, so the model's loss needs a check.
+  * *Who else read whole residual rows.* Two Engram layers' gates: now part of the transition before the layer, with one more exchange inside it (a line a row: the four streams' dot products and squares) in
+    place of five launches. The draft taps of the last three layers: each GPU writes its columns in the transition, and one launch beside the head gathers all three. The drafter's confidences, a
+    product with its last collapse: summed in its last transition, 22 partial sums a row. Router, query and heads read the normalized row. Nothing of a residual outlives a round.
+  * *A transition waits for the lines of the one before it*, so a chain with a missing launch, or with another number of rows, would wait forever. The wrapper refuses both where the launches are made, and a step
+    with a shared residual runs without a pause. Prompt chunks may pause between two layer halves and keep whole residuals; so do steps of more than 64 rows and ETP1 and ETP2.
+  * *On eight emulated GPUs* (a CPU runs the kernel sources as they are, launches start apart, one GPU is slower than the others): chains of seven transitions with an Engram layer, draft taps and a
+    probe, 1 to 64 rows: the same bits on every GPU and for every token whatever is beside it, and no wait without an end.
+  * *Expected, not measured.* 81 transitions of the model and 7 of the drafter at the kernel's times, and some 20 us less for each Engram layer (estimated from the launches that go): 3 to 4% of a round
+    at 1 stream, 5 to 6% at 2 and 4, 4 to 5% at 8. Less if the GPUs then wait elsewhere.
+  * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them. Keep the whole residual everywhere and
+    split only the 24 dot products: on paper half the gain, and simpler; the form to try if the shared one fails.
 
 ## Attention
 

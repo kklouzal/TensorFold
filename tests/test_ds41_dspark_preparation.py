@@ -46,7 +46,7 @@ def test_prepare_binds_existing_target_and_does_not_install_owner(monkeypatch):
     assert engine._draft_verify is None
     assert created == {
         "head": [((weights,), {"slots": 7, "comm": engine.coll, "device": device,
-                               "vocab_first": 16160, "target_embed": target.embed})],
+                               "vocab_first": 16160, "target": target})],
         "transaction": [((target, 8), {})],        # no copies: a slot's rollback state holds a DSpark block, no more
         # every width at each verify index class below the context, then the context
         "shape": [((engine, "head", "transaction", 3, 5, context),

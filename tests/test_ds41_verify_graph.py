@@ -87,6 +87,10 @@ def owners(device):
             out.copy_(values.index_select(0, tap_rows)[:, None].expand_as(out))
 
         @staticmethod
+        def join_draft_taps(step):
+            pass
+
+        @staticmethod
         def end(step, tap_rows, out=None):
             logits = torch.stack((step.ids, step.positions, step.ids + step.positions), 1).float()
             return logits if out is None else out.copy_(logits)

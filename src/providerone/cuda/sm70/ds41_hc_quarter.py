@@ -16,6 +16,7 @@ from pathlib import Path
 import torch
 
 HIDDEN, MAX_TOKENS = 5120, 64
+PART, GROUPS, QUADS = HIDDEN // 4, 3, 22    # a GPU's columns; row groups, each with a counter; a probe's sums a row
 CUDA_FLAGS = ("-O3", "--fmad=false")
 
 
@@ -31,8 +32,8 @@ def extension():
                here / "ds41_meeting.h", *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh",
                                                                           "small_gather_lines128.cuh"))]
     module = load_extension("p1_ds41_hc_quarter_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
-    if module.MAX_TOKENS != MAX_TOKENS:
-        raise RuntimeError("the HC quarter transition's row limit differs from its Python contract")
+    if (module.MAX_TOKENS, module.PART, module.GROUPS, module.QUADS) != (MAX_TOKENS, PART, GROUPS, QUADS):
+        raise RuntimeError("the HC quarter transition's sizes differ from its Python contract")
     return module
 
 
@@ -46,7 +47,7 @@ class State:
 
     def __init__(self, device):
         self.gate = torch.zeros(1, dtype=torch.int64, device=device)
-        self.arrived = torch.zeros(extension().GROUPS, dtype=torch.int32, device=device)
+        self.arrived = torch.zeros(GROUPS, dtype=torch.int32, device=device)
         self.open = None            # the ``Residual`` whose logits lie in the mailbox
 
 
@@ -57,17 +58,18 @@ class Residual:
     residual has begun. Both are found where the launches are made, for a graph at its capture."""
 
     def __init__(self, tokens, state):
-        self.columns = torch.empty((tokens, 4, extension().PART), dtype=torch.float32, device=state.gate.device)
+        self.columns = torch.empty((tokens, 4, PART), dtype=torch.float32, device=state.gate.device)
         self.state, self.taken, self.ended = state, None, False
 
     def transition(self, y, norm_weight, fn=None, scale=None, base=None, *, engram=None, tap=None, probe=None, norm_eps=1e-20,
                    hc_eps=1e-6, iters=20):
         """FP16 [tokens, 5120]: the normalized collapse of the residual after the pending sum ``y`` is added to it by the last
-        transition's mixes. ``fn`` [24, 20480], ``scale`` [3] and ``base`` [24] give the next one's; without them this is the last,
-        which takes no ``engram`` and alone may have a ``probe``. ``engram``: (rows FP16 [8, tokens, 3200], every rank's columns of the keys and the value; weights FP32 [4, 5120], q k; live
-        BOOL [tokens]): the residual then passes an Engram layer's gates before its collapse (``kernels.engram``).
-        ``tap``: FP16 [tokens, 1280] of a [tokens, 3, 1280] for the streams' mean / 64 (``joined``). ``probe``: (weights FP32
-        [5120], sums FP32 [tokens, 22]): the collapse times the weights, as partial sums over the columns."""
+        transition's mixes. ``fn`` [24, 20480], ``scale`` [3] and ``base`` [24] give the next one's; without them this is the
+        last, which takes no ``engram`` and alone may have a ``probe``. ``engram``: (rows FP16 [8, tokens, 3200], every rank's
+        columns of the keys and the value; weights FP32 [4, 5120], q k; live BOOL [tokens]): the residual then passes an
+        Engram layer's gates before its collapse (``kernels.engram``). ``tap``: FP16 [tokens, 1280] of a [tokens, 3, 1280] for
+        the streams' mean / 64 (``joined``). ``probe``: (weights FP32 [5120], sums FP32 [tokens, 22]): the collapse before
+        its norm times the weights, as partial sums over the columns, the same on every GPU."""
         state, native, tokens = self.state, extension(), len(self.columns)
         if self.ended or (state.open is not self if self.taken else state.open is self):
             raise RuntimeError("an HC residual's transition after its last one or after another residual began")

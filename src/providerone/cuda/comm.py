@@ -708,8 +708,9 @@ class NCCL:
 
     @contextmanager
     def lines128_call(self):
-        """``rows_hier128_call`` of no sum: the mailbox and routes alone, for one launch that makes a call of their sequence with lines
-        of its own (``sm70.ds41_hc_quarter.joined``). Only where the hierarchical all-reduce over 128-byte lines is open."""
+        """``rows_hier128_call`` of no sum: the mailbox and routes alone, for exactly one launch that makes a call of their
+        sequence with lines of its own (``sm70.ds41_hc_quarter.joined``). Every rank does the same for the same call. Only
+        where the hierarchical all-reduce over 128-byte lines is open."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("lines128_call: communicator admission is closed")

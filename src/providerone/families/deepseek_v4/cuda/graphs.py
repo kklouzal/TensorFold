@@ -174,6 +174,7 @@ class Shape:
                 t.layers(state, t.units)
             else:
                 t.layers_with_draft_taps(state, t.units, self.rows, self.taps)
+                t.join_draft_taps(state)
         finally:
             t.index_context = t.context
         local = t.end(state, self.rows)
