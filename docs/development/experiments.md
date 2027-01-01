@@ -296,6 +296,12 @@ beside the router and the routed experts. The routed experts are the largest par
 * **Join the shared expert by a flag in memory instead of a graph edge.** **Rejected** (2026-12-31, bench on two GPUs). The edge costs only 1.4 us a
   layer more than the flag. And the transition would hold every SM while it waits: if the shared expert's last launch starts late it finds no
   room, and the GPU would hang. That happened even at 6 rows; the bench had a time limit in its kernel.
+* **No edge from the shared expert's launches of one layer to those of the next** (`ds41_fork`). **Open** (2026-12-31; same bits, same order of all
+  launches). In recorded rounds the GPU is idle for .46 us between two launches of a graph that is a single line, or before a graph's first fork,
+  but for .93 us from the first fork to the last join, even where nothing runs beside the main line. Over just these parts lie 43 edges
+  that order nothing: a captured stream keeps its own last launch as a dependency although the main line has joined it since. If they are the
+  reason, a round of one stream gets about 1.2% shorter (130 to 145 us of its 582 launches), .8% at 4 streams and .3% at 8. To be measured: the gaps
+  on one GPU, then rounds in a server by turns.
 
 ### Other attempts inside the experts' kernel
 

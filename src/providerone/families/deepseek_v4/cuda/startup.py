@@ -77,7 +77,8 @@ EXTENSIONS = ("providerone.cuda.small_gather", "providerone.cuda.sm70.ds41_dense
               "providerone.cuda.sm70.ds41_draft_attention", "providerone.cuda.sm70.ds41_draft_experts",
               "providerone.cuda.sm70.ds41_draft_context",
               "providerone.cuda.sm70.ds41_draft_tokens", "providerone.cuda.sm70.ds41_engram",
-              "providerone.cuda.sm70.ds41_experts", "providerone.cuda.sm70.ds41_round", "providerone.cuda.sm70.ds41_reject")
+              "providerone.cuda.sm70.ds41_experts", "providerone.cuda.sm70.ds41_round", "providerone.cuda.sm70.ds41_reject",
+              "providerone.cuda.sm70.ds41_fork")
 
 
 def _extension(name):

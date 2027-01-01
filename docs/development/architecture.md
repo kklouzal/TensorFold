@@ -320,6 +320,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_engram` | Engram rows read from host memory |
 | `ds41_draft_*` | The drafter's attention, context rows, experts and tokens |
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
+| `ds41_fork` | Lets a second stream go on from the main one without a spare edge in the captured graph |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
 example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.

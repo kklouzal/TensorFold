@@ -10,7 +10,7 @@ from typing import NamedTuple
 import numpy as np
 import torch
 
-from providerone.cuda.sm70 import ds41_reject, ds41_round
+from providerone.cuda.sm70 import ds41_fork, ds41_reject, ds41_round
 from providerone.cuda.tp_rows import compact_packet
 
 from .dspark_serving import proposal_law
@@ -545,7 +545,7 @@ class SpecShape:
             main = side = None
             if taps.is_cuda:
                 main, side = torch.cuda.current_stream(), target.shared_stream
-                side.wait_stream(main)
+                ds41_fork.fork(side, main)
             with torch.cuda.stream(side):
                 self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
             # every verify row, in order (indices); captured shapes share one pool, so a frame's logits, read after later

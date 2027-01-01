@@ -215,6 +215,7 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
     x = torch.arange(rows * 4, dtype=torch.float16).view(rows, 4)
     shared = torch.full_like(x, 0.5)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: main)
+    monkeypatch.setattr(torch.cuda, "is_current_stream_capturing", lambda: False)
     monkeypatch.setattr(torch.cuda, "stream", On)
     monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: on("router", None))
     monkeypatch.setattr(band, "route_local", lambda *_, **__: (None, None))
