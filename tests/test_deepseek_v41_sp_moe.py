@@ -101,21 +101,15 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
                 return sh.take(result[:, None] * EXPERT_SCALE).repeat(1, width)
 
             collectives = Collectives(SimpleNamespace())
-            def gather_ahead(part, sh, side):
-                assert side is owner.shared_stream and torch.equal(part, sh.take(x))
-                return SimpleNamespace(rows=torch.full_like(x, torch.nan), join=lambda: calls.append("joined") or x)
-
             collectives.gather_rows, collectives.scatter_sum = gather_rows, scatter_sum
-            collectives.gather_ahead = gather_ahead
         else:
             collectives = comm
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
                                 w=SimpleNamespace(compact_expert_down=fp32_sp), lattice=None, fp32_sp=fp32_sp,
-                                max_tokens=8192, shared_stream=torch.cuda.Stream() if comm is not None else None,
+                                max_tokens=8192,
                                 bias_vl=image_bias[None], _linear=lambda y, w: torch.zeros_like(y))
-        actual = target.Target.moe(owner, layer, None, image=image, shard=shard, x_rows=shard.take(x))
-        *joined, (local, weights) = calls
-        assert joined == ([] if comm is not None else ["joined"])
+        actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=shard.take(x))
+        (local, weights), = calls
         assert torch.equal(local, expected_ids), f"incorrect local expert IDs on rank {rank}"
         assert torch.equal(weights, expected_p), f"incorrect local route weights on rank {rank}"
         assert torch.equal(actual, shard.take(result[:, None]).expand(shard.rows, width))

@@ -835,9 +835,8 @@ class Target:
                                 meeting=self.meeting, expert_to_local=expert_to_local, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
-        """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``, ``x`` is None:
-        this rank's rows ``x_rows`` are gathered here, routing runs on them meanwhile (its results are gathered after), and
-        the result is this rank's FP16 shard rows."""
+        """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
+        routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from providerone.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from providerone.cuda.sm70 import onecat_ds41 as native
         from providerone.cuda.sm70.ds41_dense import ROWS_BAND
@@ -845,9 +844,6 @@ class Target:
         from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
         g = self.g
-        if shard is not None:
-            ahead = self.c.gather_ahead(x_rows, shard, self.shared_stream)
-            x = ahead.rows
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
         # Up to 64 rows whose cross-rank sum adds up the routes' rows itself: ds41_experts takes the routes to all experts
@@ -905,7 +901,6 @@ class Target:
                                                        g.top_k, g.routed_scale)
             ids = ids.to(torch.int32)
             if shard is not None:
-                x = ahead.join()
                 # Share global routes before applying the receiving rank's own expert mapping.
                 ids = self.c.gather_rows(ids, shard)
                 probabilities = self.c.gather_rows(probabilities, shard)
@@ -1149,8 +1144,9 @@ class Target:
         for_moe = lambda step: step if step is not None and (
             step.round_w576_routed is not None or getattr(self, "expert_usage", None) is not None) else None
         moe_step = for_moe(step)
-        # with a shard, HC state (hidden, pre, mixes) and the sublayers' inputs hold this rank's rows: attention
-        # gathers their projections (_prompt_rows), the experts the inputs (moe)
+        # with a shard, HC state (hidden, pre, mixes) and the attention inputs hold this rank's rows (attention
+        # gathers their projections, _prompt_rows); the expert inputs are gathered whole
+        full = lambda rows: rows if shard is None else self.c.gather_rows(rows, shard)
         hidden, pre, state, half = st["hidden"], st["pre"], st["mix"], st["half"]
         events = None
         if marks is not None:
@@ -1187,7 +1183,7 @@ class Target:
                     table = self.compressed_rope if ly.ratio else self.window_rope
                     y = self.attention(ly, inputs, step, table, shared, shard)
                     rows, ffn_mix = transition(hidden, y, attn_mix, ly.ffn_norm, *hc_mix(ly, "ffn"))
-                    half = (rows if shard is None else None, ffn_mix, rows)
+                    half = (full(rows), ffn_mix, rows)
             else:
                 inputs, ffn_mix, rows = half
                 half = None

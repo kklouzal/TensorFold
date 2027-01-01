@@ -256,47 +256,6 @@ def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):
             c.scatter_sum(send.float(), shard)
 
 
-@pytest.mark.parametrize("rank", (0, 7))
-def test_a_gather_ahead_forks_joins_and_keeps_its_buffers(monkeypatch, rank):
-    """gather_ahead: gather_rows' rows, NCCL called on the side stream behind the fork; the sent rows (padded in a short
-    last shard) stay referenced until the join, which queues the current stream's wait."""
-    import weakref
-    from types import SimpleNamespace
-
-    from providerone.families.deepseek_v4.cuda.target import Shard
-
-    log, sent = [], []
-
-    class Stream(SimpleNamespace):
-        def wait_stream(self, other):
-            log.append(f"{self.name} waits {other.name}")
-
-    class On:
-        def __init__(self, stream):
-            self.stream = stream
-
-        def __enter__(self):
-            log.append(f"on {self.stream.name}")
-
-        def __exit__(self, *exc):
-            log.append("back")
-
-    def all_gather(part, recv):
-        log.append("gather")
-        sent.append(weakref.ref(part))
-        recv.copy_(rows) if recv.shape == rows.shape else recv[:577].copy_(rows)
-
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda: Stream(name="main"))
-    monkeypatch.setattr(torch.cuda, "stream", On)
-    rows, shard = torch.arange(577 * 4).view(577, 4).half(), Shard.of(577, rank, 8)
-    c = C.Collectives(SimpleNamespace(all_gather=all_gather))
-    ahead = c.gather_ahead(shard.take(rows).clone(), shard, Stream(name="side"))
-    assert log == ["side waits main", "on side", "gather", "back"] and sent[0]().shape == (shard.size, 4)
-    assert ahead.rows.shape == rows.shape
-    assert torch.equal(ahead.join(), rows) and torch.equal(c.gather_rows(shard.take(rows), shard), rows)
-    assert log[4:] == ["main waits side", "gather"] and sent[0]() is None
-
-
 @pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
 @pytest.mark.parametrize("tokens", (100, 577))
 def test_experts_partials_cross_scaled_and_their_sum_comes_back(monkeypatch, tokens, routed_dtype):

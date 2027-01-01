@@ -813,24 +813,21 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   step of 65 to 127 rows, 2.9% at 300 to 419, 0.5% at 8,192. They already run at the speed of the GPU's memory. Keeping the restored weights
   takes about 55 MB a layer, 2.2 GB for 40. Restoring the next layer's beside the experts needs a second buffer of that size and shares the memory's speed with
   them. Products from the packed weights change bits and were rejected before.
-* **The gather of the experts' inputs beside the router** (`Collectives.gather_ahead`, `Target.moe`). **Built, not yet measured on the GPUs**; same bits. In chunks of
-  576 rows and more every GPU gathers the experts' inputs, 0.16, 0.20, 0.42 and 0.80 ms a layer at 879, 1,436, 3,500 and 8,192 rows, and then routes its own
-  rows, which needs nothing of the gather: 0.13, 0.15, 0.22 and 0.28 ms. The gather now runs on the second stream that replies use for the shared expert, and the
-  chunk waits for it before it gathers the routes. Both streams meet again inside the half layer, so a chunk still pauses anywhere. Bound: 11 ms of a full
-  chunk, 0.9%, and 5 to 6 ms at 879 and 1,436 rows, 1.5 to 2%. These profiles are from before layers 20 to 39 ran at most 640 rows, which leaves a long
-  chunk less to gain. Against it: two kernels that each fill the GPU, like decoding beside a prompt, overlapped only by 11%, and at 8,192 rows the GPUs run at their
-  power limit. NCCL's kernel has one block for each of its 12 rings, which leaves 68 of the 80 SMs free, but each block needs 46,000 to 61,000 of an SM's
-  65,536 registers (84 or 96 for each of 544 to 640 threads, read from the library's code). If the router's blocks are on every SM first, the gather waits for them and
-  hides little. Up to 600 rows the gather goes over the 128-byte-line mailbox instead. Limit set before: more than half of the router hidden on eight GPUs at 640 (what
-  most layers from the 20th on run), 879, 1,436, 3,500 and 8,192 rows, otherwise only from the size where it is. The bench also times the router on the second
-  stream and the gather on the first, which decides nothing.
+* **The gather of the experts' inputs beside the router** (`Target.moe`; `fdf2fbc0`). **Rejected**, reverted (2027-01-01, eight GPUs, 48 rounds a cell, same bits). In
+  chunks of 576 rows and more every GPU gathers the experts' inputs and then routes its own rows, which needs nothing of the gather. The gather ran on another
+  stream meanwhile. Alone it takes 230, 235, 266, 447 and 856 us at 640, 879, 1,436, 3,500 and 8,192 rows, the router 102, 125, 160, 213 and 237 us. Together
+  they took 37, 27, 76 and 177 us less than one after the other, but 170 us more at 8,192 rows: 35, 20, 44, 82 and -78% of the router hidden (lower 95% ends),
+  where more than 50% was asked at every size, or from one size on. That is at most 1.5, 1.1, 3.1 and 7.1 ms of a chunk whose 40 layers all run so many rows, and
+  6.8 ms lost in a full one; from the 20th on most layers run 640. Only the sizes around 3,500 rows pass, and a limit from both sides for them was not in the rule. Known before: a block
+  of NCCL's gather needs 46,000 to 61,000 of an SM's 65,536 registers (read from the library's code), so it waits for an SM that the router has left, and at 8,192
+  rows the GPUs run at their power limit. With the router on the other stream and the gather first: 47, 32, 54, 87 and -66%.
 * **The gather of a chunk's window values beside the query's projection** (`Target._prompt_rows`; `252a30a0`). **Rejected**, reverted (2027-01-01, eight GPUs,
   48 rounds a cell, same bits). In chunks of 576 rows and more every GPU gathers two projections and then multiplies one of them, which needs nothing of the
   other. The second gather ran on another stream meanwhile. Alone it takes 77, 73, 95, 82 and 224 us at 640, 879, 1,436, 3,500 and 8,192 rows, the
   product 161, 249, 368, 707 and 1,560 us. Together they took 30, 32, 31 and 17 us longer than one after the other, and 52 us less at 8,192 rows: -42, -46, -35,
   -22 and 22% of the gather hidden (lower 95% ends), where more than 50% was asked at every size. The likely reasons, not measured apart: up to 6,000 rows this
-  gather is the mailbox kernel's, whose waiting blocks hold SMs that the product needs, and a fork and a join cost about what so short a gather can give. With the product on the other stream instead: -26, -40, -14,
-  -53 and -4%.
+  gather is the mailbox kernel's, whose waiting blocks hold SMs that the product needs, and a fork and a join cost about what so short a gather can give. With
+  the product on the other stream instead: -26, -40, -14, -53 and -4%.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to

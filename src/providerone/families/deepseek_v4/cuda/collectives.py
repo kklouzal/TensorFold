@@ -135,28 +135,6 @@ class PendingSum:
         return rows
 
 
-class RowsAhead:
-    """``Collectives.gather_rows`` on the stream ``side``, while the current one goes on with work that does not need the rows.
-    ``rows`` has the gathered shape; its values may be read only on the current stream, after ``join``.
-
-    Both buffers are the current stream's: what used their memory before lies ahead of the fork, and this object keeps
-    them from being reused until ``join`` has queued the wait. Every rank forks and joins at the same calls, so all of them
-    make the communicator's calls in one order, and calls of one kind run in that order whatever their streams: NCCL's, each
-    of whose launches waits for the one before, and those over the mailboxes (the smaller gathers), which small_gather.cpp
-    joins by an event."""
-
-    def __init__(self, world, part: torch.Tensor, recv: torch.Tensor, tokens: int, side):
-        self.main, self.side, self.part, self.rows = torch.cuda.current_stream(), side, part, recv[:tokens]
-        side.wait_stream(self.main)
-        with torch.cuda.stream(side):
-            world.all_gather(part, recv)
-
-    def join(self) -> torch.Tensor:
-        self.main.wait_stream(self.side)
-        self.part = None
-        return self.rows
-
-
 class Collectives:
     """Sums and gathers over the 8-rank communicator (TP8 attention/dense and the ETP x EP experts)."""
 
@@ -378,22 +356,14 @@ class Collectives:
 
     def gather_rows(self, part: torch.Tensor, shard) -> torch.Tensor:
         """Every rank's shard rows [rows, ...] concatenated in rank order: the full [T, ...] tensor (exact copies)."""
-        part, recv = self._shard_buffers(part, shard)
-        self.world.all_gather(part, recv)
-        return recv[:shard.tokens]
-
-    def gather_ahead(self, part: torch.Tensor, shard, side) -> RowsAhead:
-        """``gather_rows`` beside what the current stream launches until the ``join``."""
-        return RowsAhead(self.world, *self._shard_buffers(part, shard), shard.tokens, side)
-
-    @staticmethod
-    def _shard_buffers(part: torch.Tensor, shard):
         part = part.contiguous()
         if part.shape[0] != shard.size:     # a short last shard sends S rows (the rows past T are never read)
             padded = torch.empty((shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
             padded[:part.shape[0]].copy_(part)
             part = padded
-        return part, torch.empty((WORLD * shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
+        recv = torch.empty((WORLD * shard.size,) + tuple(part.shape[1:]), dtype=part.dtype, device=part.device)
+        self.world.all_gather(part, recv)
+        return recv[:shard.tokens]
 
     def gather_rank_major(self, part: torch.Tensor) -> torch.Tensor:
         """Return the eight rank-ordered parts on a leading rank dimension."""
