@@ -349,7 +349,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
   uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
   rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
-  limit (one address translation a row). `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
+  limit (one address translation a row). In the graphs of decode rounds of 3 rows and more every GPU reads up to 8 rows of the first
+  table and 16 of the second itself, beside earlier layers' attention ([Decode](#decode)), and only more rows are shared.
+  `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
   four shards and a separate Engram file. Shards that repeat a metadata key must agree on its value.
@@ -666,7 +668,9 @@ GPUs.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
-  three rows on the shared expert runs beside the router and the routed experts.
+  three rows on the shared expert runs beside the router and the routed experts. In steps of 3 to 6 and of 24 to 64 rows the Engram rows
+  are projected beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Up to 6 rows every GPU reads them
+  itself, there or beside layer 8 (`target.ENGRAM_AHEAD`).
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
   (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
