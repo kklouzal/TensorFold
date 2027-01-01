@@ -140,7 +140,7 @@ def route_local(logits, bias, top_k, scale, first, count, *, expert_to_local=Non
     return local, weights
 
 
-@jit
+@jit(do_not_specialize=["size"])        # one build for every row count: the warm-up's
 def _place_routes(ids, probabilities, expert_to_local, local, weights, size, experts, BLOCK: tl.constexpr):
     at = tl.program_id(0) * BLOCK + tl.arange(0, BLOCK)
     valid = at < size
