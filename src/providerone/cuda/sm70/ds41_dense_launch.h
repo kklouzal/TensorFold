@@ -48,16 +48,16 @@ cudaError_t launch_rows(const Segment* segments, int nseg, int main_tiles, const
                         int S, int G, int split, int64_t warps, int64_t tp, int fa, int fb, int64_t mt, float* ws,
                         int* cnt, bool fp32_out, int halves, cudaStream_t stream, Rows& outcome);
 
-// out[i][r][c] = the sum over s of sums[s][r][first[i] + c], added in s's order in FP32: as it is (`wide`), or rounded to
-// FP16. Output i has the columns first[i] to first[i + 1] of all first[n] ones and the row stride ld[i] (elements); every
-// number of columns and stride is a multiple of 4, and sums and FP32 outputs are aligned to 16 bytes, FP16 ones to 8.
+// out[i][r][c] = the sum over s of sums[s][r][first[i] + c], added in s's order in FP32 and rounded once. Output i has the
+// columns first[i] to first[i + 1] of all first[n] ones and the row stride ld[i] (elements); every number of columns and
+// stride is a multiple of 4. The sums are aligned to 16 bytes, the outputs to 8.
 struct Joined {
-  void* out[kMaxSegments];
+  __half* out[kMaxSegments];
   int first[kMaxSegments + 1];
   int ld[kMaxSegments];
   int n;
 };
-cudaError_t launch_join(const float* sums, int ranges, int rows, const Joined& to, bool wide, cudaStream_t stream);
+cudaError_t launch_join(const float* sums, int ranges, int rows, const Joined& to, cudaStream_t stream);
 
 // The weight tiles, one a warp, and threads of a CTA of the launches that stream planes with ds41_dense_planes.cuh.
 constexpr int kSpreadTiles = 8, kSpreadThreads = 32 * kSpreadTiles;

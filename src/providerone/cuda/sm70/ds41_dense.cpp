@@ -180,8 +180,8 @@ void ds41_dense_rows(torch::Tensor x, std::vector<torch::Tensor> codes,
   C10_CUDA_CHECK(error);
 }
 
-// The FP32 sums [ranges, rows, all columns] of a product's K ranges, added and rounded once into out[i] [rows, n_i], all FP16
-// or all FP32, whose columns follow one another.
+// The FP32 sums [ranges, rows, all columns] of a product's K ranges, added and rounded once into FP16 out[i] [rows, n_i],
+// whose columns follow one another.
 void ds41_join_ranges(torch::Tensor sums, std::vector<torch::Tensor> out) {
   const c10::cuda::CUDAGuard guard(sums.device());
   TORCH_CHECK(sums.is_cuda() && sums.scalar_type() == torch::kFloat32 && sums.dim() == 3 && sums.is_contiguous() &&
@@ -189,22 +189,21 @@ void ds41_join_ranges(torch::Tensor sums, std::vector<torch::Tensor> out) {
                   reinterpret_cast<uintptr_t>(sums.data_ptr()) % 16 == 0 && sums.numel() <= INT32_MAX,
               "ds41_dense: sums must be contiguous, 16-byte aligned CUDA FP32 [2..16 ranges, rows, columns]");
   TORCH_CHECK(!out.empty() && out.size() <= kMaxSegments, "ds41_dense: 1..4 outputs");
-  const bool wide = out[0].scalar_type() == torch::kFloat32;
   Joined to{};
   to.n = static_cast<int>(out.size());
   for (int i = 0; i < to.n; ++i) {
     const torch::Tensor& t = out[i];
-    TORCH_CHECK(t.is_cuda() && t.scalar_type() == (wide ? torch::kFloat32 : torch::kFloat16) && t.dim() == 2 &&
-                    t.size(0) == sums.size(1) && t.size(1) % 4 == 0 && t.stride(1) == 1 && t.stride(0) % 4 == 0 &&
-                    t.stride(0) <= INT32_MAX && reinterpret_cast<uintptr_t>(t.data_ptr()) % (wide ? 16 : 8) == 0,
-                "ds41_dense: joined outputs are aligned [rows, multiple of 4], all FP16 or all FP32");
-    to.out[i] = t.data_ptr();
+    TORCH_CHECK(t.is_cuda() && t.scalar_type() == torch::kFloat16 && t.dim() == 2 && t.size(0) == sums.size(1) &&
+                    t.size(1) % 4 == 0 && t.stride(1) == 1 && t.stride(0) % 4 == 0 && t.stride(0) <= INT32_MAX &&
+                    reinterpret_cast<uintptr_t>(t.data_ptr()) % 8 == 0,
+                "ds41_dense: joined outputs are 8-byte aligned FP16 [rows, multiple of 4]");
+    to.out[i] = static_cast<__half*>(t.data_ptr());
     to.ld[i] = static_cast<int>(t.stride(0));
     to.first[i + 1] = to.first[i] + static_cast<int>(t.size(1));
   }
   TORCH_CHECK(to.first[to.n] == sums.size(2), "ds41_dense: the outputs' columns are not the sums'");
   C10_CUDA_CHECK(launch_join(sums.data_ptr<float>(), static_cast<int>(sums.size(0)), static_cast<int>(sums.size(1)), to,
-                             wide, at::cuda::getCurrentCUDAStream()));
+                             at::cuda::getCurrentCUDAStream()));
 }
 
 void ds41_q5k_rows(torch::Tensor table, torch::Tensor ids, int64_t first, torch::Tensor out) {

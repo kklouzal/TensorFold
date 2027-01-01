@@ -553,7 +553,6 @@ using namespace ds41_dense;
 
 // Four neighbouring outputs a thread, 256 threads a block: a warp reads 512 bytes in a row of each range.
 constexpr int JOIN_THREADS = 256;
-template <bool kWide>
 __global__ void __launch_bounds__(JOIN_THREADS) join_kernel(const float4* __restrict__ sums, int ranges, int rows, Joined to) {
   const int quads = to.first[to.n] / 4, total = rows * quads;
   for (int e = blockIdx.x * JOIN_THREADS + threadIdx.x; e < total; e += gridDim.x * JOIN_THREADS) {
@@ -566,25 +565,17 @@ __global__ void __launch_bounds__(JOIN_THREADS) join_kernel(const float4* __rest
     int i = 0;
     while (col >= to.first[i + 1]) ++i;
     const long long at = static_cast<long long>(row) * to.ld[i] + col - to.first[i];
-    if constexpr (kWide) {
-      *reinterpret_cast<float4*>(static_cast<float*>(to.out[i]) + at) = sum;
-    } else {
-      *reinterpret_cast<uint2*>(static_cast<half*>(to.out[i]) + at) =
-          make_uint2(u32(__floats2half2_rn(sum.x, sum.y)), u32(__floats2half2_rn(sum.z, sum.w)));
-    }
+    *reinterpret_cast<uint2*>(to.out[i] + at) =
+        make_uint2(u32(__floats2half2_rn(sum.x, sum.y)), u32(__floats2half2_rn(sum.z, sum.w)));
   }
 }
 
 namespace ds41_dense {
 
-cudaError_t launch_join(const float* sums, int ranges, int rows, const Joined& to, bool wide, cudaStream_t stream) {
+cudaError_t launch_join(const float* sums, int ranges, int rows, const Joined& to, cudaStream_t stream) {
   const long long total = static_cast<long long>(rows) * (to.first[to.n] / 4);
   const int blocks = static_cast<int>(std::min<long long>((total + JOIN_THREADS - 1) / JOIN_THREADS, 8 * 80));
-  const float4* quads = reinterpret_cast<const float4*>(sums);
-  if (wide)
-    join_kernel<true><<<blocks, JOIN_THREADS, 0, stream>>>(quads, ranges, rows, to);
-  else
-    join_kernel<false><<<blocks, JOIN_THREADS, 0, stream>>>(quads, ranges, rows, to);
+  join_kernel<<<blocks, JOIN_THREADS, 0, stream>>>(reinterpret_cast<const float4*>(sums), ranges, rows, to);
   return cudaGetLastError();
 }
 

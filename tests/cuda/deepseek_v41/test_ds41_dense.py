@@ -302,23 +302,22 @@ def test_joined_group_is_one_product_of_both_members(rows):
     assert all(torch.equal(a, b) for a, b in zip(joined(x[:16]), group(x[:16])))
 
 
-@pytest.mark.parametrize("out", (torch.float16, torch.float32))
 @pytest.mark.parametrize("ranges,rows", ((2, 65), (5, 216), (16, 1000)))
-def test_join_ranges_adds_in_order_and_rounds_once(ranges, rows, out):
+def test_join_ranges_adds_in_order_and_rounds_once(ranges, rows):
     from providerone.cuda.sm70 import ds41_dense as dense
     torch.manual_seed(ranges)
     sums = torch.randn(ranges, rows, 192, device="cuda") * 2.0 ** torch.randint(-8, 8, (ranges, rows, 192), device="cuda")
     want = sums[0].clone()
     for part in sums[1:]:
         want += part
-    outs = [torch.full((rows, n + gap), 7.0, dtype=out, device="cuda") for n, gap in ((128, 64), (4, 0), (60, 4))]
+    outs = [torch.full((rows, n + gap), 7.0, dtype=torch.float16, device="cuda") for n, gap in ((128, 64), (4, 0), (60, 4))]
     dense.extension().join_ranges(sums, [o[:, :n] for o, n in zip(outs, (128, 4, 60))])
     for got, whole in zip(outs, want.split((128, 4, 60), dim=-1)):
         n = whole.shape[1]
-        assert torch.equal(got[:, :n], whole.to(out)) and bool((got[:, n:] == 7).all())
+        assert torch.equal(got[:, :n], whole.half()) and bool((got[:, n:] == 7).all())
 
 
-@pytest.mark.parametrize("specs,joined", [([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 576, 5120)] * 2, True),
+@pytest.mark.parametrize("specs,joined", [([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 288, 5120)] * 2, True),
                                           ([(13, 1024, 4096)], False)])
 @pytest.mark.parametrize("rows", (72, 216, 450))
 def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows):
@@ -341,8 +340,6 @@ def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows)
     assert all(o.is_contiguous() for o in outs) and all(torch.equal(a, b) for a, b in zip(outs, split(x)))
     got, one = _accuracy(outs, x, weights), _accuracy(whole(x), x, weights)
     assert got[0] <= 1.05 * one[0], (got, one)
-    wide = split.gemm(x, [torch.empty(rows, n, device="cuda") for n in split.widths])
-    assert all(torch.equal(a.half(), b) for a, b in zip(wide, outs))
 
 
 def test_borrowed_restore_chunk_serves_the_gemm_band():

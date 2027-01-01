@@ -201,9 +201,9 @@ it. The server is different in both points.
   it.
 * Kernels that were equal alone lost 5 to 12 us a layer in the server. The reason is only partly known (L2,
   addresses).
-* A bench of a library's calls needs the engine's settings too. The benches of the prompt's cuBLAS products left PyTorch's
+* A bench of a library's calls needs the engine's settings too. The bench of the prompt's cuBLAS products left PyTorch's
   default, which lets cuBLAS add partial sums in FP16; the engine forbids it. In the server q_a and kv took 1.7 to 2 times
-  as long as in those benches. Whether the setting is the reason is not yet measured.
+  as long as in that bench. Whether the setting is the reason is not yet measured.
 * So: a bench picks what to try. [Variants that take turns in one server][turns] decide.
 
 ### Shortening what nobody waits for

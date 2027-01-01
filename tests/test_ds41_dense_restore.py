@@ -1,6 +1,6 @@
 """ds41_dense's GEMM band on the CPU (the restore kernel replaced by a copy of known FP16 weights): the restore chunk
-borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, products whose K is split,
-and ``Group.gemm`` into the caller's outputs."""
+borrowed from another owner's storage (the head of a prompt's scratch), its bounded row chunks, ``Group.gemm`` into the
+caller's outputs, and products whose K is split."""
 
 import pytest
 
@@ -127,7 +127,7 @@ def test_gemm_checks_its_outputs(out):
 
 @pytest.mark.parametrize("rows,widths,k,ranges", [
     (72, (1280, 512), 5120, 5), (216, (1280, 512), 5120, 5), (450, (1280, 512), 5120, 4), (1024, (1280, 512), 5120, 2),
-    (96, (1152,), 5120, 8), (216, (1152,), 5120, 4), (1024, (1152,), 5120, 1),         # the shared expert's gate and up
+    (96, (576,), 5120, 16), (216, (576,), 5120, 8), (1024, (576,), 5120, 2), (8192, (576,), 5120, 1),      # gate and up
     (96, (1024,), 4096, 8), (450, (1024,), 4096, 2), (1024, (1024,), 4096, 1),         # the first output projection
     (96, (4096,), 1280, 1), (96, (5120,), 1024, 1), (96, (5120,), 288, 1),             # few columns: enough blocks
     (96, (3200,), 6144, 2), (216, (3200,), 6144, 1)])                                  # Engram: the chunk is nearly full
@@ -161,8 +161,7 @@ class Joins:
 
 
 @pytest.mark.parametrize("joined", (False, True))
-@pytest.mark.parametrize("out", (None, torch.float16, torch.float32))
-def test_split_k_gives_the_whole_products(monkeypatch, joined, out):
+def test_split_k_gives_the_whole_products(monkeypatch, joined):
     """Every member's product from K in ranges: the operands cover K once, the sums lie behind the weights in the restore
     chunk and nowhere else, and each member gets its own columns (torch.bmm's FP32-output overload is CUDA-only)."""
     native, n, k, rows = Joins(), 96, 4096, 70
@@ -184,14 +183,9 @@ def test_split_k_gives_the_whole_products(monkeypatch, joined, out):
     group = dense.Group([_member(w) for w in weights], scratch, joined=joined)
     wide = _ints(rows, k + 64, seed=13)
     x = wide[:, :k]                                                # a row stride of its own
-    want = [x.float() @ w.float().t() for w in weights]
-    if out is None:
-        outs = group(x)
-    else:
-        outs = [torch.empty(rows, w.shape[0], dtype=out) for w in weights]
-        assert group.gemm(x, outs) is outs
-    for got, whole in zip(outs, want):
-        assert got.is_contiguous() and torch.equal(got, whole.to(got.dtype))
+    for got, weight in zip(group(x), weights):
+        assert got.dtype == torch.float16 and got.is_contiguous()
+        assert torch.equal(got, (x.float() @ weight.float().t()).half())
     ranges = calls[0][0][0]
     assert ranges == 8 and calls == [((8, rows, k // 8), (k // 8, k + 64, 1), (8, k // 8, n), (k // 8, 1, k))]
     assert native.sums == [(bank.data_ptr() + 2 * n * k, (8, rows, n))]

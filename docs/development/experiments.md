@@ -758,18 +758,22 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 
   | | q_a + kv | wq_b | wo_a | wo_b | shared gate + up |
   |---|---|---|---|---|---|
-  | server, 96 / 216 / 312 / 453 rows | 184 / 312 / 317 / 343 | 110 / 114 / 146 / 144 | 99 / 109 / 111 / 141 | 90 / 91 / 118 / 120 | 127 / 109 / 118 / 132 |
+  | server, 96 / 216 / 312 / 453 rows | 184 / 312 / 317 / 343 | 110 / 114 / 146 / 144 | 99 / 109 / 111 / 141 | 90 / 91 / 118 / 120 | 178 / 109 / 118 / 132 |
   | bench, 96 / 170 / 300 / 450 rows | 102 / 144 / 186 / 201 | 74 / 88 / 107 / 110 | 58 / 67 / 79 / 102 | 64 / 74 / 94 / 97 | 70 / 69 / 92 / 116 |
 
+  * Two differences between the lines are known: at 96 rows the server's gate + up runs beside the experts, and the bench still multiplied gate and up one after the other.
   * **Excluded from stored data:** the host's pace (the layers take the same time behind a GPU delay), the stamps (3 us each), another leading dimension (weights and rows lie alike in both), and from 128 rows
-    on the second stream. The clock explains at most 5%: a long prompt runs at 1,160 to 1,230 of 1,290 MHz.
-  * **Main suspect for q_a + kv, about half of the gap or more:** the engine forbids cuBLAS to add partial sums in FP16 (`allow_fp16_reduced_precision_reduction = False`); no bench set that. cuBLAS splits a long K over
-    idle SMs for some shapes only, and 128 rows of 1,792 outputs are 14 blocks of 128 x 128 for 80 SMs. The server's time hardly grows from 117 to 516 rows (286 to 325 us), as that of a few whole blocks would;
+    on the second stream. The clock is a small part: a long prompt runs at 1,160 to 1,230 of 1,290 MHz, 5 to 11% of time, and within the profiled chunks the products' times drift by 5%.
+  * **Main suspect for q_a + kv, about half of the gap or more:** where cuBLAS splits K, it adds the partial sums in the output's type, FP16, unless told not to (NVIDIA's documentation, `cublasMath_t`). The engine
+    tells it (`allow_fp16_reduced_precision_reduction = False`); that bench did not, so cuBLAS may have chosen other kernels there. It splits a long K over idle SMs for some shapes only, and 128 rows of
+    1,792 outputs are 14 blocks of 128 x 128 for 80 SMs. The server's time hardly grows from 117 to 516 rows (286 to 325 us), as that of a few whole blocks would;
     the bench's grows with the rows. What the other products lose, 10 to 40 us each, fits cold code and cold address translations. None of this is confirmed on a GPU.
-  * **Built:** products over 4,096 columns and more, where that leaves SMs idle, run as one batched cuBLAS product of 2 to 8 ranges of K for all members of a group; their FP32 sums take the free rest of the
-    restore chunk, and one launch adds and rounds them once (`ds41_dense.k_ranges`, `join_ranges`). By calculation 165 us of a layer's q_a + kv, 45 of gate + up and 43 of wo_a at 216 rows, about 10 of 119 ms;
-    1% of a full chunk. Sharing the q_a + kv rows among the GPUs in shorter chunks, another candidate, would leave 3.5 ms of it at 216 rows.
-  * **Rule, set before any run:** whole steps by turns in one engine on eight GPUs. 216 to 2,500 rows must save 1%, or 8,192 rows 0.5%, by three standard errors; no size may lose 0.3% and no split product
+  * **Built:** products over 4,096 columns and more, where that leaves SMs idle, run as one batched cuBLAS product of 2 to 16 ranges of K for all members of a group; their FP32 sums take the free rest of the
+    restore chunk, and one launch adds and rounds them once (`ds41_dense.k_ranges`, `join_ranges`). The stored times less the stamps, the restores (36, 25 and 27 us) and the estimate at 1,200 MHz: 181 us of a layer's q_a + kv, 46 of gate + up and 31 of wo_a at 216 rows, about 10 of 119 ms;
+    at 312 rows 142, 42 and 3; 98 of q_a + kv in a full chunk, about 4 ms. Sharing the q_a + kv rows among the GPUs in shorter chunks, another candidate, would leave 3 ms of it at 216 rows.
+  * **Weak point of the estimate:** it prices today's products as whole ones, 1.2 to 2.6 times what they took in the profile, as cuBLAS splits some itself. So it can split where little is left to gain,
+    as wo_a at 312 rows. The run below measures every possible number of ranges for each product and size.
+  * **Rule, set before any run:** whole steps by turns in one engine on eight GPUs. One size from 216 to 2,500 rows must save 1%, or 8,192 rows 0.5%, by three standard errors; no size may lose 0.3% and no split product
     3 us; the error against FP64 may grow by 5% at most. Then a loss check, as the bits change. The same run adds each suspected cause to the bench's call and takes it out of the server's.
   * The rejection of products straight from the packed weights, above, rests on that bench's times. It looked at the restores, which are the same in both.
 * **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to

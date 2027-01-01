@@ -20,11 +20,12 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
   a ``joined`` group multiplies all its members at once, and its outputs then share one matrix (so a row stride);
   ``Group.gemm`` instead has cuBLAS write into caller-owned outputs, at any row count: the FP32 accumulator itself (FP16
   operands, FP32 compute, no FP16 rounding of the products' sums), or rounded once into FP16 ones.
-* of these, products over at least ``SPLIT_K`` columns that would leave most SMs idle: K in equal ranges (``k_ranges``), all
-  members in one batched cuBLAS product a range, whose FP32 sums lie behind the weights in the restore chunk; one launch
-  (``join_ranges``) adds them in K's order and rounds once into each member's own output. cuBLAS splits K itself for some
-  shapes only, by rules of its own that may depend on ``torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction``:
-  a bench of these products must set that to False, as the engine does.
+* of the products with FP16 outputs of its own, those over at least ``SPLIT_K`` columns that would leave most SMs idle: K in
+  equal ranges (``k_ranges``), all members in one batched cuBLAS product, whose FP32 sums lie behind the weights in the
+  restore chunk; one launch (``join_ranges``) adds them in K's order and rounds once into each member's own output. cuBLAS
+  splits K itself for some shapes only. There it adds partial sums in the output's type unless told otherwise
+  (``torch.backends.cuda.matmul.allow_fp16_reduced_precision_reduction = False``, which the engine sets and a bench must too).
+  PyTorch does not pass that on to batched products; theirs are FP32 because their output is.
 
 Caller-owned band outputs may be FP32 (all of a call's): each element is then the FP16-rounded output widened, the
 bits of the FP16 output's ``.float()`` without that pass (for FP32 consumers such as the cross-rank sums).
@@ -82,8 +83,9 @@ def k_ranges(rows: int, widths: tuple[int, ...], k: int, room: int) -> int:
     1: none, one product for each of ``widths``. ``room``: the FP32 values that the ranges' sums may take.
 
     The estimate: an SM works on blocks of 128 x 128 outputs, 44 clocks a column of K (one V100, FP16 wq_b and wo_b of 300 and
-    450 rows: 43 to 46, 32 at peak), so 128 rows of the 1792 q_a and kv outputs keep 14 of the 80 SMs busy for all of K. The
-    sums' launch takes 6000 clocks and one for 128 values read. A split must save a tenth by that."""
+    450 rows: 43 to 46, 32 at peak), so 128 rows of the 1792 q_a and kv outputs would keep 14 of the 80 SMs busy for all of K.
+    The sums' launch takes 6000 clocks and one for 128 values read. A split must save a tenth by that, which is a weak
+    bound: cuBLAS splits some whole products itself, and a stored profile has them at 0.4 to 0.8 of their estimate."""
     if k < SPLIT_K:
         return 1
     values = rows * sum(widths)
@@ -337,12 +339,13 @@ class Group:
         return k_ranges(rows, (n,) if self.joined else tuple(self.widths), self.k,
                         (self.scratch.restore.numel() - n * self.k) // 2)
 
-    def _gemm_ranges(self, x, ranges, outs):
-        """Every member's product in one batched cuBLAS call with K in ``ranges`` parts, then their sums into ``outs``."""
+    def _gemm_ranges(self, x, ranges):
+        """Every member's product in one batched cuBLAS call with K in ``ranges`` parts, then their sums rounded."""
         weight, rows, n = self._weights(), x.shape[0], sum(self.widths)
         sums = self.scratch.restore[n * self.k:][:2 * ranges * rows * n].view(torch.float32).view(ranges, rows, n)
         torch.bmm(x.view(rows, ranges, -1).transpose(0, 1), weight.view(n, ranges, -1).permute(1, 2, 0),
                   out_dtype=torch.float32, out=sums)
+        outs = self._outputs(x)
         extension().join_ranges(sums, outs)
         return outs
 
@@ -364,8 +367,6 @@ class Group:
                 o.dtype not in (torch.float32, torch.float16) or tuple(o.shape) != (x.shape[0], n)
                 or o.device != x.device for o, n in zip(outs, self.widths)):
             raise ValueError(f"dmv13 group gemm needs FP32 or FP16 outputs [{x.shape[0]}, n] for widths {self.widths}")
-        if (ranges := self._ranges(x.shape[0])) > 1:
-            return self._gemm_ranges(x, ranges, outs)
         for out, member in zip(outs, self.members):
             self._gemm(x, member, out)
         return outs
@@ -381,7 +382,7 @@ class Group:
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")
         if (ranges := self._ranges(rows)) > 1:
-            return self._gemm_ranges(x, ranges, self._outputs(x))
+            return self._gemm_ranges(x, ranges)
         if self.joined:         # the outputs are views of one FP16 [rows, all n] matrix
             return list(torch.matmul(x, self._weights().t()).split(self.widths, dim=-1))
         return [self._gemm(x, m) for m in self.members]
