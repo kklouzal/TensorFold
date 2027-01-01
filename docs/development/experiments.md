@@ -301,9 +301,10 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   still computed all 32 tiles of V and S (layer 20: 16 tiles of V) for the step's rows. Now each computes a quarter and sends the sums to its three peers inside
   the launch, as the query launch does.
   * *Why it may pay.* The four launches take 245, 259 and 260 us of a round at 1, 2 and 4 streams in node traces, about 220 without the time stamps, and nothing runs
-    beside them, so the shorter waits of the routed experts and the shared residual changed nothing here. At 6 rows and ratio 2 the products take about 23 us of a launch and
-    the sums over the columns 9. One exchange cost the query launch about 3.6 us (one GPU alone saved 6.7 us by the smaller read, eight GPUs 3.1).
-  * *Bound.* By these times 15 to 20 us a launch at ratio 2 and 0 to 3 at ratio 1, 45 to 60 us a round or 0.4 to 0.6% at one stream. Less than 12 us a launch at 6 rows, ratio 2, ends it.
+    beside them, so the shorter waits of the routed experts and the shared residual changed nothing here. At one stream a launch takes 68 us at ratio 2 and 43 at ratio 1 (with
+    stamps): 5.2 MB more weights and their products cost at most 25. One exchange cost the query launch about 3.6 us (one GPU alone saved 6.7 us by the smaller read, eight GPUs 3.1).
+  * *Bound.* An estimate, no measurement: three quarters of those 25 us less an exchange are 15, and the other half of the weights is shared too. So 15 to 20 us a launch at ratio 2 and
+    0 to 3 at ratio 1, 45 to 60 us a round or 0.4 to 0.6% at one stream. Less than 12 us a launch at 6 rows, ratio 2, ends it.
   * *The form.* Each block adds up sums for the lines, so the sums are spread over all blocks; before, only the blocks that make a token's rows added up, each
     its own 40 or more. Same order of every sum, same bits. The quarter of the weights lies once more in memory, already as FP16 and in the order in which the
     launch reads it, so that the launch converts nothing and has no more than 32 loads a thread on the way at once. What a token needs besides the sums is loaded while the lines
@@ -313,15 +314,15 @@ candidates. The compressor makes new index keys and compressed values as tokens 
     another kernel's launches in the same mailbox in between: pages, slots' state, kept rows and projected rows have the bits of the launch before, for 1 to 64 rows and both ratios. A GPU that
     never comes ends the wait when the communicator aborts.
 * **What else does every GPU of a linked group compute in full?** (2027-01-01, on paper, from the code and node traces at one stream.) After the query launch, the shared residual and the
-  compressor, only the router's gate is large enough to ask, and its exchange would cost about what it saves. An exchange inside a launch costs about 3.6 us; a launch gains it back from about 5 MB of
-  weights on, because three quarters of that no longer have to be read (about 1 us a MB). Times with stamps, about 6 us a launch; the share is of a round of 10.5 ms.
+  compressor, only the router's gate is large enough to ask, and its exchange would cost about what it saves. An exchange inside a launch costs about 3.6 us; a launch gains it back from 3 to 5 MB of
+  weights on, because three quarters of that no longer have to be read (1 us a MB at the memory's full speed, about 1.5 by what the query launch gained). Times with stamps, about 6 us a launch; the share is of a round of 10.5 ms.
 
   | Projection | A round | Most that sharing could save | Verdict |
   |---|---|---|---|
-  | router's gate, 3.9 MB | 43 launches of 25 us | 3 to 4 us each before the exchange: 1.2 to 1.6%; -1 to +1 us after it: at most 0.4% | **Not built** as an exchange of its own: the estimate does not say that it gains. The form that could is the product inside the sum before the experts, which runs anyway |
-  | drafter's QA and KV, 9.2 MB | 3 of 25 us | 3 us each after the exchange: 0.1% | **Ruled out** |
-  | drafter's context rows, three KV matrices, 7.9 MB | 1 of 39 us | 2 us: 0.02% | **Ruled out** |
-  | drafter's router | 3 launches, the same kernel | as the router: at most 3 us a round, 0.03% | **Ruled out** |
+  | router's gate, 3.9 MB | 40 launches of 25 us | 3 to 4.5 us each before the exchange: 1.1 to 1.7%; -1 to +1 us after it: at most 0.4% | **Not built** as an exchange of its own: the estimate does not say that it gains. The form that could is the product inside the sum before the experts, which runs anyway |
+  | drafter's QA and KV, 9.2 MB | 3 of 25 us | 3 to 7 us each after the exchange: 0.1 to 0.2% | **Ruled out** |
+  | drafter's context rows, three KV matrices, 7.9 MB | 1 of 39 us | 2 to 5 us after the exchange: 0.05% | **Ruled out** |
+  | drafter's router | 3 more launches of the router's kernel | as the router: at most 3 us a round, 0.03% | **Ruled out** |
   | Engram gates, no large matrix | 2 of 16 us | under 0.1% | **Ruled out** |
   | Engram rows out of host memory | 3 or 4 of 15 us, mostly beside an attention | the exchange costs more than a few rows' reading | **Ruled out** |
   | index key of a compressed row, 0.13 MB | inside the compressor | nothing | **Ruled out** |
