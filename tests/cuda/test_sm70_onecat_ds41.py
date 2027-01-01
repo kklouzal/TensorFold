@@ -307,3 +307,8 @@ def test_shared_swiglu_n288(ops):
     diff = (out.view(torch.int16).int() - expected.view(torch.int16).int()).abs()
     print(f"shared_swiglu N288: {(diff == 0).float().mean().item():.4f} bit-equal, max {diff.max().item()} ulp")
     assert diff.max().item() <= 1
+    # halves of one matrix (a joined product's outputs): the same elements, whatever lies beside them
+    both = torch.cat((gate, up), dim=-1)
+    assert bits_equal(ops.shared_swiglu(*both.split(288, dim=-1)), out)
+    with pytest.raises(RuntimeError, match="row stride"):
+        ops.shared_swiglu(both[:, :288], up)

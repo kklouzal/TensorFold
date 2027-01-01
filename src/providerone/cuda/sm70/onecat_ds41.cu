@@ -10,7 +10,8 @@
 //    outside the bank (upstream checked this only in v41_reuse_plan);
 //  * down has unit route weights built in: upstream's caller passes ones, and
 //    x * 1.f == x (also inside a contracted FMA), so the sums are identical;
-//  * host checks also require the alignment the kernels' word loads assume.
+//  * host checks also require the alignment the kernels' word loads assume;
+//  * v41_shared_swiglu takes rows with a stride: gate and up may lie side by side in one matrix.
 // dequantize_kernel is ProviderOne-owned, written from ggml-quants.c's
 // reference dequantize_row_* (MIT) with explicit FP32 rounding per operation.
 #include <cuda_fp16.h>
@@ -61,12 +62,14 @@ __global__ void v41_swiglu_q8(Q8_1* out, const half* projection,
   quantize_q8_1_warp(out + route * 18 + col / 32, value);
 }
 
+// A block a row (or a part of one): gate and up have `stride` values a row, out `columns`.
 __global__ void v41_shared_swiglu(half* out, const half* gate, const half* up,
-                                  int64_t count) {
-  const int64_t index = int64_t(blockIdx.x) * blockDim.x + threadIdx.x;
-  if (index < count)
-    out[index] = __float2half_rn(
-        v41_swiglu(__half2float(gate[index]), __half2float(up[index]), 1.f));
+                                  int columns, int64_t stride) {
+  const int column = blockIdx.x * blockDim.x + threadIdx.x;
+  if (column >= columns) return;
+  const int64_t row = blockIdx.y;
+  out[row * columns + column] = __float2half_rn(v41_swiglu(
+      __half2float(gate[row * stride + column]), __half2float(up[row * stride + column]), 1.f));
 }
 
 template <class Index>
@@ -455,11 +458,13 @@ cudaError_t launch_swiglu_q8(void* out, const void* projection, const float* pro
   return cudaGetLastError();
 }
 
-cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int64_t count, cudaStream_t stream) {
-  v41_shared_swiglu<<<(count + 255) / 256, 256, 0, stream>>>(
+cudaError_t launch_shared_swiglu(void* out, const void* gate, const void* up, int rows, int columns, int64_t stride,
+                                 cudaStream_t stream) {
+  const int threads = std::min((columns + 31) / 32 * 32, 1024);
+  v41_shared_swiglu<<<dim3((columns + threads - 1) / threads, rows), threads, 0, stream>>>(
       reinterpret_cast<half*>(out),
       reinterpret_cast<const half*>(gate),
-      reinterpret_cast<const half*>(up), count);
+      reinterpret_cast<const half*>(up), columns, stride);
   return cudaGetLastError();
 }
 
