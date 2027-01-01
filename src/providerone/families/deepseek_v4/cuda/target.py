@@ -1163,7 +1163,7 @@ class Target:
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
                 hidden, shard = st["hidden"], st["shard"]
-                at = tap_rows - st["skipped"]
+                at = tap_rows - st["skipped"] if st["skipped"] else tap_rows     # (no launch in the graphs' frames)
                 if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
                     torch._assert_async(((at >= 0) & (at < shard.tokens)).all(), "DSpark tap row is outside the forward")
                 columns = out[:, column * hidden_size:(column + 1) * hidden_size]
