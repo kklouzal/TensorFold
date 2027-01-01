@@ -22,7 +22,7 @@ using ds41kern::kHeights;
 using providerone::ds41_lattice_moe::kMaxExperts;
 using providerone::ds41_lattice_moe::kTop;
 
-constexpr unsigned kAll = 0xffffffffu;  // the lanes of a warp
+constexpr unsigned kAll = 0xffffffffu;  // every lane of a warp
 
 // ---- where each route runs ----
 
