@@ -32,7 +32,8 @@ def extension():
 
 
 class State:
-    """One per communicator and the one stream order of its calls."""
+    """One per communicator and the one stream order of its calls. A new communicator counts its launches from one again, so it needs a
+    new ``State``: the words of the old one would pass for its own."""
 
     def __init__(self, device):
         native = extension()
