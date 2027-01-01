@@ -55,6 +55,14 @@ def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():
     assert small_gather.gather128_mailbox_bytes(8, 121) == 2 * 8 * 2 * 128 + 16         # a begun line is a whole one
 
 
+def test_half128_mailbox_bytes_of_the_query_launch():
+    # 64 rows of 1,792 FP16 values, 56 a line: 2 parities of 2,048 lines, and the 8-byte state.
+    from providerone.cuda.sm70 import ds41_query
+
+    assert ds41_query.MAILBOX_LINES == 64 * 32
+    assert small_gather.half128_mailbox_bytes(ds41_query.MAILBOX_LINES) == 512 * 1024 + 8
+
+
 def test_each_open_has_its_own_store_namespace():
     first = small_gather.store_prefix("p1_nccl_uid", "a" * 32)
     second = small_gather.store_prefix("p1_nccl_uid", "b" * 32)

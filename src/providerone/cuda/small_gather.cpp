@@ -281,6 +281,47 @@ class SmallGather {
   }
   int64_t gather128_slot() const { return g128_connected_ ? g128_slot_ : 0; }
 
+  // A mailbox of 2 x `lines` zeroed 128-byte lines among the half-members, after connect_hier, for a kernel of another module
+  // (sm70/ds41_query.cu) with a generation of its own: half128_call() has its parameters. Such a kernel's launch goes between
+  // begin(stream) and finish(stream, begin's result).
+  py::bytes open_half128(int64_t lines) {
+    TORCH_CHECK(hier_connected_ && half128_own_ == nullptr && lines > 0 && lines <= kMaxBulkBytes / kLineBytes,
+                "the half's 128-byte-line mailbox opens once after connect_hier with up to ", kMaxBulkBytes, " bytes");
+    half128_slot_ = lines;
+    const size_t bytes = size_t(2) * lines * kLineBytes, total = bytes + sizeof(uint64_t);
+    check(cudaMalloc(&half128_own_, total), "half mailbox allocation");
+    check(cudaMemset(half128_own_, 0, total), "half mailbox clear");
+    check(cudaDeviceSynchronize(), "half mailbox clear");  // Zeroed before the handle is published.
+    half128_box_[rank_] = reinterpret_cast<unsigned char*>(half128_own_);
+    TORCH_CHECK(reinterpret_cast<uintptr_t>(half128_own_) % kLineBytes == 0, "half mailbox alignment");
+    half128_state_ = reinterpret_cast<uint64_t*>(half128_box_[rank_] + bytes);
+    cudaIpcMemHandle_t value;
+    check(cudaIpcGetMemHandle(&value, half128_own_), "half mailbox IPC export");
+    return py::bytes(reinterpret_cast<const char*>(&value), sizeof(value));
+  }
+
+  void connect_half128(const std::vector<py::bytes>& handles) {
+    TORCH_CHECK(half128_own_ != nullptr && !half128_connected_ && int(handles.size()) == world_,
+                "the half's 128-byte-line mailbox connects once after open_half128 with one handle per rank");
+    map_peers(handles, half128_box_, [&](int peer) { return peer / (world_ / 2) == rank_ / (world_ / 2); });
+    half128_connected_ = true;
+  }
+
+  int64_t half128_slot() const { return half128_connected_ && !released_ ? half128_slot_ : 0; }
+
+  py::bytes half128_call() const {
+    TORCH_CHECK(half128_connected_ && !released_, "the half's 128-byte-line mailbox is not connected");
+    Half128Params p{};
+    p.members = world_ / 2;
+    p.member = rank_ % p.members;
+    p.rank = rank_;
+    for (int j = 0; j < p.members; ++j) p.box[j] = half128_box_[rank_ - p.member + j];
+    p.state = half128_state_;
+    p.abort = abort_device_;
+    p.slot = half128_slot_;
+    return py::bytes(reinterpret_cast<const char*>(&p), sizeof(p));
+  }
+
   // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: per parity half
   // stage-1 slots, one stage-2 slot and half stage-3 slots of half the lines, then the 64-bit generation and the
   // ticket. Returns this rank's IPC handle; connect_hier128 maps the half-members' and the partner's.
@@ -352,7 +393,8 @@ class SmallGather {
   int64_t abort_flag() const { return reinterpret_cast<int64_t>(abort_device_); }
 
   unsigned long long begin(int64_t stream) {
-    TORCH_CHECK((lines_connected_ || h128_connected_ || g128_connected_) && !released_, "no mailbox of another module's kernels is connected");
+    TORCH_CHECK((lines_connected_ || h128_connected_ || g128_connected_ || half128_connected_) && !released_,
+                "no mailbox of another module's kernels is connected");
     return join_stream(reinterpret_cast<cudaStream_t>(stream));
   }
 
@@ -595,6 +637,7 @@ class SmallGather {
     if (h128_own_ != nullptr && !aborted_) keep(cudaFree(h128_own_));
     if (lines_own_ != nullptr && !aborted_) keep(cudaFree(lines_own_));
     if (g128_own_ != nullptr && !aborted_) keep(cudaFree(g128_own_));
+    if (half128_own_ != nullptr && !aborted_) keep(cudaFree(half128_own_));
     if (state_ != nullptr) keep(cudaFree(state_));
     if (abort_host_ != nullptr) keep(cudaFreeHost(abort_host_));
     tail_ = nullptr;
@@ -603,6 +646,7 @@ class SmallGather {
     h128_own_ = nullptr;
     lines_own_ = nullptr;
     g128_own_ = nullptr;
+    half128_own_ = nullptr;
     state_ = nullptr;
     abort_host_ = nullptr;
     check(first, "release");
@@ -727,6 +771,11 @@ class SmallGather {
   uint64_t* g128_state_ = nullptr;
   long long g128_slot_ = 0, g128_row_blocks_ = 1;
   bool g128_connected_ = false;
+  void* half128_own_ = nullptr;
+  unsigned char* half128_box_[kMaxWorld] = {};
+  uint64_t* half128_state_ = nullptr;
+  long long half128_slot_ = 0;  // lines of a parity
+  bool half128_connected_ = false;
 };
 
 }  // namespace
@@ -759,6 +808,10 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
       .def("gather128", &SmallGather::gather128)
       .def("gather128_call", &SmallGather::gather128_call)
       .def("gather128_slot", &SmallGather::gather128_slot)
+      .def("open_half128", &SmallGather::open_half128)
+      .def("connect_half128", &SmallGather::connect_half128)
+      .def("half128_call", &SmallGather::half128_call)
+      .def("half128_slot", &SmallGather::half128_slot)
       .def("open_lines", &SmallGather::open_lines)
       .def("connect_lines", &SmallGather::connect_lines)
       .def("lines_boxes", &SmallGather::lines_boxes)

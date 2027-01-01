@@ -192,8 +192,7 @@ __global__ void __launch_bounds__(kThreads, 1) compress_kernel(Args a) {
   uint4 next[ahead][4];
 #pragma unroll
   for (int k = 0; k < ahead; ++k) from.load(next[k], k);
-  ds41_dense::stage_rows<MT, false, false>(chunk * RATIO, RATIO, a.rows, static_cast<int>(a.stride), a.tokens, kHidden, staged,
-                                           nullptr);
+  ds41_dense::stage_rows<MT, false>(chunk * RATIO, RATIO, a.rows, static_cast<int>(a.stride), a.tokens, kHidden, staged);
   __syncthreads();
   float sum[MT][8] = {};
 #pragma unroll
