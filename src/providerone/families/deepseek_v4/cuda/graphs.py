@@ -39,6 +39,7 @@ import torch
 
 from providerone.cuda.tp_rows import compact_packet
 
+from . import ab    # experiment only
 from .target import Step
 
 BUCKETS = tuple(range(1, 17)) + (24, 32)
@@ -103,6 +104,8 @@ class SlotPages:
 
 
 class Shape:
+    variant = 0         # experiment only
+
     def __init__(self, engine, count: int, index_context: int, taps=None):
         t = engine.target
         dev = t.device
@@ -228,6 +231,14 @@ class DecodeGraphs:
                                     device=engine.target.device)
         self.shapes = {key: Shape(engine, *key, taps=self.taps[:key[0]] if self.tapped(key[0]) else None)
                        for key in self.keys}
+        # experiment only: each variant's own shapes of the wide rounds, at one index class
+        ab.install()
+        self.rounds, self.alternates = 0, {}
+        for number in range(1, len(ab.VARIANTS)):
+            own = [(size, smallest_class(self.classes[size], min(ab.ROUND_END, context))) for size in ab.ROUNDS if size in self.classes]
+            self.alternates[number] = {key: Shape(engine, *key) for key in own}
+            for shape in self.alternates[number].values():
+                shape.variant = number
         torch.cuda.synchronize()
         before = torch.cuda.mem_get_info()[0]
         t0 = time.perf_counter()
@@ -241,6 +252,15 @@ class DecodeGraphs:
                 shape.stage([], [])
                 shape.capture(pool, stream)
                 torch.cuda.synchronize()
+            for number, own in self.alternates.items():     # experiment only
+                ab.choose(ab.VARIANTS[number])
+                for key in sorted(own, reverse=True):
+                    own[key].stage([], [])
+                    own[key].capture(pool, stream)
+                    torch.cuda.synchronize()
+                print(f"[providerone] A/B rounds {number} {ab.current}: rank {engine.rank}, rows "
+                      f"{'/'.join(str(size) for size, _ in sorted(own))}, calls of its own module: {ab.calls[ab.current]}", flush=True)
+            ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         self.seconds = time.perf_counter() - t0
         self.warm_seconds = sum(shape.warm_seconds for shape in self.shapes.values())
@@ -273,7 +293,11 @@ class DecodeGraphs:
         ring too (``tapped`` rounds), so the streams' draft windows go on through an ordinary round."""
         n = len(entries)
         bucket = self.bucket(n)
-        shape = self.shapes[(bucket, self.index_class(bucket, entries))]
+        key = bucket, self.index_class(bucket, entries)
+        shape, turned = self.shapes[key], None
+        if bucket in ab.ROUNDS:         # experiment only: the variant whose turn this round is, where it has a shape for it
+            turned, self.rounds = self.rounds, self.rounds + 1
+            shape = self.alternates.get(ab.turn(turned), self.shapes).get(key, shape)
         if ahead:
             last = self.last
             if last is None or last[1] != n:
@@ -283,6 +307,8 @@ class DecodeGraphs:
         else:
             shape.stage(entries, ids, expert_sample, retain_routed=retain_routed)
         packet = shape.run()
+        if ab.log is not None and self.e.rank == 0 and turned is not None:      # experiment only
+            ab.log.round(turned, shape, ahead)
         self.last = (shape, n)
         if draft_rows:
             if shape.taps is None:

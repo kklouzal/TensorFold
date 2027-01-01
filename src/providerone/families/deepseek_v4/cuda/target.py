@@ -1050,8 +1050,9 @@ class Target:
         # The GPUs of a half share the residual of a captured step (a decode round, a verify frame), which runs every unit in
         # one go, where the communicator has the lines for its rows. A prompt chunk keeps whole ones: it may pause between two
         # units for such a step, whose transitions would overwrite the logits that the chunk's next one waits for.
+        from . import ab    # experiment only
         residual = None
-        if self.native_hc and step.image is None and (spec is not None or step.single_token_slots):
+        if self.native_hc and step.image is None and (spec is not None or step.single_token_slots or ab.eager):
             residual = self.c.residual(tokens, g.hidden)
         mix = pre = hidden = None
         embedded = self.embed(step.ids) if residual is None else None
