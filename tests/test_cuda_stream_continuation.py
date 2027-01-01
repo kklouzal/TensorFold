@@ -106,6 +106,17 @@ class Continuation(unittest.TestCase):
         self.assertTrue(stream.done)
         self.assertEqual(emitted, [97])
 
+    def test_the_first_token_alone_leaves_the_interpreter_to_the_thread_that_writes_it(self):
+        from unittest import mock
+
+        from providerone.cuda import streams
+
+        stream, emitted = self.stream()
+        with mock.patch.object(streams.time, "sleep", side_effect=lambda seconds: emitted.append(("pause", seconds))):
+            stream.take([5])
+            stream.take([6])
+        self.assertEqual(emitted, [5, ("pause", streams.FIRST_TOKEN_PAUSE_S), 6])
+
     def test_stream_cancelled_while_filling_reports_no_decode_time(self):
         # A filling stream never took a token; its cancel sets ``finished`` to the host clock. decode_s must not
         # become that clock value (it folds into /stats, /health and the decode histogram).

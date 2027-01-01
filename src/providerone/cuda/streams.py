@@ -6,6 +6,10 @@ import time
 from dataclasses import dataclass, field, replace
 from typing import Any, Callable, Sequence
 
+# Seconds the decoding thread leaves the interpreter to the others behind a stream's first token. The thread that writes the
+# token wakes only then, and would otherwise wait twice for the interpreter's switch interval beside the next round's work.
+FIRST_TOKEN_PAUSE_S = 1e-4
+
 
 def mark_error_state_retired(error):
     """The decoder completed request rollback/reset; device readers still need a fence."""
@@ -105,7 +109,7 @@ class Stream:
     def take(self, new: list[int], eos: Sequence[int] = ()) -> None:
         """Append a round's tokens and emit them; the stream ends at its count, an end token or a stop."""
 
-        if not self.first_taken:
+        if first := not self.first_taken:
             self.first_taken = time.perf_counter()
         self.out.extend(new)
         self.context.extend(new)
@@ -115,6 +119,8 @@ class Stream:
         if self.error is not None or stop or len(self.out) >= self.count or self.out[-1] in eos:
             self.done = True
             self.finished = time.perf_counter()
+        if first and self.emit is not None and new:
+            time.sleep(FIRST_TOKEN_PAUSE_S)
 
     def counted(self, rows: int) -> None:
         self.rounds += 1

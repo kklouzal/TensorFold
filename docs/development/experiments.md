@@ -761,6 +761,16 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   tokens than a cold start. The comparison counted the chat that a cold start would evict, which takes a walk over all kept points, also when the turn loses
   nothing. Now the walk runs only when the turn loses more than its own start. Same decisions. The tables of an admission with 16 full slots take
   0.73 ms instead of 1.1 on the CPU (2027-01-01).
+* **Where a short first token spends its time outside the prompt's GPU work** (2027-01-01). Medians of 324 lone requests with 62 to 217 new tokens from a server's
+  log, which rounds to whole ms: prepare 3, queue 1, admission 5, from the GPU's end of the prompt to the chosen token 3, delivery 1; 13 ms together. Nothing on
+  the way polls or sleeps. Up to the engine's call, 62 new tokens behind a chat of 8,000 take about 4 ms on the CPU: connection and thread 0.7, headers 0.2,
+  parsing the body 0.4, the digest that finds the prepared prompt 0.4, template and encoding 1.2, the other checks and the reply's setup 0.7. Admission is two thirds
+  tables and one third calls that copy the chat's state; with full slots it can also start the copy of an evicted chat to host memory. The only fixed wait is
+  the one for Python's lock in the next entry.
+* **The scheduler leaves Python's lock to the writing thread behind a first token.** **Built; not yet measured in a server with GPUs.** The thread that writes a token
+  wakes when the scheduler hands it over, but the scheduler goes on with the next round and keeps Python's lock for its switch interval of 0.5 ms, more than once.
+  Now it sleeps 0.1 ms once, behind a reply's first token only. From the token taken to its bytes written, real HTTP server and scheduler, no GPU, 200 requests a
+  run: median 0.72 to 0.17 ms, mean 0.77 to 0.20 (standard errors 0.01 to 0.03). The scheduler gives up 0.11 to 0.17 ms a reply for it.
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round
