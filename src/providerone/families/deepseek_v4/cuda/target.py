@@ -829,6 +829,7 @@ class Target:
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
+        from providerone.cuda.sm70 import ds41_fork
         from providerone.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from providerone.cuda.sm70 import onecat_ds41 as native
         from providerone.cuda.sm70.ds41_dense import ROWS_BAND
@@ -855,7 +856,7 @@ class Target:
                 and SHARED_FORK_MIN <= x.shape[0] < lattice_moe.MIN_TOKENS)
         if fork:
             main, side = torch.cuda.current_stream(), self.shared_stream
-            side.wait_stream(main)
+            ds41_fork.fork(side, main)
             with torch.cuda.stream(side):
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         routed = (self._route(ly, x, step, first, count, expert_to_local)
