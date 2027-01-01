@@ -695,6 +695,9 @@ GPUs.
   -0.0003 to +0.0012).
   Steps of up to 12 rows have a kernel of their own, in which the mixing factors, the sum and the dot products no longer wait for each other. Alone it
   took 2.1, 1.5 and 2.0 us less at 3, 6 and 12 rows than the kernel before it, with the same bits. Whole rounds with it: not yet measured.
+  In larger steps the links carry the sum's parts in FP16 too, 60 values with a common scale, and from 25 rows on more of a block's threads make these parts.
+  The results of such steps differ in their last bits from those of smaller ones. Time and loss: not yet measured
+  ([expected](../development/experiments.md#cross-gpu-sums-and-transitions)).
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to

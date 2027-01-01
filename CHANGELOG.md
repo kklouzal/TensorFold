@@ -63,6 +63,8 @@ Newest first within each part.
   change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
 - **DeepSeek-V4.1 on V100: a faster kernel between two layer halves for steps of up to 12 rows.** By itself it took 2.1 us less than the one before it with 3 rows, 1.5 with 6 and 2.0 with 12 (of 17 to 22 us).
   Larger steps, prompts and ETP1 and ETP2 keep their kernels, whose mixing factors now need half as many exchanges between threads. Same results bit for bit. Whole rounds are not yet measured.
+- **DeepSeek-V4.1 on V100: less data between the GPUs in steps of 13 to 64 rows.** Between two layer halves the links carry a sum's parts as 16-bit numbers with a scale for every 60 of them, no longer as 32-bit ones, and from 25 rows on
+  threads that stood idle help to make them. The last bits of such steps' results change. Time and loss are not yet measured.
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.

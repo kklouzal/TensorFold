@@ -31,22 +31,24 @@
 // An SM's loads come back in the order of their issue, and a CTA's weights are 23 KB: a CTA asks for them when its second-hop lines
 // are sent, its solver when it has the logits.
 //
-// Numbers. y is not rounded before it is added to the residual (ds41_hc.cu adds FP16(y)). c crosses the links in FP16, each line's
-// 60 values scaled by the power of two that brings their root sum of squares below 2^15, which both sides take from the
-// squares in the line: they neither overflow nor lose bits. Every sum is a fixed tree: a token's values do not depend on the
-// tokens beside it, and the GPUs of both halves get the same bits.
+// Numbers. y is not rounded before it is added to the residual (ds41_hc.cu adds FP16(y); ds41_hc_quarter_many.cuh rounds its
+// parts). c crosses the links in FP16, each line's 60 values scaled by the power of two that brings their root sum of squares below
+// 2^15, which both sides take from the squares in the line: they neither overflow nor lose bits. Every sum is a fixed tree: a
+// token's values do not depend on the tokens beside it, but for which of the two kernels their number takes, and the GPUs of both
+// halves get the same bits.
 //
-// Lines. Those of the sum are hier128_kernel's (its generations, whole-line stores, bounded waits and reuse), with other warps
-// on them. A stage-3 line has the low half of the generation and its FP32 squares in the flag's place, so a line of 2^32 calls
-// ago would pass for a new one: it was written by the last call of the same parity with as many rows, some days earlier at
-// most. Lines of logits (hier128_lines) have a generation of their own, state[2], the count of the launches that sent some: launch
-// m + 1 reads those of launch m, whatever sums were made in between. Reuse: a GPU writes those of parity m again in its launch
-// m + 2, after its launch m + 1 had every stage-3 line of a peer, which the peer's CTAs sent after they had solved the mixes from the
-// lines of launch m. Lines of gates have the sum's generation and one parity: a GPU sends a row's after its CTAs had first lines of
-// the same call from every peer, each of which had then finished its launches before, and with them the reading of older gates.
-// Within the GPU a partial sum is a word of Args::parts, its FP32 value beside the launch's number: who sees the number has the
-// value, without an order of any two stores. The number counts the launches of Args::gate, not a communicator's, whose successor
-// starts again at one and would take its words for new ones. Its low half is enough by the same count of days.
+// Lines. Those of the sum are hier128_kernel's (its generations, whole-line stores, bounded waits and reuse), with other warps on
+// them. A stage-3 line, and with many rows one of any stage, has the low half of the generation and its FP32 squares in the flag's
+// place, so a line of 2^32 calls ago would pass for a new one: it was written by the last call of the same parity with as many
+// rows, some days earlier at most. Lines of logits (hier128_lines) have a generation of their own, state[2], the count of the
+// launches that sent some: launch m + 1 reads those of launch m, whatever sums were made in between. Reuse: a GPU writes those of
+// parity m again in its launch m + 2, after its launch m + 1 had every stage-3 line of a peer, which the peer's CTAs sent after
+// they had solved the mixes from the lines of launch m. Lines of gates have the sum's generation and one parity: a GPU sends a
+// row's after its CTAs had first lines of the same call from every peer, each of which had then finished its launches before, and
+// with them the reading of older gates. Within the GPU a partial sum is a word of Args::parts, its FP32 value beside the launch's
+// number: who sees the number has the value, without an order of any two stores. The number counts the launches of Args::gate, not
+// a communicator's, whose successor starts again at one and would take its words for new ones. Its low half is enough by the same
+// count of days.
 //
 // Progress: all CTAs are resident together (the binding checks it). A CTA waits for lines of logits, sent by launches that are over
 // or wait for no later one; then for its units' peers, whose units wait for no CTA of their own GPU; then, before an Engram layer,
