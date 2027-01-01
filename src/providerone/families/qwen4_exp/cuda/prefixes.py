@@ -390,11 +390,11 @@ def _place(owner, prompt: list[int], reuse: bool, *, principal=_UNSCOPED, extent
     if best is not None:
         # resume in place unless that discards more kept tokens than going cold costs: the reused tokens prefilled
         # again, and with no free slot the whole chain a cold prefill evicts (best's own, if it is worth least)
-        cold = len(best[0])
-        if not any(fits(st, extent) for st in owner.free):
+        cold, lost = len(best[0]), _lost(owner.kept, best)
+        if lost > cold and not any(fits(st, extent) for st in owner.free):
             victim = _idle(owner, busy, extent=extent)[1]
             cold += max(len(k[0]) for k in owner.kept if k[1] is victim)
-        if _lost(owner.kept, best) > cold:
+        if lost > cold:
             best = None
     if best is not None:
         host = getattr(owner, "host_tier", None)

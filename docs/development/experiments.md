@@ -757,6 +757,10 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   the window's 40 rings, the partial rows of the index layers and the Engram history. A resume copied them one by one, a new chat cleared 40 rings one by one.
   PyTorch's `_foreach_copy_` and `_foreach_zero_` take all of them in one launch when they are bytes. On the CPU, with the real tables and small tensors
   (2027-01-01, 80 requests a run): a resume makes 5 launches instead of 50 and takes 0.65 ms of calls instead of 0.94; a new chat 9 instead of 48.
+* **Look for the slot a cold prompt would evict only when that can matter.** **Adopted.** A next turn goes on in its chat's slot unless that loses more kept
+  tokens than a cold start. The comparison counted the chat that a cold start would evict, which takes a walk over all kept points, also when the turn loses
+  nothing. Now the walk runs only when the turn loses more than its own start. Same decisions. The tables of an admission with 16 full slots take
+  0.73 ms instead of 1.1 on the CPU (2027-01-01).
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round
