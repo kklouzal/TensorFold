@@ -125,6 +125,43 @@ def test_retained_sp_takes_fp32_rows_only_for_moved_text_layers(monkeypatch, mov
     _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved, tokens=tokens)
 
 
+@pytest.mark.parametrize("rows", (128, 575))
+def test_an_unsplit_prompt_adds_its_routes_onto_the_shared_rows_that_cross_the_links(monkeypatch, rows):
+    """Below SP_MIN rows: the shared expert's product writes the send rows, the experts' last launch adds to them, scaled,
+    and the FP16 all-reduce sums them in place."""
+    from providerone.cuda.sm70 import ds41_lattice_moe, onecat_ds41
+    from providerone.families.deepseek_v4.cuda import target
+    from providerone.families.deepseek_v4.cuda.collectives import EXPERT_SCALE, Collectives
+    from providerone.families.deepseek_v4.cuda.kernels import band, mhc
+
+    x = torch.arange(rows * 4).remainder(61).view(rows, 4).half()
+    sends = []
+
+    def experts(values, *operands, scale, fp32):
+        out = operands[-1]
+        assert scale == EXPERT_SCALE and not fp32 and torch.equal(out, values / 2)
+        out.copy_((values.float() * 2 + out.float()) * scale)
+        sends.append(out.data_ptr())
+
+    def all_reduce(send):           # eight equal ranks
+        assert send.dtype == torch.float16 and send.shape == x.shape and sends == [send.data_ptr()]
+        send.mul_(8)
+
+    monkeypatch.setattr(mhc, "fp32_projection", lambda *_, **__: None)
+    monkeypatch.setattr(band, "route_local", lambda *_, **__: (None, None))
+    monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
+    monkeypatch.setattr(ds41_lattice_moe, "experts", experts)
+    collectives = Collectives(SimpleNamespace())
+    collectives._all_reduce = all_reduce
+    layer = SimpleNamespace(gate=None, gate_shift=None, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
+                            gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: (y, y),
+                            sh_down=torch.eye(4, dtype=torch.float16) / 2, expert_groups_changed=True)
+    owner = SimpleNamespace(c=collectives, g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
+                            w=SimpleNamespace(compact_expert_down=True), lattice=None, fp32_sp=True, max_tokens=8192,
+                            _linear=target.Target._linear)
+    assert torch.equal(target.Target.moe(owner, layer, x), x * 20)
+
+
 @pytest.mark.parametrize(("moved", "round_tag", "fused"), [
     (False, 0, False), (False, 1, False), (True, None, False), (True, 0, True), (True, 1, True),
 ])

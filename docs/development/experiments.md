@@ -421,8 +421,8 @@ when it got there: a wait for the memory at every word that holds a route of the
 the next words only after it had used up the last four. Now the first pass asks for eight words at once; in the second each lane takes a word of its
 own, so 32 words go on together, and asks for up to four probabilities at once. 976 instructions instead of 1,104, and 32 registers
 a thread instead of 40. Estimate: 20 to 25 us instead of 74 at 8,192 rows, about the time in which the L2 cache can deliver what the 65 blocks
-read (393 KB each), and no change at 128 to 1,000 rows. The kernel's text, run on a CPU, gave the places of a stable sort in 40 cases of 1 to
-16,384 rows. What the compiler taught on the way: loads under a condition share their registers and go out one by one; the same loads
+read (393 KB each), and no change at 128 to 1,000 rows. The kernel's text, run on a CPU, gave the places of a stable sort in 40 chosen and 1,200 random cases of
+1 to 16,384 rows. What the compiler taught on the way: loads under a condition share their registers and go out one by one; the same loads
 without the condition go out together. So whole rounds of eight words load unconditionally, and the last, partial one has code of its own.
 
 **One pass from the products to the links** (2027-01-01, same bits by construction). **Built, not yet measured.** The gate and up product used to
@@ -430,12 +430,13 @@ write its FP32 sums, a launch turned them into the activation, and another one a
 expert's. Now the product's last step is the activation (SwiGLU) and writes its FP16 values; the shared expert's product writes into
 the buffer that crosses the links, and the sum of the routes is added there and rounded once. At 8,192 rows that saves 113 MB written and as much read for the
 activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
-same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.4 to
-0.6 ms a layer at 8,192 rows, 1 to 1.5% of a full chunk.
+same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.35 to
+0.5 ms a layer at 8,192 rows, which is the time for 310 to 390 MB at 800 to 900 GB/s, the memory's peak (the low figure leaves out what the product itself
+writes less, which may cost it nothing). Over 40 layers that is 1.9 to 2.7% of a full chunk of 750 ms.
 
 **Tiles of four heights in one launch** (2027-01-01, same bits by construction). **Built, not yet measured.** A tile multiplies rows of one expert, so an expert's last
 tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
-routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average):
+routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average and by up to 24%):
 
 | Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 5,000 | 8,192 |
 |---|---|---|---|---|---|---|---|---|
@@ -448,7 +449,8 @@ Now an expert's rows fill tiles of 48 rows, and its last tile is the lowest of 8
 each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a block of the gate and up product takes 230 to 410 us at every height, so by the model the end of each launch leaves
 most of the GPU idle for about 130 us. For the same reason the short tiles come last. The list has no gaps: of the 102,400 blocks of down's launch at
 8,192 rows about 24,400 had work. All blocks have the registers of the 48-row tile (at most 168 a thread, three blocks an SM),
-where short tiles alone would fit five or six times. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
+where short tiles alone would fit five or six times. Three such blocks also take 74 KB of shared memory. An SM can set aside
+64 or 96 KB for that, nothing between ([NVIDIA's guide for Volta](https://docs.nvidia.com/cuda/volta-tuning-guide/index.html)), so at most 32 of its 128 KB are left for the L1 cache. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
 blocks an SM, the time follows a block's instructions (4% off for gate and up, 6% for down), and adding the number of blocks to the fit does not improve it. But the fitted effect of that
 number is not zero: an 8-row tile would take about 5% longer in gate and up and 11% in down. And low tiles always had few registers in these data, so the two cannot be
 told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could even lose.
@@ -789,7 +791,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
   446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
   -0.4% (0.7). At most one group runs between two rounds, as before.
-* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
+* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`, now `sum_experts`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
   a 20K chat, one server by turns, 59 pairs each, one standard error in brackets: 310 rows -3.25% (0.11), 1,010 -3.29% (0.20), 2,510 -4.11% (0.13), 8,010
   -3.52% (0.23). Loss against FP32 sums, nats a token with 95% intervals, limits set before: 250,236 forced tokens after 929 prompts -0.0006 [-0.0015,
   +0.0002], their first 64 tokens -0.0008 [-0.0024, +0.0008], 624,094 prompt tokens -0.0004 [-0.0021, +0.0014]; perplexity 4.555 to 4.552 and 8.778 to 8.775.
