@@ -707,6 +707,16 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
   34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
   chunk); decode a chunk's rows in pieces (72 MiB a GPU).
+* **Smaller gathers in a prompt chunk.** **Open**, by numbers of a profile (2026-12-31), nothing built. Each GPU keeps an eighth of what these gathers bring: the
+  projections of the two Engram layers, 2 x 4.7 ms of a full chunk of 750 ms; dropping rows at layers 20 to 36 of a prompt's last chunk, 14.6 of
+  580 ms at 3,000 to 4,000 rows, 3.8 of 337 at 1,234, almost nothing in the chunks before it. Sending only the wanted rows in two hops over linked GPUs might save 0.7 to
+  0.85% of a full chunk and 1.4% of such a last one. It needs NCCL connections between pairs of GPUs, whose buffers (estimated 32 to 128 MB a GPU) come out of the
+  KV pool. Direct sends between GPUs without a link pass through host memory and would not win. The gather of the experts' inputs (0.86 ms a layer) has no such
+  waste: nearly every GPU needs nearly every row.
+* **Fewer restores of packed weights for a prompt's dense products.** **Ruled out by numbers** (2026-12-31). A layer's restores take 147 us: about 5% of a
+  step of 65 to 127 rows, 2.9% at 300 to 419, 0.5% at 8,192. They already run at the speed of the GPU's memory. Keeping the restored weights
+  takes about 55 MB a layer, 2.2 GB for 40. Restoring the next layer's beside the experts needs a second buffer of that size and shares the memory's speed with
+  them. Products from the packed weights change bits and were rejected before.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
