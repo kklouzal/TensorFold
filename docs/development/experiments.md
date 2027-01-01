@@ -184,6 +184,20 @@ The idea looks obvious: a launch costs about 1 us, and a layer's attention has f
 * **The native prompt RoPE kernels for decode rows.** **Unproven**, not adopted. Faster only from 44 rows; about 0.1%
   at 12 streams.
 * **Projection inputs read evict-first** (`3f34ee9b` (a)). **Unproven.** -0.058% (0.082).
+* **Reads that leave together instead of one behind the other** (2026-12-31). **Unproven:** built, same bits in a model of the GPU on
+  the CPU, not yet timed on a V100. In the machine code of the second attention launch (`split_values`) a thread asked for a key's scale
+  word, waited for it, asked for the second half of the key's scores, waited again, and went on to the next key: ptxas gave all of them
+  one register. Now all keys' addresses, then all scale words and scores, then the codes leave together, each to a register of its own,
+  within the same 64 registers. 20 codes at once beside the scores did not fit (32 to 56 bytes spilled), so they come in two halves. The
+  same for the split sums of `ds41_dense` from 9 rows on, and for the first reads of `ds41_draft_attention`, where ptxas had moved the
+  first keys' reads behind the rows' preparation: a plain load may move down to its use, one written in `asm volatile` stayed.
+  * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM:
+    the compressor's token blocks behind the sums (validity, page, two norms and two rotations one after the other; 4 to 10 us), the
+    draft tokens' first step (a sampled stream's settings; 1 to 3 us), the staging of the draft experts' inputs (five turns of four
+    reads; 1 to 2 us).
+  * **Open:** the pages' 4-bit codes by byte permutes instead of the shared-memory table, whose reads are most of what is left in
+    `split_values` (64 a warp). Codec 11's 16 values are symmetric, so eight of them and a sign do. Modeled, not built: 1 us a launch at
+    6 rows, 2 at 16.
 
 ## Index selection and the compressor
 
