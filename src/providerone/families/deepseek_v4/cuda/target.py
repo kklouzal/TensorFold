@@ -454,8 +454,6 @@ class Target:
             qr, normalized_window, head, compressed = self._prompt_rows(ly, x, shard, not step.kv_stored)
             x = None        # every later use of the input rows reads the gathered projections
         query = self._linear(qr, ly.wq_b).view(tokens, -1, 512) if fused is None else None
-        if shard is not None:
-            normalized_window = normalized_window.join()
         pool = self.pool
         ring = pool.rings[ly.index]
         rotor = self.rotor_cache
@@ -598,14 +596,12 @@ class Target:
         forward takes). Shard rows exceed every row-count band (rms_norm 64, head_weights 64; SP_MIN / 8 - 6 =
         66 rows at least), so each operation runs the full-row path's kernel; cuBLAS may pick another tiling
         for the smaller M (the only possible bit difference). Returns (normalized q_a, normalized kv, head
-        weights or None, compressor projection or None), every tensor [shard.tokens, ...]; kv as a ``RowsAhead``, whose
-        gather runs beside the products that need the others only."""
+        weights or None, compressor projection or None), every tensor [shard.tokens, ...]."""
         def gather(rows):
             return self.c.gather_rows(rows, shard)
 
         q_low, kv_low = ly.qa_kv(x)
-        qr = gather(self._norm(q_low, ly.q_norm))
-        kv = self.c.gather_ahead(self._norm(kv_low, ly.kv_norm), shard, self.shared_stream)
+        qr, kv = gather(self._norm(q_low, ly.q_norm)), gather(self._norm(kv_low, ly.kv_norm))
         head = compressed = None
         if ly.has_indexer:
             from .kernels import index_shard

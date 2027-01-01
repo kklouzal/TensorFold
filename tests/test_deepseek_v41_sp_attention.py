@@ -16,27 +16,6 @@ WORLD = 8
 HIDDEN, Q_LORA, KV, LATENT, HEADS = 64, 32, 16, 16, 4
 
 
-class _Stream:
-    """Each rank thread's two streams: what is called under ``torch.cuda.stream(side)`` runs when main waits for it."""
-
-    on = threading.local()
-
-    def __init__(self, main=None):
-        self.main, self.queued = main, []
-
-    def wait_stream(self, other):
-        if self.main is None:
-            queued, other.queued = other.queued, []
-            for work in queued:
-                work()
-
-    def __enter__(self):
-        self.on.side = self
-
-    def __exit__(self, *_):
-        self.on.side = None
-
-
 class _World:
     """In-process all-gather of eight rank threads (each rank's send in rank order)."""
 
@@ -49,12 +28,6 @@ class _World:
 
         class Rank:
             def all_gather(self, send, recv):
-                side = getattr(_Stream.on, "side", None)
-                if side is not None:
-                    recv.fill_(float("nan"))        # what a read before the join would see
-                    _Stream.on.side = None
-                    side.queued.append(lambda: self.all_gather(send, recv))
-                    return
                 world.slots[r] = send.clone()
                 world.barrier.wait()
                 recv.copy_(torch.cat(world.slots).view_as(recv))
@@ -223,10 +196,8 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
     ly = _layer(kind, g)
     x = _ints(g, tokens, HIDDEN)
     step = _step(tokens)
-    seen, main = SimpleNamespace(), _Stream()
+    seen = SimpleNamespace()
     record = _patch_kernels(monkeypatch, seen)
-    monkeypatch.setattr(torch.cuda, "current_stream", lambda: main)
-    monkeypatch.setattr(torch.cuda, "stream", lambda stream: stream)
 
     def reference(rank):
         """The former path: all rows on every rank, this rank's 4 indexer heads."""
@@ -245,10 +216,8 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         shard = target.Shard.of(tokens, rank, WORLD)
         c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
         owner = _owner(ly, rank, record, c)
-        owner.shared_stream = _Stream(main=main)
         shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, shard.take(x), step, "table", shared, shard)
-        assert not owner.shared_stream.queued
         return shard, seen.local.log, out
 
     if ly.has_indexer:
