@@ -15,8 +15,9 @@
 // as long as its longest chain of waits, so a CTA's warps do side by side what does not wait for each other (Roles):
 //   own warps    the partials, the first two hops and the update of the CTA's rows. A warp takes two rows, 16 lanes each, so that a
 //                lane has one quad of columns; of more than kWideRows rows four, and a lane two quads.
-//   helpers      some of the partials for the peers, in CTAs with few rows
-//   solvers      the mixes, from the launch's first load on: they wait for none of the others
+//   helpers      some of the partials for the peers, in CTAs with up to eight rows
+//   solvers      the mixes, from the launch's first load on: they wait for none of the others. With seven or eight rows the one solver
+//                is a helper first
 //   all          the 24 dots of the CTA's rows, when the own warps have left the new residual in shared memory; not the own ones of a
 //                CTA with few rows, which send the collapse meanwhile
 // A row's 22 partial dots meet in one warp of one CTA, which adds them up and sends the line of logits. All kBlocks CTAs finish
@@ -518,7 +519,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   const int member = member_of(q);
   const Roles<kFew> roles(rows, a.base != nullptr);
   const int solver = kWarps - 1 - warp;
-  const bool owns = warp < roles.own, solves = solver < roles.solvers, apart = solves && (kFew || warp >= roles.busy);
+  const bool owns = warp < roles.own, solves = solver < roles.solvers;
   const uint64_t taken = *const_cast<const volatile uint64_t*>(q.state + 2);
   uint64_t generation = 0;
   bool aborted = false;
@@ -528,23 +529,23 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   Place here = {};
   float4 sa = {}, sb = {};
   Residual r;
-  if (apart) {
+  if (warp < roles.busy) {
+    const int helper = warp - roles.own, unit = owns ? warp : kFew ? 0 : helper >> 1;
+    const int from = owns ? 0 : kFew ? 1 + helper : 2 + (helper & 1), count = owns ? kMembers - roles.helped : 1;
+    here = place_of(rows, group, pair, unit, owns && roles.wide);
+    if (q.weights) first_lines<kTerms, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
+    else first_lines<0, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
+  } else if (!solves) {
+    generation = next_generation(q.state);
+  }
+  if (solves) {
     aborted = !load_logits(a, q, taken, group, rows, 8 * solver, words);
   } else {
-    if (warp < roles.busy) {
-      const int helper = warp - roles.own, unit = owns ? warp : kFew ? 0 : helper >> 1;
-      const int from = owns ? 0 : kFew ? 1 + helper : 2 + (helper & 1), count = owns ? kMembers - roles.helped : 1;
-      here = place_of(rows, group, pair, unit, owns && roles.wide);
-      if (q.weights) first_lines<kTerms, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
-      else first_lines<0, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
-    } else {
-      generation = next_generation(q.state);
-    }
     if (owns) {
       aborted = !half_sums(q, here, member, generation, sa, sb);
       load_residual(a, here, r);
     }
-    __barrier_sync_count(1u, 32u * (kWarps - (kFew ? roles.solvers : min(roles.solvers, kWarps - roles.busy))));
+    __barrier_sync_count(1u, 32u * (kWarps - roles.solvers));
   }
   const uint32_t number = uint32_t(taken) + 1u;
 
@@ -570,13 +571,13 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   if (solves)
 #pragma unroll 1
     for (int k = solver; 8 * k < rows; k += roles.solvers) {      // kFew: once
-      if (!apart || k != solver) aborted = aborted || !load_logits(a, q, taken, group, rows, 8 * k, words);
+      if (k != solver) aborted = aborted || !load_logits(a, q, taken, group, rows, 8 * k, words);
       ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits_of(a, words), [&](int t, int r, float pre, float post, const float (&comb)[4]) {
         ds41_hc::store_mixes(local.mixes[t], r, pre, post, comb);
       });
       if (kFew) break;
     }
-  if (apart) generation = next_generation(q.state);       // not before: it would wait for this load
+  if (solves) generation = next_generation(q.state);      // not before: it would wait for this load
   if (owns) aborted = aborted || !whole_sums(q, here, generation, sa, sb);
   // The mixes are there. Not for all warps: the others arrive at a barrier only when their weights have.
   if (owns || solves) __barrier_sync_count(3u, 32u * (roles.own + roles.solvers));
@@ -646,7 +647,6 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     all = wide ? add_squares(__shfl_xor_sync(kAll, all, kLineEights), n[0]) : add_squares(all, n[1]);      // wide: of the second line
     all = line_sum(all);
     if (here.live && here.t == 0 && here.high == wide) leave_word(a, here.token, pair, kFnRows, all, number);
-    released |= release_sums(q, here, member, generation);
   }
 
   if (fn_rows)     // the dots of the CTA's rows
@@ -690,6 +690,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     }
   __syncthreads();
 
+  if (owns) released |= release_sums(q, here, member, generation);
   // This GPU's own stage-3 lines, which no single store makes visible at once, get their flag by a release behind the rest, from
   // other warps than the own: a release also waits for a thread's stores to the peers.
 #pragma unroll 1
