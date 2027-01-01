@@ -558,9 +558,9 @@ This rule is different for each part. Read the docstring of the kernel before yo
   [Reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda).
 - **Other families.** Flash Next, dense Qwen and GLM promise equal bits for serial and verify rows on newer GPUs. See
   [Adding a CUDA family](../recipes/adding-a-cuda-family.md#exactness).
-- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_gate_rows.py`,
-  `gpu:test_dspark_fused.py`, `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`,
-  `cuda:test_sm70_row_invariance.py`.
+- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: shared
+  projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
+  `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`, `cuda:test_sm70_row_invariance.py`.
 - **In practice.** If you change a kernel that promises independence, keep the promise, or change the docstring, the
   test and all callers that rely on it.
 

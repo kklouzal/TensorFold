@@ -540,7 +540,7 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   request.
 * **A 4-bit or cut-down output matrix for the drafter.** **Not pursued.** Estimate: at most 0.4% at one stream, and it
   would lose accepted drafts.
-* **Search the next round's copy behind the drafts that are still being verified** (`eb9976e7`, not in the product). **Not adopted** (2026-12-31, one
+* **Search the next round's copy behind the drafts that are still being verified** (`eb9976e7` (a)). **Not adopted** (2026-12-31, one
   server by turns). The next launch waited 0.6 ms on average for those drafts, never too long. Rounds fell by 1.2%, but a round took 1.0%
   longer, because more of them carried 16 rows. Tokens/s: greedy agent turns x1.0024 (0.0030), sampled x1.0031 (0.0030), essays x1.0006
   (0.0006), rewrites of files x1.016 (0.009).

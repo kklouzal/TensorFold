@@ -699,9 +699,10 @@ GPUs.
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
-  step of up to 127 rows, such as a short message behind a chat, spreads each token over several blocks and turns the output in the
-  same launch, as decode rows do; a step of more rows gives each token one block and turns the output in a launch of its own. A new
-  chat of fewer than 1,024 tokens never takes the first form: its attention reads other formats.
+  step of up to 127 rows (80 in layers 0 and 1, which read the window alone), such as a short message behind a chat, spreads each
+  token over several blocks and turns the output in the same launch, as decode rows do; a step of more rows gives each token one
+  block and turns the output in a launch of its own. The first text chunk of a new chat is an exception if it has 9 to 1,023 tokens:
+  its attention reads other formats.
 
 ### Order of prompts
 
