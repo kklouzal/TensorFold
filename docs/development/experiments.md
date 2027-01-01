@@ -769,10 +769,12 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
     1,792 outputs are 14 blocks of 128 x 128 for 80 SMs. The server's time hardly grows from 117 to 516 rows (286 to 325 us), as that of a few whole blocks would;
     the bench's grows with the rows. What the other products lose, 10 to 40 us each, fits cold code and cold address translations. None of this is confirmed on a GPU.
   * **Built:** products over 4,096 columns and more, where that leaves SMs idle, run as one batched cuBLAS product of 2 to 16 ranges of K for all members of a group; their FP32 sums take the free rest of the
-    restore chunk, and one launch adds and rounds them once (`ds41_dense.k_ranges`, `join_ranges`). The stored times less the stamps, the restores (36, 25 and 27 us) and the estimate at 1,200 MHz: 181 us of a layer's q_a + kv, 46 of gate + up and 31 of wo_a at 216 rows, about 10 of 119 ms;
-    at 312 rows 142, 42 and 3; 98 of q_a + kv in a full chunk, about 4 ms. Sharing the q_a + kv rows among the GPUs in shorter chunks, another candidate, would leave 3 ms of it at 216 rows.
+    restore chunk, and one launch adds and rounds them once (`ds41_dense.k_ranges`, `join_ranges`). Expected gain: the stored times less the stamps, the restores (36, 25 and 27 us)
+    and the estimate at 1,200 MHz. That is 181 us of a layer's q_a + kv, 46 of gate + up and 31 of wo_a at 216 rows, about 10 of 119 ms; at 312 rows 142, 42 and 3; 98 of q_a + kv in a full chunk, about 4 ms.
+    Sharing the q_a + kv rows among the GPUs in shorter chunks, another candidate, would leave 3 ms of it at 216 rows.
   * **Weak point of the estimate:** it prices today's products as whole ones, 1.2 to 2.6 times what they took in the profile, as cuBLAS splits some itself. So it can split where little is left to gain,
-    as wo_a at 312 rows. The run below measures every possible number of ranges for each product and size.
+    as wo_a at 312 rows. The run below times these three products with every possible number of ranges. Engram's projection (two layers) is split at 65 to 102 rows only;
+    it is timed alone, with the chosen number.
   * **Rule, set before any run:** whole steps by turns in one engine on eight GPUs. One size from 216 to 2,500 rows must save 1%, or 8,192 rows 0.5%, by three standard errors; no size may lose 0.3% and no split product
     3 us; the error against FP64 may grow by 5% at most. Then a loss check, as the bits change. The same run adds each suspected cause to the bench's call and takes it out of the server's.
   * The rejection of products straight from the packed weights, above, rests on that bench's times. It looked at the restores, which are the same in both.

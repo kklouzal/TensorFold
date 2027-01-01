@@ -317,9 +317,10 @@ def test_join_ranges_adds_in_order_and_rounds_once(ranges, rows):
         assert torch.equal(got[:, :n], whole.half()) and bool((got[:, n:] == 7).all())
 
 
-@pytest.mark.parametrize("specs,joined", [([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 288, 5120)] * 2, True),
-                                          ([(13, 1024, 4096)], False)])
-@pytest.mark.parametrize("rows", (72, 216, 450))
+@pytest.mark.parametrize("specs,joined,rows", [
+    *((specs, joined, rows) for specs, joined in (([(8, 1280, 5120), (8, 512, 5120)], False), ([(13, 288, 5120)] * 2, True),
+                                                  ([(13, 1024, 4096)], False)) for rows in (72, 216, 450)),
+    *(([(13, 3200, 6144)], False, rows) for rows in (65, 96))])        # Engram: the chunk has no room for more rows
 def test_split_k_is_as_exact_as_whole_products(monkeypatch, specs, joined, rows):
     """The model's products that the GEMM band splits by K: no farther from the exact products than whole ones, the same bits
     again, every output a matrix of its own, and nothing allocated beside them (cuBLAS reads the operands in place)."""
