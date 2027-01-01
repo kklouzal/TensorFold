@@ -399,18 +399,28 @@ __global__ void __launch_bounds__(32 * KW * TN)
   }
   __syncthreads();
   if (!last) return;
-  for (int v = threadIdx.x; v < MT * TN * 256; v += 32 * W) {
-    const int mt = v / (TN * 256), vv = v % (TN * 256);
-    float pv[8];
+  // With 8 warps, as every split launch of a Group has, all of a thread's partial sums leave together, each to a register of
+  // its own; 4 warps would need more registers than the products.
+  constexpr int kAtOnce = KW == 8 ? MT : 1;
+  for (int from = threadIdx.x; from < MT * TN * 256; from += 32 * W * kAtOnce) {
+    float pv[kAtOnce][8];
 #pragma unroll
-    for (int p = 0; p < 8; ++p)
-      pv[p] = p < split
-                  ? __ldcs(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
-                  : 0.f;
-    float s = 0.f;
+    for (int i = 0; i < kAtOnce; ++i) {
+      const int v = from + 32 * W * i, mt = v / (TN * 256), vv = v % (TN * 256);
 #pragma unroll
-    for (int p = 0; p < 8; ++p) s += pv[p];
-    write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M, fp32_out);
+      for (int p = 0; p < 8; ++p)
+        pv[i][p] = p < split
+                       ? __ldcs(ws + ((static_cast<size_t>(wg) * split + p) * MT + mt) * TN * 256 + vv)
+                       : 0.f;
+    }
+#pragma unroll
+    for (int i = 0; i < kAtOnce; ++i) {
+      const int v = from + 32 * W * i, mt = v / (TN * 256), vv = v % (TN * 256);
+      float s = 0.f;
+#pragma unroll
+      for (int p = 0; p < 8; ++p) s += pv[i][p];
+      write_tile(sg, mt, tbase + vv / 256, vv % 256, s, M, fp32_out);
+    }
   }
   if (threadIdx.x == 0) cnt[wg] = 0;
 }
