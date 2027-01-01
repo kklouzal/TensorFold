@@ -1,8 +1,8 @@
 """EXPERIMENT ONLY, never merge: verify frames of several variants in one server, taking turns by frame number.
 
 PROVIDERONE_DS41_AB="base~old~new2~old2~new3~old3" lists the variants. "base" is the server as it is: the compressor of
-layers 2, 8, 14 and 20 whose projections the four linked GPUs share. A variant is a form, and a digit or "a" (the tenth)
-for a further copy:
+layers 2, 8, 14 and 20 whose projections the four linked GPUs share. A variant is a form, and a digit or a letter for
+a further copy (new2 .. new9, newa .. newg):
 
   old   every GPU computes both projections in full, as before
   new   base's code, at another place in memory
@@ -72,7 +72,7 @@ def install() -> None:
     """Load the modules of the variants that VARIANTS names, behind the server's own. Call it on one thread, before the
     first variant is built and outside a capture."""
     for variant in VARIANTS[1:]:
-        if not re.fullmatch("[a-z]{3}[2-9a]?", variant) or form(variant) not in FORMS:
+        if not re.fullmatch("[a-z]{3}[2-9a-g]?", variant) or form(variant) not in FORMS:
             raise ValueError(f"PROVIDERONE_DS41_AB names the unknown variant {variant!r}")
         file, = Path(os.environ["PROVIDERONE_DS41_AB_EXT"]).glob(f"{variant}__cs_*.so")
         # pybind11 hands out a module that it has under the name, so the copy's name differs in its package part
