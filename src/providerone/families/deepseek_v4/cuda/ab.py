@@ -84,7 +84,7 @@ def install() -> None:
     for variant in VARIANTS[1:]:
         if form(variant) not in FORMS:
             raise ValueError(f"PROVIDERONE_DS41_AB names the unknown variant {variant!r}")
-        file, = Path(os.environ["PROVIDERONE_DS41_AB_EXT"]).glob(f"{variant}__p1_ds41_route_*.so")
+        file, = Path(os.environ["PROVIDERONE_DS41_AB_EXT"]).glob(f"{variant}__*.so")
         # pybind11 hands out a module that it has under the name, so the copy's name differs in its package part
         spec = importlib.util.spec_from_file_location(f"{variant}.{file.stem.split('__', 1)[1]}", file)
         native = importlib.util.module_from_spec(spec)
