@@ -18,6 +18,11 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: prompts of 81 to 320 new tokens take 2.2 to 2.6 ms less.** The GPUs add up a layer's two partial results with a program of their own, where
+  NCCL did it: 56 instead of 83 us a sum at 81 new tokens, 77 instead of 105 at 129 and 120 instead of 153 at 312 (the sums alone on eight GPUs; the whole is added
+  up over 40 layers, not measured in a server). The sums are also more exact: 1.5 to 1.85 times the error of a single rounding, where it was 2.2 to 2.5. The values of
+  such a prompt's rows change a little. 6.4 MB more memory a GPU. At ETP4 only. [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
+  **[Open before the release: the number of blocks of this program, which changes the times above, and the loss on known texts, which is not measured yet: the release's loss run covers it.]**
 - **DeepSeek-V4.1 on V100: drafting takes less time, a round 0.3 to 0.4% less.** The draft model's experts now really multiply while their next weights are on the way;
   the compiler had made them wait first. 44 to 67 us of each round with one to eight streams. Same results bit for bit, 7.5 MiB less a GPU.
 - **DeepSeek-V4.1 on V100: a prompt's experts are grouped in one step.** From 128 new tokens on, every layer sorts its tokens by expert before it multiplies.

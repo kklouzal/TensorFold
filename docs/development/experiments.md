@@ -60,6 +60,7 @@ branch names.
 | verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
 | copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
+| gather a prompt's rows beside the router or a product | rejected twice | [Prompts](#scheduling-and-prompts) |
 | run fewer prompt rows through layers 20 to 39 | 128 to 512 rows rejected (quality); at most 640 rows adopted | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
 | load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
@@ -113,14 +114,41 @@ parts.
   the few blocks that also make the window's row. They now do so while the others come to the second meeting. Alone on eight GPUs, cold: 40.8 to 39.3 us at
   6 rows, 50.4 to 48.6 at 12, 71.4 to 69.9 at 32. The first commit alone (up to 8 rows) loses 0.6 us at 12 and 16 rows; both together lose nowhere. In the
   same server: -0.90% (0.18), -0.48% (0.13), -0.31% (0.20), -0.25% (0.05) at 1, 2, 4, 8 streams.
-* **The own sum for 81 to 320 prompt rows, FP16 on every hop** (`Collectives.sum_parts`, `sum_parts_pair`, `exact_sum_half`; `hier16_kernel`). **Built, not yet
-  measured on the GPUs**; output bits change. NCCL takes 103, 129 and 157 us for such a sum at 129, 216 and 312 rows, twice a layer. The three hops over
-  128-byte lines stopped at 80 rows, because their FP32 lines need about 0.72 us a row. With FP16 on all hops a line carries twice the values: a model of the
-  links that was fitted to the measured 12.3, 22.7 and 40.1 us of the old form at 8, 24 and 48 rows gives 57, 89 and about 126 us, so 40, 40 and 31 us less a sum, 2.5 to
-  3.2 ms a prompt of 40 layers. It meets NCCL's times near 500 rows. Each own column stays unrounded and a half's four parts are added in FP32, so a sum is
-  1.5 (attention) to 1.8 times (experts) less exact than one rounding, against 2.2 and 2.5 times for NCCL's order of additions (an emulation of the kernel
-  against FP64). 6.4 MB more a GPU, 0.1% of the KV pages. Limits set before: at least 20 us a sum saved at 129 and at 216 rows on eight GPUs, no size slower,
-  and the loss of known texts. Considered and left out: FP32 on the hop between the halves (1.4 times instead of 1.8, but 70, 107 and 150 us in the model).
+* **The own sum for 81 to 320 prompt rows, FP16 on every hop** (`e19687d0`; `Collectives.sum_parts`, `sum_parts_pair`, `sum_experts`, `exact_sum_half`;
+  `hier16_kernel`). **Adopted** (2027-01-01, eight GPUs, launched one by one behind a product that empties the caches, 48 rounds a cell); **output bits change, and the
+  loss is not measured yet: the loss run of the release has to cover it.** NCCL added a layer's two partial results here. The three hops over 128-byte lines stopped at 80
+  rows, because their FP32 lines need about 0.72 us a row; with FP16 on all hops a line carries twice the values.
+
+  | us a sum (at most 80 blocks) | 81 rows | 129 | 216 | 312 | 320 | error, in units of one rounding's |
+  |---|---|---|---|---|---|---|
+  | attention's: NCCL / own | 82.7 / 56.3 | 104.9 / 77.3 | 120.9 / 90.3 | 152.9 / 119.7 | 156.4 / 122.1 | 2.16 to 2.20 / 1.47 |
+  | the experts' two parts: NCCL and two launches / own | 89.6 / 55.4 | 118.5 / 80.3 | 132.1 / 88.3 | 164.0 / 116.2 | 169.4 / 121.6 | 2.43 to 2.47 / 1.75 |
+
+  So 27 to 33 us (standard error at most 0.8) less for attention's sum and 34 to 49 (at most 1.1) for the experts'. Limits set before: at least 20 us at 129 and 216 rows, no size
+  slower, the sums of decode rows in the larger mailbox not slower (0.0 and 0.1 us at 12 and 32 rows), the error not above NCCL's, and the named bits on
+  every GPU and in every replay: all held. Since a prompt's experts run in one pass, one launch adds and rounds their two parts from 128 rows on, and the sum then
+  takes attention's form, in place: at least attention's saving, and the launch that scaled the sum back. Its error is 1.85 (computed on the CPU, not measured). That
+  makes 2.2 to 2.6 ms a prompt of 40 layers, added up from these times; no server has measured it. 6.4 MB more a GPU, 0.1% of the KV pages. Considered and left
+  out: FP32 on the hop between the halves (error 1.4, but 70, 107 and 150 us at 129, 216 and 312 rows in a model of the links). Above 320 rows the own sum
+  would gain too (next entry), for a larger mailbox; not built.
+* **How many blocks that sum launches.** **Open; the times above, in the recipe and in the changelog change with it.** It launches what the rows need, at most half of
+  the GPU's resident blocks, 80. In the same run 32 blocks of the same code were 15, 6 and 11 us faster at 129, 216 and 312 rows (attention's
+  form only; this decided nothing):
+
+  | us a sum | 16 blocks | 32 | 48 | 80 | NCCL |
+  |---|---|---|---|---|---|
+  | 129 rows | 75.7 | 62.1 | 63.2 | 77.3 | 104.9 |
+  | 216 rows | 106.1 | 83.9 | 92.8 | 90.3 | 120.9 |
+  | 312 rows | 144.8 | 108.5 | 113.1 | 119.7 | 152.9 |
+  | 450 rows | - | - | 154.8 | 151.9 | 207.7 |
+  | 575 rows | - | - | 196.7 | 187.6 | 215.3 |
+
+  A block has 8 units of 4 line pairs on their way. A unit puts 8 lines on each link to the three GPUs of its half, 4 on the one to its partner, and some links within a half are only one
+  NVLink wide. With 32 blocks a sum costs 29 us and 46 ns a unit, 5.8 ns a line: what 128 bytes and a 16-byte header take at 25 GB/s. So 32 blocks fill the narrowest links, 16
+  do not, and more cannot make them faster. Why more are slower is not measured. The model of the links does not show it (58 and 57 us at 129 rows for 32 and 80 blocks), so it is not the queue on
+  the links; likely are the waiting warps, which read all of their lines over and over until the flags arrive. Another part is the last turn: at 129 rows 80 blocks
+  take 640 of 710 units at once and the other 70 alone. To be measured: 24, 32, 40 and 48 blocks at eight sizes, for both forms. Rule set before: the number with the
+  smallest mean time of those that are at no size more than two standard errors slower than the present one, if its mean is more than two standard errors faster.
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
 
