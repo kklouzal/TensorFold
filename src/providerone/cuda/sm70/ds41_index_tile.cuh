@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
-// One tile of the DeepSeek-V4.1 prompt index scan (ds41_index_scan.cu), ProviderOne-owned: a row's 32 index heads against
-// 64 keys on one warp, every operand in registers but the row's queries.
+// One tile of the DeepSeek-V4.1 prompt index kernels (ds41_index_scan.cu, ds41_pool_scores.cu), ProviderOne-owned: a row's
+// 32 index heads against 64 keys on one warp, every operand in registers but the row's queries.
 //
 // The score of row r and key n, with rank group g = heads 4 g .. 4 g + 3 (attention_ops' former torch.mm + head combine):
 //   x_h = FP16(q[r, h] . keys[n])                       one FP32 accumulation over the 128 channels

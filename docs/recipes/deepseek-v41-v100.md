@@ -460,8 +460,8 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 #### Prompt index scans at long context
 
 A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
-full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
-scan's scores bit for bit on the indexer's FP4 operands.
+full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` computes the scores of a row's pool as
+the full scan does, with the same code for a tile of 64 keys, so they have the same bits.
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
