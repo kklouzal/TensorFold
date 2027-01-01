@@ -432,7 +432,8 @@ the buffer that crosses the links, and the sum of the routes is added there and 
 activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
 same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.35 to
 0.5 ms a layer at 8,192 rows, which is the time for 310 to 390 MB at 800 to 900 GB/s, the memory's peak (the low figure leaves out what the product itself
-writes less, which may cost it nothing). Over 40 layers that is 1.9 to 2.7% of a full chunk of 750 ms.
+writes less, which may cost it nothing). Only layers 0 to 19 run all rows of a full chunk, so
+that is 7 to 10 ms of about 750, 0.9 to 1.3%.
 
 **Tiles of four heights in one launch** (2027-01-01, same bits by construction). **Built, not yet measured.** A tile multiplies rows of one expert, so an expert's last
 tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
