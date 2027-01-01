@@ -76,16 +76,25 @@ class DSparkHead:
         self.fused = Forward(w, w.packed, comm, self.ring, self.window_start)
         self.tokens = ds41_draft_tokens.Tokens(comm.world, w.markov_head, w.markov_embed, w.confidence, vocab_first)
 
-    def insert_context(self, slots, taps, positions, *, padding=None):
+    def insert_context(self, slots, taps, positions):
         """Store context rows: slots int64 [T] (one slot per row), FP16 taps [T, 15360] (the layers 37, 38, 39 HC means
-        times 2^-6), positions int64 [T].
+        times 2^-6), positions int64 [T]: ``project``, then ``store_context``."""
+        if taps.shape[0]:
+            self.store_context(slots, self.project(taps), positions)
+
+    def project(self, taps):
+        """This rank's columns [T, 640] of the projected taps. No other rank takes part. Graph-capturable."""
+        return self.fused.project(taps)
+
+    def store_context(self, slots, part, positions, *, padding=None):
+        """Store the context rows of the taps that every rank projected to its ``part``; launched after ``project`` in one
+        stream order, by every rank in the same place among its collectives.
         The positions for each live slot must be distinct modulo RING. Verify blocks and the final WINDOW
         prompt positions have this property. A graph may supply (scratch slot, distinct scratch rows) for the
         padded lanes. Those destinations do not change the rotary positions. Graph-capturable."""
-        if not (slots.shape == positions.shape == (taps.shape[0],)):
+        if not (slots.shape == positions.shape == (part.shape[0],)):
             raise ValueError("DSpark context rows need one slot and position per tap row")
-        if taps.shape[0]:
-            self.fused.store_context(slots, taps, positions, padding)
+        self.fused.store_context(slots, part, positions, padding)
 
     def reset_slot(self, slot):
         self.ring[slot].zero_()

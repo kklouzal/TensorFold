@@ -10,8 +10,9 @@ expert, cross-rank sum. Every product is of FP16 activations and exact weights w
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
 Rows do not depend on the batch. Everything is enqueued on the current stream, the shared expert on a second one between a
-fork and a join (one stream order per head: the dense Scratch and the meeting counter are shared; the context rows have
-their own Scratch, so they may run beside other work of the target's), and is graph-capturable after ``prepare``.
+fork and a join (one stream order per head: the dense Scratch and the meeting counter are shared; the context rows, with
+their taps' projection, have a Scratch and a stream order of their own, so they may run beside other work of the
+target's), and is graph-capturable after ``prepare``.
 """
 
 from __future__ import annotations
@@ -80,7 +81,8 @@ class Weights:
             for name in ("wq_a", "wkv", "wq_b", "wo_a", "wo_b", "sh_gate", "sh_up", "sh_down", "gate", "gate_bias",
                          "exp_gate", "exp_gate_scale", "exp_up", "exp_up_scale", "exp_down", "exp_down_scale"):
                 setattr(s, name, None)
-        # The context rows' own: a verify frame makes them beside the target's head, whose Group works in `scratch`.
+        # The context rows' own: a verify frame projects their taps beside the target's last attention and makes them beside
+        # its head, whose Groups work in `scratch`.
         self.context_scratch = ds41_dense.Scratch(scratch.device, 0)
         self.main_proj = group([pack(w.main_proj)], self.context_scratch)
         w.main_proj = None
@@ -124,14 +126,17 @@ class Forward:
         self.meeting = ds41_hc.gate(ring.device)
         self.shared_stream = torch.cuda.Stream(ring.device)
 
-    def store_context(self, slots, taps, positions, padding=None):
-        """``DSparkHead.insert_context`` for contiguous FP16 taps [T, 15360]: a decode frame's rows in one launch after the
-        gather, a prompt window's (more rows) by the GEMMs of the dense kernels."""
+    def project(self, taps):
+        """This rank's columns FP16 [T, 640] of contiguous FP16 taps [T, 15360], for ``store_context``."""
+        return self.packed.main_proj(taps, max_rows=MAX_CONTEXT_ROWS)[0]
+
+    def store_context(self, slots, part, positions, padding=None):
+        """``DSparkHead.store_context``: a decode frame's rows in one launch after the gather, a prompt window's (more rows)
+        by the GEMMs of the dense kernels."""
         from providerone.cuda.sm70 import ds41_draft_attention, ds41_draft_context
 
-        part, = self.packed.main_proj(taps, max_rows=MAX_CONTEXT_ROWS)
         parts = self.comm.gather_rank_major(part)
-        if taps.shape[0] <= ds41_draft_context.CONTEXT_ROWS:
+        if part.shape[0] <= ds41_draft_context.CONTEXT_ROWS:
             self.packed.context(parts, self.frequencies, self.ring, slots.contiguous(), positions.contiguous(), padding=padding)
             return
         states = gathered_norm(parts, self.w.main_norm)

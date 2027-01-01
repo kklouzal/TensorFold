@@ -320,8 +320,10 @@ class Target:
             from providerone.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
-        # The decode MoE's shared-expert branch (``moe``), and a verify frame's context rows beside the head
-        # (``dspark_graph.SpecShape._verify``), each joined before the next fork; created here, outside any graph capture.
+        # The decode MoE's shared-expert branch (``moe``), and a verify frame's drafter context (``dspark_graph.SpecShape._verify``):
+        # the taps' projection beside the last tap layer's attention, before that layer's ``moe`` forks, and the rest beside
+        # the head. Every launch here follows, by stream order or a fork, all earlier ones of this stream, so each finds its
+        # operands written and its own memory free. Created here, outside any graph capture.
         self.shared_stream = torch.cuda.Stream(device)
         from providerone.cuda.sm70 import ds41_dense, ds41_lattice_moe
         self.lattice = ds41_lattice_moe.Tables()      # of the prompt's routed experts (>= MIN_TOKENS rows)
@@ -489,6 +491,8 @@ class Target:
                 normalized_window = self._norm(kv_low, ly.kv_norm)
             window = rope_qdq(normalized_window, positions, table,
                               group=qr_ops.ATTENTION_FP8_GROUP, decode_ring=decode_ring)
+        if "beside" in shared:          # (``layers_with_draft_taps``)
+            shared.pop("beside")()
         extra = {}
         if ly.ratio:
             if ly.owns_kv and fused is not None and ly.index in self.compressors:
@@ -1035,7 +1039,7 @@ class Target:
         return 2 * len(self.w.layers)
 
     def store_windows(self, step, shared: dict) -> None:
-        """Store the window rows that a verify frame's attention layers kept: once, after the last layer."""
+        """Store the window rows that a verify frame's attention layers kept: once, after the last layer (``end``)."""
         if "verify_windows" in shared:
             step.spec.backup_insert_rings(step, shared.pop("verify_windows"),
                                           step.valid if self.rotor_cache is None else shared["rotor_valid"])
@@ -1122,15 +1126,13 @@ class Target:
                     state = None
                 else:
                     st["result"], _ = transition(hidden, y, ffn_mix, w.norm)
-            if u + 1 == self.units:
-                self.store_windows(step, shared)
             if events is not None:
                 events.append(torch.cuda.Event(enable_timing=True))
                 events[-1].record()
         st.update(hidden=hidden, pre=pre, mix=state, half=half, next=max(st["next"], stop))
 
     def layers_with_draft_taps(self, st: dict, stop: int, tap_rows: torch.Tensor, out: torch.Tensor,
-                               marks: list | None = None) -> None:
+                               marks: list | None = None, beside=None) -> None:
         """Advance an opt-in forward and copy each crossed draft tap into caller-owned FP16 out.
 
         tap_rows names full-step rows in caller order and must agree across the tensor-parallel
@@ -1139,6 +1141,9 @@ class Target:
         units lie in [st["next"], stop). To fill every slice, use this method for every segment which
         crosses a tap and keep the same rows and output through the last one. Buffers must stay valid,
         nonaliasing and stream-ordered until consumed. The target keeps no tap state.
+
+        ``beside``, for a segment which crosses the last tap: called once, with every slice written and that layer's
+        queries launched. What it launches on another stream runs beside the rest of that attention, which leaves SMs free.
         """
         from .kernels.band import draft_tap
 
@@ -1149,6 +1154,8 @@ class Target:
             raise ValueError("DSpark taps require the full trained DeepSeek-V4.1 target layers")
         if not st["next"] <= stop <= self.units:
             raise ValueError("DSpark tap segment is outside the remaining forward")
+        if beside is not None and not st["next"] <= 2 * DRAFT_TAP_LAYERS[-1] < stop:
+            raise ValueError("DSpark tap segment ends before the work beside its last tap")
         hidden_size = self.g.hidden
         rows = tap_rows.numel()
         if (tap_rows.ndim != 1 or tap_rows.dtype != torch.int64 or not rows or tap_rows.device != self.device
@@ -1163,7 +1170,7 @@ class Target:
                 # The preceding layer expanded the HC residual in place. Neither this layer's collapse nor
                 # the terminal HC collapse/head projection is part of the trained auxiliary output.
                 hidden, shard = st["hidden"], st["shard"]
-                at = tap_rows - st["skipped"]
+                at = tap_rows - st["skipped"] if st["skipped"] else tap_rows     # (no launch in the graphs' frames)
                 if shard is not None:       # (unsharded taps check their rows on the device, in draft_tap)
                     torch._assert_async(((at >= 0) & (at < shard.tokens)).all(), "DSpark tap row is outside the forward")
                 columns = out[:, column * hidden_size:(column + 1) * hidden_size]
@@ -1177,13 +1184,16 @@ class Target:
                     gathered = torch.empty((WORLD, rows, hidden_size), device=self.device, dtype=torch.float16)
                     self.c.world.all_gather(tap, gathered)
                     columns.copy_(gathered[at // shard.size, torch.arange(rows, device=self.device)])
+        if beside is not None:
+            st["shared"]["beside"] = beside
         self.layers(st, stop, marks)
 
     def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
         """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
-        None: no logits), in contiguous FP32 ``out`` when given."""
+        None: no logits), in contiguous FP32 ``out`` when given. A verify frame's window rows are stored first."""
         if st["next"] != self.units:
             raise RuntimeError("a DeepSeek-V4.1 forward ended before its last layer")
+        self.store_windows(st["step"], st["shared"])
         if logits_rows is None:
             return None
         result = st["result"] if st["shard"] is None else self.c.gather_rows(st["result"], st["shard"])
