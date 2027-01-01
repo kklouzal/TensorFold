@@ -7,7 +7,7 @@ the narrowest class). Where a frame's number of streams has forms at its class, 
 PROVIDERONE_DS41_AB_BLOCK frames; all other frames are the server's own. Every rank numbers the frames alike, so all
 ranks replay the same variant.
 
-Rank 0 appends to PROVIDERONE_DS41_AB_OUT one line a round, 512 at a time (it keeps the last 512 to 1,023 to itself):
+Rank 0 appends to PROVIDERONE_DS41_AB_OUT one line a round, WRITE at a time (it keeps the last WRITE to 2 WRITE to itself):
 
     frame,variant,streams,rows,ahead,ms,-1     a verify round: the rows that the device chose, and whether the round ran ahead
                                                (the columns of tools/ds41_checks/ab_judge.py; the tokens are not known here)
@@ -15,7 +15,7 @@ Rank 0 appends to PROVIDERONE_DS41_AB_OUT one line a round, 512 at a time (it ke
 
 ms: from the end of the round before to its own end, by device time stamps; -1 where that was not the round before of its sort.
 
-With PROVIDERONE_DS41_AB_LANES it also appends one pickled dict to that file for each 512 verify rounds, so that the count any other
+With PROVIDERONE_DS41_AB_LANES it also appends one pickled dict to that file for each WRITE rounds, so that the count any other
 table would have chosen can be computed later. No text: positions, chances and counts."""
 
 import os
@@ -27,7 +27,7 @@ OUT = os.environ.get("PROVIDERONE_DS41_AB_OUT")
 LANES = os.environ.get("PROVIDERONE_DS41_AB_LANES")
 END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 FORWARD_BYTES = 12 << 20        # KV memory given up for each captured forward of a variant, its buffers included
-WRITE = 512
+WRITE = 509         # a prime: writing takes the host some ms, which must not fall on one variant's turns each time
 building = 0        # the variant whose shapes are built
 
 
@@ -79,7 +79,12 @@ class Log:
     def frame(self, sequence, shape, ahead, count, copying):
         """Rank 0, right after frame ``sequence`` was launched as ``shape`` over ``count`` lanes; ``copying``: whether one of them
         has a staged copy."""
-        event, host = self.event(), lambda tensor: tensor.to("cpu", non_blocking=True)
+        import torch
+
+        def host(tensor):
+            return torch.empty(tensor.shape, dtype=tensor.dtype, pin_memory=tensor.is_cuda).copy_(tensor, non_blocking=True)
+
+        event = self.event()
         lanes = None
         if LANES:
             lanes = (host(shape._staged), host(shape.told), host(shape._steady), host(shape.drafted),
