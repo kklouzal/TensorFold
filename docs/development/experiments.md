@@ -167,8 +167,8 @@ parts.
     | shared, us less | 1.07 | 2.52 | 5.23 | 7.01 | 8.30 | 10.61 | 13.03 | 10.95 |
 
     Where one GPU of a half starts late it is 3.0, 4.5 and 9.1 us less at 3, 6 and 16 rows. The rule, fixed before the run, asked for 1.5 us at 6 and at 16 rows and no count that loses 0.2.
-    Another order of the sum's loads in the whole form saved 1.8 us at 1 row and 1.7 to 3.0 at 3 to 24 in the same run: more than the shared form at 1 row, less at all others. The shared form
-    with that order too: not tried.
+    Another order of the sum's loads in the whole form saved 1.8 us at 1 row and 1.7 to 3.0 at 3 to 24 in the same run: more than the shared form at 1 row, less at all others. In whole
+    rounds that order then lost at 4 streams and was rejected (above), so these single launches do not decide for the shared form either. The shared form with that order: not tried.
   * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. After 41 transitions on the GPUs the normalized rows are as near to FP64 as with whole residuals (rms error 2.9e-4, the
     rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change, so the model's loss needs a check.
   * *Who else read whole residual rows.* Two Engram layers' gates: now part of the transition before the layer, with one more exchange inside it (a line a row: the four streams' dot products and squares) in
@@ -180,6 +180,8 @@ parts.
     With equal speeds 1 to 64 rows passed. With unequal ones a fault showed: a GPU reads its own line of gate sums in the launch that writes it, and saw the line's flag before its numbers, so one GPU's
     gate was wrong and every later row with it (6 rows: 97 wrong results). That line's flag now follows by a release, as in the GPU's own stage-3 lines. Since then, at unequal speeds: the same bits on every
     GPU at 17 row counts from 1 to 64 (31, 32, 63 and 64 among them), and where one GPU leaves out a launch (seven cases) every wait ends by the abort. Not yet run on GPUs.
+  * *With the Engram rows made ahead* (`ENGRAM_AHEAD_ROWS`, adopted the same day): steps of 3 to 6 and from 24 rows on hand the projection that an earlier layer made to the gather before the transition; the
+    others look up and project there. The row counts come from rounds with whole residuals. Not yet measured with a shared one.
   * *Expected, not measured.* 81 transitions of the model and 7 of the drafter at the kernel's times, and some 20 us less for each Engram layer (estimated from the launches that go): 3 to 4% of a round
     at 1 stream, 5 to 6% at 2 and 4, 4 to 5% at 8. Less if the GPUs then wait elsewhere.
   * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them. Keep the whole residual everywhere and
