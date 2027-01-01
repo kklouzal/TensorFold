@@ -22,8 +22,8 @@
 # - y (the sublayer output) is loaded as .to(float16).to(float32) (2026-12-07): FP16 y unchanged (the cast to its own
 #   type is no operation: the same kernel code), and an FP32 y (Collectives.sum_half: the NCCL path's FP32 total)
 #   is rounded to FP16 (round to nearest even, cvt.rn.f16.f32 as torch's .to(float16)) as it is read.
-# - _transition_parts (2026-12-09) calls _v3_new_residual and _parts_collapse, the V3 helpers that hold its expand
-#   and collapse expressions verbatim; generated code unchanged (Triton 3.2 PTX/SASS identical, sm_70/80/90).
+# - The windowed path's first launch is ds41_hc_prompt's (2026-12-31), which reads fn once for 8 tokens: the same bits
+#   (test_ds41_hc_transition.py against the oracle). Upstream's _transition_parts is gone.
 # - Triton 3.2 rewrites: none.
 """Fused V4.1 HC transition: expand (in place) + next mixes + delayed collapse.
 
@@ -46,50 +46,14 @@ keeps multiplies and adds unfused.
 
 import torch
 
+from providerone.cuda.sm70 import ds41_hc_prompt
+
 from .band import HC_ROWS
 from .triton_utils import jit, tl
 
 H = 5120
 COLS = 256
 CHUNKS = H // COLS  # 20
-
-
-@jit
-def _transition_parts(
-    residual,
-    y,
-    post,
-    comb,
-    fn,
-    cpre,
-    cbuf,
-    dots,
-    squares,
-    csquares,
-    MIX: tl.constexpr,
-    H: tl.constexpr,
-    COLS: tl.constexpr,
-    CHUNKS: tl.constexpr,
-):
-    t, chunk = tl.program_id(0), tl.program_id(1)
-    col = chunk * COLS + tl.arange(0, COLS)
-    n0, n1, n2, n3 = _v3_new_residual(residual, y, post, comb, t, col, H)
-    base = residual + t * 4 * H
-    tl.store(base + 0 * H + col, n0)
-    tl.store(base + 1 * H + col, n1)
-    tl.store(base + 2 * H + col, n2)
-    tl.store(base + 3 * H + col, n3)
-    _parts_collapse(cpre, cbuf, squares, csquares, n0, n1, n2, n3, t, chunk, col, MIX, H, CHUNKS)
-    if MIX:
-        for r in tl.static_range(24):
-            w = fn + r * 4 * H
-            d = (
-                tl.load(w + 0 * H + col) * n0
-                + tl.load(w + 1 * H + col) * n1
-                + tl.load(w + 2 * H + col) * n2
-                + tl.load(w + 3 * H + col) * n3
-            )
-            tl.store(dots + (t * CHUNKS + chunk) * 24 + r, tl.sum(d, 0))
 
 
 @jit
@@ -241,7 +205,7 @@ def hc_transition(
             hc_eps,
             iters,
         )
-    # Per-token kernels: process bounded windows so the FP32 collapse buffer
+    # Prompt rows: process bounded windows so the FP32 collapse buffer
     # does not scale with the prefill chunk.
     window = min(tokens, _WINDOW)
     cbuf = torch.empty(window, H, dtype=torch.float32, device=device)
@@ -262,24 +226,8 @@ def hc_transition(
             pre_w, post_w, comb_w = pre[a:b], post_n[a:b], comb_n[a:b]
         else:
             pre_w = post_w = comb_w = csq
-        _transition_parts[(n, CHUNKS)](
-            residual[a:b],
-            y[a:b],
-            post[a:b],
-            comb[a:b],
-            fn if mix else post,
-            collapse_pre[a:b],
-            cbuf,
-            dots,
-            sq,
-            csq,
-            MIX=mix,
-            H=H,
-            COLS=COLS,
-            CHUNKS=CHUNKS,
-            num_warps=4,
-            enable_fp_fusion=False,
-        )
+        ds41_hc_prompt.parts(residual[a:b], y[a:b], post[a:b], comb[a:b], collapse_pre[a:b], fn, cbuf[:n], csq[:n],
+                             *((dots[:n], sq[:n]) if mix else ()))
         _transition_finish[(n,)](
             dots,
             sq,

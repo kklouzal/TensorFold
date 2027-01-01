@@ -126,7 +126,7 @@ rank 0's ends with `decoder`, where the loaded chats are entered into the prefix
 thread, one garbage collection, HTTP listener) is not in that line. Startup times that were measured:
 [diary](../records/deepseek-v41-v100-diary.md#startup-and-host-pinning).
 
-A first start compiles the native kernels, 22 of them in parallel (`startup.EXTENSIONS`).
+A first start compiles the native kernels, 24 of them in parallel (`startup.EXTENSIONS`).
 [`kernels.sh`](../../deploy/v100/ds41/kernels.sh) does that before the start, without a GPU. Two more (`ds41_gate`, `ds41_rotor_rope`)
 are built alone when startup first uses them. Builds are stored under the hash of their source, so an image with unchanged sources uses
 them again.

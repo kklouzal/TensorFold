@@ -2,9 +2,9 @@
 
 Runs only with TRITON_INTERPRET=1 (CPU tensors reach the Triton kernels through ``on_triton_device``). Oracles and
 tolerances are the ported upstream tests' (test_deepseek_v41_mhc/_compression/_engram); CUDA-graph replays are
-CUDA-only and stay in those files. hc_transition has no upstream oracle test: its two production paths (V3 for
-1..8 tokens, windowed per-token kernels otherwise) are documented as the same per-token arithmetic, so they are
-compared bitwise, and both against the unfused expand/mixes/collapse composition at the mHC tolerances.
+CUDA-only and stay in those files. hc_transition has no upstream oracle test: its path for prompt rows, whose first
+launch is a CUDA kernel (``ds41_hc_prompt``, replaced here by its contract in torch), is compared with V3 and with the
+unfused expand/mixes/collapse composition at the mHC tolerances, its windows bitwise with one window.
 """
 
 import copy
@@ -142,42 +142,49 @@ def _transition_inputs(tokens, mix, seed=0):
     return values
 
 
-def _windowed(v, window):
-    previous = mhc_fused._WINDOW
-    mhc_fused._WINDOW = window
-    try:
-        # A 9-token call cannot select V3; this is the >8-token production path.
-        return mhc_fused.hc_transition(**v)
-    finally:
-        mhc_fused._WINDOW = previous
+def _parts(residual, y, post, comb, pre, fn, collapsed, collapsed_squares, dots=None, squares=None):
+    """The contract of ds41_hc_prompt.parts, sums over columns in torch's order."""
+    rows, chunks = residual.shape[0], (-1, mhc_fused.CHUNKS, mhc_fused.COLS)
+    total = comb[:, 0, :, None] * residual[:, :1]
+    for source in range(1, 4):
+        total = total + comb[:, source, :, None] * residual[:, source:source + 1]
+    residual.copy_(total + post[..., None] * y.half().float()[:, None])
+    collapsed.copy_((residual * pre[..., None]).sum(1))
+    collapsed_squares.copy_(collapsed.square().view(chunks).sum(-1))
+    if fn is not None:
+        parts = residual.view(rows, 1, 4, *chunks[1:]) * fn.view(1, 24, 4, *chunks[1:])
+        dots.copy_(parts.sum((2, 4)).transpose(1, 2))
+        squares.copy_(residual.square().sum(1).view(chunks).sum(-1))
 
 
 @pytest.mark.parametrize("mix", [True, False])
-def test_hc_transition_v3_equals_windowed_path_and_unfused_composition(mix):
-    v = _transition_inputs(9, mix)
-    windowed = dict(v, residual=v["residual"].clone())
-    out_w, mixes_w = _windowed(windowed, 4)  # three windows, one partial
-    full = dict(v, residual=v["residual"].clone())
-    out_f, mixes_f = _windowed(full, 2048)
-    torch.testing.assert_close(windowed["residual"], full["residual"], rtol=0, atol=0)
+def test_hc_transition_of_prompt_rows_equals_v3_and_unfused_composition(mix, monkeypatch):
+    v = _transition_inputs(3, mix)
+    monkeypatch.setattr(mhc_fused.ds41_hc_prompt, "parts", _parts)
+
+    def run(hc_rows, window):       # the prompt path above hc_rows tokens
+        monkeypatch.setattr(mhc_fused, "HC_ROWS", hc_rows)
+        monkeypatch.setattr(mhc_fused, "_WINDOW", window)
+        a = dict(v, residual=v["residual"].clone())
+        out, mixes = mhc_fused.hc_transition(**a)
+        return a["residual"], out, mixes
+
+    full, out_f, mixes_f = run(0, 2048)
+    windowed, out_w, mixes_w = run(0, 2)        # two windows, one partial
+    v3, out_3, mixes_3 = run(64, 2048)
+    torch.testing.assert_close(windowed, full, rtol=0, atol=0)
     torch.testing.assert_close(out_w, out_f, rtol=0, atol=0)
-    for t in range(0, 9, 4):  # V3 on 1..4-token slices, same per-token arithmetic
-        part = {k: (x[t : t + 4].clone() if k not in ("norm_weight", "fn", "scale", "base") else x)
-                for k, x in v.items()}
-        out_3, mixes_3 = mhc_fused.hc_transition(**part)
-        torch.testing.assert_close(part["residual"], full["residual"][t : t + 4], rtol=0, atol=0)
-        torch.testing.assert_close(out_3, out_f[t : t + 4], rtol=0, atol=0)
-        if mix:
-            for a, b in zip(mixes_3, mixes_f):
-                torch.testing.assert_close(a, b[t : t + 4], rtol=0, atol=0)
+    torch.testing.assert_close(v3, full, rtol=0, atol=0)
+    torch.testing.assert_close(out_3, out_f, rtol=0.001, atol=2e-6)
     if mix:
-        for a, b in zip(mixes_w, mixes_f):
+        for a, b, c in zip(mixes_w, mixes_f, mixes_3):
             torch.testing.assert_close(a, b, rtol=0, atol=0)
+            torch.testing.assert_close(c, b, rtol=2e-5, atol=2e-6)
     else:
         assert mixes_w is None and mixes_f is None
     # Unfused composition (FP32 residual): expand, then delayed collapse+norm, then next mixes.
     expanded = expand_hc(v["y"], v["residual"].clone(), v["post"], v["comb"])
-    torch.testing.assert_close(full["residual"], expanded, rtol=2e-6, atol=2e-6)
+    torch.testing.assert_close(full, expanded, rtol=2e-6, atol=2e-6)
     collapsed = collapse_hc(expanded, v["collapse_pre"], v["norm_weight"])
     torch.testing.assert_close(out_f, collapsed, rtol=0.001, atol=2e-6)
     if mix:
@@ -290,7 +297,7 @@ def _fp32_y(tokens, seed):
 @pytest.mark.parametrize("tokens", [3, 9])
 def test_hc_transition_rounds_an_fp32_y_as_its_fp16_value(tokens, mix):
     """An FP32 y (Collectives.sum_half's NCCL total) gives the bits of y.half() (torch's round to nearest even) on
-    the V3 (3 tokens) and windowed (9) paths."""
+    the V3 path."""
     v = _transition_inputs(tokens, mix, seed=tokens)
     y = _fp32_y(tokens, seed=tokens + 1)
     lazy = dict(v, residual=v["residual"].clone(), y=y)
