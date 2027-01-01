@@ -101,9 +101,9 @@ TRIM_MIN = 128
 class Shard:
     """Megatron-style sequence parallelism of one forward's rows: rank r owns rows [first, first + rows) with
     ``first`` = r * size, size = ceil(tokens / 8) (the last ranks' shards may be shorter; every rank has >= 1 row
-    above 56 tokens). Cross-rank sums of row partials are FP32 reduce-scatters (rounded once to FP16 per shard,
-    as the FP32 all-reduce rounds), followed by all-gathers of the normalized expert inputs and of the attention
-    inputs' row projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
+    above 56 tokens). Cross-rank sums of row partials are FP16 reduce-scatters (``Collectives.scatter_sum``,
+    ``scatter_sum_pair``), followed by all-gathers of the normalized expert inputs and of the attention inputs' row
+    projections (``Target._prompt_rows``; the attention input itself stays on its rank)."""
 
     tokens: int
     size: int
@@ -120,18 +120,10 @@ class Shard:
         return x[self.first:self.first + self.rows]
 
     def send(self, dims, device):
-        """[world * size, dims] FP32 reduce-scatter send buffer: rows past ``tokens`` zero, the first ``tokens`` rows
+        """[world * size, dims] FP16 reduce-scatter send buffer: rows past ``tokens`` zero, the first ``tokens`` rows
         the caller's to write."""
-        out = torch.empty(self.size * 8, dims, dtype=torch.float32, device=device)
+        out = torch.empty(self.size * 8, dims, dtype=torch.float16, device=device)
         out[self.tokens:].zero_()
-        return out
-
-    def padded_sum(self, first, second):
-        """``send`` holding FP16 ``first`` plus FP16 ``second`` [tokens, dims] (both exactly widened, one FP32 add)."""
-        from .kernels.band import add_halves
-
-        out = self.send(first.shape[-1], first.device)
-        add_halves(first, second, out=out[:self.tokens])
         return out
 
 
@@ -575,15 +567,16 @@ class Target:
             else:
                 partial = self._linear(projected, ly.wo_b)
             return self._branch_sum(partial) if fused is not None else self.c.sum_half(partial)
-        # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the FP32 partial from its FP32 accumulator
-        # straight into the cross-rank sum's send buffer (no FP16 rounding of the partial, no widening pass).
+        # The GEMM band (prompt rows; SP_MIN > ROWS_BAND): cuBLAS writes the partial from its FP32 accumulator straight
+        # into the cross-rank sum's send buffer, in the dtype that crosses the links.
         if shard is not None:
             send = shard.send(self.g.hidden, projected.device)
             ly.wo_b.gemm(projected, [send[:tokens]])
             return self.c.scatter_sum(send, shard)
-        partial = torch.empty(tokens, self.g.hidden, dtype=torch.float32, device=projected.device)
+        dtype = self.c.part_dtype(tokens, self.g.hidden)
+        partial = torch.empty(tokens, self.g.hidden, dtype=dtype, device=projected.device)
         ly.wo_b.gemm(projected, [partial])
-        return self.c.sum(partial, torch.float16)
+        return self.c.sum_parts(partial, torch.float16)
 
     def _prompt_rows(self, ly, x, shard: Shard, stores_kv=True):
         """Sequence-parallel prompt rows: every row-wise operation of the attention input runs on this rank's
@@ -838,6 +831,7 @@ class Target:
         routing runs on this rank's rows ``x_rows`` (gathered after) and the result is this rank's FP16 shard rows."""
         from providerone.cuda.sm70 import ds41_lattice_moe as lattice_moe
         from providerone.cuda.sm70 import onecat_ds41 as native
+        from providerone.cuda.sm70.ds41_dense import ROWS_BAND
 
         from .kernels.band import route_local
         from .kernels.mhc import fp32_projection
@@ -925,13 +919,12 @@ class Target:
                                            ly.gate_up_type, ly.down_type, ly.down_left,
                                            shared=shared_out, round_routed=round_routed)
             return self.c.sum_half(send)
-        padded_rows = None
         if x.shape[0] >= lattice_moe.MIN_TOKENS:   # grouped lattice GEMMs (no host sync)
-            if (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
-                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens):
-                padded_rows = shard.size * 8
+            # (fp32: the routed rows unrounded; the sum's launch adds the shared expert's and rounds once)
+            fp32 = (self.fp32_sp and ly.expert_groups_changed and shard is not None and image is None
+                    and SP_MIN <= shard.tokens == x.shape[0] <= self.max_tokens)
             out = lattice_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
-                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32_sp_rows=padded_rows)
+                                      ly.gate_up_type, ly.down_type, ly.down_left, self.lattice, fp32=fp32)
         elif added:
             terms, weights = self.route_experts.partials(x.contiguous(), local, weights, ly.exp_place, self.w.group,
                                                          *ly.exp_banks, ly.gate_up_type, ly.down_type, ly.down_left)
@@ -945,17 +938,12 @@ class Target:
                                           ly.gate_up_type, ly.down_type, ly.down_left)
         if fork:
             main.wait_stream(side)
-            return self.c.sum_half_pair(out, shared_out)
-        hidden = native.shared_swiglu(*ly.sh_gu(x))
+        else:
+            shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
         if shard is not None:
-            shared = self._linear(hidden, ly.sh_down)
-            if padded_rows is not None:
-                total = out
-                total[:shard.tokens] += shared
-            else:
-                total = shard.padded_sum(out, shared)
-            return self.c.scatter_sum(total, shard)
-        return self.c.sum_half_pair(out, self._linear(hidden, ly.sh_down))
+            return self.c.scatter_sum_pair(out, shared_out, shard)
+        # Above the rows band only prompts: their partials cross NCCL in FP16, as attention's do.
+        return (self.c.sum_parts_pair if x.shape[0] > ROWS_BAND else self.c.sum_half_pair)(out, shared_out)
 
     # ---- Engram
     def _engram_ahead(self, layer, hashes, parts):

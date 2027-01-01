@@ -659,6 +659,12 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
   446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
   -0.4% (0.7). At most one group runs between two rounds, as before.
+* **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind
+  a 20K chat, one server by turns, 59 pairs each, one standard error in brackets: 310 rows -3.25% (0.11), 1,010 -3.29% (0.20), 2,510 -4.11% (0.13), 8,010
+  -3.52% (0.23). Loss against FP32 sums, nats a token with 95% intervals, limits set before: 250,236 forced tokens after 929 prompts -0.0006 [-0.0015,
+  +0.0002], their first 64 tokens -0.0008 [-0.0024, +0.0008], 624,094 prompt tokens -0.0004 [-0.0021, +0.0014]; perplexity 4.555 to 4.552 and 8.778 to 8.775.
+  The sums are 2.0 to 2.4 times less exact. **The first form failed its range rule**, a factor of 4 below FP16's 65,504: attention's running
+  sums reach 797, the experts' 22,604. So the experts' parts now cross the links divided by 8: the largest value in 117,523 rows is 2,570, 25 times below.
 * **Grouped experts from about 100 prompt rows instead of 128.** **Rejected** (2026-12-31, one GPU, a real layer a format). At 96 to 127 rows they are
   2 to 10% faster only with IQ2_XXS experts; with IQ1_M they are 8 to 20% slower and with IQ2_XS 4 to 14%.
 * **Dense products of 96 to 450 prompt rows straight from the packed weights.** **Rejected** before a kernel was written: restoring the weights takes
