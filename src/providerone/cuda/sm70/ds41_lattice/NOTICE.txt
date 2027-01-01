@@ -9,7 +9,8 @@ Sources:
   LICENSES/GGML-MIT.txt).
 - The friend's 1Cat overlay patch 340 (ds41_kern340, rev 1; kern340/src/ds41kern_*.{cu,cuh}, SPDX Apache-2.0):
   the tile-variant instantiations and the fixed-kernel launch op.
-- The glue kernels in ../ds41_lattice_moe.cu port patch 140 (ds41_pf_moe, local_ds41_pf_moe.py Triton kernels).
+- The SwiGLU and the sum of a token's routes in ../ds41_lattice_moe.cu port patch 140 (ds41_pf_moe, local_ds41_pf_moe.py
+  Triton kernels). The launch that groups the routes there is ProviderOne's.
 
 ProviderOne changes to the vendored files ("modified" rows below):
 - every quoted #include is rewritten to a path relative to the including file (ProviderOne's SM70 JIT admits no
