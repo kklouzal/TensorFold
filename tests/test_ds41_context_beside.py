@@ -5,6 +5,7 @@ import pytest
 import torch
 
 from providerone.cuda.sm70 import ds41_hc, onecat_ds41
+from providerone.families.deepseek_v4.cuda import ab
 from providerone.families.deepseek_v4.cuda.dspark_fused import Forward
 from providerone.families.deepseek_v4.cuda.dspark_graph import SpecShape
 from providerone.families.deepseek_v4.cuda.dspark_head import DSparkHead
@@ -151,6 +152,7 @@ def frame(monkeypatch, rows):
 @pytest.mark.parametrize("rows", [2, 3, 6, 40])
 def test_the_drafters_context_runs_beside_the_last_attention_and_the_head(monkeypatch, rows):
     """``Launches`` checks every buffer's order; here, what may run at the same time as each launch of the context."""
+    monkeypatch.setattr(ab, "current", "beside")
     launch = frame(monkeypatch, rows)
     order, last = list(launch.past), f"transition {2 * LAYERS - 1}"
     forks = rows >= SHARED_FORK_MIN
@@ -166,6 +168,16 @@ def test_the_drafters_context_runs_beside_the_last_attention_and_the_head(monkey
     assert order[order.index(last) + 1:] == ["gather", "context rows", "store windows", "head", "finish", "packets"]
     # The layers' own branches are as they were.
     assert all(("experts 7" in launch.beside(f"shared {part} 7")) == forks for part in ("expert", "down"))
+
+
+@pytest.mark.parametrize("rows", [2, 3, 6, 40])
+def test_the_frames_of_base_keep_the_order_before(monkeypatch, rows):
+    """Experiment only."""
+    monkeypatch.setattr(ab, "current", "base")
+    launch = frame(monkeypatch, rows)
+    order, last = list(launch.past), f"transition {2 * LAYERS - 1}"
+    assert order[order.index(last):] == [last, "store windows", "projection", "gather", "context rows", "head", "finish", "packets"]
+    assert all(launch.beside(name) == {"head"} for name in ("projection", "gather", "context rows"))
 
 
 def test_work_beside_the_last_tap_needs_a_segment_that_crosses_it(monkeypatch):
