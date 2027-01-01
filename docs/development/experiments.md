@@ -256,7 +256,9 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   49K, 5.2% at 98K and 7.8% at 172K, and 4 to 9% of a long prompt's last chunk. The scan is the bulk of it, not the top-k and not the keys, which are
   FP16 already. By its time the scan used 40 to 51% of the tensor cores' speed: products that add to the same sums stood two apart, and its machine code waits for a
   product 64 times a row. A model of one quarter of an SM, which puts the former kernel near its measured time, expects x0.79 for the scan. The pool's scores took about
-  three times the scan's time a key and now run its tile. Expected: 0.2% of a full chunk at 25K, 0.6% at 98K, 1.6% at 172K, and about 2% of a last chunk.
+  three times the scan's time a key and now run its tile. The model leaves out the keys' way from memory, which may bound them: 4 MB a row, read at 450 GB/s or more by the
+  former kernel, so only keys that rows near each other share, and L2 holds, allow much more than x0.6. Expected: 0.2% of a full chunk at 25K, 0.6% at 98K, 1.6% at 172K, and
+  1 to 2% of a last chunk of 2,000 rows or more behind 55K tokens or more, whose layers 20 to 36 run 2,541 to 509 rows.
 * **More for that scan, from machine code and the same model only** (2026-12-31). **Not adopted.** Combining a row's heads beside the next row's products needs
   244 to 254 registers, and the compiler then adds waits: x0.96. Queries loaded 64 bits at a time: x1.2. The tie of the loads to one product is worth
   about 8%. What is left: where block maxima begin (`block_rank_min`) was measured with the former kernels and may move down.
