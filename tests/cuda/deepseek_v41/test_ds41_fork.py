@@ -6,6 +6,7 @@ import pytest
 import torch
 
 from providerone.cuda.sm70 import ds41_fork
+from providerone.families.deepseek_v4.cuda import ab    # experiment only
 
 pytestmark = pytest.mark.skipif(not torch.cuda.is_available() or torch.cuda.get_device_capability() != (7, 0),
                                 reason="SM70 CUDA required")
@@ -66,8 +67,11 @@ def captured(fork, joined, body):
 
 @pytest.mark.parametrize("body", (False, True))
 @pytest.mark.parametrize("joined", (True, False))
-def test_a_fork_follows_no_launch_that_the_main_line_has_joined(joined, body):
+def test_a_fork_follows_no_launch_that_the_main_line_has_joined(monkeypatch, joined, body):
     plain, expected = captured(lambda side, main: side.wait_stream(main), joined, body)
+    unchanged, same = captured(ds41_fork.fork, joined, body)        # experiment only: every variant but edges
+    assert unchanged == plain and torch.equal(same, expected)
+    monkeypatch.setattr(ab, "current", "edges")
     follows, got = captured(ds41_fork.fork, joined, body)
     assert plain == [1, 2, 2, 2]                            # the first fork has no earlier launch of the second stream
     assert follows == ([1] * 4 if joined else plain)

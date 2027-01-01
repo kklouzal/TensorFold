@@ -19,11 +19,15 @@ This branch's features:
           (``target.Target._engram_ahead``); every variant without it reads them where they are added
   sum     the transition that makes its sum with one flag a lane polled, its lines loaded together and its weights asked
           for behind the second hop
-  none    the server's own transition, loaded once more: what a kernel's place in memory alone does
+  permute the decode attention's two launches with a page key's values by byte permutes and their waits side by side
+  none    the server's own transition and attention, loaded once more: what a kernel's place in memory alone does
+  edges   captured forks without the edges that order nothing (``ds41_fork.fork``), with the server's own kernels. Every
+          other variant keeps them. Not with eng, whose own fork does not ask ``ds41_fork``
 
-All but eng are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
-their own and loaded beside the server's (``install``). Digits behind such a name, as in "sum2", are one more copy of it, at
-another place. The modules are built beforehand, into PROVIDERONE_DS41_AB_EXT."""
+sum, permute and none are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under
+names of their own and loaded beside the server's (``install``). Digits behind such a name, as in "sum2", are one more copy
+of it, at another place. edges has only the small module that reads a capture's edges, which no kernel is in. All are built
+beforehand, into PROVIDERONE_DS41_AB_EXT."""
 
 from collections import Counter
 from importlib import import_module
@@ -37,7 +41,8 @@ WIDTHS = tuple(int(width) for width in os.environ.get("PROVIDERONE_DS41_AB_WIDTH
 END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
 WRITE = 512
-ARMS = dict.fromkeys(("sum", "none"), ("ds41_hc",))
+ARMS = {"sum": ("ds41_hc",), "permute": ("ds41_sparse_attention",), "none": ("ds41_hc", "ds41_sparse_attention"),
+        "edges": ("ds41_fork",)}
 PACKAGE = Path(__file__).resolve().parents[3] / "cuda"
 current = VARIANTS[0]
 calls = Counter()       # (variant, module of an arm): how often the variant's capture called for it
@@ -90,7 +95,10 @@ def install() -> None:
     for feature in features:
         if feature != "eng" and arm(feature) is None:
             raise ValueError(f"PROVIDERONE_DS41_AB names the unknown feature {feature!r}")
-    for name in ARMS["none"]:
+    for variant in VARIANTS[1:]:
+        if {"eng", "edges"} <= set(variant.split("+")):
+            raise ValueError(f"the variant {variant!r} would keep the spare edges of the fork that eng makes itself")
+    for name in dict.fromkeys(name for names in ARMS.values() for name in names):
         wrapper = import_module(f"providerone.cuda.sm70.{name}")
         modules = {feature: load(feature, name) for feature in features if arm(feature) and name in ARMS[arm(feature)]}
         if modules:

@@ -23,6 +23,8 @@ def extension():
 def fork(side, main):
     """``side`` waits for ``main``, the current stream. In a capture ``side``'s next launch then has no edge from a launch
     that ``main``'s last one follows anyway; the order of all launches is the same."""
+    from providerone.families.deepseek_v4.cuda import ab    # experiment only: the other variants keep these edges
+
     side.wait_stream(main)
-    if torch.cuda.is_current_stream_capturing():
+    if ab.on("edges") and torch.cuda.is_current_stream_capturing():
         extension().trim(side.cuda_stream, main.cuda_stream)
