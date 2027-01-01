@@ -68,11 +68,12 @@ __device__ __forceinline__ void fail(int* status, int layer, int errors) {
 struct Lines {
   unsigned char* box;
   uint64_t generation;
+  int64_t parity;           // where the lines of the call's parity begin: a communicator's mailbox may have more than kMailLines
 
+  __device__ __forceinline__ Lines(const providerone::small_gather::Half128Params& call, uint64_t generation_)
+      : box(call.box[call.member]), generation(generation_), parity(int64_t(generation_ & 1u) * call.slot * kLineBytes) {}
   // The 16 bytes of a token's eight in the shares' order.
-  __device__ __forceinline__ const unsigned char* at(int token, int shared) const {
-    return box + eight_at(static_cast<int>(generation & 1u), token, shared);
-  }
+  __device__ __forceinline__ const unsigned char* at(int token, int shared) const { return box + parity + eight_at(token, shared); }
 };
 
 // Eight columns of a line that has come, by a strong load of the words that were stored. Not evict-first: ptxas (12.9) makes a
@@ -267,7 +268,7 @@ __device__ __forceinline__ void send_rows(const Args& a, const Lines& lines) {
     const bool tail = eighth == kLineEights;
     const unsigned long long x = pair[0] | static_cast<unsigned long long>(pair[1]) << 32;
     const unsigned long long y = tail ? lines.generation : pair[2] | static_cast<unsigned long long>(pair[3]) << 32;
-    const int64_t at = eight_at(static_cast<int>(lines.generation & 1u), token, a.first_share * kShareEights + first) + eighth * 16;
+    const int64_t at = lines.parity + eight_at(token, a.first_share * kShareEights + first) + eighth * 16;
     if (!own) {
 #pragma unroll 1
       for (int peer = 0; peer < a.call.members; ++peer)
@@ -290,7 +291,7 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   const uint64_t before = *const_cast<const volatile uint64_t*>(a.call.state);   // early: it may come from DRAM
   project_rows<MT>(a, qa, kv, staged);
   ds41_meeting::meet(a.meeting);
-  const Lines lines = {a.call.box[a.call.member], before + 1};
+  const Lines lines(a.call, before + 1);
   send_rows<MT>(a, lines);
   const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5, chunk = blockIdx.y;
   const int tile = blockIdx.x * kSpread + warp, index = chunk * kWide + blockIdx.x;

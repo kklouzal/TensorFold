@@ -822,7 +822,8 @@ class Target:
 
     # ---- MoE
     def _route(self, ly, x, step, first, count, expert_to_local):
-        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route)."""
+        """fp32_projection + route_local of a captured text step's rows in one launch (ds41_route), which the GPUs of a linked
+        half share."""
         from providerone.cuda.sm70 import ds41_route
 
         g, counted, more = self.g, step is not None and step.expert_sample is not None, {}
@@ -832,7 +833,7 @@ class Target:
                         req_slot=step.req_slot if step.single_token_slots or drafted else None,
                         token_req=step.token_req if drafted else None, scratch_slot=self.slots - 1)
         return ds41_route.route(x.contiguous(), ly.gate, ly.gate_shift, ly.gate_bias, g.top_k, g.routed_scale, first, count,
-                                meeting=self.meeting, expert_to_local=expert_to_local, **more)
+                                meeting=self.meeting, comm=self.c.world, expert_to_local=expert_to_local, **more)
 
     def moe(self, ly, x, image=None, shard=None, x_rows=None, *, step=None):
         """Experts for ``x`` [T, H]; ``image``: bool [T] rows that route with the vision bias; with ``shard``,
