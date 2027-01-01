@@ -217,8 +217,9 @@ launches for this, scores and values (`ds41_sparse_attention`), then two dense l
   turn, three copies of each, time of a round: -1.15% (0.18), -0.75% (0.13), -0.32% (0.20), -0.74% (0.05) at 1, 2, 4, 8 streams.
   * **Rejected:** the same for the split sums of `ds41_dense` from 9 rows on (`0288941d` (a)): 0.2 to 0.7 us slower when the weights come from L2. And for the
     first reads of `ds41_draft_attention` (`8ecf99e1` (a)): 0.3 to 1.1 us faster up to 8 rows, but 1.3 us slower at 16.
-  * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's
-    token blocks behind the sums (4 to 10 us), the draft tokens' first step (1 to 3 us), the staging of the draft experts' inputs (1 to 2 us).
+  * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's token
+    blocks behind the sums (4 to 10 us), the draft tokens' first step (1 to 3 us), the staging of the draft experts' inputs (1 to 2 us). The [draft experts'
+    weights](#did-not-work-or-open-1) were missing in this list.
 * **The same permutes in the two decode launches** (`ea5ebf80`), **and their waits side by side** (`b7c6770f`). **Adopted** (2027-01-01, same bits). `split_scores` and
   `split_values` filled a table of 256 value pairs in shared memory in every block and read it 64 times a warp, with conflicts between its 32 banks. Now four constant
   words hold the eight magnitudes, and `rotor_values` picks eight values of a word of codes at a time. Shared-memory reads in the machine code: 113 to 49 in
@@ -310,6 +311,11 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   class at 131,072 for one stream, at most 0.3% there for about 20 MiB a GPU.
 * **A bench whose rows are not alive misleads.** The first bench of this form reused the test's rows, of which one had no request. All its
   candidates tied and fell to one part, which made six rows look 40 us slower than they are.
+* **Ask for the next keys while 32 keys are scored** (`ds41_indexer`). **Ruled out** up to about 500,000 tokens (2027-01-01). The loop over a block's keys reads 32
+  keys a warp and waits for them without work, about 1 us a step (model of the machine code: 5,350 instead of 4,080 cycles). But the blocks of a row share its keys,
+  so a block has few steps, and the first keys are read while the queries arrive. Waits that are left in the four launches of a round together: none at 8,000 tokens,
+  1 at 100,000, 6 at 200,000, 16 at 524,288, 36 at 1,048,576. That is .01% of a round at 100,000 tokens and at most .15% at 500,000 and .3% at 1,048,576, at one
+  stream. The kernel has used up its 128 registers; the room would be there only in the last quarter of a step, when the keys' own registers are free again.
 * **The one-launch indexer for 8 rows of 262,144 keys and 16 of 131,072** (`714d77b5` (a)). **Unproven**, not
   adopted (eight GPUs at 150 W, 2026-12-26). With four chats of 100,000 tokens the former limit is 0.4% slower with an error of 0.5.
 * **The pool's scores with the keys in registers** (`350f5079` (a), here without the scan's change below). **Adopted** (2027-01-01, one V100, same bits). The
@@ -391,9 +397,10 @@ beside the router and the routed experts. The routed experts are the largest par
 
 ### Other attempts inside the experts' kernel
 
-* **Ask for a step's weights one step ahead.** **Rejected.** x1.015 (paired by GPU). A tile is limited by its
-  instructions and table lookups, not by waiting for weights. An earlier version, loads one by one ahead, was 3 to 28%
-  slower.
+* **Ask for a step's weights one step ahead.** **Rejected.** x1.015 (paired by GPU). A tile is limited by its instructions and table lookups, not by waiting for
+  weights. An earlier version, loads one by one ahead, was 3 to 28% slower. The machine code fits that (2027-01-01): every read is waited for at once, but three
+  warps share a scheduler and work meanwhile, and a step's 64 table lookups take the shared-memory pipe about 3,000 cycles for the three, several times as long as a
+  read from memory. 64,512 of the SM's 65,536 registers are taken, so a second group of weights does not fit.
 * **More threads.** **Rejected.** 512 threads were slower at every size. 448 do not fit: 48 to 128 bytes a thread
   spill.
 * **Early tickets, early first weights, 16-row down items.** **Rejected.** 0 to +5.1% of the kernel's time.
@@ -581,6 +588,22 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
 * **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
   1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
   21.5% of the time. Try again only with a drafter trained for longer blocks.
+* **The drafter's experts multiply while the next weights are on their way** (2027-01-01). **Built, not yet measured on a GPU.** Same bits. The kernels of
+  `ds41_draft_experts` read a group of weights, multiply it and read the next. The source asked for the next group first, but the machine code waited for a part of
+  it at once: in the gate / up loop two of five reads had no product between the read and the wait for it and the others 80 of 128. Now 112 of 128 products stand
+  there for every read.
+  * *Why.* A read inside an `if` of its own, or into a register that another path fills too, makes ptxas join two values, and it waits for the read first. So a group
+    is now read as a whole, without a condition.
+  * *On paper.* A model of a quarter of an SM (stall counts and waits of the machine code, a read of 800 cycles) gives 2,500 to 1,480 cycles for a group of the gate
+    / up loop. At one stream, where a GPU has about 7 units of routes, that is 12 to 18 us of about 50 a stage. From 4 streams on the reads themselves (3.1 MB a
+    unit) take most of the kernel's time, so little is left to gain there.
+  * *Tried in the machine code only.* Two sets of registers that take turns: ptxas gives both the same wait flags, and half of the reads wait at once again. Groups
+    of eight steps: no gain in the model, 180 registers.
+  * *Loops of this kind elsewhere*, read in the machine code at 3 to 32 rows, with the most that the wait can cost in a round. **Ruled out**: each is below 0.15% of
+    a round, or was measured before. The router waits for every further 32 experts from 9 rows on: 10 us (the version that routes on 8 blocks has no such wait). The
+    compressor asks two steps ahead up to 32 rows, but at few rows the products are done sooner than the read: 7 us. The split attention's launches have no loop over
+    reads; two of the window's eight reads in `split_scores` leave late, with 52 and 66 products before the wait: 10 us, and more registers than its 64 would make it
+    spill. The [routed experts](#other-attempts-inside-the-experts-kernel) and the [indexer](#did-not-work-or-open) have entries of their own.
 * **Fewer or more drafts by the number of streams.** The old fixed table was confirmed on 2026-12-20: five drafts are
   best at one stream (tokens/s 218.6 for five, 202.9 for four, 80.0 for none). A CPU model fitted to a small chat
   sample had wanted far fewer.

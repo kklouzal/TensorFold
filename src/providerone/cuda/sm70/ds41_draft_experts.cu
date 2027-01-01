@@ -130,20 +130,24 @@ struct Group {  // four steps of one tile
   uint4 codes[4];
   uint32_t scales;
 };
+// Whole: every group has four steps, so that the reads have no condition: where ptxas has to merge two values of a register it
+// waits for the read at once, and the products that should run meanwhile wait too.
+template <bool Whole>
 __device__ __forceinline__ void load_group(Group& g, const uint4* __restrict__ codes,
                                            const uint32_t* __restrict__ scales, int group, int steps, int lane) {
   g.scales = __ldcs(scales + group * 32 + lane);
 #pragma unroll
   for (int st = 0; st < 4; ++st)
-    if (4 * group + st < steps) g.codes[st] = __ldcs(codes + (4 * group + st) * 32 + lane);
+    if (Whole || 4 * group + st < steps) g.codes[st] = __ldcs(codes + (4 * group + st) * 32 + lane);
 }
 
 // acc += the staged activations [step][4 x 8 inputs][8 rows] of ``group`` times its weights.
+template <bool Whole>
 __device__ __forceinline__ void multiply(float (&acc)[8], const Group& g, const uint4* staged, int group, int steps,
                                          int lane) {
 #pragma unroll
   for (int st = 0; st < 4; ++st) {
-    if (4 * group + st >= steps) break;
+    if (!Whole && 4 * group + st >= steps) break;
     uint32_t w[16];
     decode_step(g.codes[st], (g.scales >> (8 * st)) & 255u, w);
     const uint4* a = staged + (4 * group + st) * 32 + act_row(lane);
@@ -205,14 +209,16 @@ __global__ void __launch_bounds__(kThreads, 1)
     const uint4* c = reinterpret_cast<const uint4*>(codes) + int64_t(tile) * kGateUpSteps * 32;
     const uint32_t* s = reinterpret_cast<const uint32_t*>(scales) + int64_t(tile) * kGateUpGroups * 32;
     Group g;
-    load_group(g, c, s, warp & 1, kGateUpSteps, lane);
+    load_group<true>(g, c, s, warp & 1, kGateUpSteps, lane);
     stage<true>(staged, x, kHidden, plan, u);
     __syncthreads();
     float acc[8] = {};
-    for (int at = warp & 1; at < kGateUpGroups; at += 2) {
-      Group next;
-      if (at + 2 < kGateUpGroups) load_group(next, c, s, at + 2, kGateUpSteps, lane);
-      multiply(acc, g, staged, at, kGateUpSteps, lane);
+    for (int at = warp & 1;; at += 2) {
+      const bool last = at + 2 >= kGateUpGroups;
+      Group next;  // on its way while the products of g run
+      if (!last) load_group<true>(next, c, s, at + 2, kGateUpSteps, lane);
+      multiply<true>(acc, g, staged, at, kGateUpSteps, lane);
+      if (last) break;
       g = next;
     }
     __syncthreads();
@@ -230,7 +236,7 @@ __global__ void __launch_bounds__(kThreads, 1)
     __syncthreads();
   }
 }
-static_assert(kPairTiles == 2 && kWarps == 8);
+static_assert(kPairTiles == 2 && kWarps == 8 && kGateUpSteps % 4 == 0);
 
 // rows [routes, 5120] FP16 = down . inner for this rank's routes; other rows are not written.
 __global__ void __launch_bounds__(kThreads, 2)
@@ -247,8 +253,8 @@ __global__ void __launch_bounds__(kThreads, 2)
     const int first = item % kDownItems * kWarps * kDownPasses + warp;  // this warp's tiles: first, first + kWarps
     const auto load = [&](Group& g, int at) {
       const int64_t tile = int64_t(u.expert) * kDownTiles + first + at / kDownGroups * kWarps;
-      load_group(g, reinterpret_cast<const uint4*>(codes) + tile * kDownSteps * 32,
-                 reinterpret_cast<const uint32_t*>(scales) + tile * kDownGroups * 32, at % kDownGroups, kDownSteps, lane);
+      load_group<false>(g, reinterpret_cast<const uint4*>(codes) + tile * kDownSteps * 32,
+                        reinterpret_cast<const uint32_t*>(scales) + tile * kDownGroups * 32, at % kDownGroups, kDownSteps, lane);
     };
     Group g;
     load(g, 0);
@@ -258,7 +264,7 @@ __global__ void __launch_bounds__(kThreads, 2)
     for (int at = 0; at < kDownPasses * kDownGroups; ++at) {
       Group next;
       if (at + 1 < kDownPasses * kDownGroups) load(next, at + 1);
-      multiply(acc, g, staged, at % kDownGroups, kDownSteps, lane);
+      multiply<false>(acc, g, staged, at % kDownGroups, kDownSteps, lane);
       g = next;
       if (at % kDownGroups == kDownGroups - 1) {
         const int tile = first + at / kDownGroups * kWarps;
