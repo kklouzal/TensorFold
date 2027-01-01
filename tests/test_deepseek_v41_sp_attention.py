@@ -127,10 +127,17 @@ def _layer(kind, g):
 
 def _patch_kernels(monkeypatch, seen):
     """Pass-through stand-ins for the GPU kernels around the projections; each records what it receives."""
-    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels import index_shard, mu_packed, quant_rope, rope_qdq
 
     local = threading.local()
     seen.local = local
+    lock, head_weights = threading.Lock(), index_shard.head_weights
+
+    def one_rank_at_a_time(*args):      # the Triton interpreter keeps a launch's grid in one global place
+        with lock:
+            return head_weights(*args)
+
+    monkeypatch.setattr(index_shard, "head_weights", one_rank_at_a_time)
 
     def record(name, value):
         local.log.setdefault(name, []).append(value.clone())
