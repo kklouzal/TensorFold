@@ -39,9 +39,9 @@ class State:
 
 def transition(residual, y, taken, norm_weight, fn, state, *, norm_eps=1e-20, hc_eps=1e-6, iters=20):
     """FP16 [M, 5120] normalized rows of the residual [M, 4, 1280] after the pending sum ``y`` is added to it in place.
-    ``taken``: (scale, base) of the last ``transition``'s ``fn``, whose logits this one solves its mixes from; None for a new
-    residual, which starts as ``y`` in each stream (its stored values are not read). The logits of ``fn`` [24, 20480] go to the
-    next transition."""
+    ``taken``: (scale, base) of the last ``transition``'s ``fn``, whose logits this one solves its mixes from: the last one had
+    the same M rows, or this one waits for lines that nobody sends. None for a new residual, which starts as ``y`` in each
+    stream (its stored values are not read). The logits of ``fn`` [24, 20480] go to the next transition."""
     native, tokens = extension(), residual.shape[0]
     out = torch.empty((tokens, HIDDEN), dtype=torch.float16, device=residual.device)
     parts = torch.empty((tokens, native.PAIRS, native.LINE), dtype=torch.float32, device=residual.device)

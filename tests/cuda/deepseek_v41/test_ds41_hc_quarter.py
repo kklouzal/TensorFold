@@ -89,7 +89,9 @@ def check(c, rank):
                 old, mix = ds41_hc.transition(whole, c.pending(*calls[s]), mix, gate=gate, **rest)
                 if not error(out[s], want) <= 1.2 * error(old, want):
                     errors.append(f"{kind} {rows} rows, step {s}: {error(out[s], want):.2e}, not {error(old, want):.2e}")
-            if not error(residual, exact.residual[:, :, mine]) <= 2.0 ** -20:
+            # A transition's residual is within 2^-21 of FP64's (test_ds41_hc), and the chain adds its steps' errors up. A sum
+            # rounded to FP16 would be some 70 times further off.
+            if not error(residual, exact.residual[:, :, mine]) <= STEPS * 2.0 ** -21:
                 errors.append(f"{kind} {rows} rows: residual {error(residual, exact.residual[:, :, mine]):.2e}")
             report["rows"].append(digest(*out))
             report["residuals"].append(digest(residual))
