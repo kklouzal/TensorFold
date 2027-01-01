@@ -1035,3 +1035,34 @@ ds41-proof-spread-off	3a93f5ceb710a069976d002d1e31f931ee4e2f20	2026-12-24	archiv
 ds41-route-pick	d144a07739f68cef491ec286cb56aa759694e44a	2026-12-24	archived	WIP: the router's bound is the picks-th largest of the warps' largest keys
 ds41-router-log1p	e529ef97de9ae01929eb9072c906f8ba5e3d2e20	2026-12-24	archived	DeepSeek-V4.1 router: softplus through log1p on every path
 wt-heads/wt-tq-20261224	b33ac2c40c587d8eeda73061094bdd62ceddcf7f	2026-12-24	archived	WIP: marks in the new attention launch
+compressor-shares-ab	b351d5e0a55af3c9dae991a6b6697cc19455c6be	2027-01-01	archived	Experiment only: room for sixteen copies of a form
+decode-ab	fde0a04b877b2e2684b6b9d7d65221e55e1ee850	2027-01-01	archived	EXPERIMENT ONLY, never merged: the variants' lines name the calls of their own modules
+decode-ab2	60e699d676c5df7fac373960fc82fbb9e1d37efe	2027-01-01	archived	EXPERIMENT ONLY, never merged: the attention by byte permutes as an arm, and forks without spare edges as a variant
+engram-beside-ab	d6c8dbcb36e40274ea61b1a0dc8b52ce6b946114	2027-01-01	archived	EXPERIMENT ONLY, never merge: the Engram GPU test tests the variant with the rows ahead
+expert-meeting-ab	cbb8d7c0aeaca70fd9b5a191e8a3cad88d210d13	2027-01-01	archived	Merge expert-meeting: a number in the record
+expert-meeting-wip	58352e03798363280eee4463d15b1b44b07da22d	2027-01-01	archived	WIP line lengths, comments, the router's test
+fresher-copies	eb9976e726ebb23492e53e61c7e486b4e0ce3087	2027-01-01	archived	DeepSeek-V4.1 on V100: the next round's copied text is searched behind the drafts in flight
+gate-in-transition-ab	0feeb92592a72425a2141d57c5b242af2b827ee4	2027-01-01	archived	Merge branch 'gate-in-transition' into gate-in-transition-ab
+gate-in-transition-ab-on-fast	33b28f36a793676b684efd3736850d4feec37c26	2027-01-01	archived	EXPERIMENT ONLY, never merged: the shared router and the one before by turns in one server
+indexer-trace	b8d8ccb2d6f754f1f5555d30e42897e18b71ec95	2027-01-01	archived	Scratch: the timing mode returns its rows
+k24-window	4b6f51fa19e60adf270ee002c2f823fcd416a615	2027-01-01	archived	Merge branches 'fresher-copies' and 'first-group-first' into k24-window
+kernel-order	241d3a3445875cf047ebb7a5e604d7e9b8792efa	2027-01-01	archived	Load the decode rows' kernels first at startup
+kernel-order-64k	2524dcf5a94ff38986ce5517c93348a0a512f884	2027-01-01	archived	Load the decode rows' kernels first at startup
+launch-gaps	7d52add85f8bdc7f3a59ff3e156eb92959e8ce65	2027-01-01	archived	The fork's test keeps what its branches read, and covers a conditional body
+many-rows-ab	df163b908c7c7a4d9858fa61aa0f92e80e64278f	2027-01-01	archived	Merge branch 'many-rows' into many-rows-ab
+overlapped-loads-ab	1169718b1308be60699ef7124db3e94d4f50849e	2027-01-01	archived	Merge overlapped-loads: the record
+prompt-select	cf01c3f7f4c5d73b648ff0f69a2e97ee949e9035	2027-01-01	archived	Experiment log: what bounds the pool's new scores, and a last chunk's real rows
+residual-ab	913a4ffb3f52754dea44118dfff134892a4229ef	2027-01-01	archived	Merge residual-model: documents
+residual-merged-ab	f6d0e98a85528284eedeb3cdd28aea216ac49bcb	2027-01-01	archived	Merge branch 'residual-merged-fast' into residual-merged-ab
+row-tables-ab	cee308900aa501df5ab90c0798cbcf7d34f50ddb	2027-01-01	archived	Merge branch 'speed-20261231' into row-tables-ab
+sum-loads	cf6a781ded38c2ae8adece194a2afb99ba2ce4b9	2027-01-01	archived	DeepSeek-V4.1 transition: the sums are read by strong loads
+tap-beside	7cacd5e4a3f574c31172613eeb3586766b2e957b	2027-01-01	archived	DeepSeek-V4.1 V100: the drafter's taps are projected beside layer 39 and gathered before the head
+tap-beside-ab	c0f4bc82974bd46cc8b570f1ae7ddf00a0bb7a87	2027-01-01	archived	EXPERIMENT ONLY, never merge: verify frames with and without the drafter's context in two parts take turns
+test-only-136-half	2f6d0914c306aba13a316c3df413270cc72ad558	2027-01-01	archived	TEST ONLY: even seeds keyed, odd seeds block
+test-only-138-place	ec5afbb87bdf85c353f2b676cd06563c808a01be	2027-01-01	archived	TEST ONLY: placements on demand
+test-only-138-rec	de31d67e035e76c786db6c7685c842fdeac94cc7	2027-01-01	archived	TEST ONLY: record expert routes, live placements on demand
+test-only-lean-1229	185271128d920b141f048c8312ce6cbf08bc5428	2027-01-01	archived	Experiment, never merged: row tables taking turns, drafting limits from a file
+test-only-rows-1228	d17f8c5b6bee1bb02e636f8b9ad540d79f14f256	2027-01-01	archived	Experiment, never merged: row tables taking turns, drafting limits from a file
+test-only-six-1229	488572a477a4de546f340d97c08da43ccf0df746	2027-01-01	archived	Experiment, never merged: row tables taking turns, on 85990e04
+values-loads	c3fec52f6b41d433a5ad9a6a4dfd67c32b32c735	2027-01-01	archived	Experiment log: reads that leave together, and the chains that are left
+origin/improve/all	faaecdf17aeb78ebf6dbb914bf738cef701c50ba	2027-01-01	archived	DeepSeek-V4.1 tools: the reader waits for the whole string flag of a parameter too
