@@ -141,6 +141,32 @@ parts.
   together cost 4.8 us at one row.
 * **Hyper-connection matrices in 16 bits.** **Ruled out.** All 80 matrices use their full 32 bits.
 
+### Open
+
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2026-12-31): the kernel and its test are
+  written, no time was measured yet, and the product does not use it.
+  * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
+    launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
+    A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
+    none of these numbers: in a server's rounds it adds 361, 546 and 798 us to the 85 transitions together at 1, 4 and 8 streams.
+  * *The form.* After the second hop each GPU has the sum of its own 1,280 columns. It updates these at once, and the third hop carries the collapsed columns and their squares
+    in place of the sum: same lines, same bytes. Every GPU then only normalizes the whole row. A quarter of the residual, a quarter of the matrix. The dot products and the
+    residual's squares become four partial sums, a 128-byte line a row, which the next transition adds up before it solves its mixes.
+  * *Who else reads whole residual rows in a decode round.* Two Engram gates: a dot product and a square for each stream, 8 numbers a row, one exchange each. The
+    drafter's taps at the last three layers: a mean over the streams, one gather. About 25 to 30 us a round together (estimated from the gathers' times). Router, query and
+    heads read the normalized row, which stays whole. Nothing of the residual outlives a round. Steps of more than 64 rows would keep the present form.
+  * *Bound.* On paper 1.7, 2.0, 3.3, 4.5 and 7 us a transition at 3, 6, 12, 16 and 32 rows; with 78 such transitions a round and less the exchanges, at most 1.1% of a round
+    at 1 stream, 1.2 to 1.8% at 2 to 4 and 2% at 8. A more cautious reading of the same marks gives 0.4 to 0.6% at 1 stream and 1.3% at 2 to 4. Both are estimates.
+  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. Eight GPUs emulated on a CPU, 1 to 64 rows, two or three transitions against FP64: the normalized rows are as near as the present
+    ones (rms error 2.9e-4, the rounding of FP16), the residual's error falls from 2e-4 to 8e-8, or to
+    3e-7 after six transitions if reciprocals and exponentials are as far off as the instruction set allows. The bits change, so the model's loss needs a check before adoption.
+  * *Rule.* It goes on only if it saves at least 1.5 us a transition at 6 and at 16 rows, timed behind cold weights on eight GPUs, loses more than 0.2 us at no row
+    count up to 32, repeats its bits and ends 41 transitions as near to FP64 as the present form (at most 1.1 times its error). Another change of the present form that is being
+    tried, its sums' loads sent together, saved 0.8 us at 6 rows and 2.0 at 16 in the same bench. It is timed beside both, because part of the two gains may be the same.
+  * *Cheaper forms, on paper.* Send only the finished row while every GPU keeps the whole residual: impossible, the others need the sum to update theirs. Keep the whole
+    residual everywhere and split only the 24 dot products over the four GPUs: some 0.9 us at 6 rows and 1.3 at 16, half the gain, but only the format of the mixes changes. That is the
+    form to try if the quarters fail or their integration costs too much.
+
 ## Attention
 
 Layers read a sliding window of 128 rows and, in compressed layers, 512 selected older keys. The product has two

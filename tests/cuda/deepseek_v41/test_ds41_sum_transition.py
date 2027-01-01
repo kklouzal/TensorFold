@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[3]
 ROWS = (1, 2, 5, 6, 8, 11, 16, 22, 40, 44, 64, 80)
 
 
-def run_ranks(*mode, world=8):
+def run_ranks(*mode, world=8, program=__file__):
     from providerone.cuda import small_gather
 
     with socket.socket() as probe:
@@ -29,7 +29,7 @@ def run_ranks(*mode, world=8):
     devices = visible.split(",") if visible else [str(i) for i in range(world)]
     paths = [str(ROOT / "src"), str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
     environment = {**os.environ, small_gather.ENV: str(small_gather.MAX_CAPACITY), "PYTHONPATH": os.pathsep.join(paths)}
-    ranks = [subprocess.Popen([sys.executable, __file__, "rank", str(r), str(world), str(port), *mode],
+    ranks = [subprocess.Popen([sys.executable, program, "rank", str(r), str(world), str(port), *mode],
                               env={**environment, "CUDA_VISIBLE_DEVICES": devices[r]}, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) for r in range(world)]
     reports = []
