@@ -505,7 +505,10 @@ __device__ __forceinline__ unsigned long long halves(const float4& v) {
 //   per parity  (half - 1) slots, stage 1 [sender's distance - 1]; 1 slot, stage 2; (half - 1) slots, stage 3 [the same]
 // That is at most hier128_kernel's parity ((half + 1) + half / 2 slots, for up to 8 ranks), which starts at the same line, so
 // calls of both kernels follow each other in any order: a line is written again two calls later by a rank that received one
-// from the mailbox's owner in the call between, and its flag lies at the same place in both.
+// from the mailbox's owner in the call between, and its flag lies at the same place in both. The same holds for a shared residual's
+// transitions (sm70/ds41_hc_quarter.cu): each GPU also gets lines from its whole half and its partner in every one of them, and the
+// lines with FP32 squares above the generation's low half pass for no later call: this kernel compares all 64 bits of a flag, and
+// that one looks for the low half of its own generation, which an earlier call's flag does not have.
 // q.send: FP16 rows, this rank's parts times `scale`; with q.addend (Pair) the parts are (send + addend) * scale, added in FP32.
 // Rounded to FP16: the parts that cross a link, each half's FP32 sum, and the total, divided by `scale` before. recv: FP16, may be
 // send: a unit has read every column that it writes. Progress: as hier_allreduce_kernel, by unit.

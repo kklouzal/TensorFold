@@ -99,7 +99,7 @@ HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce:
 # 10.8 / 11.9, 8 x 5120 13.2 / 12.3, 24 x 5120 27.6 / 22.7, 32 x 5120 43.2 (NCCL 34.3) / 28.6, 48 x 5120
 # (a bulk variant, since removed, 53.5) / 40.1; FP32 8 x 5120 14.2 / 14.5, 12 x 5120 20.7 / 16.3.
 HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
-# Most prompt rows whose FP16 parts cross the links in 128-byte lines; they set the size of that mailbox (12.6 MB a GPU, 6.3
+# Most prompt rows whose FP16 parts cross the links in 128-byte lines; they set the size of that mailbox (12.9 MB a GPU, 6.4
 # for hier128 alone). Not yet measured: a model of the links gives 57 / 89 / 126 us at 129 / 216 / 312 rows, NCCL takes
 # 103 / 129 / 157, and they meet near 500 rows.
 MIDDLE_ROWS = 320
@@ -141,8 +141,9 @@ class RowsAhead:
 
     Both buffers are the current stream's: what used their memory before lies ahead of the fork, and this object keeps
     them from being reused until ``join`` has queued the wait. Every rank forks and joins at the same calls, so all of them
-    make NCCL's calls in one order, and NCCL runs those of a communicator in that order, whatever their streams (each launch
-    waits for the one before)."""
+    make the communicator's calls in one order, and calls of one kind run in that order whatever their streams: NCCL's, each
+    of whose launches waits for the one before, and those over the mailboxes (the smaller gathers), which small_gather.cpp
+    joins by an event."""
 
     def __init__(self, world, part: torch.Tensor, recv: torch.Tensor, tokens: int, side):
         self.main, self.side, self.part, self.rows = torch.cuda.current_stream(), side, part, recv[:tokens]

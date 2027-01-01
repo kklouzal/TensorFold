@@ -1,6 +1,6 @@
 """ds41_hc_quarter's residuals, which four linked GPUs share, from the first transition to the last, with an Engram layer, draft
 taps and the drafter's probe, against FP64 arithmetic and the present kernels; the same rows on every GPU, whatever the tokens
-beside them, eager and in graphs, with plain sums in the same mailbox in between. Needs the V100 cube mesh (8 GPUs)."""
+beside them, eager and in graphs, with plain sums and a prompt's in the same mailbox in between. Needs the V100 cube mesh (8 GPUs)."""
 
 import hashlib
 import json
@@ -113,12 +113,13 @@ def check(c, rank):
                                                 for v in x)).hexdigest()
     gate, mine, errors = ds41_hc.gate("cuda"), slice(rank % 4 * PART, (rank % 4 + 1) * PART), []
     c.share_residuals("cuda")
+    off = torch.zeros((), dtype=torch.int64, device="cuda")       # wrong values of a prompt's sums
     report = {"errors": errors, "rows": [], "residuals": []}
     probe = torch.randn(4 * PART, generator=torch.Generator(device="cuda").manual_seed(5), device="cuda") * 0.05
 
     def chain(rest, calls, table, rows, plain=False, side=None):
         """Every step's rows, the whole taps, the probe's sums and this GPU's columns of the residual; ``plain``: with the sum's
-        own launch between the transitions. ``side``: the stream that joins the taps."""
+        own launch and a prompt's sum, 81 to 315 rows of FP16 parts, between the transitions. ``side``: the stream that joins the taps."""
         residual, out = c.residual(rows, 4 * PART), []
         part = torch.empty(rows, len(TAPS), PART, dtype=torch.float16, device="cuda")
         whole, probed = torch.empty(rows, len(TAPS) * 4 * PART, dtype=torch.float16, device="cuda"), torch.empty(rows, 22, device="cuda")
@@ -131,6 +132,8 @@ def check(c, rank):
                                            probe=None if mixes else (probe, probed)))
             if plain:
                 c.pending(*call).now()
+                part16 = torch.full((81 + 39 * s, 4 * PART), rank + 1.0, dtype=torch.float16, device="cuda")
+                off.add_((c.sum_parts(part16, torch.float16) != 36).sum())
         main = torch.cuda.current_stream()
         if side is not None:
             side.wait_stream(main)
@@ -189,16 +192,18 @@ def check(c, rank):
                 del graph
     if int(c.residuals.gate) % 1024 or int((c.residuals.arrived % 1024).any()):
         errors.append("a meeting did not end")
+    if int(off):
+        errors.append(f"{int(off)} wrong values in a prompt's sums")
     return report
 
 
 def rank_main(rank, world, port):
     from providerone.cuda.comm import NCCL
-    from providerone.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.families.deepseek_v4.cuda.collectives import MIDDLE_ROWS, Collectives
 
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 4 * PART))
-    lines = comm.small_gather is not None and comm.small_gather.hier128_units(80, 4 * PART) > 0
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 4 * PART, MIDDLE_ROWS))
+    lines = comm.small_gather is not None and comm.small_gather.hier16_units(MIDDLE_ROWS, 4 * PART) > 0
     report = {"lines": lines, **(check(Collectives(comm), rank) if lines else {})}
     torch.cuda.synchronize()
     comm.close()
