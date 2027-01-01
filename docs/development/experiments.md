@@ -592,14 +592,15 @@ launch form. By the model a 24-row tile as a fifth height would save another 0.3
   the launch on the CPU (more than 300 launches against the old kernel, among them equal scores and experts that are switched off).
 * **Each of four linked GPUs multiplies a quarter of the gate, beside the shared expert's first launch** (2027-01-01). Built, **not yet
   measured**. The gate, 384 experts x 5,120 columns, is the same on every GPU, and every GPU used to read all 3.9 MB of it on all 80 SMs. The
-  shared expert's first launch, which does not need the routes, waited for those SMs: in the node traces named above it starts 10.4 us after
-  the router at 6 rows, 12.2 at 16 and 16.3 at 32, and the routed experts must wait until it has left the SMs again. Now a GPU multiplies
-  its 1,280 columns on 8 SMs, stores the sums into the three peers' memory and picks from all four GPUs' sums in the same launch, while the
-  shared expert's 72 blocks run on the other SMs. The router before added the columns up in 20 parts in a fixed tree. Each GPU has five of
-  these parts and sends them one by one, 8 KB a row for each peer, so the routes, weights and counts keep their bits. Checked in an emulator
-  of four GPUs on the CPU with 1 to 64 rows, lines that arrive late and out of order, GPUs that start apart, blocks that find only 8 SMs,
-  and a GPU that never starts. The mailbox among the four GPUs grows from 0.5 to 4 MB a GPU. The drafter and GPUs without these
-  links keep the old launch. Estimated, not measured: 8 to 11 us less a layer, if the routes are ready before the shared expert ends.
+  shared expert's first launch, which does not need the routes, waited for those SMs: in the node traces named above, which are older than the
+  8 blocks, it starts 10.4 us after the router at 6 rows, 12.2 at 16 and 16.3 at 32, and the routed experts must wait until it has left the
+  SMs again. Now a GPU multiplies its 1,280 columns on 8 SMs, stores the sums into the three peers' memory and picks from all four GPUs' sums
+  in the same launch, while the shared expert's 72 blocks run on the other SMs. The router before added the columns up in 20 parts in a fixed
+  tree. Each GPU has five of these parts and sends them one by one, 8 KB a row for each peer, so the routes, weights and counts keep their
+  bits. Checked in an emulator of four GPUs on the CPU with 1 to 64 rows, lines that arrive late and out of order, GPUs that start apart,
+  blocks that find only 8 SMs, and a GPU that never starts. The mailbox among the four GPUs grows from 0.5 to 4 MB a GPU. The drafter and GPUs
+  without these links keep the old launch. Estimated, not measured: 8 to 11 us less a layer, if the routes are ready before the shared expert
+  ends. Above 32 rows the shared expert's first launch has twice as many blocks as SMs are left, so there the router may have to wait for it.
   * **The product inside the transition before the layer**, where the rows are made. **Not built.** The transition has the whole GPU and its
     registers are nearly used up. An earlier router in it made it slower, 27.2 to 28.5 us at 6 rows
     ([above](#merging-with-a-neighbor-rejected-each-time)). It would win only the time that the new launch takes longer than
