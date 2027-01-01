@@ -94,6 +94,15 @@ __device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
   return result;
 }
 
+// The same of a page's row by a plain load: nvcc may move a read-only one (.nc) behind a barrier, where it starts a second
+// trip to memory; and split_values reads these codes again, so that they are to stay in the L2 cache (not .cs).
+__device__ __forceinline__ uint2 page_codes(const uint8_t* bytes) {
+  uint2 result;
+  asm volatile("ld.global.v2.b32 {%0, %1}, [%2];"
+               : "=r"(result.x), "=r"(result.y) : "l"(__cvta_generic_to_global(bytes)) : "memory");
+  return result;
+}
+
 // The FP16 scale of a half group.
 __device__ __forceinline__ uint32_t load_scale(const uint8_t* bytes) {
   uint32_t result;
@@ -761,16 +770,21 @@ constexpr float kSpread = 1.3338508605957031f;
 
 __device__ __forceinline__ float exp_of(float x) { return ex2_approx(__fmul_rn(x, kLog2e)); }
 
-__device__ __forceinline__ float warp_max(float v) {
+// The largest, or the sum, of a warp's v[i] for each i. The N reductions run side by side: each is a chain of five shuffles.
+template <int N>
+__device__ __forceinline__ void warp_max(float (&v)[N]) {
 #pragma unroll
-  for (int step = 16; step; step >>= 1) v = fmaxf(v, __shfl_xor_sync(0xffffffffu, v, step));
-  return v;
+  for (int step = 16; step; step >>= 1)
+#pragma unroll
+    for (int i = 0; i < N; ++i) v[i] = fmaxf(v[i], __shfl_xor_sync(0xffffffffu, v[i], step));
 }
 
-__device__ __forceinline__ float warp_sum(float v) {
+template <int N>
+__device__ __forceinline__ void warp_sum(float (&v)[N]) {
 #pragma unroll
-  for (int step = 16; step; step >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, step));
-  return v;
+  for (int step = 16; step; step >>= 1)
+#pragma unroll
+    for (int i = 0; i < N; ++i) v[i] = __fadd_rn(v[i], __shfl_xor_sync(0xffffffffu, v[i], step));
 }
 
 // The FP16 fragments of eight coordinates of a page's key, one word of codes. Magnitude i is FP16(kSpread * centroid
@@ -802,10 +816,8 @@ __device__ __forceinline__ void score_tile(const Args& a, const Split& s, int bk
   std::conditional_t<WINDOW, Codes16, uint2> codes[8];  // of coordinates 128 warp + 16 i .. + 15
   const auto load = [&](int i) {
     if constexpr (WINDOW) codes[i] = load_codes(row + kRotorGroup * warp + 16 * i);
-    else codes[i] = rotor_codes(row + kRotorGroup / 2 * warp + 8 * i);
+    else codes[i] = page_codes(row + kRotorGroup / 2 * warp + 8 * i);
   };
-  // All 32 words of a window key at once are more than the launch bound's 64 registers hold: each half group's last follow
-  // after the barrier.
 #pragma unroll
   for (int i = 0; i < 8; ++i)
     if (!WINDOW || (i & 3) != 3) load(i);
@@ -815,15 +827,19 @@ __device__ __forceinline__ void score_tile(const Args& a, const Split& s, int bk
     used[bkey] = d != 0;
     s.rows[int64_t(blockIdx.y) * W + tile * kTile + bkey] = d;
   }
-#pragma unroll
-  for (int j = 0; j < 2; ++j) {
-    const float top = warp_max(d ? p1_rq4::half_group_scale(__uint_as_float(word), j) : 0.f);
-    if (lane == 0) stats[2 * kHeads + 2 * warp + j] = WINDOW ? __fmul_rn(top, kUnitScale) : top;
-  }
-  __syncthreads();
+  __syncthreads();  // for the query and `used`; the reads are on their way
+  // All 32 words of a window key at once are more than the launch bound's 64 registers hold: each half group's last follow.
   if constexpr (WINDOW) {
     load(3);
     load(7);
+  }
+  float largest[2];
+#pragma unroll
+  for (int j = 0; j < 2; ++j) largest[j] = d ? p1_rq4::half_group_scale(__uint_as_float(word), j) : 0.f;
+  warp_max(largest);
+  if (lane == 0) {
+#pragma unroll
+    for (int j = 0; j < 2; ++j) stats[2 * kHeads + 2 * warp + j] = WINDOW ? __fmul_rn(largest[j], kUnitScale) : largest[j];
   }
 
   float acc[2][8];  // one accumulator per half group
@@ -862,18 +878,23 @@ __device__ __forceinline__ void score_tile(const Args& a, const Split& s, int bk
   __syncthreads();
 
   // Warp w: heads 2 w and 2 w + 1, lane = key.
-  float score[2];
+  float score[2], top[2], total[2];
 #pragma unroll
   for (int j = 0; j < 2; ++j) {
     const float* at = part + (2 * warp + j) * kTile + lane;
     constexpr int step = kHeads * kTile;
     const float sum = __fadd_rn(__fadd_rn(at[0], at[step]), __fadd_rn(at[2 * step], at[3 * step]));
-    score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, WINDOW ? kUnitScale : 1.f / kSpread)) : -INFINITY;
-    const float top = warp_max(score[j]);
-    const float total = warp_sum(top == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top)));
-    if (lane == 0) {
-      stats[2 * warp + j] = top;
-      stats[kHeads + 2 * warp + j] = total;
+    top[j] = score[j] = used[lane] ? __fmul_rn(sum, __fmul_rn(a.scale, WINDOW ? kUnitScale : 1.f / kSpread)) : -INFINITY;
+  }
+  warp_max(top);
+#pragma unroll
+  for (int j = 0; j < 2; ++j) total[j] = top[j] == -INFINITY ? 0.f : exp_of(__fsub_rn(score[j], top[j]));
+  warp_sum(total);
+  if (lane == 0) {
+#pragma unroll
+    for (int j = 0; j < 2; ++j) {
+      stats[2 * warp + j] = top[j];
+      stats[kHeads + 2 * warp + j] = total[j];
     }
   }
   __stcs(reinterpret_cast<float2*>(s.scores + (int64_t(blockIdx.y) * W + tile * kTile + lane) * kHeads + 2 * warp),
@@ -977,7 +998,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
   for (int i = 0; i < kShare; ++i) score[i] = __ldcs(score_at + kValueThreads * i);
   const float mc = ok ? stats[warp] : -INFINITY, sc = ok ? stats[kHeads + warp] : 0.f, sink = a.sink[warp];
-  float top = ok ? stats[2 * kHeads + group] : 0.f;
+  float largest[2] = {mc, ok ? stats[2 * kHeads + group] : 0.f};
   uint32_t word[kShare];
 #pragma unroll
   for (int i = 0; i < kShare; ++i) {
@@ -988,9 +1009,11 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 
   // Warp h: head h's softmax over the tiles (lane = tile); every warp the largest r.
   {
-    const float m = fmaxf(warp_max(mc), sink);
-    const float den = __fadd_rn(warp_sum(__fmul_rn(sc, exp_of(__fsub_rn(mc, m)))), exp_of(__fsub_rn(sink, m)));
-    top = warp_max(top);
+    warp_max(largest);
+    const float m = fmaxf(largest[0], sink);
+    float sum[1] = {__fmul_rn(sc, exp_of(__fsub_rn(mc, m)))};
+    warp_sum(sum);
+    const float den = __fadd_rn(sum[0], exp_of(__fsub_rn(sink, m)));
     if (lane == 0) {
       soft[warp][0] = m;
       soft[warp][1] = div_full(1.f, den);
@@ -998,7 +1021,7 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
   }
   __syncthreads();
 
-  const uint32_t exponent = __float_as_uint(top) & 0x7f800000u;  // 2^e; an all-zero half group: any
+  const uint32_t exponent = __float_as_uint(largest[1]) & 0x7f800000u;  // 2^e; an all-zero half group: any
   const float down = exponent ? __uint_as_float(0x7f000000u - exponent + (14u << 23)) : 0.f;       // 2^(14 - e)
   const float up = exponent ? __uint_as_float(exponent - (14u << 23)) : 0.f;                       // 2^(e - 14)
   const int arow = (lane & 3) + ((lane >> 4) << 2), kr = lane & 3, qp = (lane >> 2) & 3, hh = lane >> 4;
@@ -1040,10 +1063,10 @@ __global__ __launch_bounds__(kValueThreads, 4) void split_values(Args a, Split s
 #pragma unroll
     for (int h = 0; h < kQuad; ++h) ps[(half_heads + h) * kPLd + (tid >> 1) + kWindow * i] = p[h];
   }
-  __syncthreads();
-
 #pragma unroll
   for (int i = kFar / 8; i < kFar / 4; ++i) load_far(i);
+  __syncthreads();
+
   float o[J][8];
 #pragma unroll
   for (int j = 0; j < J; ++j)
