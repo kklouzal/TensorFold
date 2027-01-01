@@ -338,8 +338,8 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS` and `SP
   384 experts, and each rank in the group owns a slice of each of them. ETP4 gives two groups of four ranks.
 - **One sum per unit.** Each rank computes its partial result of the attention or of the routed and shared experts. One
   sum over 8 ranks joins them (`Collectives.sum`, `Collectives.sum_half`, `Collectives.sum_terms_pair`). The sum adds
-  FP32 partials and rounds once. Prompt rows beyond 80 send FP16 partials instead, half the bytes, and each hop
-  rounds: over the same mailbox up to 320 rows at ETP4, through NCCL above (`Collectives.sum_parts` and `scatter_sum` for
+  FP32 partials and rounds once. Prompt rows beyond 80 (64 at ETP2 and ETP1) send FP16 partials instead, half the bytes, and each hop
+  rounds: at ETP4 over the same mailbox up to 320 rows, through NCCL above and at ETP2 and ETP1 (`Collectives.sum_parts` and `scatter_sum` for
   attention; `sum_parts_pair` and `sum_experts` for the experts, whose
   partials cross the links times `EXPERT_SCALE` to stay in FP16's range).
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The

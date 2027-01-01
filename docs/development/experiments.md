@@ -145,9 +145,9 @@ parts.
 
   A block has 8 units of 4 line pairs on their way. A unit puts 8 lines on each link to the three GPUs of its half, 4 on the one to its partner, and some links within a half are only one
   NVLink wide. With 32 blocks a sum costs 29 us and 46 ns a unit, 5.8 ns a line: what 128 bytes and a 16-byte header take at 25 GB/s. So 32 blocks fill the narrowest links, 16
-  do not, and more cannot make them faster. Why more are slower is not measured. The model of the links does not show it (58 and 57 us at 129 rows for 32 and 80 blocks), so it is not the queue on
-  the links; likely are the waiting warps, which read all of their lines over and over until the flags arrive. Another part is the last turn: at 129 rows 80 blocks
-  take 640 of 710 units at once and the other 70 alone. To be measured: 24, 32, 40 and 48 blocks at eight sizes, for both forms. Rule set before: the number with the
+  do not, and more cannot make them faster. Why more are slower is not measured. The model of the links does not show it (58 and 57 us at 129 rows for 32 and 80 blocks), but it does
+  not rule out the queue on the links either: for 32 blocks it gives 95 and 138 us at 216 and 312 rows, 13 and 27% too much. Another candidate are the waiting warps, which read all of
+  their lines over and over until the flags arrive, and a third the last turn: at 129 rows 80 blocks take 640 of 710 units at once and the other 70 alone. To be measured: 24, 32, 40 and 48 blocks at eight sizes, for both forms. Rule set before: the number with the
   smallest mean time of those that are at no size more than two standard errors slower than the present one, if its mean is more than two standard errors faster.
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
