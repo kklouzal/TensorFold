@@ -1,6 +1,6 @@
 """EXPERIMENT ONLY, never merge: verify frames of several variants in one server, taking turns by frame number.
 
-PROVIDERONE_DS41_AB="base~g~d~old~gd_2~g_2~d_2~old_2~gd_3~g_3~d_3~old_3" lists the variants. "base" is the server as it
+PROVIDERONE_DS41_AB="base~gd~g~d~old~old_2~d_2~g_2~gd_2~gd_3..." lists the variants. "base" is the server as it
 is: both of the draft experts' new kernels. A variant is a form, with _2, _3 ... for a further copy:
 
   old   both kernels as they were before
@@ -55,7 +55,7 @@ def form(variant: str) -> str:
     """Whose code ``variant`` runs."""
     if variant == "base":
         return "gd"
-    return next((name for name in sorted(FORMS, key=len, reverse=True) if re.fullmatch(name + "(_[2-9])?", variant)), variant)
+    return next((name for name in sorted(FORMS, key=len, reverse=True) if re.fullmatch(name + r"(_\d+)?", variant)), variant)
 
 
 def install() -> None:
