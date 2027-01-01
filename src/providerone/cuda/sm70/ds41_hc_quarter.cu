@@ -555,17 +555,17 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   float4 norm[2] = {};
   if (warp < finish.quads) load_norm(a, eight, norm);
   // The warp's fn rows, kFnMost or, where the own warps make dots too, one less.
-  constexpr int kFnWarp = kFnRows / kWarps;
-  static_assert(kFnWarp < kFnMost);
-  const int fn_rows = !rows ? 0 : !kFew ? kFnWarp : warp >= kFewRows / 2 ? kFnMost : 0;
-  const int fn_first = kFew ? (warp - kFewRows / 2) * kFnMost : warp * kFnWarp, column = pair * kPairColumns + 2 * lane;
+  constexpr int kFnWarp = kFew ? kFnMost : kFnRows / kWarps;
+  static_assert(kFnWarp <= kFnMost);
+  const int fn_rows = rows && (!kFew || warp >= kFewRows / 2) ? kFnWarp : 0;
+  const int fn_first = (kFew ? warp - kFewRows / 2 : warp) * kFnWarp, column = pair * kPairColumns + 2 * lane;
   const bool dots = lane < kPairColumns / 2 && column < kPart && fn_rows;
   float2 w[kFnMost][kStreams];
 #pragma unroll
   for (int f = 0; f < kFnMost; ++f)
 #pragma unroll
     for (int s = 0; s < kStreams; ++s)
-      w[f][s] = dots && f < (kFew ? kFnMost : kFnWarp)
+      w[f][s] = dots && f < kFnWarp
                     ? __ldcs(reinterpret_cast<const float2*>(a.fn + ((fn_first + f) * kStreams + s) * kHidden + member * kPart + column))
                     : make_float2(0.f, 0.f);
 
@@ -669,7 +669,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
         for (int f = 0; f < kFnMost; ++f) {
           float& sum = d[k * kFnMost + f];
           sum = 0.f;
-          if (!row) continue;
+          if (!row || f >= kFnWarp) continue;
           sum = __fmaf_rn(x[0].y, w[f][0].y, __fmul_rn(x[0].x, w[f][0].x));
 #pragma unroll
           for (int s = 1; s < kStreams; ++s) sum = __fmaf_rn(x[s].y, w[f][s].y, __fmaf_rn(x[s].x, w[f][s].x, sum));
