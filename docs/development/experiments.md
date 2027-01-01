@@ -504,6 +504,23 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   request.
 * **A 4-bit or cut-down output matrix for the drafter.** **Not pursued.** Estimate: at most 0.4% at one stream, and it
   would lose accepted drafts.
+* **Drop the rows behind a lost draft halfway through the layers.** **Ruled out by numbers** (2026-12-31, offline). In 45,000 streams'
+  parts of verify rounds, 24% of 102,000 drafts were lost. How well a lost draft is recognized (area under the curve): by the drafter's
+  confidence alone 0.915, with the state before layer 20 0.926, with the last layer's state 0.939. At the best threshold the halfway state
+  adds 0.1 to 0.25% tokens, and choosing the rows in the middle of a recorded graph costs about as much.
+* **Copied drafts from other recent chats.** **Rejected** (2026-12-31, replay of 216 recorded replies of this model with its drafter). With the
+  last 1 / 4 / 16 other chats as sources, rounds fall by 0.01 / 0.04 / 0.10%, and by 0.07 / 0.19 / 0.23% if the chats work on the same project.
+  The time stays the same. Only stock phrases and tool tags match, and the drafter already knows them. A shared pool would also let one
+  user's reply speed tell what another user's chat contains.
+* **Text that a grammar forces, as copied drafts.** **Rejected** (2026-12-31). With tools that are not strict the longest forced run is five
+  tokens, which is what the drafter drafts anyway, and it is right at 99.8% of them: 0% fewer rounds. If every tool were strict: 1.3% fewer
+  rounds on recorded replies with a call, x1.007.
+* **Copied drafts at five to eight streams.** **Not pursued.** By arithmetic +1.3% on agent text and about 0 on new text, for 40 to 80 MiB a GPU of
+  recorded graphs.
+* **Block verification under a grammar.** **Not pursued.** Replies with strict tools mostly run at temperature 0, where the test is plain
+  equality, and the test would have to wait for the mask of every row.
+* **The drafter's context rows behind the end of the round.** **Not pursued.** The graph still ends with them, so only the finishing launch is
+  hidden: about 8 us of a round of 10 ms.
 * **Turn the drafter off, or replace it.** Drafter kept, project decision.
 
 ## Scheduling and prompts
@@ -570,6 +587,17 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
   chunk); decode a chunk's rows in pieces (72 MiB a GPU).
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
+* **Where prompt chunks of 128 to 4,500 rows spend their time** (2026-12-31, from a stored profile). From the third layer on a GPU waits 5 to
+  7% of a layer for the slowest one, because the experts' load differs; the experts take about 40%, dense products 12%, attention 11%, the
+  sums 9%, the transitions 4%. No single operation stands out.
+* **Chunks of 12,288 or 16,384 rows.** **Not pursued.** At most 5.1% faster on long prompts, by a straight line nobody measured above 8,192 rows,
+  for about 16% of the KV pool. Turns with fewer new rows gain nothing.
+* **Prompt rows on the second copies of the busiest experts.** **Not pursued.** The uneven load costs prompts 2.2 to 5.2% of the experts' time, so
+  at most 0.8 to 2.0% of a prompt. Copies chosen by the decode load might reach half of it.
+* **Send the first token before the bookkeeping at a prompt's end.** **Not pursued.** From the last layer to the token it takes 7 to 9 ms at every
+  chat length; about a third of that could move.
+* **Fill bypass by decoding replies instead of admitted requests.** **Not pursued.** First tokens would come 1 to 3% later in a simulation, the
+  reason why widths 7 and 13 were refused.
 * **Prepare very long chats faster.** **Not pursued.** Only a chat's new messages are rendered and tokenized. The next turn takes
   8 ms of CPU time at 56K tokens, 17 at 335K, 25 at 519K, of a first token after 240 ms or more.
 
