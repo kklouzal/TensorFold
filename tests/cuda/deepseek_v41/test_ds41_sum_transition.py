@@ -16,7 +16,7 @@ import pytest
 import torch
 
 ROOT = Path(__file__).resolve().parents[3]
-ROWS = (1, 2, 5, 6, 8, 11, 16, 22, 40, 44, 64, 80)
+ROWS = (1, 2, 3, 5, 6, 8, 11, 16, 22, 32, 40, 44, 64, 80)
 
 
 def run_ranks(*mode, world=8):
@@ -177,7 +177,7 @@ def bench(c, rank):
     def reads():
         reader(small)
         reader(small)
-    for rows in (1, 6, 11, 16, 22, 33, 44, 64):
+    for rows in (1, 3, 6, 8, 11, 16, 22, 32, 44, 64):
         residual, rest = boundary(rows, rows)
         for name, more in sums(rows, rank, rows).items():
             if name == "pair":

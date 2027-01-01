@@ -102,6 +102,23 @@ __device__ __forceinline__ void send(const Gather128Params& p, uint32_t to, long
     if (to >> peer & 1u) store16(p.box[peer] + at, v.x, v.y);
 }
 
+// Lines next + 4 i + quarter of the `count` that `source` sends from line `first` of its slot on (behind the last: line `first`,
+// whose x[i] means nothing); false once the communicator aborts. Warp-synchronous.
+template <int N, class Line>
+__device__ __forceinline__ bool take(const Gather128Params& p, Line line, int source, long long first, int next, int count,
+                                     uint64_t generation, ulonglong2 (&x)[N]) {
+  const int j = threadIdx.x & 7, quarter = threadIdx.x >> 3 & 3;
+  const unsigned char* from[N];
+  unsigned awaited = 0u;
+#pragma unroll
+  for (int i = 0; i < N; ++i) {
+    const int l = next + 4 * i + quarter;
+    from[i] = p.box[p.rank] + line(source, first + (l < count ? l : 0));
+    if (j == 7 && l < count) awaited |= 1u << i;
+  }
+  return take_lines<N>(from, x, awaited, generation, p.abort, p.rank, source);
+}
+
 // How many of a list's first `count` candidates have a slot below `slot`: the list is in the order of the slots.
 __device__ __forceinline__ int before(const uint32_t* list, int count, int slot) {
   int at = 0;
@@ -196,22 +213,18 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
       if (j == 7) released |= release_line(box + line(source, at + l));
     };
     if (!aborted) {
-      const unsigned char* const from[1] = {quarter == 0 ? box + line(source, at) : nullptr};
-      ulonglong2 x[1] = {};
-      aborted = !take_lines<1>(from, x, j == 7, generation, p.abort, p.rank, source);
+      ulonglong2 x[1];
+      aborted = !take(p, line, source, at, 0, 1, generation, x);
       if (!aborted) count = int(min(__shfl_sync(0xffffffffu, uint32_t(x[0].x), 7), uint32_t(kMost)));
       if (!aborted && quarter == 0) accept(0, x[0]);
     }
 #pragma unroll 1
     for (int next = 1; next < lines_for(count) && !aborted; next += 8) {
-      const unsigned char* from[2];
-#pragma unroll
-      for (int i = 0; i < 2; ++i) from[i] = next + 4 * i + quarter < lines_for(count) ? box + line(source, at + next + 4 * i + quarter) : nullptr;
       ulonglong2 x[2];
-      aborted = !take_lines<2>(from, x, j == 7, generation, p.abort, p.rank, source);
+      aborted = !take(p, line, source, at, next, lines_for(count), generation, x);
 #pragma unroll
       for (int i = 0; i < 2; ++i)
-        if (!aborted && from[i] != nullptr) accept(next + 4 * i + quarter, x[i]);
+        if (!aborted && next + 4 * i + quarter < lines_for(count)) accept(next + 4 * i + quarter, x[i]);
     }
     if (lane == 0) local.counts[source] = aborted ? 0 : count;
   }
@@ -255,19 +268,15 @@ __device__ __forceinline__ void wide_row(const Args& a, WideLocal& local, uint4*
   } else if (warp < kRanks) {
 #pragma unroll 1
     for (int next = 0; next < block_lines && !aborted; next += 8) {
-      const unsigned char* from[2];
-#pragma unroll
-      for (int i = 0; i < 2; ++i)
-        from[i] = next + 4 * i + quarter < block_lines ? box + line(source, at + kListLines + next + 4 * i + quarter) : nullptr;
       ulonglong2 x[2];
-      aborted = !take_lines<2>(from, x, j == 7, generation, p.abort, p.rank, source);
+      aborted = !take(p, line, source, at + kListLines, next, block_lines, generation, x);
 #pragma unroll
       for (int i = 0; i < 2; ++i) {
         const int l = next + 4 * i + quarter, q = kLineChunks * l + j;
         if (aborted || l >= block_lines) continue;
         send(p, p.forward[(kListLines + l) % kSplit][source], line(source, at + kListLines + l), x[i]);
         if (j < kLineChunks && q < groups) dense[q * kRanks + source] = x[i];
-        if (j == 7) released |= release_line(from[i]);
+        if (j == 7) released |= release_line(box + line(source, at + kListLines + l));
       }
     }
   }
@@ -368,16 +377,13 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
   if (warp < 2 * groups) key = load(warp);
 
   if (warp && receives) {
-    const unsigned char* const box = p.box[p.rank];
-    const unsigned char* const from[3] = {box + line(source, first_query + quarter), box + line(source, first_query + 4 + quarter),
-                                          quarter < kQueryLines - 8 ? box + line(source, first_query + 8 + quarter) : nullptr};
-    aborted = !take_lines<3>(from, v, j == 7, generation, p.abort, p.rank, source);
+    aborted = !take(p, line, source, first_query, 0, kQueryLines, generation, v);
 #pragma unroll
     for (int i = 0; i < 3; ++i) {
       const int l = 4 * i + quarter;
       if (aborted || l >= kQueryLines) continue;
       if (l % a.parts == part) send(p, p.forward[l % kSplit][source], line(source, first_query + l), v[i]);
-      if (j == 7) released |= release_line(from[i]);
+      if (j == 7) released |= release_line(p.box[p.rank] + line(source, first_query + l));
     }
   }
   int subnormal = 0;
@@ -434,21 +440,15 @@ __global__ __launch_bounds__(Shape<kForm>::kThreads, kForm == Form::kWide ? 1 : 
     if (warp)
 #pragma unroll 1
       for (int begin = 0; begin < lines && !aborted; begin += 8) {
-        const unsigned char* from[2];
-#pragma unroll
-        for (int i = 0; i < 2; ++i) {
-          const int l = begin + 4 * i + quarter;
-          from[i] = l < lines ? p.box[p.rank] + line(source, first_score + l) : nullptr;
-        }
         ulonglong2 x[2];
-        aborted = !take_lines<2>(from, x, j == 7, generation, p.abort, p.rank, source);
+        aborted = !take(p, line, source, first_score, begin, lines, generation, x);
 #pragma unroll
         for (int i = 0; i < 2; ++i) {
           const int l = begin + 4 * i + quarter, q = kLineChunks * l + j;
           if (aborted || l >= lines) continue;
           send(p, p.forward[l % kSplit][source], line(source, first_score + l), x[i]);
           if (j < kLineChunks && q < chunks) *reinterpret_cast<ulonglong2*>(held + place(q, source)) = x[i];
-          if (j == 7) released |= release_line(from[i]);
+          if (j == 7) released |= release_line(p.box[p.rank] + line(source, first_score + l));
         }
       }
     aborted = __syncthreads_or(aborted);

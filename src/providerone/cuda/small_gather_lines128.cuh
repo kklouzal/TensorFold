@@ -61,30 +61,31 @@ __device__ __forceinline__ uint32_t release_line(const unsigned char* at) {
   return v;
 }
 
-// The warp's lines at[i] (null: none) of this call, sent by rank first + i / kPer; false once the communicator aborts.
-// Warp-synchronous.
+// The warp's lines at[i] of this call, sent by rank first + i / kPer; false once the communicator aborts. Warp-synchronous.
+// awaited: bit i in the flag's thread of a line that the call sends, 0 in the other threads. Every thread loads all its at[i],
+// awaited or not, each an address in this rank's mailbox: the assembler waits for a load under a condition before it issues the
+// next, and 8 lines then take 8 trips to L2 one after another instead of one.
 template <int kPer, int N>
-__device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], ulonglong2 (&v)[N], bool flag_thread,
+__device__ __forceinline__ bool take_lines(const unsigned char* const (&at)[N], ulonglong2 (&v)[N], unsigned awaited,
                                            unsigned long long generation, const volatile int* abort, int rank,
                                            int first) {
   unsigned long long since = 0ull;
   for (uint32_t spins = 1;; ++spins) {
-    int missing = -1;
+    #pragma unroll
+    for (int i = 0; i < N; ++i) v[i] = load16(at[i]);
+    unsigned missing = awaited;
     #pragma unroll
     for (int i = 0; i < N; ++i)
-      if (at[i] != nullptr) v[i] = load16(at[i]);
-    #pragma unroll
-    for (int i = 0; i < N; ++i)
-      if (at[i] != nullptr && flag_thread && v[i].y != generation) missing = i;
-    if (!__any_sync(0xffffffffu, missing >= 0)) break;
+      if (v[i].y == generation) missing &= ~(1u << i);
+    if (!__any_sync(0xffffffffu, missing != 0u)) break;
     if ((spins & 1023u) == 0u) {
-      const bool stop = missing >= 0 && !keep_spinning(abort, since, rank, first + missing / kPer, uint32_t(generation));
+      const bool stop = missing != 0u && !keep_spinning(abort, since, rank, first + (31 - __clz(missing)) / kPer,
+                                                        uint32_t(generation));
       if (__any_sync(0xffffffffu, stop)) return false;
     }
   }
   #pragma unroll
-  for (int i = 0; i < N; ++i)
-    if (at[i] != nullptr) v[i] = load16(at[i]);
+  for (int i = 0; i < N; ++i) v[i] = load16(at[i]);
   return true;
 }
 
@@ -206,13 +207,29 @@ __device__ __forceinline__ Partial<Terms> load_partial(const Hier128Params& q, c
           load_quad<Terms>(q, at.token, j * q.part + at.c1, at.in1 && on)};
 }
 
+// The weights of the unit's row: whole pairs, loaded before any is looked at (take_lines).
 template <int Terms>
-__device__ __forceinline__ unsigned used_terms(const Hier128Params& q, const UnitPlace& at) {
+struct Weights {
+  float2 pair[Terms ? Terms / 2 : 1];
+};
+
+template <int Terms>
+__device__ __forceinline__ Weights<Terms> load_weights(const Hier128Params& q, const UnitPlace& at) {
+  static_assert(Terms % 2 == 0);
+  Weights<Terms> w;
+  const float2* const row = reinterpret_cast<const float2*>(q.weights + (at.live ? at.token : 0) * Terms);
+#pragma unroll
+  for (int k = 0; k < Terms / 2; ++k) w.pair[k] = row[k];
+  return w;
+}
+
+template <int Terms>
+__device__ __forceinline__ unsigned used_terms(const Weights<Terms>& w, bool live) {
   unsigned used = 0;
 #pragma unroll
   for (int k = 0; k < Terms; ++k)
-    if (at.live && q.weights[at.token * Terms + k] != 0.f) used |= 1u << k;
-  return used;
+    if ((k & 1 ? w.pair[k / 2].y : w.pair[k / 2].x) != 0.f) used |= 1u << k;
+  return live ? used : 0u;
 }
 
 template <int Terms>
@@ -228,9 +245,10 @@ template <int Terms, class Generation>
 __device__ __forceinline__ void send_partial(const Hier128Params& q, long long u, int j, Generation next) {
   const int half = q.world / 2, member = q.rank % half;
   const UnitPlace at = unit_place(q, u);
-  const unsigned used = used_terms<Terms>(q, at);
   const Partial<Terms> v = load_partial<Terms>(q, at, j, true);
+  const Weights<Terms> w = load_weights<Terms>(q, at);
   const uint64_t generation = next();
+  const unsigned used = used_terms(w, at.live);
   const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
   float4 a, b;
   partial_value<Terms>(q, at, v, used, a, b);
@@ -244,11 +262,14 @@ __device__ __forceinline__ void first_lines(const Hier128Params& q, const UnitPl
                                             uint64_t& generation, float4& a, float4& b) {
   constexpr int kHalf = kMaxWorld / 2;
   const int half = q.world / 2, member = q.rank % half;
-  const unsigned used = used_terms<Terms>(q, here);
+  // The weights before the partials, which send_partial loads first: with four members' partials in flight, ptxas would reuse
+  // the registers of a weight loaded after them, and wait for it before the next.
+  const Weights<Terms> w = load_weights<Terms>(q, here);
   Partial<Terms> parts[kHalf];
 #pragma unroll
   for (int j = 0; j < kHalf; ++j) parts[j] = load_partial<Terms>(q, here, j, split ? j == member : j < half);
   generation = next();
+  const unsigned used = used_terms(w, here.live);
   const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
 #pragma unroll
   for (int j = 0; j < kHalf; ++j) {
@@ -292,6 +313,15 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   const unsigned char* at[2 * kHalf];
   ulonglong2 v[2 * kHalf];
   auto from_peer = [&](int j) { return live && j < half && j != member; };
+  // The lines this thread's flags are of (take_lines), `per` of each peer; where no peer sends, this rank's own slot is loaded.
+  auto awaited = [&](int per) {
+    unsigned lines = 0u;
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (tail && from_peer(j)) lines |= ((1u << per) - 1u) << per * j;
+    return lines;
+  };
+  auto slot_of = [&](int j) { return static_cast<long long>(j < half ? j : member); };
   auto release = [&] {  // the call's lines, all at once: the warp waits for them once
     if (!live || !tail) return;
     released |= release_line(line(q.rank, stage2 + l0)) | release_line(line(q.rank, stage2 + l1));
@@ -307,11 +337,10 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   };
   #pragma unroll
   for (int j = 0; j < kHalf; ++j) {
-    const bool from = from_peer(j);
-    at[2 * j] = from ? line(q.rank, parity + j * q.slot + l0) : nullptr;
-    at[2 * j + 1] = from ? line(q.rank, parity + j * q.slot + l1) : nullptr;
+    at[2 * j] = line(q.rank, parity + slot_of(j) * q.slot + l0);
+    at[2 * j + 1] = line(q.rank, parity + slot_of(j) * q.slot + l1);
   }
-  if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) return false;
+  if (!take_lines<2>(at, v, awaited(2), generation, q.abort, q.rank, first_rank)) return false;
   float4 sa = a, sb = b;
   #pragma unroll
   for (int j = 0; j < kHalf; ++j) {  // member order
@@ -331,10 +360,9 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   }
   // Stage 2; half 0 first
   if (live) send_pair(q, here, generation, partner, stage2, sa, sb);
-  const unsigned char* const other[2] = {live ? line(q.rank, stage2 + l0) : nullptr,
-                                         live ? line(q.rank, stage2 + l1) : nullptr};
+  const unsigned char* const other[2] = {line(q.rank, stage2 + l0), line(q.rank, stage2 + l1)};
   ulonglong2 w[2];
-  if (!take_lines<2>(other, w, tail, generation, q.abort, q.rank, partner)) return false;
+  if (!take_lines<2>(other, w, live && tail ? 3u : 0u, generation, q.abort, q.rank, partner)) return false;
   if (live) {
     const float2 x0 = floats(w[0].x), x1 = floats(w[0].y), y0 = floats(w[1].x), y1 = floats(w[1].y);
     if (q.rank < half) {
@@ -357,12 +385,11 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
         if (j != member) send_pair(q, here, generation, first_rank + j, stage3 + member * (q.slot / 2), sa, sb);
     store(member, sa, sb);
     #pragma unroll
-    for (int j = 0; j < kHalf; ++j)
-      if (from_peer(j)) {
-        at[2 * j] = line(q.rank, stage3 + j * (q.slot / 2) + l0);
-        at[2 * j + 1] = line(q.rank, stage3 + j * (q.slot / 2) + l1);
-      }
-    if (!take_lines<2>(at, v, tail, generation, q.abort, q.rank, first_rank)) return false;
+    for (int j = 0; j < kHalf; ++j) {
+      at[2 * j] = line(q.rank, stage3 + slot_of(j) * (q.slot / 2) + l0);
+      at[2 * j + 1] = line(q.rank, stage3 + slot_of(j) * (q.slot / 2) + l1);
+    }
+    if (!take_lines<2>(at, v, awaited(2), generation, q.abort, q.rank, first_rank)) return false;
     #pragma unroll
     for (int j = 0; j < kHalf; ++j)
       if (from_peer(j)) {
@@ -403,9 +430,8 @@ __device__ __forceinline__ bool sum_unit(const Hier128Params& q, long long u, Ge
   const unsigned char* last[kHalf];
   ulonglong2 z[kHalf];
   #pragma unroll
-  for (int j = 0; j < kHalf; ++j)
-    last[j] = from_peer(j) ? line(q.rank, stage3 + j * (q.slot / 2) + l3) : nullptr;
-  if (!take_lines<1>(last, z, tail, generation, q.abort, q.rank, first_rank)) return false;
+  for (int j = 0; j < kHalf; ++j) last[j] = line(q.rank, stage3 + slot_of(j) * (q.slot / 2) + l3);
+  if (!take_lines<1>(last, z, awaited(1), generation, q.abort, q.rank, first_rank)) return false;
   #pragma unroll
   for (int j = 0; j < kHalf; ++j)
     if (from_peer(j)) store(j, z[j].x, z[j].y);

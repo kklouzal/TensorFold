@@ -533,7 +533,7 @@ __global__ void __launch_bounds__(kThreads) gather128_kernel(Gather128Params p) 
     }
     const int offset = live ? (l - first[row]) * kLinePayload + j * 16 : 0;
     const bool in0 = live && offset < limit[row], in1 = live && j < 7 && offset + 8 < limit[row];
-    const long long at = (long long)row * p.row_bytes + offset, line = (slot + l) * kLineBytes + j * 16;
+    const long long at = (long long)row * p.row_bytes + offset, line = (slot + (live ? l : 0)) * kLineBytes + j * 16;
     ulonglong2 v[1];
     uint32_t out;
     if (mine) {
@@ -541,8 +541,8 @@ __global__ void __launch_bounds__(kThreads) gather128_kernel(Gather128Params p) 
       v[0].y = j == 7 ? generation : in1 ? *reinterpret_cast<const unsigned long long*>(p.send + at + 8) : 0ull;
       out = p.direct;
     } else {
-      const unsigned char* const from[1] = {live ? p.box[p.rank] + line : nullptr};
-      if (!take_lines<1>(from, v, j == 7, generation, p.abort, p.rank, source)) {
+      const unsigned char* const from[1] = {p.box[p.rank] + line};
+      if (!take_lines<1>(from, v, live && j == 7, generation, p.abort, p.rank, source)) {
         aborted = true;
         break;
       }
