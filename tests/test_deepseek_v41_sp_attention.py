@@ -78,7 +78,7 @@ class _Gemm:
 
 def _layer(kind, g):
     ratio, owns_kv, has_indexer = {"window": (0, False, False), "compressed": (1, False, False),
-                                   "indexer": (1, False, True), "source1": (1, True, True),
+                                   "ratio 2": (2, False, False), "indexer": (1, False, True), "source1": (1, True, True),
                                    "source2": (2, True, True)}[kind]
     wq, wkv = _ints(g, Q_LORA, HIDDEN), _ints(g, KV, HIDDEN)
     ly = SimpleNamespace(index=5, ratio=ratio, owns_kv=owns_kv, has_indexer=has_indexer, source=2,
@@ -243,9 +243,9 @@ class _NoHostCopies(torch.overrides.TorchFunctionMode):
         return func(*args, **(kwargs or {}))
 
 
-@pytest.mark.parametrize("kind,limit", (("window", "SPLIT_MAX_WINDOW"), ("compressed", "SPLIT_MAX_COMPRESSED")))
-def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind, limit):
-    """H64 prompt rows up to the layer kind's limit: the split attention turns the output, by the operand of the query's
+@pytest.mark.parametrize("kind", ("window", "compressed", "ratio 2"))
+def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind):
+    """H64 prompt rows up to ``SPLIT_MAX``: the split attention turns the output, by the operand of the query's
     turn. More rows, window rows left out before them, and a cold prompt's operands: no split, the output turns after, by
     the same operand."""
     from dataclasses import replace
@@ -253,10 +253,10 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
     from providerone.families.deepseek_v4.cuda import target
     from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
 
-    limit = getattr(target, limit)
-    assert 64 < limit < target.SP_MIN                       # the split form never meets one rank's part of the rows
+    ly, limit = _layer(kind, torch.Generator().manual_seed(5)), 100
+    assert 64 <= target.SPLIT_MAX < target.SP_MIN         # every decode row, and never one rank's part of the rows
     assert rotor_rope.PROMPT_ROWS == 65                     # from the first row count behind the decode launches'
-    ly = _layer(kind, torch.Generator().manual_seed(5))
+    monkeypatch.setattr(target, "SPLIT_MAX", limit)
     monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
     for tokens, first, cold, split in ((65, 0, False, True), (limit, 0, False, True), (limit + 1, 0, False, False),
                                        (65, 9, False, False), (65, 0, True, False)):

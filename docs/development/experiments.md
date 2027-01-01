@@ -694,9 +694,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
-* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in
-  `target.py`). **Adopted** (2026-12-31). Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real
-  weights, us a layer, one block a token and the native turn / split:
+* **The decode rows' attention for 65 to 112 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX` in `target.py`). **Adopted** (2026-12-31; until 2027-01-01 up to 127).
+  Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real weights, us a layer, one block a token
+  and the native turn / split:
 
   | rows | 65 | 80 | 96 | 127 | 160 | 240 | 320 |
   |---|---|---|---|---|---|---|---|
@@ -706,6 +706,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   In a server, switched from prompt to prompt: the first token of 66 to 127 new tokens comes 2.2 ms (0.2) sooner, no size later. Last bits
   change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
   the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
+  * **One limit of 112 for all layers** (2027-01-01), after the split kernels had got faster. One V100, a prompt step on real operands behind 60,000 tokens, whole attention calls with their dense
+    products, by turns. The split form saves a step 1.5 ms at 65 rows, 1.1 at 80, 1.0 at 96, 0.34 at 112, and loses 0.15 at 127, 0.7 at 160, 1.4 at 200 (40 layers). Layers 0 and 1 alone
+    would gain 7 to 13 us more with a limit of 128, which is not worth a limit of their own.
 * **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
   rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
   256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,
