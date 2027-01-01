@@ -86,11 +86,12 @@ def bulk_mailbox_bytes(world: int, bulk: int, regions: int, wide: bool = False) 
 
 def hier128_mailbox_bytes(world: int, rows: int, dims: int) -> int:
     """Device bytes of one rank's mailbox of 128-byte lines for FP32 partials [rows, dims]: two parities of world / 2
-    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 16 bytes of state
-    (small_gather.cpp ``open_hier128``)."""
+    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 3 world / 2 slots of a line a row and
+    24 bytes of state (small_gather.cpp ``open_hier128``)."""
     half = world // 2
-    slot = 8 * -(-rows * -(-(dims // half) // 60) // 4)
-    return 2 * ((half + 1) * slot + half * (slot // 2)) * 128 + 16
+    pairs = -(-(dims // half) // 60)
+    slot = 8 * -(-rows * pairs // 4)
+    return (2 * ((half + 1) * slot + half * (slot // 2)) + 3 * half * (slot // (2 * pairs))) * 128 + 24
 
 
 def gather128_mailbox_bytes(world: int, capacity: int) -> int:

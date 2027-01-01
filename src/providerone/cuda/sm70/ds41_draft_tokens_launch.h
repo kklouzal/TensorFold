@@ -12,6 +12,7 @@ constexpr int kThreads = 512, kWarps = kThreads / 32, kWarpRows = 13;
 constexpr int kRows = kWarps * kWarpRows;                          // vocabulary rows of a worker CTA
 constexpr int kWorkers = (kVocab + kRows - 1) / kRows, kBlocks = kWorkers + 1;  // the last CTA leads
 constexpr int kColumns = 32, kChunks = kHidden / kColumns;         // confidence sums: columns per partial
+constexpr int kSums = 22;                                          // the partial sums of a row that ds41_hc_quarter probed
 constexpr int kRegisters = 128, kSharedBytes = 23680;              // a thread's registers, a CTA's shared memory (compiled)
 
 // Mailbox of 16-byte lines: per parity, for every step the requests' lines of each half-member and of the partner, then
@@ -32,10 +33,11 @@ struct Args {
   const int64_t* positions;     // [requests]
   int64_t* tokens;              // [requests][token_stride], steps written
   int64_t token_stride;
-  const float* residual;        // [requests * 5][4][5120], null: no confidences
+  const float* residual;        // [requests * 5][4][5120]
   const float* pre;             // [requests * 5][4]
   const float* confidence;      // [5120 + 256]
-  float* confidences;           // [requests][steps]
+  const float* sums;            // [requests * 5][kSums] instead of residual and pre: partial sums of the weighted rows
+  float* confidences;           // [requests][steps]; null: none
   float* steady;                // null, or [requests][steps]: the same with the anchor's embedding at every step (no draft's)
   float* scores;                // null, or [requests * 5][kVocab]: a sampled request's scores without their noise
   const int64_t* flags;         // null, or [requests]: not 0, its drafts are tested by rejection: noise of their own, scores kept

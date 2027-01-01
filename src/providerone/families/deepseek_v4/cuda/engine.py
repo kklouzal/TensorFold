@@ -1021,9 +1021,9 @@ class DS41Engine:
         unit 1 alone and then, its measured progress scaled by those inflated predictions, every other unit in one
         group (``Decoder._stop``): a whole 4096-row chunk between two decode rounds."""
         import torch
-        from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_index_scan, ds41_index_scores,
-                                          ds41_lattice_moe, ds41_pool_scores, ds41_route, ds41_sparse_attention,
-                                          onecat_ds41)
+        from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan,
+                                          ds41_index_scores, ds41_lattice_moe, ds41_pool_scores, ds41_route,
+                                          ds41_sparse_attention, onecat_ds41)
         from .kernels.attention_ops import warm_rank_in_blocks
         from .target import DECODE_MAX
         clock = self.timeline
@@ -1031,6 +1031,7 @@ class DS41Engine:
             ds41_gate.prepare()
             ds41_hc.prepare()
             ds41_hc_prompt.prepare()
+            ds41_hc_quarter.prepare()
             ds41_index_scan.prepare()
             ds41_index_scores.prepare()
             ds41_lattice_moe.prepare()

@@ -707,6 +707,19 @@ class NCCL:
             small.finish(stream, capture)
 
     @contextmanager
+    def lines128_call(self):
+        """``rows_hier128_call`` of no sum: the mailbox and routes alone, for exactly one launch that makes a call of their
+        sequence with lines of its own (``sm70.ds41_hc_quarter.joined``). Every rank does the same for the same call. Only
+        where the hierarchical all-reduce over 128-byte lines is open."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("lines128_call: communicator admission is closed")
+            small, stream = self.small_gather, torch._C._cuda_getCurrentRawStream(self.device.index)
+            capture = small.begin(stream)
+            yield small.hier128_box()
+            small.finish(stream, capture)
+
+    @contextmanager
     def gather128_call(self):
         """The mailbox and routes of the all-gather over 128-byte lines (``Gather128Params``' bytes), lent to exactly one launch
         of another module's kernel (``sm70.ds41_indexer``) on the current stream inside the context, which makes its exchange

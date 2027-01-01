@@ -29,6 +29,7 @@
 
 #include "../small_gather_lines128.cuh"
 #include "ds41_hc_launch.h"
+#include "ds41_hc_mixes.cuh"
 #include "ds41_meeting.cuh"
 
 namespace ds41_hc {
@@ -45,41 +46,6 @@ constexpr int kPitch = 33;                           // [output][33]: lane store
 constexpr int kLeaves = kTile * kFnRows * kPitch, kStates = kTile * kStreams * kColumns;
 // Any CTA's columns of a row are in two lines of a sum: they start at most kPairColumns - gcd columns into the first.
 static_assert(kColumns > kPairColumns && kColumns - std::gcd(kColumns, kPairColumns) <= kPairColumns);
-
-// Without .ftz the assembler guards each of these against subnormal numbers with six instructions, a third of solve's loop.
-// The reciprocals' operands are at least eps or 1, and an exponential that small vanishes in the sum it is added to.
-__device__ __forceinline__ float rcp(float x) {
-  float y;
-  asm("rcp.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
-  return y;
-}
-
-__device__ __forceinline__ float ex2(float x) {
-  float y;
-  asm("ex2.approx.ftz.f32 %0, %1;" : "=f"(y) : "f"(x));
-  return y;
-}
-
-__device__ __forceinline__ float exp_of(float x) { return ex2(__fmul_rn(x, 1.4426950408889634f)); }
-
-__device__ __forceinline__ float sigmoid(float x) { return rcp(__fadd_rn(1.f, exp_of(-x))); }
-
-__device__ __forceinline__ float warp_sum(float v) {
-#pragma unroll
-  for (int step = 16; step; step >>= 1) v = __fadd_rn(v, __shfl_xor_sync(0xffffffffu, v, step));
-  return v;
-}
-
-__device__ __forceinline__ float leaf_tree(const float* leaf) {
-  float s[16];
-#pragma unroll
-  for (int l = 0; l < 16; ++l) s[l] = __fadd_rn(leaf[l], leaf[l + 16]);
-#pragma unroll
-  for (int n = 8; n; n >>= 1)
-#pragma unroll
-    for (int l = 0; l < n; ++l) s[l] = __fadd_rn(s[l], s[l + n]);
-  return s[0];
-}
 
 // A lane's two columns of the tokens its warp expands in one pass.
 struct Rows {
@@ -117,68 +83,11 @@ __device__ __forceinline__ void load_residual(const Args& a, int first, int col,
   }
 }
 
-__device__ __forceinline__ float at(const float4& v, int i) { return i == 0 ? v.x : i == 1 ? v.y : i == 2 ? v.z : v.w; }
-
-__device__ __forceinline__ float2 madd(float2 sum, float2 x, float k) {
-  return make_float2(__fmaf_rn(x.x, k, sum.x), __fmaf_rn(x.y, k, sum.y));
-}
-
-__device__ __forceinline__ float2 times(float2 x, float k) { return make_float2(__fmul_rn(x.x, k), __fmul_rn(x.y, k)); }
-
-struct Mixes {      // of a token: [4], [4], [4][4] source, output
-  float4 pre, post, comb[4];
-};
-
-struct Logits {     // a lane's: row r of a token
-  float p, q;
-  float4 m;
-};
-
 // Tokens first .. first + 7, four lanes each; past the last token its values.
 __device__ __forceinline__ Logits load_logits(const Args& a, int first) {
   const int lane = threadIdx.x & 31, r = lane & 3;
   const float* const from = a.mix + min(first + (lane >> 2), a.tokens - 1) * kFnRows;
   return {from[r], from[4 + r], *reinterpret_cast<const float4*>(from + 8 + 4 * r)};
-}
-
-// The mixes of tokens first .. first + 7 by one warp: lanes 4 g + r solve row r of token first + g. All lanes take every
-// step, so the warp stays together.
-template <class Store>
-__device__ __forceinline__ void solve(const Args& a, int first, const Logits& x, Store store) {
-  const int lane = threadIdx.x & 31, r = lane & 3, t = first + (lane >> 2);
-  const float p = x.p, q = x.q;
-  const float4 m = x.m;
-  float v[4];
-  const float top = fmaxf(fmaxf(m.x, m.y), fmaxf(m.z, m.w));
-#pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = exp_of(__fsub_rn(at(m, c), top));
-  const auto total = [&] { return __fadd_rn(__fadd_rn(v[0], v[2]), __fadd_rn(v[1], v[3])); };
-  const auto columns = [&] {  // three shuffles side by side: two after one another take longer
-    float s[4][3];
-#pragma unroll
-    for (int c = 0; c < 4; ++c)
-#pragma unroll
-      for (int k = 0; k < 3; ++k) s[c][k] = __shfl_xor_sync(0xffffffffu, v[c], k + 1);
-#pragma unroll
-    for (int c = 0; c < 4; ++c) {
-      const float column = __fadd_rn(__fadd_rn(v[c], s[c][1]), __fadd_rn(s[c][0], s[c][2]));
-      v[c] = __fmul_rn(v[c], rcp(__fadd_rn(column, a.hc_eps)));
-    }
-  };
-  // The first pass normalizes the exponentials and then adds eps; the later ones add it to the row sum.
-  const float first_row = rcp(total());
-#pragma unroll
-  for (int c = 0; c < 4; ++c) v[c] = __fmaf_rn(v[c], first_row, a.hc_eps);
-  columns();
-#pragma unroll 1
-  for (int it = 1; it < a.iters; ++it) {
-    const float row = rcp(__fadd_rn(total(), a.hc_eps));
-#pragma unroll
-    for (int c = 0; c < 4; ++c) v[c] = __fmul_rn(v[c], row);
-    columns();
-  }
-  if (t < a.tokens)
-    store(t, r, __fadd_rn(sigmoid(p), a.hc_eps), __fmul_rn(2.f, sigmoid(q)), make_float4(v[0], v[1], v[2], v[3]));
 }
 
 // Token t's sums by one warp, the CTAs' partials in a tree (20 CTAs per lane, then the four lanes of a value group), and
@@ -288,7 +197,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
       if (k != solver) logits = load_logits(a, 8 * k);
-      solve(a, 8 * k, logits, [&](int t, int r, float pre, float post, const float4& comb) {
+      solve(8 * k, a.tokens, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float4& comb) {
         reinterpret_cast<float*>(&mixes[t].pre)[r] = pre;
         reinterpret_cast<float*>(&mixes[t].post)[r] = post;
         mixes[t].comb[r] = comb;
@@ -409,7 +318,7 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
 
 // Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
 __global__ __launch_bounds__(32) void solve_only(Args a) {
-  solve(a, 8 * blockIdx.x, load_logits(a, 8 * blockIdx.x), [&](int t, int r, float pre, float post, const float4& comb) {
+  solve(8 * blockIdx.x, a.tokens, a.hc_eps, a.iters, load_logits(a, 8 * blockIdx.x), [&](int t, int r, float pre, float post, const float4& comb) {
     a.next[t * 4 + r] = pre;
     a.next[(a.tokens + t) * 4 + r] = post;
     reinterpret_cast<float4*>(a.next)[2 * a.tokens + t * 4 + r] = comb;

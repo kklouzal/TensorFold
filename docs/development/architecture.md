@@ -255,7 +255,7 @@ What a layer reads and writes:
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
 expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
 decode rounds of 3 to 64 rows project the Engram rows ahead, and read them ahead while they are few, on a second stream beside
-earlier layers' attention (`Target._engram_ahead`).
+earlier layers' attention (`Target._engram_ahead`). `Target.engram_rows_of` takes that part, or makes the rows where there is none.
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -309,7 +309,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 
 | Kernel files (`cuda/sm70/…`) | Used for |
 | --- | --- |
-| `ds41_hc`, `ds41_hc_prompt` | Residual transition between units; its first launch for prompt rows |
+| `ds41_hc_quarter`, `ds41_hc`, `ds41_hc_prompt` | Residual transition between units: for a residual that four linked GPUs share (decode and verify steps), for a whole one, and its first launch for prompt rows |
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
@@ -324,7 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS` and `SP_MIN` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
@@ -340,6 +340,15 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS`, `SP_MI
   partials cross the links times `EXPERT_SCALE` to stay in FP16's range).
 - **Path by size.** `Collectives.path` picks the NVLink mailbox (small), the hierarchical sum, or NCCL (large). The
   choice depends only on the shape and on settings that all ranks share. So all ranks always issue the same calls.
+- **A residual that four GPUs share.** In a captured step of up to 64 rows at ETP4 (a decode round, a verify frame, the drafter's
+  stages) each of a half's four linked GPUs keeps 1,280 of the residual's 5,120 columns: `Collectives.residual` gives the step a
+  `ds41_hc_quarter.Residual`, and `Target._shared_layers` runs it. Each of its transitions waits for lines that only the one before
+  it sends, so a residual has one number of rows, runs from its first transition to its last without another one in between, and a
+  step with one takes all its units at once. The wrapper checks this where the launches are made, which for a graph is its capture.
+  What reads the residual must work on a quarter: an Engram layer's gates are part of the transition before the layer, the draft taps are
+  gathered once after the last layer (`join_draft_taps`), and the drafter's confidences are summed in its last transition. All
+  other kernels read the normalized row, which every GPU has whole. Every other step keeps the whole residual (`ds41_hc`, and above
+  64 rows `kernels/mhc_fused.py`); a prompt chunk must, because it may pause while another step's transitions run.
 - **Sequence parallelism for prompts.** From `SP_MIN` rows on, each rank keeps 1/8 of the rows of the residual (`Shard`)
   and gathers only what every rank needs.
 - **Expert balance** (on unless `--no-expert-balance`). The placement decides which group owns an expert. Rank 0 counts
@@ -658,7 +667,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 
 ### 5.2 Change the row limit of a decode kernel
 
-- **Files:** the constant in `target.py` (`ROUTE_MIN`, `SHARED_FORK_MIN`, `EMBED_TERMS_MAX`), in `collectives.py`
+- **Files:** the constant in `target.py` (`ROUTE_MIN`, `SHARED_FORK_MIN`), in `collectives.py`
   (`HIER_MAX`, `LL_MAX`), or in the kernel's wrapper (for example `ds41_gate.MIN_ROWS`).
 - **Watch:** a limit in `collectives.py` can choose NCCL instead of a mailbox. The frames of a menu must stay on the
   mailboxes (`engine.MENU_ROWS`).

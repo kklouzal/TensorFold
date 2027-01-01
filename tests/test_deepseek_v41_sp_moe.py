@@ -167,7 +167,8 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
                            sum_half_pair=lambda a, b: collective(band.add_halves(a, b)))
     owner = SimpleNamespace(c=sums, g=SimpleNamespace(top_k=6, routed_scale=1.5),
                             local=range(192), w=SimpleNamespace(compact_expert_down=True),
-                            decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x)
+                            decode_moe=SimpleNamespace(experts=experts), _linear=lambda x, _: x, native_hc=False)
+    owner._branch_sum = lambda *parts: target.Target._branch_sum(owner, *parts)
     actual = target.Target.moe(owner, layer, row, step=step)
     (send,) = sends
     assert send.dtype == torch.float32 and torch.equal(actual, row + row)
@@ -226,7 +227,8 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
                             w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
                             decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
-                            _linear=lambda y, _: on("sh_down", shared))
+                            _linear=lambda y, _: on("sh_down", shared), native_hc=False)
+    owner._branch_sum = lambda *parts: target.Target._branch_sum(owner, *parts)
     actual = target.Target.moe(owner, layer, x)
     assert torch.equal(actual, (x.float() * 2 + 0.5).half())
     branch = ["sh_gu", "swiglu", "sh_down"]

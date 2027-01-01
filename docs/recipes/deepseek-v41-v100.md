@@ -675,6 +675,12 @@ GPUs.
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
   (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
+- **Shared residual.** At ETP4 the same four GPUs also share the residual of every step of up to 64 rows: each keeps, updates and
+  multiplies a quarter of its columns. The sum of a layer half goes straight into the update, in FP32, and the links carry the finished
+  next row in place of the sum (`ds41_hc_quarter`). Results differ in their last bits from whole residuals on every GPU, which prompts and
+  ETP1 and ETP2 keep. On eight GPUs 41 such updates end as near to 64-bit arithmetic as before in the rows that the layers read (error
+  2.9e-4) and nearer in the residual (5e-7 instead of 2.1e-4). One update takes 2.5, 5.2, 10.6 and 10.9 us less at 3, 6, 16 and 32 rows
+  (about 88 a round). Whole rounds and the model's loss: not yet measured.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
