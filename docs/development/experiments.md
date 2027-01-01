@@ -176,7 +176,8 @@ parts.
     1, 2, 3, 4, 6, 8 and 12 rows and loses 1.4, 1.3, 0.4, 0.1 and 0.9 at 13, 16, 22, 24 and 32. From 13 rows on it was a second instance of the kernel, in which the warps that add up also make dot products.
     `5e32caff` with the new solver alone, in the same run, saves 1.2, 1.1, 1.0, 0.8, 0.7, 0.2 and 0.0 us at 1 to 12 rows and 0.4, 0.7, 0.5 and 0.3 at 13, 16, 22 and 24, and loses 0.4 at 32. Two copies of the
     same machine code at other addresses differ by up to 1.4 us (`5e32caff` at 13 rows), by up to 1.0 in the other forms: differences of a few tenths are no finding.
-  * *What the source has now* (`fbe5fa21`). **Not yet timed as a whole.** Up to 12 rows the new kernel, from 13 on `5e32caff`'s with the new solver. Rule as before. If each part keeps its time, it fails by 0.2 us at 32 rows and holds everywhere else.
+  * *What the source has now* (`502f386a`). **Not yet timed as a whole.** Up to 12 rows the new kernel, from 13 on `5e32caff`'s with the new solver. Same bits as `5e32caff` on eight emulated GPUs at 24 row
+    counts from 1 to 64, with lines that arrive newest first and with old and new kernels mixed; at some of them also with GPUs that start far apart and with lines that come very late. Rule as before. If each part keeps its time, it fails by 0.2 us at 32 rows and holds everywhere else.
     The machine code showed one more wait in the new kernel: its solver asked for its part of the mixing matrix beside the logits and then waited for both before its first step, and behind it loaded the
     call's number, which the other warps waited for. Now it has the logits before it asks for the matrix, and the first wait is behind a third of its work.
   * *Found while it was checked.* The last CTA of a launch raised the mailbox's generations after the others had counted, but without an acquire, so by the PTX memory model its stores were not ordered
