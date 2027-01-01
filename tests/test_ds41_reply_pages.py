@@ -1,6 +1,7 @@
 """Pages for replies that grow (``reply_pages``): the rule alone, then the real Decoder and prefix owner over a modelled GPU
-with a small pool, in adverse orders and random traffic, and behind the real Scheduler. What must hold: no reply fails for
-pages, none writes past its pages, no request waits for ever, and where pages are plenty nothing changes."""
+with a small pool, with and without a host tier, in adverse orders and random traffic, and behind the real Scheduler. What must
+hold: no reply fails for pages, none writes past its pages, no request waits for ever, and where pages are plenty nothing
+changes."""
 
 import random
 import threading
@@ -89,7 +90,7 @@ class _Pool:
     def __init__(self, pages):
         self.pages, self.rows, self.snaps, self.ops, self.peak = pages, {}, set(), [], 0
 
-    def run(self, op, a, b, c):
+    def run(self, op, a, b, c, d, ids):
         from providerone.families.gemma4.sm70 import ops as P
         self.ops.append((op, a, b, c))
         if op == P.OP_ATTACH:
@@ -107,6 +108,11 @@ class _Pool:
             assert b in self.snaps
         elif op == P.OP_DROP:
             self.snaps.remove(a)
+        elif op == P.OP_HSPILL:
+            assert self.rows[b] >= c and self.snaps.issuperset(ids[1:1 + ids[0]])
+        elif op == P.OP_HRESTORE:
+            self.snaps.update(ids[1:2 * d:2])
+            assert all(end <= self.rows[b] for end in ids[2 * d + 2::3])
         else:
             return False
         used = sum(-(-rows // PAGE) for rows in self.rows.values()) + SNAP * len(self.snaps)
@@ -115,8 +121,8 @@ class _Pool:
         return True
 
 
-def _decoder(monkeypatch, pages=400, context=4096, step=256, kind="Decoder", lanes=16, row_ms=1 / 256):
-    """The real Decoder and its prefix owner; its fake ranks refuse a row past a slot's pages."""
+def _decoder(monkeypatch, pages=400, context=4096, step=256, kind="Decoder", lanes=16, row_ms=1 / 256, host=0):
+    """The real Decoder and its prefix owner; its fake ranks refuse a row past a slot's pages. ``host``: MiB of the host tier."""
     from providerone.families.deepseek_v4.cuda import prefix as P
     from tests import test_deepseek_v41_sched as sched
     monkeypatch.setattr(P, "REPLY_STEP", step)
@@ -127,13 +133,19 @@ def _decoder(monkeypatch, pages=400, context=4096, step=256, kind="Decoder", lan
     e.prompt_rows, e.streams, e.keep_slots, e.pool = 512, lanes, 4, pool
     e.prefix_value_halflife, e.prefix_pin, e.token_bytes = 120.0, (30.0, None, 0.25), 1
     e.snap_bytes, e.budget, e.slot_bytes = SNAP * PAGE, pages * PAGE, lambda rows: -(-rows // PAGE) * PAGE
-    e.host_per_rank, e.host_slab, e.reply_step = 0, None, step
+    e.host_per_rank, e.host_slab, e.reply_step = host << 20, None, step
+    if host:
+        from providerone.cuda.host_arena import HostArena
+        from providerone.families.gemma4.sm70 import prefix_host
+        from tests.test_deepseek_v41_prefix import _target
+        monkeypatch.setattr(prefix_host, "_to_slab", lambda slab, offset, tensor: tensor)       # the ranks' copies
+        e.layout, e.host_slab = _target().pool.layout, HostArena.of(torch.empty(host << 20, dtype=torch.uint8))
     e.graph_measured_bytes = e.draft_graph_measured_bytes = e.startup_spare_bytes = None
     e.graphs = SimpleNamespace(sizes=(1, 2, 4, 8, 12, 16), tapped=lambda _: False)
     layers, forward, e.launched = e.announce, e.step, []
 
     def announce(op, a=0, b=0, c=0, d=0, ids=()):
-        return None if pool.run(op, a, b, c) else layers(op, a, b)
+        return None if pool.run(op, a, b, c, d, ids) else layers(op, a, b)
 
     def step(entries, *args, **options):
         for slot, at, rows in entries:
@@ -383,7 +395,7 @@ def _random_traffic(monkeypatch, seed):
     rng = random.Random(seed)
     lanes = rng.choice((2, 5, 12, 16))
     d, _ = _decoder(monkeypatch, pages=32 + SNAP * rng.choice((6, 12, 40)) + rng.randrange(40), context=2048, step=128,
-                    lanes=lanes, kind=rng.choice(("Decoder", "LoadAdaptiveDraftDecoder")))
+                    lanes=lanes, kind=rng.choice(("Decoder", "LoadAdaptiveDraftDecoder")), host=rng.choice((0, 6, 64)))
     if hasattr(d, "draft_bypass_width"):
         _checked_drafts(d)
     loop, texts = _Loop(d, lanes), []
@@ -404,8 +416,10 @@ def _random_traffic(monkeypatch, seed):
 
 
 def test_random_chats_over_a_small_pool_all_finish(monkeypatch):
-    waits, pauses = zip(*((d.memory_waits, d.pauses) for d in (_random_traffic(monkeypatch, seed) for seed in range(8))))
+    waits, pauses, restores = zip(*((d.memory_waits, d.pauses, d.host_tier.counters["restores"] if d.host_tier else 0)
+                                    for d in (_random_traffic(monkeypatch, seed) for seed in range(4, 18))))
     assert sum(n > 0 for n in waits) >= 3 and sum(n > 0 for n in pauses) >= 3       # the pool was short
+    assert sum(n > 0 and m > 0 for n, m in zip(pauses, restores)) >= 2              # also where chats came back from the host
 
 
 def _checked_drafts(d):
@@ -443,7 +457,7 @@ def test_behind_the_real_scheduler_no_reply_fails_and_none_waits_for_ever(monkey
     window."""
     from providerone.cuda.scheduler import Scheduler
 
-    d, _ = _decoder(monkeypatch, pages=32 + 20, context=2048, step=128, lanes=6)
+    d, _ = _decoder(monkeypatch, pages=32 + 20, context=2048, step=128, lanes=6, host=32)
     d.e.maintenance = None
     scheduler = Scheduler(d, max_streams=6).start()
     done, failed = [], []

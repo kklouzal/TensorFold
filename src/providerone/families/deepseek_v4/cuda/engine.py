@@ -337,7 +337,7 @@ class DS41Engine:
                 type(kv_full_windows) is not int or kv_full_windows < 1)):
             raise ValueError("DeepSeek-V4.1 supports --kv-full-windows auto or N >= 1 in CUDA serving")
         # Planned capacity: "auto" funds a full context window for every lane; N guarantees N concurrent full windows
-        # and lets the other lanes share the pool (each request reserves prompt + max_tokens at admission).
+        # and lets the other lanes share the pool (pages for a reply are taken as it grows: ``reply_pages``).
         full_windows_auto = kv_full_windows is not None
         guaranteed_windows = None if kv_full_windows in (None, "auto") else kv_full_windows
         if dspark_fixed_depth is not None:

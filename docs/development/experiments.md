@@ -619,7 +619,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   tokens: ten of them run, and the next waits. A request now gets its prompt and 16,384 tokens, then steps of 16,384. The rule that keeps
   every reply able to finish (the banker's rule over the requests in their order, with the proof) is in
   `families/deepseek_v4/cuda/reply_pages.py`. On the CPU, over a modelled GPU: the same launches in the same order as before where the pool
-  holds every claim; 300 random loads over pools of 1.5 to 6 windows end without a failed reply, a row past its pages or a wait
+  holds every claim; 400 random loads, two thirds with a host tier, over pools of 1.5 to 6 windows end without a failed reply, a row past its pages or a wait
   without end. **Ruled out by reasoning:** moving a paused reply to host memory. The rule already lets the others finish without its
   pages, and the copy would cost both ways. To measure: 13 chats of 100K to 250K tokens by turns in one server, first token and tokens/s.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
