@@ -108,17 +108,16 @@ __device__ __forceinline__ dmvns::Seg select(bool first, const dmvns::Seg& a, co
   return to;
 }
 
-// 1 / rms of a row's `count` FP16 values, at most MOST, by one warp; load(i): values 8 i .. 8 i + 7.
-template <int MOST, class Load>
-__device__ __forceinline__ float rms_factor(int count, float eps, Load load) {
-  uint4 v[MOST / 256];
+// 1 / rms of a row's COUNT FP16 values by one warp, each lane with it; load(i): values 8 i .. 8 i + 7.
+template <int COUNT, class Load>
+__device__ __forceinline__ float rms_factor(float eps, Load load) {
+  static_assert(COUNT % 256 == 0);
+  uint4 v[COUNT / 256];
 #pragma unroll
-  for (int i = 0; i < MOST / 256; ++i)
-    if (i < count / 256) v[i] = load(i * 32 + (threadIdx.x & 31));
+  for (int i = 0; i < COUNT / 256; ++i) v[i] = load(i * 32 + (threadIdx.x & 31));
   float sum = 0.f;
-#pragma unroll 1
-  for (int i = 0; i < MOST / 256; ++i) {
-    if (i >= count / 256) break;
+#pragma unroll
+  for (int i = 0; i < COUNT / 256; ++i) {
     const uint32_t word[4] = {v[i].x, v[i].y, v[i].z, v[i].w};
 #pragma unroll
     for (int k = 0; k < 4; ++k) {
@@ -127,7 +126,7 @@ __device__ __forceinline__ float rms_factor(int count, float eps, Load load) {
       sum = __fmaf_rn(x.y, x.y, sum);
     }
   }
-  return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(count)), eps));
+  return rsqrtf(__fadd_rn(__fdiv_rn(warp_reduce<false>(sum), float(COUNT)), eps));
 }
 
 // ---- a row's 64 values v = (value 2 lane, value 2 lane + 1)
