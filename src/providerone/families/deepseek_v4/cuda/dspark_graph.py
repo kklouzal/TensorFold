@@ -14,6 +14,7 @@ from providerone.cuda.sm70 import ds41_reject, ds41_round
 from providerone.cuda.tp_rows import compact_packet
 
 from .dspark_serving import proposal_law
+from . import ab    # experiment only
 from .dspark_weights import BLOCK as DRAFT_BLOCK, RING as DRAFT_RING
 from .graphs import buckets, index_classes, smallest_class, verify_classes
 from .kernels.triton_utils import on_triton_device
@@ -398,6 +399,7 @@ class SpecShape:
             for size in fewer) + (self.step,)
         for step in self.steps:
             spec.validate_step(target, step)   # even depth zero may settle a prior verify block
+        self.variant = ab.VARIANTS.index(ab.current)    # experiment only
         self.graph = None
         self._graph_out = None
         self._logits = None     # the frame's logits outside the shared capture pool (``capture``)
@@ -882,6 +884,7 @@ class FixedVerifyOwner:
                        for key, s in self._plain.items())):
             raise ValueError("a DSpark shape without copies needs the first counts of its width's menu at each of its "
                              "index classes")
+        self.alternates: dict[int, tuple[dict, dict]] = {}    # experiment only: each variant's shapes, as the two above
         self.copies = copies
         self.recorder = recorder                              # the shapes' own (``ds41_reject.Recorder``), for /stats
         self.copying: set[int] = set()                        # the slots whose staged copy holds tokens
@@ -949,7 +952,11 @@ class FixedVerifyOwner:
         past every class."""
         width = self._width(len(slots))
         key = width, smallest_class(self.classes[width], end)
-        return self._by_key[key] if not self.copying.isdisjoint(slots) else self._plain.get(key, self._by_key[key])
+        # experiment only: the variant whose turn the next frame is, where it has a shape for this key
+        by_key, plain = self.alternates.get(ab.turn(self.next_sequence), (self._by_key, self._plain))
+        if key not in by_key:
+            by_key, plain = self._by_key, self._plain
+        return by_key[key] if not self.copying.isdisjoint(slots) else plain.get(key, by_key[key])
 
     def depth_for(self, count: int) -> int:
         """The most drafts of one stream in a vector of ``count`` streams."""
@@ -973,6 +980,21 @@ class FixedVerifyOwner:
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
             self.capture_bytes[i] = before - after
+        for variant, (by_key, plain) in self.alternates.items():      # experiment only
+            ab.choose(ab.VARIANTS[variant])
+            before = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            # In one order on every rank, which a set of shapes with equal rows does not have: each capture's warm-up
+            # runs cross-rank sums.
+            own = sorted({*by_key.values(), *plain.values()}, key=lambda s: (-s.tokens, s.bucket))
+            for shape in own:
+                shape.capture(pool, stream, outer)
+            torch.cuda.synchronize()
+            after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            calls = ", ".join(f"{name} {count}" for (of, name), count in ab.calls.items() if of == ab.current)
+            print(f"[providerone] A/B variant {variant} {ab.current}: rank {self.shape.engine.rank}, {len(own)} shapes, "
+                  f"{sum(len(s.sizes) for s in own)} forwards, {(before - after) / (1 << 20):.0f} MiB of "
+                  f"{ab.VARIANT_BYTES >> 20}, calls of transitions: {calls or 'none'}", flush=True)
+        ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
             posted.restart()
@@ -1097,6 +1119,9 @@ class FixedVerifyOwner:
             successor.flagged = shape.flagged
         self._landed()
         output = successor.replay()
+        if ab.log is not None and snapshot is not None:     # experiment only
+            ab.log.accepted(sequence - 1, host)
+            ab.log.frame(sequence, successor, True)
         self.pending = sequence, self.pending[1]
         self.pending_shape = successor
         self._pending_positions = None
@@ -1138,6 +1163,8 @@ class FixedVerifyOwner:
                             max(entry.position for entry in entries) + self.depth_for(count) + 1)
         self._landed()
         output = shape.run(entries, expert_sample=self._take_expert_flag())
+        if ab.log is not None and shape.engine.rank == 0:   # experiment only
+            ab.log.frame(sequence, shape, False)
         self.pending = sequence, tuple(entry.slot for entry in entries)
         self.pending_shape = shape
         self._pending_positions = {entry.slot: entry.position for entry in entries}
