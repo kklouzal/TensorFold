@@ -109,8 +109,28 @@ parts.
   0.985 / 0.947 at 4, 0.992 / 0.971 at 8 (sampled rounds of one version differ by up to 5% between starts at 4 and 8 streams). Why it won
   where the attention's hop lost: it replaces the instance the layers run, and its exchange takes the place of a meeting of all blocks.
 
+* **Reads that leave together in the second attention launch** (`529438a2`). **Adopted** (2026-12-31, same bits). In the machine code of `split_values` a
+  thread asked for a key's scale word, waited, asked for the second half of the key's scores, waited again, and went on to the next key: ptxas gave
+  them all one register. Now all addresses, then all scale words and scores, then the codes leave together, each to a register of its own, within the
+  same 64 registers. Alone, 6 rows: 22.0 to 19.3 us a layer with warm code, 30.2 to 28.4 cold; 32 rows 60.0 to 54.8. One server with the variants in
+  turn, three copies of each, time of a round: -1.15% (0.18), -0.75% (0.13), -0.32% (0.20), -0.74% (0.05) at 1, 2, 4, 8 streams.
+  * **Rejected:** the same for the split sums of `ds41_dense` from 9 rows on (`0288941d` (a)): 0.2 to 0.7 us slower when the weights come from L2. And for the
+    first reads of `ds41_draft_attention` (`8ecf99e1` (a)): 0.3 to 1.1 us faster up to 8 rows, but 1.3 us slower at 16.
+  * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's
+    token blocks behind the sums (4 to 10 us), the draft tokens' first step (1 to 3 us), the staging of the draft experts' inputs (1 to 2 us).
+  * **Open:** the pages' 4-bit codes by byte permutes instead of the shared-memory table, whose reads are most of what is left in `split_values` (64 a warp).
+    Codec 11's 16 values are symmetric, so eight of them and a sign do. Modeled, not built: 1 us a launch at 6 rows, 2 at 16.
+* **The query launch's window rows before its second meeting** (`d4313f9d`, `85c9d64d`). **Adopted** (2026-12-31, same bits). The launch's last phase waited for
+  the few blocks that also make the window's row. They now do so while the others come to the second meeting. Alone on eight GPUs, cold: 40.8 to 39.3 us at
+  6 rows, 50.4 to 48.6 at 12, 71.4 to 69.9 at 32. The first commit alone (up to 8 rows) loses 0.6 us at 12 and 16 rows; both together lose nowhere. In the
+  same server: -0.90% (0.18), -0.48% (0.13), -0.31% (0.20), -0.25% (0.05) at 1, 2, 4, 8 streams.
+* How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
+  streams. A comparison of one copy against one copy cannot show gains below about half a percent.
+
 ### Did not work
 
+* **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.04), +0.03% (0.06), +0.01% (0.08) and
+  -0.02% (0.08) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
 * **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
   faster at every size: 6 rows 33.4 to 31.0 us, 22 rows 56.5 to 49.1, 32 rows 66.3 to 60.8. Whole rounds were slower:
   +0.62% (0.13), +1.00% (0.10) and +0.36% (0.07) at 1, 2 and 4 streams. Hypothesis, not traced: the variant needed its
