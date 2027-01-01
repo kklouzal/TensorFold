@@ -18,6 +18,9 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
+  which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
+  stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.

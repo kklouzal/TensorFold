@@ -102,6 +102,13 @@ parts.
 | a sum's lines leave L2 when read (`1403b96a`) | 8 streams 30.85 to 30.51 ms (one visit each) | [recipe][r-full] |
 | gathers on 128-byte lines | part of release #121 | [recipe][r-light] |
 
+* **Four linked GPUs share the query launch's input projections** (`ca9d9051`, `05bb0586`). **Adopted** (2026-12-31, same bits). Every GPU used to
+  compute all 56 tiles of QA and KV in all 40 layers. Now each computes 14, writes its sums as 128-byte lines into its three peers and goes on
+  in the same launch as theirs arrive. Alone on eight GPUs, cold: 44.2 to 41.1 us at 6 rows, 54.6 to 50.4 at 12, 77.9 to 71.8 at 32; one GPU
+  starting 10 us late changes nothing. Servers old, new, old, new, time of a round, greedy / sampled: x0.988 / 0.982 at 1 stream, 0.985 / 0.979 at 2,
+  0.985 / 0.947 at 4, 0.992 / 0.971 at 8 (sampled rounds of one version differ by up to 5% between starts at 4 and 8 streams). Why it won
+  where the attention's hop lost: it replaces the instance the layers run, and its exchange takes the place of a meeting of all blocks.
+
 ### Did not work
 
 * **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
