@@ -82,7 +82,7 @@ def _layer(kind, g):
                                    "source2": (2, True, True)}[kind]
     wq, wkv = _ints(g, Q_LORA, HIDDEN), _ints(g, KV, HIDDEN)
     ly = SimpleNamespace(index=5, ratio=ratio, owns_kv=owns_kv, has_indexer=has_indexer, source=2,
-                         qa_kv=lambda x: [(x.float() @ wq.float().t()).half(), (x.float() @ wkv.float().t()).half()],
+                         qa_kv=lambda x, **_: [(x.float() @ wq.float().t()).half(), (x.float() @ wkv.float().t()).half()],
                          q_norm=torch.rand(Q_LORA, generator=g) + 0.5, kv_norm=torch.rand(KV, generator=g) + 0.5,
                          wq_b=_ints(g, 512, Q_LORA, low=-1, high=2), wo_a=_ints(g, 8, 512, low=-1, high=2),
                          wo_b=_Gemm(_ints(g, HIDDEN, 8, low=-1, high=2)), sink=None)
@@ -180,7 +180,8 @@ def _cold(t, ly, tokens, record):
     return shared
 
 
-@pytest.mark.parametrize("tokens,cold", ((576, False), (577, True), (1023, True), (1024, False), (1025, False)))
+@pytest.mark.parametrize("tokens,cold", ((257, True), (330, False), (576, False), (577, True), (1023, True),
+                                         (1024, False), (1025, False)))
 @pytest.mark.parametrize("kind", ("window", "compressed", "indexer", "source1", "source2"))
 def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(monkeypatch, kind, tokens, cold):
     from providerone.families.deepseek_v4.cuda import target
@@ -281,15 +282,21 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
                          if split else [("query", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
 
 
-@pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
-                                          (8192, 0), (700, 509), (576, 509), (1152, 576), (577, 300)))
-def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
+@pytest.mark.parametrize("tokens, left, limit", (
+    (8192, 2541, 576), (2700, 1030, 576), (2541, 2033, 576), (1525, 1017, 576), (1025, 128, 576), (8192, 0, 576),
+    (700, 509, 576), (576, 509, 576), (1152, 576, 576), (577, 300, 576), (1017, 509, 256), (509, 300, 256), (400, 130, 256),
+    (513, 0, 256)))
+def test_a_chunk_goes_on_with_its_last_rows(monkeypatch, tokens, left, limit):
     """Target._trim, from and to every kind of shard: this rank's part of the last ``left`` rows, bit for bit, and the
     step and shared state of those rows, after layer 20 stored the compressed KV of all of them, without a wait for the
-    device."""
+    device. The unsolved mixes of a small shard go on solved."""
     from dataclasses import replace
 
+    from providerone.cuda.sm70 import ds41_hc
     from providerone.families.deepseek_v4.cuda import target
+
+    monkeypatch.setattr(target, "SP_MIN", limit)
+    monkeypatch.setattr(ds41_hc, "mixes", lambda mix: tuple(mix[:, 4 * k:4 * k + 4].clone() for k in range(3)))
 
     def whole(*shape):
         return torch.arange(tokens * torch.Size(shape).numel(), dtype=torch.float32).view(tokens, *shape)
@@ -308,9 +315,10 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
             (x if compressed is None else compressed, step.positions))
         shared = {"topk": "layer 14's", "rotor_valid": torch.arange(tokens), "index_candidates": torch.arange(tokens) + 7,
                   ("rope_cs", 0): "of every row"}
-        st = {"step": step, "shard": shard, "shared": shared, "skipped": 0, "image": step.image, "hidden": None, "mix": None}
+        st = {"step": step, "shard": shard, "shared": shared, "skipped": 0, "image": step.image, "hidden": None, "mix": None,
+              "native_hc": shard is not None and shard.small}
         mine = (lambda x: x) if shard is None else shard.take
-        parts = mine(hidden), mine(inputs), tuple(map(mine, mix))
+        parts = mine(hidden), mine(inputs), mine(torch.cat(mix, 1)) if st["native_hc"] else tuple(map(mine, mix))
         with _NoHostCopies():
             out = t._trim(st, SimpleNamespace(owns_kv=True), *parts, left)
         return st, stored, out
@@ -322,7 +330,7 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
             assert residual is rows is mixes is None
             continue
         after = of(left, rank)
-        assert st["shard"] == after
+        assert st["shard"] == after and not st["native_hc"]
         mine = (lambda x: x[tokens - left:]) if after is None else (lambda x: after.take(x[tokens - left:]))
         for got, want in zip((residual, rows, *mixes), (hidden, inputs, *mix), strict=True):
             assert torch.equal(got, mine(want)), rank
@@ -337,17 +345,56 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
         assert st["shared"]["index_candidates"].tolist() == list(range(tokens - left + 7, tokens + 7))
 
 
-def test_every_shard_is_larger_than_the_kernels_for_whole_requests_take():
-    """From SP_MIN rows on no rank's shard falls to 64 rows, where its norms, head weights and HC transitions would be
-    those of whole requests; SP_MIN stays above the band whose output projection does not write the scattered sum."""
+def test_every_rank_takes_the_same_kernels_for_its_rows():
+    """A chunk's shards are small on every rank or on none, whatever the last rank's row count; the small ones fit the
+    meeting kernels, and the others' rows exceed what the kernels for whole requests take. The limit stays above the band
+    whose output projection does not write the scattered sum."""
+    from providerone.cuda.sm70 import ds41_hc, ds41_route
     from providerone.cuda.sm70.ds41_dense import ROWS_BAND
     from providerone.cuda.sm70.ds41_gate import MAX_ROWS
     from providerone.families.deepseek_v4.cuda import target
     from providerone.families.deepseek_v4.cuda.kernels import band, index_shard
 
     whole = max(64, ROWS_BAND, MAX_ROWS, band.HC_ROWS, index_shard.HEAD_WEIGHT_ROWS)
-    assert target.SP_MIN > ROWS_BAND
-    assert min(target.Shard.of(n, WORLD - 1, WORLD).rows for n in range(target.SP_MIN, 8193)) == 66 > whole
+    assert target.SP_MIN > ROWS_BAND and target.SMALL_SHARD <= min(ds41_hc.MAX_TOKENS, ds41_route.MAX_TOKENS)
+    for tokens in range(ROWS_BAND + 1, 8193):
+        shards = [target.Shard.of(tokens, rank, WORLD) for rank in range(WORLD)]
+        assert len({shard.small for shard in shards}) == 1
+        assert shards[0].small == (tokens <= 576) and (shards[0].small or shards[-1].rows > whole)
+
+
+@pytest.mark.parametrize("tokens, limit, native", ((64, 256, True), (65, 256, False), (255, 256, False), (256, 256, True),
+                                                   (457, 256, True), (576, 576, True), (577, 576, False)))
+def test_small_shards_begin_in_the_decode_rows_transition(monkeypatch, tokens, limit, native):
+    """``begin``: of 457 rows the first rank holds 58 and the last 51, and every rank keeps its mixes unsolved."""
+    from providerone.cuda.sm70 import ds41_hc
+    from providerone.families.deepseek_v4.cuda import target
+
+    monkeypatch.setattr(target, "SP_MIN", limit)
+    monkeypatch.setattr(ds41_hc, "transition", lambda hidden, y, mix, *_: ("inputs", y.clone()))
+    for rank in (0, 7):
+        t = _beginning(rank, native_hc=True)
+        st = t.begin(_step(tokens))
+        rows = len(st["hidden"])
+        assert st["native_hc"] is native and (st["mix"] is not None) is native and (st["pre"] is None) is native
+        assert rows == (tokens if st["shard"] is None else st["shard"].rows)
+        if native:
+            first = 0 if st["shard"] is None else st["shard"].first
+            assert torch.equal(st["mix"][1][:, 0], 2 * torch.arange(first, first + rows))
+
+
+def _beginning(rank, native_hc):
+    """A Target with what ``begin`` uses: a token's embedding is (2 t, 2 t + 1)."""
+    from providerone.families.deepseek_v4.cuda import target
+
+    t = object.__new__(target.Target)
+    layer = SimpleNamespace(attn_norm=None, hc={"attn_fn": None, "attn_scale": None, "attn_base": None})
+    t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=rank, layers=[layer] * 40)
+    t.slots, t.engram_trace, t.native_hc, t.meeting = 3, None, native_hc, None
+    t.hash_state = type("Hashes", (), {"__call__": lambda *_: None, "commit_all": lambda *_: None})()
+    t.embed = lambda ids, transition: torch.arange(2 * len(ids)).view(-1, 2)
+    t.hc_pre0, t.rotor_cache = torch.eye(1, 4), None
+    return t
 
 
 @pytest.mark.parametrize("tokens,first,cold", ((575, 0, True), (576, 0, True), (1023, 0, True), (1024, 0, False),
@@ -358,12 +405,8 @@ def test_cold_prompts_keep_their_operands_when_they_are_sharded(monkeypatch, tok
 
     from providerone.families.deepseek_v4.cuda import target
 
-    t = object.__new__(target.Target)
-    t.g, t.w = SimpleNamespace(hc=4, hidden=2), SimpleNamespace(rank=7, layers=[None] * 40)
-    t.slots, t.engram_trace, t.native_hc = 3, None, False
-    t.hash_state = type("Hashes", (), {"__call__": lambda *_: None, "commit_all": lambda *_: None})()
-    t.embed = lambda ids, transition: torch.arange(2 * len(ids)).view(-1, 2)
-    t.hc_pre0, t.rotor_cache = torch.eye(1, 4), object()
+    t = _beginning(7, native_hc=False)
+    t.rotor_cache = object()
     t.pool = SimpleNamespace(layout=SimpleNamespace(block_size=64))
     step = replace(_step(tokens), positions=torch.arange(first, first + tokens),
                    prefill=[(0, 0, tokens, first + tokens - 1)])

@@ -88,7 +88,7 @@ def native(v, mix, gate=None):
 
 @pytest.mark.parametrize("make", [plain, realistic], ids=["random", "realistic"])
 @pytest.mark.parametrize("mix", [True, False])
-@pytest.mark.parametrize("tokens", [1, 2, 5, 6, 8, 9, 16, 31, 32, 48, 64])
+@pytest.mark.parametrize("tokens", [1, 2, 5, 6, 8, 9, 16, 31, 32, 48, 64, 72])
 def test_as_accurate_as_the_triton_kernels(tokens, mix, make):
     v = make(tokens, 11 * tokens + mix)
     want, old, new = exact(v, mix), triton(v, mix), native(v, mix)

@@ -22,14 +22,14 @@ def _local_bank(ids, weights, first, count):
     return torch.where(owns, ids - first, 0).int(), torch.where(owns, weights, 0)
 
 
-def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False, tokens=1025):
-    from providerone.cuda.sm70 import ds41_lattice_moe, onecat_ds41
+def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False, tokens=1025, fused=False):
+    from providerone.cuda.sm70 import ds41_lattice_moe, ds41_route, onecat_ds41
     from providerone.families.deepseek_v4.cuda import target, vision
     from providerone.families.deepseek_v4.cuda.collectives import EXPERT_SCALE, Collectives
     from providerone.families.deepseek_v4.cuda.kernels import band, mhc, router
 
     experts, width = 384, 4
-    geometry = SimpleNamespace(top_k=6, routed_scale=1.5)
+    geometry = SimpleNamespace(top_k=6, routed_scale=1.5, experts=experts)
     x = torch.zeros(tokens, width, dtype=torch.float16, device=device)
     logits = torch.full((tokens, experts), -8.0, dtype=torch.float32, device=device)
     rows = torch.arange(tokens, device=device)
@@ -41,7 +41,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
     image_bias[[191, 383]] = torch.tensor([6.0, 5.0], device=device)
     shard = target.Shard.of(tokens, rank, 8)
     first, count = rank // 4 * (experts // 2), experts // 2
-    layer = SimpleNamespace(index=0, gate=None, gate_shift=None, gate_bias=text_bias, exp_gate=None, exp_up=None,
+    layer = SimpleNamespace(index=0, gate=None, gate_shift=0 if fused else None, gate_bias=text_bias, exp_gate=None, exp_up=None,
                             exp_down=None, gate_up_type=16, down_type=16, down_left=0, sh_down=None,
                             sh_gu=lambda y: (y, y), expert_groups_changed=moved)
 
@@ -52,7 +52,19 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
     if comm is None:
         patch.setattr(router, "route_topk", _route)
         patch.setattr(band, "route_local", local_router)
-    patch.setattr(mhc, "fp32_projection", lambda rows, gate, shift: shard.take(logits))
+    def projection(rows, gate, shift):
+        assert not (fused and shard.small and image_rows[0] is None)
+        return shard.take(logits)
+
+    def one_launch(rows, gate, shift, bias, top_k, scale, start, n, *, meeting, expert_to_local):
+        assert fused and shard.small and (start, n, expert_to_local) == (0, experts, None) and len(rows) == shard.rows
+        routes.append(rows)
+        weights, ids = _route(shard.take(logits), bias, top_k, scale)
+        return ids.int(), weights
+
+    image_rows, routes = [None], []
+    patch.setattr(mhc, "fp32_projection", projection)
+    patch.setattr(ds41_route, "route", one_launch)
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
     if device == "cpu":         # the Triton kernel's sums (Collectives.scatter_sum_pair), restated for CPU rows
         def add_halves(a, b, out, scale):
@@ -61,6 +73,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         patch.setattr(band, "add_halves", add_halves)
 
     def invoke(image):
+        image_rows[0] = image
         retained = fp32_sp and moved and image is None
         # Reference routes all rows, with no sequence sharding or EP filtering.
         # Reuse the shipping router to isolate the subsequent transport and mapping.
@@ -106,8 +119,9 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
             collectives = comm
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
                                 w=SimpleNamespace(compact_expert_down=fp32_sp), lattice=None, fp32_sp=fp32_sp,
-                                max_tokens=8192,
+                                max_tokens=8192, meeting=None,
                                 bias_vl=image_bias[None], _linear=lambda y, w: torch.zeros_like(y))
+        owner._route = lambda *a: target.Target._route(owner, *a)
         actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=shard.take(x))
         (local, weights), = calls
         assert torch.equal(local, expected_ids), f"incorrect local expert IDs on rank {rank}"
@@ -116,12 +130,20 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
 
     invoke(None)
     invoke(rows % 3 == 0)  # Exercise both bias vectors on every shard, including the ragged tail.
+    assert len(routes) == (fused and shard.small)
 
 
 @pytest.mark.parametrize("tokens", (577, 1025))
 @pytest.mark.parametrize("rank", [0, 7])
 def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank, tokens):
     _exercise_sp_routes(monkeypatch, rank, "cpu", tokens=tokens)
+
+
+@pytest.mark.parametrize("tokens", (330, 576, 577))
+@pytest.mark.parametrize("rank", [0, 7])
+def test_small_shards_route_their_rows_in_one_launch(monkeypatch, rank, tokens):
+    """The launch takes the routes to every expert, so the gathered ids are global; image rows keep the separate kernels."""
+    _exercise_sp_routes(monkeypatch, rank, "cpu", tokens=tokens, fused=True)
 
 
 @pytest.mark.parametrize("tokens", (577, 1025))

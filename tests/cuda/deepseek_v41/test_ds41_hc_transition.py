@@ -61,12 +61,12 @@ def inputs(tokens, kind, seed):
     return v
 
 
-def run(module, v, mix):
+def run(module, v, mix, **options):
     a = {k: (x.clone() if k == "residual" else x) for k, x in v.items()}
     if not mix:
         for k in ("fn", "scale", "base"):
             a.pop(k)
-    out, mixes = module.hc_transition(**a)
+    out, mixes = module.hc_transition(**a, **options)
     return [out, a["residual"]] + (list(mixes) if mix else [])
 
 
@@ -106,6 +106,13 @@ def test_prompt_rows_over_several_windows_are_the_oracle(mix, monkeypatch):
     for window in (40, 33, 7):      # the last one partial, and blocks of eight rows that no window fills
         monkeypatch.setattr(mhc_fused, "_WINDOW", window)
         assert_same(run(mhc_fused, v, mix), expected)
+
+
+@pytest.mark.parametrize("mix", [True, False])
+@pytest.mark.parametrize("tokens", [1, 29, 40, 57, HC_ROWS])
+def test_few_rows_of_a_prompt_are_the_oracle(tokens, mix):
+    v = inputs(tokens, "adverse", seed=300 + tokens)
+    assert_same(run(mhc_fused, v, mix, prompt=True), run(oracle, v, mix))
 
 
 def test_a_prompt_row_does_not_depend_on_the_rows_beside_it():
