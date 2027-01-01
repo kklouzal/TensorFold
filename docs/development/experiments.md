@@ -411,6 +411,26 @@ beside the router and the routed experts. The routed experts are the largest par
 * **New schedule table for the older kernel `ds41_decode_moe`** (`09d41a1d` (a)). **Unproven**, not adopted. -0.1 to
   -0.3% at 2 to 9 streams, but +0.1 to +0.35% at one, in every window. The cause was not found. Today that kernel runs
   only 65 to 128 rows, so the question is mostly gone.
+* **Start the tiles when the work before them is done, not when all 80 blocks are there** (2027-01-01). **Adopted**, measured
+  with the next entry. The launch first rounds its input to 8 bits and groups the routes. Until now every block took a fixed part of that, and all waited for
+  all: one block that got its SM late, because the shared expert's first launch still held it, kept the other 79 waiting. Now the blocks take
+  the parts in the order in which they arrive and wait for finished parts, so a late block finds the work done. This saves at most the time
+  between the first and the last SM that the shared expert frees. Most of the wait itself had another cause, the [router](#router).
+  Same bits in an emulator of the launch on the CPU, also with up to 78 blocks that arrive after everything was ready and with threads
+  that fall behind the others.
+* **8 to 16 of the experts' blocks leave before the down tiles** (2027-01-01). **Adopted**, with the two changes above and the [router's](#router). From 25
+  and 49 units on (a unit is four rows of one expert) the shared expert's last launch gets those SMs sooner. The layer's experts alone on one GPU, us less than
+  before, with the first two changes / with all three: 3.4 / 3.5 at 3 rows, 5.6 / 6.3 at 6, 7.5 / 13.0 at 16 (standard errors 0.6 to 1.5). Whole rounds in one
+  server, six copies of each side by turns, all three changes against none (same bits; standard errors in brackets):
+
+  | Streams | 1 | 2 | 4 | 8 |
+  |---|---|---|---|---|
+  | round | -1.52% (0.29) | -1.63% (0.21) | -1.53% (0.12) | -0.37% (0.08) |
+
+  By rows: 3 rows -1.1%, 5 to 16 rows -1.6 to -1.8%, 24 rows -0.7 to -0.9%, 32 rows -0.1 to -0.6%. One copy without the third change ran beside them: with it a round was
+  0.2 to 0.8% shorter at 4 streams, 0.1 to 0.4% at 8, and about the same at 1 and 2.
+* **A router with 80 registers a thread for up to 16 rows**, so that the shared expert's first blocks find room beside it on the same SM. **Rejected**
+  (2027-01-01). On one GPU 6 to 10 us a layer slower than the adopted form at 3 to 16 rows.
 
 * **One kernel for the nine pairs of weight formats** (`ccca0f8b` (a)), because eight variants are 1.65 MB of the 2.9 MB of machine
   code that a round loads. **Rejected** (2026-12-30): with formats as run-time values the code is 0.5 MB, but every cell was slower,
@@ -506,6 +526,15 @@ in it. Not built, by estimates:
   placement](performance-engineering.md#code-placement).
 * **Load the gate in two halves of four instead of two and six** (`357fe4e3`). **Equal**, reverted.
 * **`log1p` for softplus.** **Adopted** for accuracy: [recipe][r-soft].
+* **Route the tokens on 8 blocks, not on one block each** (2027-01-01). **Adopted** together with the changes of the
+  [experts' launch](#experts), where the measurements are. Until now each token kept an
+  SM busy while it picked its experts: in node traces of 2026-12-22 to 24 the router ends 7 to 12 us after the first blocks of the shared
+  expert's first launch have found an SM. That launch has 72 blocks, so from 9 rows on not all of them found one. The last had to wait for the
+  router, and then the routed experts had to wait for them, because their launch needs all 80 SMs. In the same traces the shared expert's launch
+  still runs for 5 to 10 us a layer after the experts' has started at 12 and 16 rows, 14 at 32, and 0 to 3 at 6 and 8 (means of a run). Now 8 blocks route
+  four tokens each (more blocks above 32 rows), and the other 72 end as soon as they have stored their sums. All 384 threads of a block help to
+  pick, by counting how many experts come before theirs. Same bits in an emulator of
+  the launch on the CPU (more than 300 launches against the old kernel, among them equal scores and experts that are switched off).
 
 ## Dense projections
 

@@ -5,8 +5,8 @@
 //   * weight, in such groups; out = D hidden: ds41_decode_moe's prep, gate / up and down (its header has the reference).
 //
 // What bounds it is the weights' bytes from DRAM (about 8 a clock per SM), so everything else has to fit beside them:
-//  * one CTA per SM stages the codebooks once; the CTAs meet when the routes are grouped by expert and x is quantized,
-//    and from then on every warp takes tiles of work on its own, of a size that suits five experts as well as sixty;
+//  * one CTA per SM stages the codebooks once; when the routes are grouped by expert and x is quantized, which waits for no
+//    CTA that is late, every warp takes tiles of work on its own, of a size that suits five experts as well as sixty;
 //  * a warp keeps its activations in registers while it goes down several weight rows, and its partial sums until the
 //    end of the tile, where one shuffle a sum adds them up across the lanes;
 //  * the lookups share the SM's memory pipe with every load: an entry is 4 bytes for 8 weights, a nibble each, of which a byte
@@ -527,7 +527,7 @@ __device__ __forceinline__ void down_tiles(const Args& a, const unsigned char* s
   else down_item<T, S, 4>(a, shared, expert, item * kDownItem, route);
 }
 
-// ---- before the meeting: x as INT8 (512 columns a warp), the plan (CTA 0)
+// ---- before the tiles: x as INT8 (512 columns a warp), the plan (CTA 0)
 __device__ __forceinline__ void quantize(const Args& a, int task) {
   const int lane = threadIdx.x & 31, row = task / 10, window = task % 10, group = window * 16 + (lane >> 1);
   const uint4* const from =
@@ -557,6 +557,7 @@ struct PlanSpace {
 constexpr int kChoices = 1 << kMaxTwice;
 static_assert(kThreads >= kMaxExperts && kThreads >= kMaxRoutes && kThreads >= kChoices && sizeof(PlanSpace) <= kPages * kPage,
               "one CTA plans");
+static_assert(kMaxTokens * 10 < ds41_meeting::kTurn, "a launch's tasks and the plan's share");
 static_assert(kMaxExperts < 1 << kSlotBits && 5 * kMaxRoutes < INT_MAX / kChoices);  // a group's work is at most 5 a route
 
 // The work of n of an expert's routes, 2 a unit and 3 a route: launches of 3 to 64 rows take 0.8 to 1.8 us a unit and 1.7 to
@@ -655,31 +656,53 @@ __device__ __forceinline__ int next(int32_t* tickets, int warps) {
   return warps + __shfl_sync(kAll, t, 0);
 }
 
+// Before the tiles there are tasks: the plan, CTA 0's, and x's quantization, one a warp. The CTAs wait for these, not for each
+// other: when this launch begins, the shared expert's first one still holds SMs, and a CTA that gets one late finds the
+// tasks done. So the tasks, and a warp's first tile, go by the order in which the other CTAs arrive (me); each warp of a CTA
+// counts for itself. A launch adds kTurn to every count: CTA 0 what the others leave, and since that is more than they add
+// together, a count tells whether CTA 0 is in. Its quotient by kTurn is the number of launches before this one, and so the
+// value of `word`, to which the tasks of a launch add kTurn as well, that ends the wait.
+// Progress: a CTA waits only when its own tasks are done. Those that have tasks are the first to arrive, all CTAs fit on the
+// GPU together, and what else holds an SM waits for nothing of this launch: so the tasks end. Then a unit's down tiles wait for its
+// gate / up tiles, and each of these belongs to a warp that computes it without a wait, or is the first one of a warp to come.
 template <int G, int D>
 __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
   using S = Shared<G, D>;
   extern __shared__ __align__(16) unsigned char shared[];
-  const int warps = gridDim.x * kWarps, me = blockIdx.x * kWarps + (threadIdx.x >> 5);
+  const int lane = threadIdx.x & 31, warp = threadIdx.x >> 5;
+  const int others = gridDim.x - 1, warps = gridDim.x * kWarps, tasks = a.tokens * 10;
+  unsigned long long before = 0;
+  if (lane == 0)
+    before = atomicAdd(reinterpret_cast<unsigned long long*>(a.arrived + warp), blockIdx.x ? 1ull : ds41_meeting::kTurn - others);
   if (blockIdx.x == 0) {
     plan(a, reinterpret_cast<PlanSpace*>(shared));
-  } else {  // a task a CTA before a second for any
-    stage<S, G, D>(a, shared);
-#pragma unroll 1
-    for (int task = blockIdx.x - 1 + (threadIdx.x >> 5) * (gridDim.x - 1); task < a.tokens * 10;
-         task += (gridDim.x - 1) * kWarps)
-      quantize(a, task);
-  }
-  ds41_meeting::meet(a.word);
-  if (blockIdx.x == 0) {
-    stage<S, G, D>(a, shared);
     __syncthreads();
+    if (threadIdx.x == 0) ds41_meeting::add_release(a.word, ds41_meeting::kTurn - tasks);
   }
+  stage<S, G, D>(a, shared);
+  int me = others * kWarps + warp;
+  if (blockIdx.x) {
+    const int count = static_cast<int>(before % ds41_meeting::kTurn);
+    const int plan_in = static_cast<int>(ds41_meeting::kTurn) - others;  // from here on CTA 0 is among them
+    me = __shfl_sync(kAll, count < plan_in ? count : count - plan_in, 0) * kWarps + warp;
+    int mine = 0;
+#pragma unroll 1
+    for (int task = me; task < tasks; task += others * kWarps, ++mine) quantize(a, task);
+    __syncwarp();
+    if (lane == 0 && mine) ds41_meeting::add_release(a.word, static_cast<unsigned long long>(mine));
+  }
+  ds41_meeting::await(a.word, (before / ds41_meeting::kTurn + 1) * ds41_meeting::kTurn);
   const int units = a.count[0];
 #pragma unroll 1
   for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
     gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
+  // With more units the last 8 or 16 CTAs leave before the down tiles: the shared expert's last launch gets their SMs
+  // sooner. The CTAs that stay take their first tiles by their place in the grid, because the order of arrival would
+  // free single warps, not SMs.
+  const int stay = gridDim.x - (units > 2 * kFewUnits ? 16 : units > kFewUnits ? 8 : 0);
+  if (blockIdx.x >= stay) return;
 #pragma unroll 1
-  for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
+  for (int t = blockIdx.x * kWarps + warp; t < units * kDownItems; t = next(a.count + 2, stay * kWarps))
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
 }
 
