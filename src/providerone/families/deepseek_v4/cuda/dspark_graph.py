@@ -1006,10 +1006,10 @@ class FixedVerifyOwner:
                 shape.capture(pool, stream, outer)
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
-            launches = ", ".join(f"{name} {count}" for (of, name), count in ab.calls.items() if of == ab.current)
+            calls = ", ".join(f"{name} {count}" for (of, name), count in ab.calls.items() if of == ab.current)
             print(f"[providerone] A/B variant {variant} {ab.current}: rank {self.shape.engine.rank}, {len(own)} shapes, "
                   f"{sum(len(s.sizes) for s in own)} forwards, {(before - after) / (1 << 20):.0f} MiB of "
-                  f"{ab.VARIANT_BYTES >> 20}, launches of its own modules: {launches or 'none'}", flush=True)
+                  f"{ab.VARIANT_BYTES >> 20}, calls of its own modules: {calls or 'none'}", flush=True)
         ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:

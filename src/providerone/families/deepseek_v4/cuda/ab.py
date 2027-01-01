@@ -43,7 +43,7 @@ ARMS = {"sum": ("ds41_hc", "ds41_indexer"), "values": ("ds41_sparse_attention",)
 ARMS["none"] = ("ds41_hc", "ds41_indexer", "ds41_sparse_attention", "ds41_query")
 PACKAGE = Path(__file__).resolve().parents[3] / "cuda"
 current = VARIANTS[0]
-calls = Counter()       # (variant, module of an arm): how often a launch was made from it while the variant was captured
+calls = Counter()       # (variant, module of an arm): how often the variant's capture called for it
 
 
 def choose(variant: str) -> None:
