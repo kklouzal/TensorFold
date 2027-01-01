@@ -540,3 +540,17 @@ def test_a_tokenizer_the_line_rule_is_not_proven_for_is_never_cut(change):
     assert encoder.encode(text) == tok.encode(text, add_special_tokens=False).ids
     raw = bpe()                                             # the raw opener's route, with its own pre-tokenizer
     assert not SegmentEncoder(raw, OPEN)._lines
+
+
+@pytest.mark.parametrize("change", ["a normalizer", "no normalizer", "another post-processor", "no post-processor", "dropout", "another model"])
+def test_the_normalized_opener_needs_the_components_it_is_proven_for(line_tok, change):
+    assert SegmentEncoder.qualifies(line_tok, USER, identity_normalized=True)
+    if change.endswith("normalizer"):
+        line_tok.normalizer = tokenizers.normalizers.NFC() if change == "a normalizer" else None
+    elif change.endswith("post-processor"):
+        line_tok.post_processor = tokenizers.processors.ByteLevel(trim_offsets=True) if change.startswith("another") else None
+    elif change == "dropout":
+        line_tok.model.dropout = 0.1
+    else:
+        line_tok.model = tokenizers.models.WordLevel({"a": 0}, unk_token="a")
+    assert not SegmentEncoder.qualifies(line_tok, USER, identity_normalized=True)

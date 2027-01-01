@@ -130,14 +130,14 @@ class SegmentEncoder:
                 return False
         except PackageNotFoundError:
             return False
-        data = json.loads(tok.to_str())
-        if data.get("normalizer") != {"type": "Sequence", "normalizers": []}:
+        # the components' own states: the whole tokenizer serialized, its vocabulary included, takes 0.2 s
+        model, state = tok.model, lambda part: None if part is None else json.loads(part.__getstate__())
+        if state(tok.normalizer) != {"type": "Sequence", "normalizers": []}:
             return False
-        model = data.get("model", {})
-        if model.get("type") != "BPE" or model.get("dropout") is not None:
+        if type(model).__name__ != "BPE" or model.dropout is not None:
             return False
-        if data.get("post_processor") != {"type": "ByteLevel", "add_prefix_space": True,
-                                          "trim_offsets": False, "use_regex": True}:
+        if state(tok.post_processor) != {"type": "ByteLevel", "add_prefix_space": True,
+                                         "trim_offsets": False, "use_regex": True}:
             return False
         # The raw AddedToken pass precedes the normalized pass. It cannot
         # consume any part of this opener, and matching at its start must

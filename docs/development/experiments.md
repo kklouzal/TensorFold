@@ -750,6 +750,9 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   texts with 2.7 million cuts gave the same ids. CPU ms of one message with the 1214 tokenizer, before / after, on 8 busy cores (2027-01-01, averages
   of 10 to 60 new texts, standard errors up to 5% of the difference and 11 ms at the last size): 1,000 tokens 4.9 / 3.7, 4,400 17.6 / 8.2, 17,000 57 / 26,
   70,000 220 / 87. Messages of up to 500 tokens stay whole: waking a thread costs as much there as it saves. A text without such a line break stays whole too.
+* **Check the tokenizer by its parts.** **Adopted.** Whether a chat's next prompt may go on from the last one depends on the tokenizer's normalizer,
+  model type and post-processor. The check wrote the whole tokenizer out as JSON (6 MB) to read them, twice in the first chat request after a start.
+  Reading the three parts alone takes `App.prepare` of that request from 505 to 50 ms on the CPU, and the same check while a server starts from 0.28 to 0.04 s (2027-01-01).
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round
