@@ -94,7 +94,7 @@ __device__ __forceinline__ uint2 rotor_codes(const uint8_t* bytes) {
   return result;
 }
 
-// The same of a page's row by a plain load: nvcc may move a read-only one (.nc) behind a barrier, where it starts a second
+// The same of a page's row by a plain load: ptxas may move a read-only one (.nc) behind a barrier, where it starts a second
 // trip to memory; and split_values reads these codes again, so that they are to stay in the L2 cache (not .cs).
 __device__ __forceinline__ uint2 page_codes(const uint8_t* bytes) {
   uint2 result;
