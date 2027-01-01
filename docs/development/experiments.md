@@ -625,9 +625,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
-* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in
-  `target.py`). **Adopted** (2026-12-31). Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real
-  weights, us a layer, one block a token and the native turn / split:
+* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX` in `target.py`). **Adopted** (2026-12-31).
+  Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real weights, us a layer, one block a token
+  and the native turn / split:
 
   | rows | 65 | 80 | 96 | 127 | 160 | 240 | 320 |
   |---|---|---|---|---|---|---|---|

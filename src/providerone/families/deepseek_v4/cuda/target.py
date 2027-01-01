@@ -45,14 +45,11 @@ KV_FORMAT = 2
 # 36 ms -> 8 ms; 48 graph rows 224 -> 199 us); window-only layers take it from 2 rows. RotorQuant rows always take it.
 FUSED_MIN_COMPRESSED = 33
 FUSED_MIN_WINDOW = 2
-# RotorQuant rings: most step tokens whose attention spreads each token over several blocks and turns the output back
-# in the same launch (``ds41_sparse_attention.attend``'s ``split`` and ``turn``), decode rows included; with more, one
-# block a token and then a launch that turns the output back. The split form turns FP32 sums, not their FP16 rounding,
-# so some FP8 values of the output differ by a step. One V100, 200 W, 2026-12-31, real weights, us a layer, one block and
-# the native turn / split: compressed layers (ratio 1) 65 rows 215 / 130, 80 219 / 148, 96 242 / 176, 127 284 / 219, 160
-# 286 / 266, 240 389 / 386, 320 482 / 509; window-only layers 65 rows 44 / 37, 80 44 / 42, 96 46 / 47, 127 49 / 59.
-SPLIT_MAX_COMPRESSED = 127
-SPLIT_MAX_WINDOW = 80
+# RotorQuant rings: most step tokens, by the layer's ratio (0: window only), whose attention spreads each token over several
+# blocks and turns the output back in the same launch (``ds41_sparse_attention.attend``'s ``split`` and ``turn``), decode
+# rows included; with more, one block a token and then a launch that turns the output back. The split form turns FP32
+# sums, not their FP16 rounding, so some FP8 values of the output differ by a step. Times: the experiment log.
+SPLIT_MAX = {0: 80, 1: 127, 2: 127}
 # Ratio-2 compressor (kv + gate, BF16 [512, 5120] each) row bands of Target._fp32_linear: the row grid up to
 # FP32_GRID_ROWS, ds41_gate's projection up to FP32_TREE_ROWS, ds41_gate.rows up to its ROWS_MAX, cuBLAS above.
 # One V100, 185 W, CUDA graphs of the three layers' calls, median us per layer call (both projections), 4 mirrored
@@ -445,8 +442,7 @@ class Target:
         # (RotorCache.rope_rotate / unrotate_rope_qdq: the separate kernels' bits).
         fused_rotor = rotor is not None and cold is None
         # The split attention reads whole windows: a prompt tail's may start after rows that were left out.
-        turned = (fused_rotor and not step.window_from
-                  and tokens <= (SPLIT_MAX_COMPRESSED if ly.ratio else SPLIT_MAX_WINDOW))
+        turned = fused_rotor and not step.window_from and tokens <= SPLIT_MAX[ly.ratio]
         rope_cs = None
         if fused is not None:
             # Decode rows: every layer turns them by the same cosines and sines, of its own table (``ds41_query.rope_rows``).
