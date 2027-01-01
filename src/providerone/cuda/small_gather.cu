@@ -490,6 +490,117 @@ __global__ void __launch_bounds__(kThreads) hier128_kernel(Hier128Params q) {
   complete_call(q.state, generation, aborted);
 }
 
+__device__ __forceinline__ float4 quad(unsigned long long v) { return widened(make_uint2(uint32_t(v), uint32_t(v >> 32))); }
+
+__device__ __forceinline__ float4 times(const float4& a, float b) { return make_float4(a.x * b, a.y * b, a.z * b, a.w * b); }
+
+__device__ __forceinline__ unsigned long long halves(const float4& v) {
+  const __half2 low = __floats2half2_rn(v.x, v.y), high = __floats2half2_rn(v.z, v.w);
+  return *reinterpret_cast<const uint32_t*>(&low) | (unsigned long long)*reinterpret_cast<const uint32_t*>(&high) << 32;
+}
+
+// The hierarchical row all-reduce for more rows, a prompt's: FP16 on all three hops, so half of hier128_kernel's bytes on the first
+// two, in the same mailbox, generations and units (small_gather_lines128.cuh). Every line has the layout of a stage-3 line: a
+// pair's 60 columns, in thread t < 7 columns 4t..4t+3 and 32+4t..35+4t, in thread 7 columns 28..31 beside the flag.
+//   per parity  (half - 1) slots, stage 1 [sender's distance - 1]; 1 slot, stage 2; (half - 1) slots, stage 3 [the same]
+// That is at most hier128_kernel's parity ((half + 1) + half / 2 slots, for up to 8 ranks), which starts at the same line, so
+// calls of both kernels follow each other in any order: a line is written again two calls later by a rank that received one
+// from the mailbox's owner in the call between, and its flag lies at the same place in both.
+// q.send: FP16 rows, this rank's parts times `scale`; with q.addend (Pair) the parts are (send + addend) * scale, added in FP32.
+// Rounded to FP16: the parts that cross a link, each half's FP32 sum, and the total, divided by `scale` before. recv: FP16, may be
+// send: a unit has read every column that it writes. Progress: as hier_allreduce_kernel, by unit.
+template <bool Pair>
+__global__ void __launch_bounds__(kThreads) hier16_kernel(Hier128Params q, float scale) {
+  constexpr int kHalf = kMaxWorld / 2;
+  const int half = q.world / 2, member = q.rank % half, first_rank = q.rank - member, partner = (q.rank + half) % q.world;
+  const __half* const send = static_cast<const __half*>(q.send);
+  const float back = 1.f / scale;
+  const uint64_t generation = call_generation(q.state);
+  const long long parity = (long long)(generation & 1u) * ((half + 1) * q.slot + half * (q.slot / 2));
+  auto distance = [&](int from, int to) { return (from - to + half) % half - 1; };
+  bool aborted = false;
+  for (long long u = blockIdx.x * 8ll + (threadIdx.x >> 5); u < q.units; u += gridDim.x * 8ll) {
+    const UnitPlace here = unit_place(q, u);
+    const bool tail = here.tail, live = here.live;
+    const long long row = here.token * q.dims;
+    auto line = [&](int peer, int slot) { return line_at(q, here, peer, parity + slot * q.slot + here.l3); };
+    auto flagged = [&](unsigned long long x, unsigned long long y) { return make_ulonglong2(x, tail ? generation : y); };
+    auto store = [&](int j, const ulonglong2& v) {
+      __half* const to = static_cast<__half*>(q.recv) + row + j * q.part;
+      if (here.in0) __stcs(reinterpret_cast<unsigned long long*>(to + here.c0), v.x);
+      if (here.in1) __stcs(reinterpret_cast<unsigned long long*>(to + here.c1), v.y);
+    };
+    auto peers_lines = [&](int first_slot, const unsigned char* (&at)[kHalf]) {
+      #pragma unroll
+      for (int j = 0; j < kHalf; ++j)
+        at[j] = live && j < half && j != member ? line(q.rank, first_slot + distance(j, member)) : nullptr;
+    };
+    // Stage 1
+    unsigned long long low[kHalf] = {}, high[kHalf] = {}, low2[kHalf] = {}, high2[kHalf] = {};
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {  // all loads before the first use
+      if (j >= half) continue;
+      const long long at = row + j * q.part;
+      if (here.in0) low[j] = __ldcs(reinterpret_cast<const unsigned long long*>(send + at + here.c0));
+      if (here.in1) high[j] = __ldcs(reinterpret_cast<const unsigned long long*>(send + at + here.c1));
+      if (Pair && here.in0) low2[j] = __ldcs(reinterpret_cast<const unsigned long long*>(q.addend + at + here.c0));
+      if (Pair && here.in1) high2[j] = __ldcs(reinterpret_cast<const unsigned long long*>(q.addend + at + here.c1));
+    }
+    float4 a = {}, b = {};  // this rank's own part
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {
+      if (j >= half) continue;
+      float4 x, y;
+      if (Pair || j == member) {
+        x = quad(low[j]);
+        y = quad(high[j]);
+      }
+      if (Pair) {
+        x = times(plus(x, quad(low2[j])), scale);
+        y = times(plus(y, quad(high2[j])), scale);
+      }
+      if (j == member) {
+        a = x;
+        b = y;
+      } else if (live) {
+        const ulonglong2 v = Pair ? flagged(halves(x), halves(y)) : flagged(low[j], high[j]);
+        store16(line(first_rank + j, distance(member, j)), v.x, v.y);
+      }
+    }
+    const unsigned char* at[kHalf];
+    ulonglong2 v[kHalf];
+    peers_lines(0, at);
+    if (!take_lines<1>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    float4 sa = {}, sb = {};
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j) {  // member order
+      if (j >= half) continue;
+      const float4 x = j == member ? a : quad(v[j].x), y = j == member ? b : quad(v[j].y);
+      sa = j == 0 ? x : plus(sa, x);
+      sb = j == 0 ? y : plus(sb, y);
+    }
+    // Stage 2. Both partners add the same two rounded sums, so their totals are the same bits.
+    const ulonglong2 mine = flagged(halves(sa), halves(sb));
+    if (live) store16(line(partner, half - 1), mine.x, mine.y);
+    const unsigned char* const other[1] = {live ? line(q.rank, half - 1) : nullptr};
+    ulonglong2 theirs[1];
+    if (!take_lines<1>(other, theirs, tail, generation, q.abort, q.rank, partner)) { aborted = true; break; }
+    const ulonglong2 total = flagged(halves(times(plus(quad(mine.x), quad(theirs[0].x)), back)),
+                                     halves(times(plus(quad(mine.y), quad(theirs[0].y)), back)));
+    // Stage 3
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (live && j < half && j != member) store16(line(first_rank + j, half + distance(member, j)), total.x, total.y);
+    store(member, total);
+    peers_lines(half, at);
+    if (!take_lines<1>(at, v, tail, generation, q.abort, q.rank, first_rank)) { aborted = true; break; }
+    #pragma unroll
+    for (int j = 0; j < kHalf; ++j)
+      if (j < half && j != member) store(j, v[j]);
+  }
+  complete_call(q.state, generation, aborted);
+}
+
 // The gather on 128-byte lines (small_gather_lines128.cuh: whole lines, 64-bit generations, nothing to clear), with
 // small_gather_kernel's routes, block rows and reuse ordering: 120 payload bytes in 128 instead of 8 in 16. A rank's payload is
 // rows, of which each may send its first used[r] bytes only (the same on every rank; a rank always sends one line, on which
@@ -694,6 +805,8 @@ cudaError_t occupancy(Kernel kernel, int* per_sm) {
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<true, 0>, kThreads, 0);
     case Kernel::kHier128Terms:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier128_kernel<false, kTerms>, kThreads, 0);
+    case Kernel::kHier16: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier16_kernel<false>, kThreads, 0);
+    case Kernel::kHier16Pair: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, hier16_kernel<true>, kThreads, 0);
     case Kernel::kBulk: return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<false>, kThreads, 0);
     case Kernel::kBulkF32:
       return cudaOccupancyMaxActiveBlocksPerMultiprocessor(per_sm, bulk_allreduce_kernel<true>, kThreads, 0);
@@ -724,6 +837,14 @@ cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cu
     hier128_kernel<true, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
   else
     hier128_kernel<false, 0><<<dim3(blocks, 1), kThreads, 0, stream>>>(q);
+  return cudaGetLastError();
+}
+
+cudaError_t launch_hier16(const Hier128Params& q, float scale, unsigned blocks, cudaStream_t stream) {
+  if (q.addend != nullptr)
+    hier16_kernel<true><<<dim3(blocks, 1), kThreads, 0, stream>>>(q, scale);
+  else
+    hier16_kernel<false><<<dim3(blocks, 1), kThreads, 0, stream>>>(q, scale);
   return cudaGetLastError();
 }
 

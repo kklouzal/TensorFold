@@ -112,3 +112,5 @@ def test_small_gather_matches_nccl_bitwise_eager_and_in_graph(seed, wide, gather
         expected = sum(2 * (units(rows, dims) * scale <= units(96, 5120)) for scale in (1, 2)
                        for dims in (5120, 2816, 32768) for rows in (1, 3, 7, 16, 48, 96, 97) if dims % (2 * world) == 0)
         assert all(report["hier128_shapes"] == expected for report in reports)
+        # FP16 on every hop: up to 320 rows, of the width the mailbox was opened for only
+        assert all(report["hier16_shapes"] == 5 for report in reports)

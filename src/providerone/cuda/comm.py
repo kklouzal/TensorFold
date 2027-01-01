@@ -333,14 +333,15 @@ class NCCL:
     def open(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
              key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
              row_reduce: bool = False, fp32_rows: bool = False,
-             hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
+             hier128: tuple[int, ...] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
         """Acquire into a published slot; failure closes or retains that slot.
 
         ``row_reduce``: this communicator reduces tensor-parallel decode partials (``all_reduce_rows``), so
         it also opens the bulk row all-reduce mailbox (``P1_SMALL_ALLREDUCE_BYTES``). ``fp32_rows`` (with
         ``row_reduce``) sizes that mailbox for FP32 sums as well (``all_reduce_rows_f32``). ``hier128`` = (rows,
-        dims): on a cohort with the hierarchical all-reduce, its mailbox of 128-byte lines for that many FP32 partials
-        (``all_reduce_rows_hier128``; ``small_gather.hier128_mailbox_bytes``). ``lines`` > 0: on such a cohort, a
+        dims) or (rows, dims, half_rows): on a cohort with the hierarchical all-reduce, its mailbox of 128-byte lines for that
+        many FP32 partials (``all_reduce_rows_hier128``) and ``half_rows`` FP16 ones (``all_reduce_rows_hier16``;
+        ``small_gather.hier128_mailbox_bytes``). ``lines`` > 0: on such a cohort, a
         mailbox of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0:
         the small all-gather's mailbox of 128-byte lines for payloads up to that many bytes, which ``all_gather`` prefers.
         ``half128`` > 0: on a cohort with the hierarchical all-reduce, a mailbox of that many 128-byte lines a parity among
@@ -370,7 +371,7 @@ class NCCL:
     def _initialize(self, rank: int, world: int, master: str, port: int, *, timeout_s: float = 600,
                     key: str = "p1_nccl_uid", store=None, use_libuv: bool | None = None, store_origin=None,
                     row_reduce: bool = False, fp32_rows: bool = False,
-                    hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
+                    hier128: tuple[int, ...] | None = None, lines: int = 0, gather128: int = 0, half128: int = 0) -> None:
         try:
             from datetime import timedelta
             from math import isfinite
@@ -684,6 +685,33 @@ class NCCL:
                                     torch._C._cuda_getCurrentRawStream(self.device.index), f32,
                                     0 if addend is None else addend.data_ptr(),
                                     0 if weights is None else weights.data_ptr())
+            return True
+
+    def all_reduce_rows_hier16(self, send: torch.Tensor, recv: torch.Tensor, addend: torch.Tensor | None = None,
+                               scale: float = 1.0) -> bool:
+        """The FP16 sum of every rank's FP16 [rows, dims] part over the same lines, FP16 on every hop (small_gather.cu
+        ``hier16_kernel``, whose header names the roundings): ``send`` is the part times ``scale`` (a power of two), or with an
+        ``addend`` the part is ``send + addend`` and crosses the links times ``scale``. ``recv`` may be ``send``. Returns False
+        (nothing submitted) when the small collectives are off or the mailbox was not opened for the shape
+        (``open(hier128=(.., dims, half_rows))``); every rank must select it for the same shapes."""
+        with self._close_lock:
+            if self.closed or not self._opened:
+                raise RuntimeError("all_reduce_rows_hier16: communicator admission is closed")
+            small = self.small_gather
+            if small is None or not _SMALL_ALLREDUCE:
+                return False
+            operands = (send, recv) if addend is None else (send, recv, addend)
+            if not all(isinstance(t, torch.Tensor) and t.ndim == 2 and t.dtype == torch.float16 and t.shape == send.shape
+                       and t.device == self.device and t.is_contiguous() and t.data_ptr() % 8 == 0 for t in operands):
+                raise ValueError("all_reduce_rows_hier16: contiguous, 8-byte aligned FP16 [rows, dims] operands required")
+            rows, dims = send.shape
+            if small.hier16_units(rows, dims) == 0:
+                return False
+            a, size = recv.data_ptr(), recv.numel() * 2
+            if any(t.data_ptr() != a and abs(t.data_ptr() - a) < size for t in operands):
+                raise ValueError("all_reduce_rows_hier16: an input is the output or does not overlap it")
+            small.allreduce_hier16(send.data_ptr(), a, rows, dims, torch._C._cuda_getCurrentRawStream(self.device.index),
+                                   scale, 0 if addend is None else addend.data_ptr())
             return True
 
     @contextmanager

@@ -16,7 +16,7 @@ import torch
 from providerone.cuda.comm import NCCL
 
 DTYPES = ("float16", "float32", "int64")
-HIER128 = (96, 5120)       # mailbox of 128-byte lines, FP32 partials of that shape
+HIER128 = (96, 5120, 320)  # mailbox of 128-byte lines: 96 x 5120 FP32 partials, 320 x 5120 FP16 parts
 
 
 def fill(out, rank, salt):
@@ -329,6 +329,46 @@ def main():
                 report["errors"].append(f"hier128 weighted all-reduce {rows}x5120")
         elif small.hier128_units(rows, 5120):
             report["errors"].append(f"hier128 weighted {rows}x5120 refused")
+    def oracle_hier16(part, scale=1.0):
+        """hier16_kernel's roundings: ``part``, FP32, is this rank's times ``scale``. A quarter of the columns is added up
+        by one member of each half: its own part as it is, the others' rounded; then the halves' sums, rounded, and the total."""
+        gathered = torch.empty(world * part.numel(), device=device)
+        gather(part, gathered, False)
+        gathered = gathered.view(world, *part.shape)
+        quarter, out = part.shape[1] // half, torch.empty(part.shape, dtype=torch.float16, device=device)
+        for member in range(half):
+            columns, sums = slice(member * quarter, (member + 1) * quarter), []
+            for first in (0, half):
+                for peer in range(half):
+                    value = gathered[first + peer][:, columns]
+                    value = value if peer == member else value.half().float()
+                    total = value if peer == 0 else total + value
+                sums.append(total.half().float())
+            out[:, columns] = ((sums[0] + sums[1]) / scale).half()
+        return out
+
+    # FP16 parts that stay FP16 on every hop: a part (into another tensor, in place, scaled) and a pair.
+    hier16_shapes = 0
+    for dims in (5120, 2816):
+        for rows in (1, 7, 81, 129, 320, 321):
+            pa, pb = pair(rows, dims, 29 * dims + rows)
+            got = torch.full((rows, dims), 7.0, dtype=torch.float16, device=device)
+            admitted = small.hier16_units(rows, dims) > 0
+            if comm.all_reduce_rows_hier16(pa, got) != admitted:
+                report["errors"].append(f"hier16 {rows}x{dims} refused")
+            if not admitted:
+                continue
+            hier16_shapes += 1
+            own, scaled = pa.clone(), pa.clone()
+            comm.all_reduce_rows_hier16(own, own)
+            comm.all_reduce_rows_hier16(scaled, scaled, scale=0.125)
+            want = oracle_hier16(pa.float())
+            if not (same(got, want) and same(own, want) and same(scaled, oracle_hier16(pa.float(), 0.125))):
+                report["errors"].append(f"hier16 all-reduce {rows}x{dims}")
+            comm.all_reduce_rows_hier16(pa, got, pb, 0.125)
+            if not same(got, oracle_hier16((pa.float() + pb.float()) * 0.125, 0.125)):
+                report["errors"].append(f"hier16 pair {rows}x{dims}")
+    report["hier16_shapes"] = hier16_shapes
     # A line torn on its way (flag before payload) shows as a difference from the reference's result: new values in every
     # call, 400 replays per shape.
     torn = torch.zeros((), dtype=torch.int64, device=device)
@@ -361,6 +401,14 @@ def main():
     if int(torn):
         report["errors"].append(f"hier128: {int(torn)} of 38400 graph calls differ from the 16-byte lines")
     torn.zero_()
+    for rows in (16, 129) if report["hier"] else ():           # against the gathered parts
+        a = torch.empty(rows, 5120, dtype=torch.float16, device=device)
+        count_torn(torch.rand(rows, 5120, device=device), a, torch.empty_like(a), 8,
+                   lambda part, out: out.copy_(oracle_hier16(part.half().float())),
+                   lambda part, out: comm.all_reduce_rows_hier16(part.half(), out))
+    if int(torn):
+        report["errors"].append(f"hier16: {int(torn)} of 6416 calls differ from the gathered parts")
+    torn.zero_()
     for count in (1032, 4096, 65536) if gather128 else ():      # against NCCL's gather
         a = torch.empty(world, count, device=device)
         count_torn(torch.rand(count, device=device), a, torch.empty_like(a), 16,
@@ -389,6 +437,8 @@ def main():
     lines_part = special(torch.empty(48, 5120, device=device), 48, 4)
     lines_got = torch.empty(48, 5120, dtype=torch.float16, device=device)
     lines_want = oracle_hier(lines_part).half()
+    parts_got, parts_want = torch.empty_like(lines_got), oracle_hier16(lines_part.half().float())
+    lines_half = lines_part.half()
 
     def reduce_body():
         for _ in range(3):
@@ -398,6 +448,7 @@ def main():
             comm.all_reduce_rows_ll(ll_part, ll_got)
             comm.all_reduce_rows_hier(hier_part, hier_got)
             comm.all_reduce_rows_hier128(lines_part, lines_got)
+            comm.all_reduce_rows_hier16(lines_half, parts_got)        # the same mailbox by turns
             if wide:
                 comm.all_reduce_rows_f32(f32_part, f32_got)
 
@@ -414,10 +465,12 @@ def main():
         ll_got.zero_()
         hier_got.zero_()
         lines_got.zero_()
+        parts_got.zero_()
         graph.replay()
         if report["hier"]:
             bad += (hier_got.view(torch.int16) != hier_want.view(torch.int16)).any().to(torch.int64)
             bad += (lines_got.view(torch.int16) != lines_want.view(torch.int16)).any().to(torch.int64)
+            bad += (parts_got.view(torch.int16) != parts_want.view(torch.int16)).any().to(torch.int64)
         bad += (ll_got.view(torch.int32) != ll_want.view(torch.int32)).any().to(torch.int64)
         bad += (got.view(torch.int16) != want.view(torch.int16)).any().to(torch.int64)
         bad += (wide_got.view(torch.int16) != wide_want.view(torch.int16)).any().to(torch.int64)

@@ -51,6 +51,9 @@ class _Small:
     def hier128_units(self, rows, dims, f32=False):
         return rows if self.lines128 and rows * dims <= (40 if f32 else 80) * 5120 else 0
 
+    def hier16_units(self, rows, dims):              # FP16 parts of that width in the same mailbox
+        return rows if self.lines128 and dims == 5120 and rows <= C.MIDDLE_ROWS else 0
+
     def reduce_lines(self, rows, dims, f32=False):
         return 1 if rows * dims <= 8 * 5120 else 0
 
@@ -183,6 +186,40 @@ def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
     assert torch.equal(c.sum_parts(a[:80], torch.float16), c.sum(a[:80], torch.float16))
     few = a[:80].half(), b[:80].half()
     assert torch.equal(c.sum_parts_pair(*few), c.sum_half_pair(*few))
+
+
+def test_middle_sizes_cross_in_fp16_lines(monkeypatch):
+    """From 81 to MIDDLE_ROWS rows of 5120 columns sum_parts and exact_sum_half sum FP16 parts in place over 128-byte
+    lines, and sum_parts_pair hands both operands and EXPERT_SCALE to that launch; above, and at another width, NCCL does."""
+    sent = []
+
+    class _World(_Comm):
+        small_gather = type("_H", (_Small,), {"hier": True, "lines128": True})()
+
+        def all_reduce_rows_hier16(self, send, recv, addend=None, scale=1.0):
+            sent.append((send, recv, addend, scale))
+            return True
+
+    c = C.Collectives(_World())
+    monkeypatch.setattr(c, "_all_reduce", lambda total: sent.append("nccl"))
+    for rows in (81, C.MIDDLE_ROWS):
+        a, b = torch.ones(rows, 5120, dtype=torch.float16), torch.ones(rows, 5120, dtype=torch.float16)
+        assert c.part_dtype(rows, 5120) == torch.float16
+        out, whole = c.sum_parts(a, torch.float16), c.exact_sum_half(b)
+        assert out.data_ptr() == a.data_ptr() and out.shape == a.shape and whole is b
+        assert [(s.data_ptr(), r.data_ptr(), *more) for s, r, *more in sent] == [(t.data_ptr(),) * 2 + (None, 1.0) for t in (a, b)]
+        pair = c.sum_parts_pair(a, b)
+        send, recv, addend, scale = sent[-1]
+        assert send is a and addend is b and recv is pair and pair is not a and scale == C.EXPERT_SCALE
+        sent.clear()
+    for rows, dims in ((C.MIDDLE_ROWS + 1, 5120), (2000, 1024)):
+        a, b = (torch.ones(rows, dims, dtype=torch.float16) for _ in range(2))
+        c.sum_parts(a, torch.float16), c.exact_sum_half(a), c.sum_parts_pair(a, b)
+        assert sent == ["nccl"] * 3
+        sent.clear()
+    c.reduce = False                                     # P1_SMALL_ALLREDUCE=0
+    c.sum_parts(torch.ones(96, 5120, dtype=torch.float16), torch.float16)
+    assert sent == ["nccl"]
 
 
 def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):

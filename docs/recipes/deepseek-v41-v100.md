@@ -685,9 +685,11 @@ GPUs.
 
 ### Prompts
 
-- **Sums over the GPUs.** From 81 rows on (65 at ETP2 and ETP1) NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to
-  575 rows on every GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven
-  additions rounds again, so a sum is 2.0 (experts) to 2.4 times (attention) less exact than an FP32 sum rounded once. Parts and running
+- **Sums over the GPUs.** From 81 rows on (65 at ETP2 and ETP1) a layer's partial results cross the links in FP16, half the bytes of FP32: up to
+  575 rows every GPU gets the whole sum, from 576 its own eighth of the rows. Up to 320 rows at ETP4 the sum takes the hierarchical path's
+  three hops over 128-byte lines and rounds on each, 1.5 to 1.8 times less exact than an FP32 sum rounded once (an emulation). Above, NCCL
+  adds them: each GPU rounds its part once and each of the seven
+  additions rounds again, so a sum is 2.0 (experts) to 2.4 times (attention) less exact. Parts and running
   sums must stay below FP16's 65,504. In 117,523 rows of texts, markup, rare characters and images attention's reached 797 and the
   experts' 22,604, so the experts' parts cross the links divided by 8 (`EXPERT_SCALE` in `collectives.py`) and the sum is multiplied by 8.
   That costs precision only below 0.0005, at most 2.4e-7 a rounding. A sum that still overflowed would stop the server in the next layer,

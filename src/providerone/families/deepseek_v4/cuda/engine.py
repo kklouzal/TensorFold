@@ -403,7 +403,7 @@ class DS41Engine:
         from .. import CUDA_KV_DTYPES, NATIVE_KV_DTYPE, ROTOR_KV_DTYPE
         from . import expert_copies, weights as W
         from .engram import HostEngram
-        from .collectives import Collectives
+        from .collectives import MIDDLE_ROWS, Collectives
         from .target import Target
         from .startup import Timeline
 
@@ -475,7 +475,7 @@ class DS41Engine:
 
             from .kernels.index_shard import GATHER_BYTES
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port,
-                                  hier128=(80, 5120) if etp == W.ETP else None,
+                                  hier128=(80, 5120, MIDDLE_ROWS) if etp == W.ETP else None,
                                   lines=MAILBOX_LINES if draft_root is not None else 0, gather128=GATHER_BYTES,
                                   half128=ds41_query.MAILBOX_LINES if rotorquant else 0)
             self.coll = Collectives(self.comm, etp=etp)

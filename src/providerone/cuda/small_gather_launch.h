@@ -130,7 +130,7 @@ struct BulkParams {
   int order[kMaxWorld];
 };
 
-enum class Kernel { kGather, kAllreduce, kHier, kHier128, kHier128F32, kHier128Terms, kBulk, kBulkF32, kGather128 };
+enum class Kernel { kGather, kAllreduce, kHier, kHier128, kHier128F32, kHier128Terms, kHier16, kHier16Pair, kBulk, kBulkF32, kGather128 };
 
 // cudaOccupancyMaxActiveBlocksPerMultiprocessor of `kernel` at kThreads threads, no dynamic shared memory.
 cudaError_t occupancy(Kernel kernel, int* per_sm);
@@ -141,6 +141,8 @@ cudaError_t launch_allreduce(const ReduceParams& q, unsigned blocks, unsigned ro
 cudaError_t launch_hier(const HierParams& q, unsigned blocks, cudaStream_t stream);
 // One launch of hier128_kernel<f32>, a grid (blocks, 1) of kThreads threads.
 cudaError_t launch_hier128(const Hier128Params& q, bool f32, unsigned blocks, cudaStream_t stream);
+// One launch of hier16_kernel, a grid (blocks, 1) of kThreads threads; scale: a power of two.
+cudaError_t launch_hier16(const Hier128Params& q, float scale, unsigned blocks, cudaStream_t stream);
 // One launch of gather128_kernel, a grid (blocks, world) of kThreads threads.
 cudaError_t launch_gather128(const Gather128Params& p, unsigned blocks, cudaStream_t stream);
 // f32: bulk_allreduce_kernel<true> (FP32 sums), otherwise bulk_allreduce_kernel<false> (FP16 sums).

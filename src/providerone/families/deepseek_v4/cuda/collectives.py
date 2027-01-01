@@ -34,12 +34,15 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
   2026-12-05); at ETP2 11 rows made C12 1.4-1.7% slower;
 - larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
 
-More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond the mailboxes send FP16 partials, half the bytes:
-``sum_parts`` and ``sum_parts_pair`` (NCCL all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum`` and
-``scatter_sum_pair`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
-values and rounds at each of the seven hops (``__hadd2`` on a V100): 15 roundings instead of one, about 2.4 times the
-rounding error for partials of equal size. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need
-all eight parts of its rows, and three of its peers have no NVLink to it. Partials and running sums, in any order, must
+More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond hier128 send FP16 partials, half the bytes: ``sum_parts``,
+``sum_parts_pair`` and ``exact_sum_half`` below ``target.SP_MIN`` rows, ``scatter_sum`` and ``scatter_sum_pair`` (NCCL
+reduce-scatters) from there on. Up to ``MIDDLE_ROWS`` rows (ETP4) the first three run hier's three hops over the 128-byte
+lines with FP16 on each of them (``NCCL.all_reduce_rows_hier16``): a partial is rounded where it crosses a link, each half's
+FP32 sum of four once more and the total of the two sums last: 1.5 (``sum_parts``, whose partials are FP16 already) to 1.8
+times the error of one rounding for partials of equal size. More rows take NCCL's all-reduce. There each rank rounds its
+partial once, and NCCL adds two FP16 values and rounds at each of the seven hops (``__hadd2`` on a V100): 2.2 and 2.5
+times. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need all eight parts of its rows, and
+three of its peers have no NVLink to it. Partials and running sums, in any order, must
 lie in FP16's range (65,504): attention's do with room to spare, the experts' cross the links times ``EXPERT_SCALE``.
 Nothing here looks for an overflow: an infinite element makes the row's next normalized input NaN, and the next
 attention's turn into the H64 basis traps on that (``rotor_rope``), as it did for a total beyond FP16 that FP32 had
@@ -96,6 +99,10 @@ HIER_MAX = 34 * 5120       # elements per rank, the hierarchical row all-reduce:
 # 10.8 / 11.9, 8 x 5120 13.2 / 12.3, 24 x 5120 27.6 / 22.7, 32 x 5120 43.2 (NCCL 34.3) / 28.6, 48 x 5120
 # (a bulk variant, since removed, 53.5) / 40.1; FP32 8 x 5120 14.2 / 14.5, 12 x 5120 20.7 / 16.3.
 HIER128_MIN, HIER128_F32_MIN = 7 * 5120, 9 * 5120
+# Most prompt rows whose FP16 parts cross the links in 128-byte lines; they set the size of that mailbox (12.6 MB a GPU, 6.3
+# for hier128 alone). Not yet measured: a model of the links gives 57 / 89 / 126 us at 129 / 216 / 312 rows, NCCL takes
+# 103 / 129 / 157, and they meet near 500 rows.
+MIDDLE_ROWS = 320
 LL_MAX = 16 * 5120         # elements per rank, outside DSpark verify frames
 VERIFY_LL_MAX = 11 * 5120  # inside them
 ETP1_LL_MAX = 11 * 5120    # outside them at ETP1
@@ -211,19 +218,30 @@ class Collectives:
         self._all_reduce(total)
         return total.to(dtype)
 
+    def _add_up(self, parts: torch.Tensor, scale: float = 1.0) -> torch.Tensor:
+        """The FP16 sum, in place, of every rank's contiguous FP16 [rows, dims] ``parts``, which are this rank's times
+        ``scale``: over 128-byte lines up to ``MIDDLE_ROWS`` rows, else NCCL's."""
+        if self._middle(parts):
+            return self._reduce("hier16", parts, parts, None, scale)
+        self._all_reduce(parts)
+        return parts if scale == 1.0 else parts.mul_(1 / scale)
+
+    def _middle(self, parts: torch.Tensor) -> bool:
+        return bool(self.reduce and self.world.small_gather.hier16_units(*parts.shape) > 0)
+
     def part_dtype(self, rows: int, dims: int):
-        """The dtype in which ``sum_parts`` takes [rows, dims] partials without a pass over them: FP16 where NCCL sums
-        them, FP32 on the mailbox paths, which round the total only."""
+        """The dtype in which ``sum_parts`` takes [rows, dims] partials without a pass over them: FP16 where FP16 parts
+        cross the links, FP32 on the mailbox paths that round the total only."""
         return torch.float16 if self.path(rows * dims, dims) == "nccl" else torch.float32
 
     def sum_parts(self, partial: torch.Tensor, dtype) -> torch.Tensor:
-        """``sum(partial, dtype)``, except that NCCL sums FP16 parts where ``dtype`` is FP16 (in place if ``partial`` is):
-        half the bytes, and a rounding of every part and partial sum, which must be in FP16's range. For prompt rows, and
-        for the small models beside this one (``companions``)."""
+        """``sum(partial, dtype)``, except that beyond hier128 FP16 parts are summed where ``dtype`` is FP16 (in place if
+        ``partial`` is): half the bytes, and more roundings (module docstring), of values in FP16's range. For prompt
+        rows, and for the small models beside this one (``companions``), whose widths always take NCCL here."""
         if dtype != torch.float16 or self.path(partial.numel(), partial.shape[-1]) != "nccl":
             return self.sum(partial, dtype).view(partial.shape)
         total = partial.half().contiguous()
-        self._all_reduce(total)
+        self._add_up(total.view(-1, total.shape[-1]))
         return total
 
     def sum_half(self, partial: torch.Tensor) -> torch.Tensor:
@@ -251,14 +269,15 @@ class Collectives:
         return self.sum_half(add_halves(a, b))
 
     def sum_parts_pair(self, a: torch.Tensor, b: torch.Tensor) -> torch.Tensor:
-        """``sum_half_pair(a, b)`` of prompt rows: NCCL sums each rank's ``a + b`` in FP16, times ``EXPERT_SCALE``."""
+        """``sum_half_pair(a, b)`` of prompt rows: beyond hier128 each rank's ``a + b`` crosses the links in FP16, times
+        ``EXPERT_SCALE``. The sum over 128-byte lines reads both, and its own columns' ``a + b`` stays FP32."""
         from .kernels.band import add_halves
 
         if self.path(a.numel(), a.shape[-1]) != "nccl":
             return self.sum_half_pair(a, b)
-        total = add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE)
-        self._all_reduce(total)
-        return total.mul_(1 / EXPERT_SCALE)
+        if self._middle(a):
+            return self._reduce("hier16", a, torch.empty_like(a), b, EXPERT_SCALE)
+        return self._add_up(add_halves(a, b, out=torch.empty_like(a), scale=EXPERT_SCALE), EXPERT_SCALE)
 
     def sums_terms(self, rows: int, dims: int) -> bool:
         """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up
@@ -281,12 +300,11 @@ class Collectives:
 
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in
-        any order, so bitwise the same on every path): the mailbox paths where they are faster, else the NCCL
-        FP16 all-reduce in place (half the FP32 bytes)."""
+        any order, so bitwise the same on every path): the mailbox paths where they are faster, else the FP16
+        all-reduce in place (half the FP32 bytes)."""
         if self.path(rows.numel(), rows.shape[-1]) != "nccl":
             return self.sum(rows, torch.float16)
-        self._all_reduce(rows)
-        return rows
+        return self._add_up(rows)
 
     # ---- sequence-parallel prompt rows (target.Shard): rank r owns rows [r * S, min((r + 1) * S, T))
     def scatter_sum(self, padded: torch.Tensor, shard) -> torch.Tensor:

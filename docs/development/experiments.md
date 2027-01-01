@@ -113,6 +113,14 @@ parts.
   the few blocks that also make the window's row. They now do so while the others come to the second meeting. Alone on eight GPUs, cold: 40.8 to 39.3 us at
   6 rows, 50.4 to 48.6 at 12, 71.4 to 69.9 at 32. The first commit alone (up to 8 rows) loses 0.6 us at 12 and 16 rows; both together lose nowhere. In the
   same server: -0.90% (0.18), -0.48% (0.13), -0.31% (0.20), -0.25% (0.05) at 1, 2, 4, 8 streams.
+* **The own sum for 81 to 320 prompt rows, FP16 on every hop** (`Collectives.sum_parts`, `sum_parts_pair`, `exact_sum_half`; `hier16_kernel`). **Built, not yet
+  measured on the GPUs**; output bits change. NCCL takes 103, 129 and 157 us for such a sum at 129, 216 and 312 rows, twice a layer. The three hops over
+  128-byte lines stopped at 80 rows, because their FP32 lines need about 0.72 us a row. With FP16 on all hops a line carries twice the values: a model of the
+  links that was fitted to the measured 12.3, 22.7 and 40.1 us of the old form at 8, 24 and 48 rows gives 57, 89 and about 126 us, so 40, 40 and 31 us less a sum, 2.5 to
+  3.2 ms a prompt of 40 layers. It meets NCCL's times near 500 rows. Each own column stays unrounded and a half's four parts are added in FP32, so a sum is
+  1.5 (attention) to 1.8 times (experts) less exact than one rounding, against 2.2 and 2.5 times for NCCL's order of additions (an emulation of the kernel
+  against FP64). 6.3 MB more a GPU, 0.1% of the KV pages. Limits set before: at least 20 us a sum saved at 129 and at 216 rows on eight GPUs, no size slower,
+  and the loss of known texts. Considered and left out: FP32 on the hop between the halves (1.4 times instead of 1.8, but 70, 107 and 150 us in the model).
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
 

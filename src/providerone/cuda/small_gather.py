@@ -84,12 +84,13 @@ def bulk_mailbox_bytes(world: int, bulk: int, regions: int, wide: bool = False) 
     return 2 * (world * (1 + regions) * slot + world * (slot if wide else slot // 2)) + 2 * world * (2 + regions) * 4 * 4
 
 
-def hier128_mailbox_bytes(world: int, rows: int, dims: int) -> int:
-    """Device bytes of one rank's mailbox of 128-byte lines for FP32 partials [rows, dims]: two parities of world / 2
-    stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 16 bytes of state
-    (small_gather.cpp ``open_hier128``)."""
+def hier128_mailbox_bytes(world: int, rows: int, dims: int, half_rows: int = 0) -> int:
+    """Device bytes of one rank's mailbox of 128-byte lines for FP32 partials [rows, dims], and for FP16 ones [half_rows,
+    dims]: two parities of world / 2 stage-1 slots, one stage-2 slot and world / 2 stage-3 slots of half the lines, then 16
+    bytes of state (small_gather.cpp ``open_hier128``)."""
     half = world // 2
-    slot = 8 * -(-rows * -(-(dims // half) // 60) // 4)
+    pairs = -(-(dims // half) // 60)
+    slot = 8 * max(-(-rows * pairs // 4), -(-half_rows * pairs // 8))
     return 2 * ((half + 1) * slot + half * (slot // 2)) * 128 + 16
 
 
@@ -289,26 +290,27 @@ def store_prefix(key: str, nonce: str) -> str:
 
 
 def open_small_gather(store, key: str, rank: int, world: int, capacity: int, nonce: str, bulk: int = 0,
-                      wide: bool = False, hier128: tuple[int, int] | None = None, lines: int = 0, gather128: int = 0,
+                      wide: bool = False, hier128: tuple[int, ...] | None = None, lines: int = 0, gather128: int = 0,
                       half128: int = 0):
     """Collective over the Store: every rank returns a connected native SmallGather, or every rank None.
 
     The owner calls ``gather(send_ptr, recv_ptr, bytes, stream)`` for 0 < bytes <=
     capacity, ``abort()`` before an aborting device fence and ``release()`` after
     its device fence. ``wide`` opens the bulk mailbox with FP32 phase-2 slots (``bulk_mailbox_bytes``).
-    ``hier128`` = (rows, dims) opens the mailbox of 128-byte lines for that many FP32 partials
-    (``hier128_mailbox_bytes``) when the cohort qualifies for the hierarchical all-reduce; ``lines`` > 0, on such a
-    cohort, one of that many 16-byte lines for another module's kernel (``SmallGather.lines_boxes``). ``gather128`` > 0
-    opens the mailbox for gathers of that many bytes a rank on 128-byte lines (``gather128_mailbox_bytes``). ``half128`` > 0,
-    on a cohort with the hierarchical all-reduce, one of that many 128-byte lines a parity among each half's ranks, for another
-    module's kernel (``SmallGather.half128_call``; ``half128_mailbox_bytes``).
+    ``hier128`` = (rows, dims) or (rows, dims, half_rows) opens the mailbox of 128-byte lines for that many FP32 partials
+    and for ``half_rows`` that are FP16 on every hop (``hier128_mailbox_bytes``) when the cohort qualifies for the
+    hierarchical all-reduce; ``lines`` > 0, on such a cohort, one of that many 16-byte lines for another module's kernel
+    (``SmallGather.lines_boxes``). ``gather128`` > 0 opens the mailbox for gathers of that many bytes a rank on 128-byte
+    lines (``gather128_mailbox_bytes``). ``half128`` > 0, on a cohort with the hierarchical all-reduce, one of that many
+    128-byte lines a parity among each half's ranks, for another module's kernel (``SmallGather.half128_call``;
+    ``half128_mailbox_bytes``).
     A rank whose local setup raises first publishes failure
     markers for every key its peers still await (they then return None without
     waiting for the Store timeout) and re-raises.
     """
     prefix = store_prefix(key, nonce)
     shape = f"{capacity}/{bulk}" + ("/wide" if bulk and wide else "")
-    shape += "/lines{}x{}".format(*hier128) if hier128 else ""
+    shape += "/lines" + "x".join(map(str, hier128)) if hier128 else ""
     shape += f"/peer{lines}" if lines else ""
     shape += f"/gather{gather128}" if gather128 else ""
     shape += f"/half{half128}" if half128 else ""
