@@ -744,6 +744,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: the next turn's prompt adds to the last one's tuple of ids** (`2d20e307`). `prepare` of a chat that goes on at 286,000
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).
+* **A long message encoded in pieces, all at once.** **Built; not yet measured in a server.** A message's text was encoded on one CPU core, 3.2 ms for
+  each 1,000 tokens. Now a message of about 4,000 characters or more is cut behind line breaks into up to 8 parts. The ids are the same by the tokenizer's
+  own rule (`SegmentEncoder._splits_lines` has the proof): a line break always ends a pre-token when a visible character follows. 331,000 random
+  texts with 2.7 million cuts gave the same ids. CPU ms of one message with the 1214 tokenizer, before / after, on 8 busy cores (2027-01-01, averages
+  of 10 to 60 new texts, standard errors up to 5% of the difference and 11 ms at the last size): 1,000 tokens 4.9 / 3.7, 4,400 17.6 / 8.2, 17,000 57 / 26,
+  70,000 220 / 87. Messages of up to 500 tokens stay whole: waking a thread costs as much there as it saves. A text without such a line break stays whole too.
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round

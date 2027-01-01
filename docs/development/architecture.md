@@ -93,7 +93,8 @@ The steps below name the DeepSeek-V4.1 parts where a family has its own.
    family's own plan (`families/deepseek_v4/strict_tools_v41.py`) and `engine/grammar.py` (compile, masks).
 4. **Prompt rendering and encoding.** `App._chat_ids` returns the token IDs. It first looks for the identical prompt,
    then for a prompt that continues an earlier one (`App._continued`, `cuda/prompt_reuse.py`). Otherwise it renders the
-   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it.
+   whole conversation with the template (`V41ChatTemplate` in `families/deepseek_v4/serving_v41.py`) and encodes it, a
+   message at a time and a long message in pieces at once (`server/segments.py`).
    Request text can never become a control token: see `server/prompt_literals.py`.
 5. **Submit.** `App.run` calls `engine.generate`. The engine checks the IDs and the context limit and calls
    `Scheduler.submit`. This creates a `Stream` (the request's state) and an `OutputMailbox`, and puts both in the queue.
