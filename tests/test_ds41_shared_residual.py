@@ -204,6 +204,81 @@ def test_a_captured_steps_residual_takes_every_sum_engram_layer_and_tap(monkeypa
     assert part[0, :, 0].tolist() == [2. * i + 1 for i in DRAFT_TAP_LAYERS] and not any(call[7] for call in log)
 
 
+@pytest.mark.parametrize("form", ["shared", "whole", "prompt"])
+@pytest.mark.parametrize("rows", [1, 3, 6, 7, 23, 24, 64])
+def test_a_step_makes_every_engram_tables_rows_once_and_uses_them(monkeypatch, native, rows, form):
+    """A whole forward with the target's own attention, Engram steps and gathers, whether the GPUs share the residual or not:
+    every table is looked up once and projected once, on either stream, the layer that adds it gets that projection, and no
+    part made ahead is left over. Results show neither a second projection nor an unused one: only the round gets longer."""
+    from providerone.cuda.sm70 import ds41_hc, ds41_query
+    from providerone.families.deepseek_v4.cuda import rotor_cache
+    from providerone.families.deepseek_v4.cuda.kernels import engram as gates
+    from providerone.families.deepseek_v4.cuda.kernels import mhc, mu_packed
+
+    c = collectives(monkeypatch)
+    if form != "shared":
+        c.residuals = None
+    t, made, _ = target(monkeypatch, c)
+    side, where, events, added = SimpleNamespace(wait_stream=lambda other: None), ["main"], [], []
+
+    @contextmanager
+    def on(stream):
+        where.append("side" if stream is side else "main")
+        yield
+        where.pop()
+
+    def lookup(hashes, channel, out, comm=None, raw=None):
+        events.append(("lookup", channel, where[-1]))
+        return out.fill_(channel + 1)
+
+    def projection(layer):
+        return lambda x: events.append(("project", layer, where[-1])) or [x * layer]
+
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda: where[-1])
+    monkeypatch.setattr(torch.cuda, "stream", on)
+    monkeypatch.setattr(ds41_query, "rope_rows", lambda *_: (None, None))
+    monkeypatch.setattr(mu_packed, "insert_ring", lambda *_: None)
+    monkeypatch.setattr(rotor_cache, "live_rows", lambda step, scratch: step.valid)
+    monkeypatch.setattr(ds41_hc, "transition", lambda hidden, *_: (torch.zeros(rows, HIDDEN), "mixes"))
+    monkeypatch.setattr(ds41_hc, "mixes", lambda mix: (None, None, None))
+    monkeypatch.setattr(mhc, "expand_hc", lambda y, hidden, *_, inplace: hidden)
+    monkeypatch.setattr(PendingSum, "now", lambda self: self.operands[0])
+    monkeypatch.setattr(gates, "apply_engram_gate", lambda hidden, rows, *_, inplace: added.append(rows) or hidden)
+    c.world.all_gather = lambda part, parts: events.append(("gather", float(part[0, 0]), where[-1])) or parts.copy_(part)
+    for name in ("attention", "engram_rows_of"):
+        delattr(t, name)                                    # the class's own
+    t.g.engram_layers, t.shared_stream, t.engram = ENGRAM, side, SimpleNamespace(lookup=lookup)
+    t.engram_rows = torch.empty(127, 6, dtype=torch.float16)
+    t.engram_projections = {layer: projection(layer) for layer in ENGRAM}
+    hashes = torch.zeros(rows, 2, 24, dtype=torch.int64)
+    type(t.hash_state).__call__ = lambda *_, **__: hashes
+    t.embed = lambda ids: torch.zeros(len(ids), HIDDEN, dtype=torch.float16)
+    t.rotor_cache = SimpleNamespace(status=None, unrotate_rope_qdq=lambda output, *_: output)
+    t.pool = SimpleNamespace(rings=[None] * LAYERS)
+    t.decode_query = {i: lambda *_, **__: (torch.empty(rows, 8, 512), None) for i in range(LAYERS)}
+    t._attend = lambda query, *_, **__: query
+    t._linear = lambda x, weight: torch.zeros(rows, HIDDEN) if weight is None else weight(x)[0]
+    t.moe = lambda ly, x, *_, **__: t._branch_sum(torch.zeros(rows, HIDDEN))
+    for ly in t.w.layers:
+        vars(ly).update(has_indexer=False, owns_kv=False, sink=None, wo_a=None, wo_b=None, engram_q=None, engram_k=None)
+        if ly.index in ENGRAM:
+            ly.engram_wkv = projection(ly.index)
+
+    st = t.begin(step(rows, single_token_slots=form != "prompt"))
+    t.layers(st, t.units)
+    assert len(made) == (form == "shared") and t.end(st, None) is None
+    if made:
+        added = [call[5][0] for call in made[0].log if call[5]]
+    assert sorted(event[:2] for event in events if event[0] != "gather") == [
+        ("lookup", 0), ("lookup", 1), ("project", 1), ("project", 14)]
+    assert [value for name, value, _ in events if name == "gather"] == [1, 28]      # (table + 1) * layer
+    assert [float(rows.min()) for rows in added] == [float(rows.max()) for rows in added] == [1, 28]
+    assert not st["shared"].get("engram", (None, {}))[1]
+    ahead = form != "prompt" and (3 <= rows <= 6 or rows >= 24)
+    assert all((stream == "side") == ahead for name, _, stream in events if name == "project")
+    assert all(stream == "main" for name, _, stream in events if name == "gather")
+
+
 @pytest.mark.parametrize("rows, options", [(65, {"single_token_slots": True}), (6, {}), (1, {})])
 def test_wider_steps_and_prompt_rows_keep_whole_residuals(monkeypatch, rows, options):
     from providerone.cuda.sm70 import ds41_hc

@@ -94,8 +94,8 @@ def install_wrappers():
                                       ds41_hc_quarter, ds41_lattice_moe, ds41_query, ds41_route)
     for name, label in [("begin", "begin"), ("end", "head"), ("attention", "attn"), ("_compress", "compress"),
                         ("_select", "indexer"), ("_attend", "attn.core"), ("moe", "moe"),
-                        ("engram_layer", "engram"), ("engram_rows_of", "engram"), ("embed", "embed"),
-                        ("embed_terms", "embed"), ("_norm", "norm"), ("_linear", "linear")]:
+                        ("engram_layer", "engram"), ("engram_rows_of", "engram"), ("_engram_ahead", "engram"),
+                        ("embed", "embed"), ("embed_terms", "embed"), ("_norm", "norm"), ("_linear", "linear")]:
         _wrap(T.Target, name, label)
     for name, label in [("insert_rows", "kv_insert"), ("insert_ring", "ring_insert"),
                         ("select_positions", "idx.select"), ("index_scores", "idx.scores"), ("_topk", "idx.topk"),
