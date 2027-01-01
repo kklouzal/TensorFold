@@ -617,8 +617,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   256 227 / 127, 512 405 / 225, 1,024 784 / 399; 1,296 transitions bit for bit equal. A prompt has two in each layer: about 4% of the time of
   320 to 575 new rows and of a full chunk, by calculation. The decode kernel's form with more rows a program loses 6 to 39% there.
 * **The shared expert's gate and up as one product of 576 columns** (`ccfaecba`). **Open** (2026-12-31). One product takes 16 to 26% less time than
-  two (8,192 rows: 23%, about 1% of a full chunk). But from 1,800 rows on cuBLAS computes it another way: the error against FP64 rises from
-  2.1e-4 to 2.9e-4 at 4,096 rows, which is today's error at 72 to 1,024 rows. It needs a loss check.
+  two (8,192 rows: 23%, about 1% of a full chunk, and every bit equal there). At the other sizes a third to a half of the outputs are equal;
+  the error against FP64 stays at 2.9e-4 up to 1,024 rows, but rises from 2.9e-4 to 3.3e-4 at 1,800 and from 2.1e-4 to 2.9e-4 at 4,096. It
+  needs a loss check.
 * **The native turn of prompt rows from 65 rows instead of 256** (`PROMPT_ROWS` in `kernels/rotor_rope.py`). **Adopted** (2026-12-31, same bits).
   One query launch, Triton / native, us: 65 rows 15.4 / 12.3, 127 23.5 / 11.8, 255 38.9 / 13.8. From these times, not measured in a server:
   0.1 to 0.5 ms of a prompt with 65 to 127 new tokens (one launch a layer) and 1 to 2 ms with 128 to 255 (two).
