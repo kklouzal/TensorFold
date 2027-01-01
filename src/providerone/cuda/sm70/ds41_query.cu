@@ -15,8 +15,8 @@
 // `work`, and the CTAs meet again. The outputs are parts of 512 values, a CTA's eight warps a block of 64 each, the basis'
 // width: first the queries' heads, whose blocks sum their products over W's columns, in order, then the window rows. RoPE
 // turns the last block of either. No value after low and kv is rounded to FP16 before the result.
-// What needs the lines only is done while the other CTAs come to that second meeting: the factors of the rows whose heads the
-// CTA has, and up to 8 rows, where a CTA has one part, the window rows, each by a CTA that then has no reason to wait.
+// What needs the lines only is done while the other CTAs come to that second meeting: the window rows, at most one a CTA, and
+// the factors of the rows whose heads the CTA has. A CTA without a head then leaves, but in an indexer layer.
 //
 // An indexer layer's rows also give its operands, whose two FP16 projections ride along as tiles of 32 outputs, a CTA each
 // (matrix_tile), and whose parts follow the window's:
@@ -313,10 +313,9 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   const int heads = a.tokens * kHeads, windows = heads + a.tokens, parts = windows + (a.index ? a.tokens : 0);
   float* const x = reinterpret_cast<float*>(staged) + warp * kHalfGroup;
   float* const factors = reinterpret_cast<float*>(staged) + kPart;       // of the CTA's parts
-  if constexpr (MT == 1) {             // one part or none
-    if (index >= heads && index < windows) window_block(a, lines, index - heads, warp, x);
-    if (index >= heads && !a.index) return;
-  }
+  const int row = (index + (kHeads * kMaxTokens / kBlocks + 1) * kBlocks - heads) % kBlocks;      // the window row among its parts
+  if (row < a.tokens) window_block(a, lines, row, warp, x);
+  if (index >= heads && !a.index) return;
   const int nth = kSpread - 1 - warp, of = index + nth * kBlocks;      // the part whose factor the warp makes, the last for warp 0
   if (of < heads || (of >= windows && of < parts)) {
     const int token = of < heads ? of / kHeads : of - windows;
@@ -329,7 +328,6 @@ __global__ void __launch_bounds__(kThreads, 1) query_kernel(Args a, dmvns::Seg q
   for (int part = index, i = 0; part < parts; part += kBlocks, ++i) {
     if (part < heads) query_block<MT>(a, part / kHeads, part % kHeads * kSpread + warp, factors[i], x);
     else if (part >= windows) index_block<MT>(a, part - windows, warp, factors[i]);
-    else if (MT > 1) window_block(a, lines, part - heads, warp, x);
     __syncwarp();
   }
 }
