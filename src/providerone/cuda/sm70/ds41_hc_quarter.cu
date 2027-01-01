@@ -159,59 +159,45 @@ __device__ __forceinline__ bool await_flag(const Hier128Params& q, const unsigne
 
 // ---- the logits
 
-// What a lane needs of row r of a token's logits: the members' partials, scale and base.
-struct LogitWords {
-  unsigned long long words[kMembers][3];
-  ulonglong2 rows4[kMembers];
-  float4 base;
-  float base_p, base_q, scale[3];
-};
-
-// Of rows first .. first + 7 of the CTA's `rows`, four lanes each (ds41_hc::solve). `launch`, the generation of their lines, may be a
-// load under way: the lines' flags of both parities and the base go out beside it. False once the communicator aborts.
+// Of rows first .. first + 7 of the CTA's `rows`, four lanes each (ds41_hc::solve): the members' partials, added in their order.
+// `launch`, the generation of their lines, may be a load under way: the lines' flags of both parities and the base go out beside it.
+// False once the communicator aborts.
 __device__ __forceinline__ bool load_logits(const Args& a, const Hier128Params& q, uint64_t launch, int group, int rows, int first,
-                                            LogitWords& x) {
+                                            Logits& out) {
   const int lane = threadIdx.x & 31, r = lane & 3, token = group + kGroups * min(first + (lane >> 2), rows - 1);
   const unsigned char* const flag[2] = {part_of(q.box[q.rank], logit_line(a, 0, r, token), 7) + 8,
                                         part_of(q.box[q.rank], logit_line(a, 1, r, token), 7) + 8};
   const unsigned long long even = load8(flag[0]), odd = load8(flag[1]);
-  x.base = *reinterpret_cast<const float4*>(a.base + 8 + 4 * r);
-  x.base_p = a.base[r];
-  x.base_q = a.base[4 + r];
-#pragma unroll
-  for (int i = 0; i < 3; ++i) x.scale[i] = a.scale[i];
+  const float4 base = *reinterpret_cast<const float4*>(a.base + 8 + 4 * r);
+  const float base_p = a.base[r], base_q = a.base[4 + r], scale[3] = {a.scale[0], a.scale[1], a.scale[2]};
   const bool second = launch & 1u;
   if (!await_flag(q, second ? flag[1] : flag[0], second ? odd : even, true, launch, q.rank - member_of(q) + r)) return false;
   const unsigned char* const lines = part_of(q.box[q.rank], logit_line(a, launch, 0, token), 0);
+  unsigned long long words[kMembers][3];
+  ulonglong2 rows4[kMembers];
 #pragma unroll
   for (int j = 0; j < kMembers; ++j) {
     const unsigned char* const line = lines + j * (a.logit_rows * int64_t(kLineBytes));
-    x.words[j][0] = load8(line + (r >> 1) * 8);
-    x.words[j][1] = load8(line + 16 + (r >> 1) * 8);
-    x.rows4[j] = load16(line + 32 + r * 16);
-    x.words[j][2] = load8(line + 96);
+    words[j][0] = load8(line + (r >> 1) * 8);
+    words[j][1] = load8(line + 16 + (r >> 1) * 8);
+    rows4[j] = load16(line + 32 + r * 16);
+    words[j][2] = load8(line + 96);
   }
-  return true;
-}
-
-// The logits: the partials are added in the members' order.
-__device__ __forceinline__ Logits logits_of(const Args& a, const LogitWords& x) {
-  const int r = threadIdx.x & 3;
   const auto half_of = [&](unsigned long long v) { return __uint_as_float(uint32_t(v >> (r & 1) * 32)); };
-  float p = half_of(x.words[0][0]), s = half_of(x.words[0][1]), squares = __uint_as_float(uint32_t(x.words[0][2]));
-  float4 m = quad_of(x.rows4[0]);
+  float p = half_of(words[0][0]), s = half_of(words[0][1]), squares = __uint_as_float(uint32_t(words[0][2]));
+  float4 m = quad_of(rows4[0]);
 #pragma unroll
   for (int j = 1; j < kMembers; ++j) {
-    p = __fadd_rn(p, half_of(x.words[j][0]));
-    s = __fadd_rn(s, half_of(x.words[j][1]));
-    squares = __fadd_rn(squares, __uint_as_float(uint32_t(x.words[j][2])));
-    m = added(m, quad_of(x.rows4[j]));
+    p = __fadd_rn(p, half_of(words[j][0]));
+    s = __fadd_rn(s, half_of(words[j][1]));
+    squares = __fadd_rn(squares, __uint_as_float(uint32_t(words[j][2])));
+    m = added(m, quad_of(rows4[j]));
   }
   const float inv = rsqrtf(__fadd_rn(squares / (kStreams * kHidden), a.norm_eps));
   const auto value = [&](float sum, float scale, float base) { return __fmaf_rn(__fmul_rn(sum, inv), scale, base); };
-  return {value(p, x.scale[0], x.base_p), value(s, x.scale[1], x.base_q),
-          make_float4(value(m.x, x.scale[2], x.base.x), value(m.y, x.scale[2], x.base.y), value(m.z, x.scale[2], x.base.z),
-                      value(m.w, x.scale[2], x.base.w))};
+  out = {value(p, scale[0], base_p), value(s, scale[1], base_q),
+         make_float4(value(m.x, scale[2], base.x), value(m.y, scale[2], base.y), value(m.z, scale[2], base.z), value(m.w, scale[2], base.w))};
+  return true;
 }
 
 // The word of row `token`'s partial dot `value` over line pair `pair`; 24: the residual's squares.
@@ -521,12 +507,13 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   const Roles<kFew> roles(rows, a.base != nullptr);
   const int solver = kWarps - 1 - warp;
   const bool owns = warp < roles.own, solves = solver < roles.solvers;
-  const uint64_t taken = *const_cast<const volatile uint64_t*>(q.state + 2);
-  uint64_t generation = 0;
+  const auto word = [](const uint64_t* at) -> uint64_t { return load8(reinterpret_cast<const unsigned char*>(at)); };
+  const uint64_t taken = word(q.state + 2);
+  uint64_t generation = 0, launch = 0;      // launch: a solver's `taken`, in use before its other loads are asked for
   bool aborted = false;
   uint32_t released = 0u;
 
-  LogitWords words;
+  Logits logits = {};
   Place here = {};
   float4 sa = {}, sb = {};
   Residual r;
@@ -536,11 +523,10 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     here = place_of(rows, group, pair, unit, owns && roles.wide);
     if (q.weights) first_lines<kTerms, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
     else first_lines<0, kFew ? 1 : kMembers>(q, here, member, from, count, generation, sa, sb);
-  } else if (!solves) {
-    generation = next_generation(q.state);
   }
   if (solves) {
-    aborted = !load_logits(a, q, taken, group, rows, 8 * solver, words);
+    launch = taken;
+    aborted = !load_logits(a, q, launch, group, rows, 8 * solver, logits);
   } else {
     if (owns) {
       aborted = !half_sums(q, here, member, generation, sa, sb);
@@ -548,7 +534,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     }
     __barrier_sync_count(1u, 32u * (kWarps - roles.solvers));
   }
-  const uint64_t count = *const_cast<const volatile uint64_t*>(a.gate);      // used behind the barrier: before it, it would be waited for here
+  const uint64_t count = word(a.gate), last = word(q.state);      // used behind the barrier: before it they would be waited for here
 
   const Finish finish = finish_of(a);
   Eight eight = eight_of(finish.share + warp * finish.shares);
@@ -571,14 +557,14 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
 
   if (solves)
 #pragma unroll 1
-    for (int k = solver; 8 * k < rows; k += roles.solvers) {      // kFew: once
-      if (k != solver) aborted = aborted || !load_logits(a, q, taken, group, rows, 8 * k, words);
-      ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits_of(a, words), [&](int t, int r, float pre, float post, const float (&comb)[4]) {
+    for (int k = solver; !aborted && 8 * k < rows;) {
+      ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float (&comb)[4]) {
         ds41_hc::store_mixes(local.mixes[t], r, pre, post, comb);
       });
       if (kFew) break;
+      k += roles.solvers;
+      if (8 * k < rows) aborted = !load_logits(a, q, launch, group, rows, 8 * k, logits);
     }
-  if (solves) generation = next_generation(q.state);      // not before: it would wait for this load
   if (owns) aborted = aborted || !whole_sums(q, here, generation, sa, sb);
   // The mixes are there. Not for all warps: the others arrive at a barrier only when their weights have.
   if (owns || solves) __barrier_sync_count(3u, 32u * (roles.own + roles.solvers));
@@ -611,6 +597,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   }
   __syncthreads();
   const uint32_t number = uint32_t(count / kTurn) + 1u;      // the launch's: the gate's turn is not over before this CTA counts
+  if (warp >= roles.busy) generation = last + 1u;
 
   if (owns) {     // its stage-3 lines, and only then what nobody waits for
     float4 c[2];
