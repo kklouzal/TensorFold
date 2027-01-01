@@ -330,8 +330,9 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                             "requests longer than it wait for a full window")
     speed.add_argument("--prefix-value-halflife", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): half-life of a kept prompt point's "
-                            "retention value (tokens saved x decayed reuse count x recency; default 120; host-tier "
-                            "entries' recency halves every 1800)")
+                            "retention value (tokens saved x decayed reuse count x recency; default 120). Host-tier "
+                            "entries do not use it: Gemma 4's halve every 1800 s, DeepSeek-V4.1's are worth their "
+                            "tokens per idle second")
     speed.add_argument("--prefix-pin-ttl", type=float, default=None, metavar="SECONDS",
                        help="Gemma 4 or DeepSeek-V4.1 on eight V100s (--tp 8): seconds a finished request's kept "
                             "prefix chain is evicted last (refreshed by each turn of the same session: the OpenAI "
@@ -344,15 +345,6 @@ def build_parser(handlers: dict[str, Callable[[argparse.Namespace], int]]) -> ar
                        help="Gemma 4 or DeepSeek-V4.1 --tp 8: pinned chains' KV pages and snapshots stay within this "
                             "share of the KV budget, and host-only pins' host-tier bytes within this share of the "
                             "host tier per rank; past either the least valuable pin is dropped (default 0.25)")
-    speed.add_argument("--prefix-host-retain", type=float, default=None, metavar="SECONDS",
-                       help="DeepSeek-V4.1 --tp 8 with the host prefix tier: a conversation's newest whole host copy "
-                            "(--prefix-host-retain-tokens or longer) used within the last SECONDS is evicted only "
-                            "after every unretained unpinned entry, the least recently used retained one first; a "
-                            "spill that would not itself be retained never displaces one (it is skipped instead). "
-                            "Recency is the prefix index's last use of the copy's longest point, kept across a "
-                            "--kv-persist-dir restart (default 0: off)")
-    speed.add_argument("--prefix-host-retain-tokens", type=int, default=None, metavar="TOKENS",
-                       help="DeepSeek-V4.1 --tp 8: shortest conversation --prefix-host-retain keeps (default 25000)")
     speed.add_argument("--prefix-host-bytes", type=int, default=None, metavar="BYTES",
                        help="Flash Next concurrent SM70 unique TP8 GPU histories, or Gemma 4 on eight V100s (--tp 8): "
                             "pinned host RAM (all ranks together) "

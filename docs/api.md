@@ -1014,11 +1014,8 @@ Notes on these fields:
   counters.
 - DeepSeek-V4.1 pins its whole capacity at startup in power-of-two chunks and adds `pinned_bytes_per_rank`, equal to the capacity
   (Prometheus `prefix_host_pinned_bytes`).
-- With `--prefix-host-retain` above 0: `retain_seconds`, `retain_tokens`, `retained`, `retained_tokens`, `retained_bytes_per_rank`,
-  `retained_oldest_idle_s`, `retain_evictions`, `retain_skipped`
-  ([idle retention](components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain)).
 - With `--prefix-host-shared` every rank maps one copy: `shared: true`, and the byte fields lose `_per_rank` (`capacity_bytes`,
-  `used_bytes`, `pinned_bytes`, `retained_bytes`). The Prometheus series keep their names, their help says "(one copy every rank
+  `used_bytes`, `pinned_bytes`). The Prometheus series keep their names, their help says "(one copy every rank
   maps)", and `prefix_host_shared 1` is added ([one-copy
   tier](components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared)).
 

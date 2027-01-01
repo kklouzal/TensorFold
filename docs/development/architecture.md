@@ -684,7 +684,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 - **Watch:** `geometry.py` and the prefix policy are shared with Flash Next and Gemma 4. Run their tests too:
   `test_flashnext_layer_groups_host.py`, `test_gemma4_sm70_split.py`, `test_prefix_index.py`, `test_prefix_pins.py`.
 - **Tests:** `test_deepseek_v41_sched.py`, `test_deepseek_v41_prefix.py`, `test_deepseek_v41_prompt_rows.py`,
-  `test_ds41_prefix_regressions.py`, `test_ds41_host_retain.py`, `gpu:test_ds41_prefix_stream.py`.
+  `test_ds41_prefix_regressions.py`, `test_ds41_host_order.py`, `gpu:test_ds41_prefix_stream.py`.
 - **Docs:** recipe, "What runs"; [prefix cache](../components/deepseek-v41-prefix-cache.md).
 
 ### 5.5 Add a field to the API

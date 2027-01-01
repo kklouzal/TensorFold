@@ -96,7 +96,6 @@ Kept prompts (how they work: [kept prompts](#kept-prompts) and the [prefix cache
 | --- | --- |
 | `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 128 GiB, at most three fifths of the memory that the Engram table leaves. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
 | `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 300; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: 16). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
-| `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | off by default. Host copies of whole conversations with T or more tokens (default 25000) that were used in the last S seconds are evicted after everything else that is not pinned. Not measured on this host. [Details](../components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain) |
 | `--prefix-host-shared` | off by default. One copy of the host tier for all eight ranks instead of one in each, so the same memory holds eight times the conversations. `--prefix-host-bytes` is then the size of that copy, and `--kv-persist-max-bytes` limits the whole image. Its speed is **not measured on this host**. [Details, and how to convert a saved image](../components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared) |
 | `--kv-persist-dir DIR` | off by default. Saves the kept prompts on a graceful stop and loads them at the next start: [below](#saved-chats---kv-persist-dir) |
 | `--kv-persist-max-bytes B` | the most bytes each rank writes to that image (default: the host tier's size, which holds everything). Whole conversations go first, live ones before stale ones, the most recently used first |
@@ -727,7 +726,8 @@ the 60K prompt beside an endless flow of 2K prompts takes 41.4 s instead of 19.5
   writes `</think>` where the prompt ended in `<think>`, so the exact end does not fit it.
 
 The points of the newest turn, and those that another conversation started from, are evicted last. Evicted points move to host memory
-and come back byte for byte. The whole contract: [prefix cache notes](../components/deepseek-v41-prefix-cache.md). Measured:
+and come back byte for byte. There a chat stays as many times longer as it has more tokens, and older copies of a chat go before any
+other chat ([the order](../components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)). The whole contract: [prefix cache notes](../components/deepseek-v41-prefix-cache.md). Measured:
 [an agent session, and the thinking point](../records/deepseek-v41-v100-diary.md#kept-points).
 
 **Drafting after a cached turn.** The drafter needs the last 128 hidden rows of layers 37 to 39, which kept prompts do not store. A

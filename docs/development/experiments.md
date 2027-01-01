@@ -702,11 +702,58 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: the next turn's prompt adds to the last one's tuple of ids** (`2d20e307`). `prepare` of a chat that goes on at 286,000
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).
+* **Adopted, replayed only: long chats stay in host memory longest** (2026-12-31). See [the next section](#which-chats-stay-in-host-memory).
 * **Replace a captured `torch.zeros` by a copy.** Adopted with other small changes ([recipe][r-dec21]), but it gives
   no measurable gain by itself. A node trace showed 99 to 118 us without work after the memset at one stream. An
   earlier test without tracing gave [the same round
   time](../records/deepseek-v41-v100-diary.md#prompt-reserve-per-etp-degree-after-a-chunked-score-2026-12-08) with and
   without it. Do not chase this gap again.
+
+### Which chats stay in host memory
+
+**Adopted on 2026-12-31: older copies first, then the fewest tokens per idle second**
+([the order](../components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)). Before, a copy's value was its tokens times its
+reuse count, halved every 1,800 s. Long chats that paused for some minutes were lost and computed again.
+
+**These numbers are replays, not a server.** The product's own cache code ran on a CPU, without a GPU, through stored request logs (times and
+sizes, no text), with a host tier of 16 GiB a GPU unless said otherwise. *Lost* tokens were in the cache before and are computed again. Two
+replays that differ by 1% of the GPUs' pages can differ by a million lost tokens, so small differences mean nothing.
+
+| A busy day of agents and long chats | Old order | Idle retention, one hour | New order |
+|---|---|---|---|
+| lost tokens, mean of seven sizes of the GPUs' pages | 13.2M | 4.1M | 3.2M |
+| lost tokens, 165,084 pages | 11.05M | 3.12M | 2.29M |
+| chats above 100K tokens lost, 165,084 pages | 24 | 2 | 1 |
+| copied to host memory, 165,084 pages | 772 GB | 608 GB | 565 GB |
+| lost tokens, host tier of 6 GiB a GPU | 25.8M | 10.6M | 6.1M |
+| lost tokens, a log of several other days | 4.45M | 1.90M | 1.28M |
+
+Three quiet logs did not change. The simulator `tools/prefix_retention_sim.py` was used for a chat of 644,000 tokens that pauses for one or two hours
+beside a steady stream of short chats (four runs). With three questions a short chat, the old order computed 79.2M tokens again in all and the new one 0. Idle
+retention lost the long chat in all four runs, also with one question a short chat.
+
+What each part gives, lost tokens on the busy day with 165,084 pages:
+
+| Order | Lost |
+|---|---|
+| old order | 11.05M |
+| old order, but only copies inside the run that comes free are dropped | 13.31M |
+| tokens per idle second alone | 6.29M |
+| older copies first, then the old value | 4.89M |
+| older copies first, then tokens per idle second | 3.70M |
+| the same, and only copies inside the run | 2.80M |
+| **the same, and copies of chats that are on the GPUs second** | **2.29M** |
+
+**Rejected:**
+
+* **Idle retention** (`--prefix-host-retain`, a window in which a chat's newest copy is kept; it was never in a release). The new order is better in
+  every busy replay and needs no window to choose. A spill that found only retained copies was skipped, so a stream of short chats could keep a long one out.
+* **Least recently used first, behind the older copies**: 4.30M. With chats that never went on aged 16 times as fast: 2.84M. Both let a stream of short
+  chats push out a long one.
+* **A half-life of 600 s**: 5.57M. **Tokens per idle second squared**: 3.25M. **A chat's worth capped at 128K tokens**: 5.44M.
+* **Never write a copy while its chat is on the GPUs**: 3.97M.
+
+**Unproven:** the effect on a server's speed.
 
 ## Memory
 
