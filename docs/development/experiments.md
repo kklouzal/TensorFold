@@ -753,6 +753,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   its 12 rings, so 68 of the 80 SMs are free beside it; two kernels that each fill the GPU, like decoding beside a prompt, overlapped only by
   11%. Bound: 11 ms of a full chunk, 0.9%, and 5 to 6 ms at 879 and 1,436 rows, 1.5 to 2%. At 8,192 rows the GPUs run at their power limit, so less is likely.
   Limit set before: more than half of the router hidden on eight GPUs at each of these sizes, otherwise only from the size where it is.
+* **The gather of a chunk's window values beside the query's projection** (`Target._prompt_rows`). **Built, not yet measured on the GPUs**; same bits. The same for the
+  attention: the gathered KV projection takes 0.025, 0.03, 0.06 and 0.16 ms a layer at 879, 1,436, 3,500 and 8,192 rows, and the query's second projection, which needs only the
+  other gathered half, 1.32 ms at 8,192. Bound: 6.4 ms of a full chunk, 0.5%, and about 1 ms below 1,500 rows, where a fork and a join may cost as much as they hide. Same limit.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
