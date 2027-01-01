@@ -547,6 +547,7 @@ class SpecShape:
                 main, side = torch.cuda.current_stream(), target.shared_stream
                 side.wait_stream(main)
             with torch.cuda.stream(side):
+                target.join_draft_taps(state)
                 self.head.insert_context(owners, taps, step.positions, padding=(self.scratch, indices))
             # every verify row, in order (indices); captured shapes share one pool, so a frame's logits, read after later
             # frames run, live in its own buffer, as the packets and drafts do

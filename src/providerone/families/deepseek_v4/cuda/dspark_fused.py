@@ -4,13 +4,14 @@ Weights: every dense projection as exact 8-bit planes (``ds41_dense`` E8: the pu
 checkpoint fine-tuned off that grid is rounded to it, counted in ``Weights.inexact``), the experts as ``ds41_draft_experts``
 banks, the router gates padded to ``ds41_route``'s expert count with a bias of -inf.
 
-A stage: HC transition (``ds41_hc``: expand, the next mixes, the normalized collapse), attention (projections,
+A stage: HC transition (expand, the next mixes, the normalized collapse; ``ds41_hc``, or ``ds41_hc_quarter`` where the GPUs of
+a half share the residual, as in the target's decode steps), attention (projections,
 ``ds41_draft_attention``, output projections, cross-rank sum), HC transition, router and experts beside the shared
 expert, cross-rank sum. Every product is of FP16 activations and exact weights with FP32 sums, cut to FP16 between the
 kernels as in the target's layers. Drafts only decide which tokens the target verifies, never a token's value.
 
 Rows do not depend on the batch. Everything is enqueued on the current stream, the shared expert on a second one between a
-fork and a join (one stream order per head: the dense Scratch and the meeting counter are shared; the context rows have
+fork and a join (one stream order per head: the dense Scratch and the meeting counters are shared; the context rows have
 their own Scratch, so they may run beside other work of the target's), and is graph-capturable after ``prepare``.
 """
 
@@ -27,10 +28,11 @@ MAX_CONTEXT_ROWS = 1024      # context rows of one call (dense_rows passes; deco
 
 def prepare():
     from providerone.cuda.sm70 import (
-        ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_route,
+        ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_hc_quarter, ds41_route,
     )
 
-    for module in (ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_route):
+    for module in (ds41_dense, ds41_draft_attention, ds41_draft_context, ds41_draft_experts, ds41_hc, ds41_hc_quarter,
+                   ds41_route):
         module.prepare()
 
 
@@ -111,6 +113,30 @@ def gathered_norm(parts, weight):
     return out
 
 
+class WholeResidual:
+    """The FP32 residual ``hidden`` [rows, 4, 5120] of new rows like ``x`` on every GPU, with the last transition's mixes."""
+
+    def __init__(self, x, meeting):
+        self.hidden = torch.empty(x.shape[0], 4, dw.HIDDEN, dtype=torch.float32, device=x.device)
+        self.mix, self.meeting = None, meeting
+
+    def transition(self, y, norm, *next_mix):
+        """``ds41_hc.transition`` of this residual; the last one, without ``next_mix``, keeps the mixes that it solved."""
+        from providerone.cuda.sm70 import ds41_hc
+
+        x, following = ds41_hc.transition(self.hidden, y, self.mix, norm, self.meeting, *next_mix)
+        if next_mix:
+            self.mix = following
+        return x
+
+    def pre(self):
+        """FP32 [rows, 4]: the weights with which the last transition added the streams up. They are a sigmoid of logits of
+        their own, so the passes over the other mixes are not needed."""
+        from providerone.cuda.sm70 import ds41_hc
+
+        return ds41_hc.mixes(self.mix, iters=1)[0]
+
+
 class Forward:
     """The head's two device programs over its window ring [slots, 3, RING, 512] and window starts [slots]."""
 
@@ -174,26 +200,26 @@ class Forward:
         main.wait_stream(side)
         return self.comm.pending(routed, shared) or self.comm.sum_half_pair(routed, shared)
 
-    def stage(self, s, k, hidden, boundary, slots, anchors):
-        """One stage over the residual ``hidden`` [B * 5, 4, 5120], updated in place. ``boundary``: (y, mix), the previous
-        branch's output still to be added and its mixes' logits (None: a new residual of y); returns this stage's."""
-        from providerone.cuda.sm70 import ds41_hc
-
-        y, mix = boundary
+    def stage(self, s, k, residual, y, slots, anchors):
+        """One stage over ``residual`` (``WholeResidual`` or ``ds41_hc_quarter.Residual``): takes the previous branch's output
+        ``y``, still to be added, and returns its own."""
         for branch, norm in (("attn", s.attn_norm), ("ffn", s.ffn_norm)):
-            x, mix = ds41_hc.transition(hidden, y, mix, norm, self.meeting,
-                                        *(s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base")))
+            x = residual.transition(y, norm, *(s.hc[f"{branch}_{part}"] for part in ("fn", "scale", "base")))
             y = self._attention(s, k, x, slots, anchors) if branch == "attn" else self._experts(k, x)
-        return y, mix
+        return y
 
-    def draft_rows(self, x, slots, anchors):
-        """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16
-        input [B * 5, 5120], the final FP32 residual [B * 5, 4, 5120], its mixes' logits (``ds41_hc.mixes``))."""
-        from providerone.cuda.sm70 import ds41_hc
-
-        hidden = torch.empty(x.shape[0], 4, dw.HIDDEN, dtype=torch.float32, device=x.device)
-        boundary = x, None
+    def draft_rows(self, x, slots, anchors, shared=None):
+        """FP16 embeddings [B * 5, 5120] of the requests' rows at positions anchors[b] + j -> (the target head's FP16 input
+        [B * 5, 5120], what the confidences need of the residual: ``ds41_draft_tokens.Tokens.draft``'s operands by name).
+        ``shared``: the new residual that the GPUs of a half share (``Collectives.residual``); ``x`` is then this rank's FP32
+        part of the embeddings' cross-rank sum, which the first transition makes."""
+        residual = WholeResidual(x, self.meeting) if shared is None else shared
+        y = x if shared is None else self.comm.pending(x)
         for s, k in zip(self.w.stages, self.packed.stages):
-            boundary = self.stage(s, k, hidden, boundary, slots, anchors)
-        head, _ = ds41_hc.transition(hidden, *boundary, self.w.norm, self.meeting)
-        return head, hidden, boundary[1]
+            y = self.stage(s, k, residual, y, slots, anchors)
+        if shared is None:
+            return residual.transition(y, self.w.norm), {"residual": residual.hidden, "pre": residual.pre()}
+        from providerone.cuda.sm70 import ds41_hc_quarter
+
+        sums = torch.empty(x.shape[0], ds41_hc_quarter.QUADS, dtype=torch.float32, device=x.device)
+        return residual.transition(y, self.w.norm, probe=(self.w.confidence[0, :dw.HIDDEN], sums)), {"sums": sums}

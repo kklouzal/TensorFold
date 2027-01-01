@@ -6,7 +6,8 @@
 // score is the identity, or for a request with an inverse temperature s -> s * inverse + Gumbel(seed, position + 1 + j,
 // id): the noise the target's sampler draws there (device_sampling._uniform), here in FP32. Equal scores: the lowest id.
 // Optionally the drafts' confidence logits, w . cat(h_j, embed(token_{j - 1})) with h_j the pre-weighted sum of the
-// residual's four streams; every rank returns rank 0's.
+// residual's four streams, whose part of the product may come as partial sums of the launch that made h_j; every rank
+// returns rank 0's.
 //
 // A flagged request's drafts are verified against the law that drew them (ds41_reject), so that law is free: its scores may be
 // sharpened by a factor, and while its drafts are those of the text staged for it (a copy), the copy's next token gets a bonus.
@@ -114,12 +115,13 @@ __device__ __forceinline__ void lead(const Args& a, uint32_t generation) {
   const int lane = threadIdx.x & 31, b = threadIdx.x >> 5;
   const bool live = b < a.requests;
   const float2* const best = reinterpret_cast<const float2*>(a.best);
-  const float* const partial = a.best + int64_t(kWorkers) * kMaxRequests * 2;
+  const float* const partial = a.sums ? a.sums : a.best + int64_t(kWorkers) * kMaxRequests * 2;
+  const int chunks = a.sums ? kSums : kChunks;
   int64_t previous = live ? a.anchors[b] : 0;
   float tail[kBlock] = {};
   bool aborted = false;
   for (int step = 0; step < a.steps; ++step) {
-    if (live && a.residual) {
+    if (live && a.confidences) {
       const uint4 e = reinterpret_cast<const uint4*>(a.embed + previous * kRank)[lane];
       float sum = 0.f;
 #pragma unroll
@@ -165,13 +167,13 @@ __device__ __forceinline__ void lead(const Args& a, uint32_t generation) {
     }
     if (__syncthreads_or(aborted)) return;
   }
-  if (live && a.residual) {
+  if (live && a.confidences) {
     float parts[kBlock][kChunks / 32];
 #pragma unroll
     for (int j = 0; j < kBlock; ++j)
 #pragma unroll
       for (int i = 0; i < kChunks / 32; ++i)
-        parts[j][i] = j < a.steps ? __ldcg(partial + int64_t(b * kBlock + j) * kChunks + i * 32 + lane) : 0.f;
+        parts[j][i] = j < a.steps && i * 32 + lane < chunks ? __ldcg(partial + int64_t(b * kBlock + j) * chunks + i * 32 + lane) : 0.f;
     float value[kBlock + 1] = {};
 #pragma unroll
     for (int j = 0; j < kBlock; ++j) {

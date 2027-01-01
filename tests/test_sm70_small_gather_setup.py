@@ -45,12 +45,13 @@ def test_bulk_mailbox_bytes_at_the_default_on_the_v100_cube_mesh():
 
 
 def test_hier128_mailbox_bytes_at_64_rows_on_eight_ranks():
-    # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, and the 16-byte state.
-    assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == 2 * 7 * 2816 * 128 + 16
+    # 64 rows x 22 line pairs of 60 columns: slots of 2816 lines, 2 x (4 + 1 + 4 / 2) of them, 3 x 4 x 64 lines of a row each
+    # (two parities of logits, one of gates), and the 24-byte state.
+    assert small_gather.hier128_mailbox_bytes(8, 64, 5120) == (2 * 7 * 2816 + 3 * 4 * 64) * 128 + 24
     # FP16 parts take half the lines: 320 rows want the slots of 160 FP32 ones, 128 rows those of these 64, 1 row 24 lines.
     assert small_gather.hier128_mailbox_bytes(8, 64, 5120, 320) == small_gather.hier128_mailbox_bytes(8, 160, 5120)
     assert small_gather.hier128_mailbox_bytes(8, 64, 5120, 128) == small_gather.hier128_mailbox_bytes(8, 64, 5120)
-    assert small_gather.hier128_mailbox_bytes(8, 1, 5120, 3) == 2 * 7 * 72 * 128 + 16
+    assert small_gather.hier128_mailbox_bytes(8, 1, 5120, 3) == (2 * 7 * 72 + 3 * 4 * 1) * 128 + 24
 
 
 def test_gather128_mailbox_bytes_at_the_decode_indexers_capacity():

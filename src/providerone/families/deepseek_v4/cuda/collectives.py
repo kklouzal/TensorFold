@@ -116,8 +116,9 @@ EXPERT_SCALE = 1 / 8
 
 
 class PendingSum:
-    """A cross-rank FP16 sum of [rows, dims] over 128-byte lines that the next HC transition's launch makes
-    (``ds41_hc.transition``), or ``now`` does. It keeps the operands until then. Every rank does the same with it."""
+    """A cross-rank sum of [rows, dims] over 128-byte lines that the next HC transition's launch makes: rounded to FP16 in
+    ``ds41_hc.transition`` and in ``now``, as FP32 in ``ds41_hc_quarter.Residual.transition``. It keeps the operands until
+    then. Every rank does the same with it."""
 
     def __init__(self, world, send, *more):
         self.world, self.operands = world, (send, *more)
@@ -167,6 +168,7 @@ class Collectives:
         # capture, so replays keep it). The same code on every rank: every rank selects alike.
         self.ll_max = ETP1_LL_MAX if etp == 1 else LL_MAX
         self.hier_max = HIER_MAX if etp == 4 else self.ll_max    # per ETP; HIER_MAX in a row menu's frames
+        self.residuals = None                                    # ``share_residuals``
         lib = getattr(world, "lib", None)
         if lib is not None:      # ncclAllReduce typed once (not per call: ~80 sums per prompt forward)
             import ctypes
@@ -318,6 +320,24 @@ class Collectives:
         if not self.reduce or self.world.small_gather.hier128_units(rows, dims) == 0:
             return None
         return PendingSum(self.world, partial, *more)
+
+    def share_residuals(self, device) -> None:
+        """Before any capture: ``residual`` may from now on give a step a residual that the GPUs of a half share. What such
+        residuals have in common lies on ``device``, once for this communicator and the one stream order of its calls."""
+        from providerone.cuda.sm70.ds41_hc_quarter import State
+
+        self.residuals = State(device)
+
+    def residual(self, rows: int, dims: int):
+        """The new residual (``ds41_hc_quarter.Residual``) of a step of ``rows`` rows that the GPUs of a half share, a
+        quarter of the columns each. None without ``share_residuals``, above 64 rows or where 128-byte lines do not take the
+        rows: every GPU then keeps the whole residual. Where it is not None, every ``pending`` sum of the step's rows is a
+        ``PendingSum``."""
+        from providerone.cuda.sm70.ds41_hc_quarter import HIDDEN, MAX_TOKENS, Residual
+
+        if self.residuals is None or rows > MAX_TOKENS or dims != HIDDEN or not self.sums_terms(rows, dims):
+            return None
+        return Residual(rows, self.residuals)
 
     def exact_sum_half(self, rows: torch.Tensor) -> torch.Tensor:
         """Sum of FP16 [rows, dims] partials to which at most one rank contributes each nonzero element (exact in

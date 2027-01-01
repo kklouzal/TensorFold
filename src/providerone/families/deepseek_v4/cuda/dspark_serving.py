@@ -123,7 +123,7 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                    for tensor in (weights.markov_head, weights.markov_embed))):
         raise ValueError("DSpark weights must match the loaded V4.1 target and this rank's head")
     head = DSparkHead(weights, slots=engine.slots, comm=engine.coll, device=target.device,
-                      vocab_first=vocab_first, target_embed=target.embed)
+                      vocab_first=vocab_first, target=target)
     rows = max(depth for _, depth, _, _ in shapes) + 1
     spec = Speculation(target, max(MAX_ROWS, rows))
     copies = StagedCopies.empty(engine.slots, target.device) if rows > dw.BLOCK + 1 else None

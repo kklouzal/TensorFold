@@ -179,7 +179,7 @@ def _fake_target(monkeypatch, layers=5, engram=(2,)):
     t.compressed_rope, t.window_rope, t.native_hc = "compressed", "window", False
     t.attention = lambda ly, x, step, table, shared, shard: (log.append(("attention", ly.index, table)), x * (1 + ly.index / 9) + 1)[1]
     t.moe = lambda ly, x, image, shard, rows: (log.append(("moe", ly.index)), x * 0.5 - ly.index / 3)[1]
-    t.engram_layer = lambda ly, hidden, hashes, valid, shard, part: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
+    t.engram_layer = lambda ly, hidden, hashes, valid, shared, shard: (log.append(("engram", ly.index)), hidden * 1.01 + 0.5)[1]
     return t, log
 
 
@@ -189,7 +189,7 @@ def _run(t, stops):
     pre = torch.zeros(6, 4, dtype=torch.float64)
     pre[:, 0] = 1
     st = {"step": None, "hashes": None, "hidden": hidden, "pre": (pre,), "shared": {"topk": None}, "mix": None,
-          "half": None, "next": 0, "result": None,
+          "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [6] * len(t.w.layers)}
     for stop in stops:
         t.layers(st, stop)
@@ -222,7 +222,7 @@ def test_marks_time_each_unit(monkeypatch):
 
     monkeypatch.setattr(torch.cuda, "Event", Event)
     st = {"step": None, "hashes": None, "hidden": torch.ones(2, 4, 8), "pre": torch.ones(2, 4), "shared": {},
-          "mix": None, "half": None, "next": 0, "result": None,
+          "mix": None, "half": None, "next": 0, "result": None, "residual": None,
           "valid": None, "image": None, "shard": None, "after": None, "rows": [2] * 2}
     marks = []
     t.layers(st, 1, marks)
@@ -348,13 +348,13 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
     t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
     t.scratch = object()
-    t.c = SimpleNamespace(gather=lambda x: x, world=object())
+    t.c = SimpleNamespace(gather_rank_major=lambda x: x[None], world=object())
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
     hidden = torch.zeros(shard.rows, 4, h)
     ly = SimpleNamespace(index=1, engram_wkv=None, engram_q=None, engram_k=None)
-    t.engram_layer(ly, hidden, hashes, step.valid, shard)
+    t.engram_layer(ly, hidden, hashes, step.valid, {}, shard)
     rows = torch.arange(shard.first, shard.first + shard.rows)
     assert seen["hidden"] == (shard.rows, 4, h)
     assert torch.equal(seen["projected"][:, 0], rows.half())
@@ -414,7 +414,7 @@ def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monke
 
     def gather(part):
         launch("gather", part_name[0])
-        return part
+        return part[None]
 
     def gate(hidden, projected, q, k, valid, inplace=False):
         gated.append(projected.clone())
@@ -425,26 +425,26 @@ def test_engram_rows_ahead_are_the_layers_own_and_ordered_before_every_use(monke
     monkeypatch.setattr(kengram, "apply_engram_gate", gate)
     t = object.__new__(T.Target)
     t.g, t.engram, t.shared_stream = SimpleNamespace(engram_layers=(1, 14)), Engram(), side
-    t.c = SimpleNamespace(gather=gather, world=object())
+    t.c = SimpleNamespace(gather_rank_major=gather, world=object())
     t.engram_rows = torch.empty(127, 6, dtype=torch.float16)
     t.engram_projections = {1: project(1, "part1"), 14: project(14, "part14")}
     t._linear = lambda x, group: group(x)[0]
     hashes, hidden = torch.arange(rows * 48).view(rows, 2, 24), torch.zeros(rows, 4, 4)
 
     def forward(ahead):
-        parts = {}
+        shared = {"engram": (hashes, {})} if ahead else {}
         launch("hash", writes="hashes")
         for i in range(16):
             if i in (1, 14):
                 part_name[:] = [f"part{i}"]
                 ly = SimpleNamespace(index=i, engram_wkv=t.engram_projections[i], engram_q=None, engram_k=None)
-                t.engram_layer(ly, hidden, hashes, None, None, parts.pop(i) if ahead else None)
+                t.engram_layer(ly, hidden, hashes, None, shared)
             if ahead:
-                t._engram_ahead(i, hashes, parts)
+                t._engram_ahead(i, *shared["engram"])
             launch(f"attention{i}")
             side.wait_stream(main)      # moe's fork and join
             main.wait_stream(side)
-        assert not parts
+        assert not ahead or not shared["engram"][1]
 
     part_name = []
     forward(False)
@@ -488,7 +488,7 @@ def test_engram_rows_are_ahead_only_in_the_graphs_frames_that_fork_every_moe(mon
             pass
 
     t.hash_state = Hashes()
-    t.embed = lambda ids, transition: torch.zeros(len(ids), 2, dtype=torch.float16)
+    t.embed = lambda ids: torch.zeros(len(ids), 2, dtype=torch.float16)
     spec = SimpleNamespace(validate_step=lambda *_: None, snapshot_hash=lambda *_: None) if frame == "verify" else None
     rows = torch.arange(tokens)
     step = T.Step(ids=rows, positions=rows, valid=rows >= 0, token_req=rows.int(), qsl=rows.int(), qsl_cpu=[],
@@ -626,7 +626,7 @@ def _timeline_decoder(monkeypatch, unit_ms, round_ms=20.0, units=8, warm_rows=25
 class _Stream:
     def __init__(self, sid, rows, count, clock):
         self.sid, self.slot, self.prompt, self.count, self.bounds, self.clock = sid, sid, [1] * rows, count, [], clock
-        self.whole = ()
+        self.whole, self.cached = (), 0
         self.pos, self.head, self.vision, self.background, self.probabilities = 0, None, None, False, None
         self.prefill_s, self.keep_end, self.on_fill, self.forced = 0.0, False, None, None
         self.constraint = self.history = self.sampling = None
@@ -722,6 +722,25 @@ def test_a_cancelled_one_row_prompt_does_not_supply_run_ahead_tokens(monkeypatch
 
     _serve(d, [])
     assert decoding.out == [7] * decoding.count and cancelled.out == []
+
+
+def test_a_chunk_behind_one_that_left_rows_out_says_so(monkeypatch):
+    from providerone.families.deepseek_v4.cuda import engine as E
+
+    d, clock = _timeline_decoder(monkeypatch, lambda rows: 1.0)
+    step, seen = d.e.step, []
+
+    def chunk(entries, ids, logits_rows, flags=0, *, sample=None, after=None):
+        if not flags & E.F_COMPACT:
+            seen.append((entries[0][1], after, bool(flags & E.F_GAP)))
+        return step(entries, ids, logits_rows, flags, after=after)
+
+    d.e.step = chunk
+    s = _Stream(0, 2300, 1, clock)
+    s.pos = s.cached = 300                                    # resumed: whole rings
+    s.bounds, s.whole = [800, 1300, 1700], (1300,)            # the state serves at 1,300 and at the end
+    _serve(d, [s])
+    assert seen == [(300, 500, False), (800, 0, True), (1300, 600, False), (1700, 0, True)]
 
 
 def test_a_prompt_reports_its_whole_gpu_time_and_wall_span_when_its_first_token_is_taken(monkeypatch):
@@ -829,12 +848,12 @@ def test_the_warm_up_cost_sample_is_not_the_first_prompt_forward(monkeypatch):
     4096-row chunks were planned from in a session without short prompts), it cut unit 0 and unit 1 alone and then,
     the chunk's progress scaled by their inflated predictions, ran every other unit in one group: 1.0-1.4 s decode
     gaps at C24 4K (fin-h2, i5-h2). The sample is timed on a second identical chunk."""
-    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_index_scan, ds41_index_scores,
+    from providerone.cuda.sm70 import (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores,
                                       ds41_lattice_moe, ds41_pool_scores, ds41_route, ds41_sparse_attention,
                                       onecat_ds41)
     from providerone.families.deepseek_v4.cuda import engine as E
     from providerone.families.deepseek_v4.cuda.kernels import attention_ops
-    for module in (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
+    for module in (ds41_gate, ds41_hc, ds41_hc_prompt, ds41_hc_quarter, ds41_index_scan, ds41_index_scores, ds41_lattice_moe,
                    ds41_pool_scores, ds41_route, ds41_sparse_attention, onecat_ds41):
         monkeypatch.setattr(module, "prepare", lambda: None)
     monkeypatch.setattr(attention_ops, "warm_rank_in_blocks", lambda device: None)

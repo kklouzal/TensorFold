@@ -24,7 +24,7 @@ T* data(const Tensor& t, const torch::Device& device, at::ScalarType type, at::I
 // boxes, abort: the communicator's line mailboxes and abort flag (SmallGather::lines_boxes, abort_flag).
 void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const Tensor& anchors,
            const std::optional<Tensor>& seeds, const std::optional<Tensor>& inverse, const std::optional<Tensor>& positions,
-           Tensor tokens, const std::optional<Tensor>& residual, const std::optional<Tensor>& pre,
+           Tensor tokens, const std::optional<Tensor>& residual, const std::optional<Tensor>& pre, const std::optional<Tensor>& sums,
            const std::optional<Tensor>& confidence, std::optional<Tensor> confidences, Tensor scratch, Tensor words,
            const std::vector<int64_t>& boxes, int64_t abort, int64_t first, int64_t rank,
            std::optional<Tensor> scores, std::optional<Tensor> steady, const std::optional<Tensor>& flags,
@@ -58,11 +58,15 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
   }
   a.tokens = tokens.data_ptr<int64_t>();
   a.token_stride = tokens.stride(0);
-  TORCH_CHECK(residual.has_value() == pre.has_value() && residual.has_value() == confidence.has_value() &&
-                  residual.has_value() == confidences.has_value(), "draft tokens: the confidence operands come together");
+  TORCH_CHECK(residual.has_value() == pre.has_value() && !(residual && sums) &&
+                  (residual || sums) == confidence.has_value() && confidence.has_value() == confidences.has_value(),
+              "draft tokens: the confidence operands come together, the residual with its weights or the sums");
   if (residual) {
     a.residual = data<const float>(*residual, device, at::kFloat, {requests * kBlock, kStreams, kHidden}, "residual");
     a.pre = data<const float>(*pre, device, at::kFloat, {requests * kBlock, kStreams}, "pre");
+  }
+  if (sums) a.sums = data<const float>(*sums, device, at::kFloat, {requests * kBlock, kSums}, "sums");
+  if (confidence) {
     a.confidence = data<const float>(*confidence, device, at::kFloat, {1, kHidden + kRank}, "confidence weights");
     a.confidences = data<float>(*confidences, device, at::kFloat, {requests, steps}, "confidences");
   }
@@ -82,7 +86,7 @@ void draft(const Tensor& base, const Tensor& weight, const Tensor& embed, const 
     a.bonus = static_cast<float>(bonus);
   }
   if (steady) {
-    TORCH_CHECK(residual.has_value(), "draft tokens: steady confidences are confidences");
+    TORCH_CHECK(confidence.has_value(), "draft tokens: steady confidences are confidences");
     a.steady = data<float>(*steady, device, at::kFloat, {requests, steps}, "steady confidences");
   }
   a.best = data<float>(scratch, device, at::kFloat, {kScratchFloats}, "scratch");

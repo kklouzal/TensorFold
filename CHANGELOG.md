@@ -35,6 +35,10 @@ Newest first within each part.
   is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
   100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
   [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
+- **DeepSeek-V4.1 on V100: the first token comes 25 to 96 ms sooner after about 1,000 or more new tokens.** The last 20 layers compute at most 640
+  of a prompt's rows and leave out those that reach the reply only over several layers. 1,045 new tokens 248 to 223 ms, 2,400 new tokens 390 to
+  323 ms, 8,300 new tokens 925 to 852 ms (behind a 20K chat); 800 new tokens 10 ms less, 450 the same. Replies change a little; on 365,696 tokens of
+  known texts the loss changed by +0.0001 nats a token (95% interval 0.0000 to +0.0003). [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
@@ -44,6 +48,9 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: replies are about 0.8% faster again.** The attention over stored keys takes their values out of a few constants instead of a table in shared memory, and no
   longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
   the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: replies are 5 to 8% faster with two or more streams.** The four linked GPUs of a half share the running state between the layers of a reply's steps: each keeps and
+  updates a quarter of it, where each did all of that work before. A round takes 5.2% less time with two streams, 7.9% with four, 6.6% with eight; with one 0.9%, which is within the noise. The last bits of the results
+  change; on 134,000 tokens of known texts the loss does not (+0.0005 nats a token, 95% range -0.0003 to +0.0012). [Measurements](docs/development/experiments.md#cross-gpu-sums-and-transitions)
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.
@@ -54,7 +61,7 @@ Newest first within each part.
   instead of every value by itself. And the step that carries a prompt's rows from one layer to the next takes 42 to 49% less: eight rows share one read of its weights.
   Each is about 4% of a long prompt, bit for bit as before. The shared expert's first two products run as one, about 1% more; its last bits change at some sizes, without
   a loss on 874,000 tokens of known texts.
-- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
+- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 112 new prompt tokens uses the kernels of the replies, and the
   turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
 - **DeepSeek-V4.1 on V100: prompts of more than 80 new tokens take 3 to 4% less GPU time.** The sums of their layers now cross the links between the GPUs in FP16, half
   the bytes; before, in FP32, rounded to FP16 at the end. At ETP2 and ETP1 this starts at 65 rows. The experts' sums are sent divided by 8, so that they stay well

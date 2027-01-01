@@ -60,7 +60,7 @@ branch names.
 | verify the drafter's second choices too | ruled out | [Drafter](#drafter-and-draft-depth) |
 | copy from the longest earlier match, or behind shorter ones | rejected | [Drafter](#drafter-and-draft-depth) |
 | draft at 13 to 16 streams | not adopted | [Drafter](#drafter-and-draft-depth) |
-| run fewer prompt rows through layers 20 to 39 | rejected (quality) | [Prompts](#scheduling-and-prompts) |
+| run fewer prompt rows through layers 20 to 39 | 128 to 512 rows rejected (quality); at most 640 rows adopted | [Prompts](#scheduling-and-prompts) |
 | launch the next prompt group before the verify is collected | rejected | [Prompts](#scheduling-and-prompts) |
 | load all kernel modules at startup | rejected | [Cache](#l2-cache-and-code-placement) |
 
@@ -123,6 +123,50 @@ parts.
   and the loss of known texts. Considered and left out: FP32 on the hop between the halves (1.4 times instead of 1.8, but 70, 107 and 150 us in the model).
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
+
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Adopted** (2027-01-01) for decode and verify
+  steps of up to 64 rows. The largest single gain of a decode round since the one-launch stages.
+  * *In one server, three copies of each form by turns* (time of a round, standard errors in brackets; tokens a second follow):
+
+    | Streams | 1 | 2 | 4 | 8 |
+    |---|---|---|---|---|
+    | round | -0.9% (0.5) | -5.2% (0.4) | -7.9% (0.1) | -6.6% (0.1) |
+    | tokens a second | +1.1% (2.1) | +5.0% (1.2) | +8.5% (0.8) | +6.9% (0.6) |
+
+    By rows: 3 and 5 rows 0, 6 -1.7 to -2.0%, 8 -4%, 12, 16 and 24 -8 to -9%, 32 -5%. The gain is larger than the single launches had promised from 8 rows on and smaller below.
+  * *Loss* on 133,884 tokens of known texts in rounds of 32, 12 and 6 rows: +0.0005 nats a token [-0.0003, +0.0012], the first 64 tokens +0.0013 [+0.0001, +0.0026] (limits +0.002 and +0.010).
+  * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
+    launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
+    A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
+    none of these numbers: in a server's rounds it adds 361, 546 and 798 us to the 85 transitions together at 1, 4 and 8 streams.
+  * *The form.* After the second hop each GPU has the sum of its own 1,280 columns. It updates these at once, and the third hop carries the collapsed columns and their squares
+    in place of the sum: same lines, same bytes. Every GPU then only normalizes the whole row. A quarter of the residual, a quarter of the matrix. The dot products and the
+    residual's squares become four partial sums, a 128-byte line a row, which the next transition adds up before it solves its mixes.
+  * *The kernel, measured* (eight V100s, 2026-12-31, the two forms and a copy of each by turns in CUDA graphs, each launch behind reads that leave the L2 cache cold, mean of two
+    kinds of operands; standard errors at most 0.05 us):
+
+    | Rows | 1 | 3 | 6 | 8 | 12 | 16 | 24 | 32 |
+    |---|---|---|---|---|---|---|---|---|
+    | whole residual, us | 17.4 | 19.3 | 23.3 | 25.9 | 30.6 | 36.3 | 45.9 | 53.2 |
+    | shared, us less | 1.07 | 2.52 | 5.23 | 7.01 | 8.30 | 10.61 | 13.03 | 10.95 |
+
+    Where one GPU of a half starts late it is 3.0, 4.5 and 9.1 us less at 3, 6 and 16 rows. The rule, fixed before the run, asked for 1.5 us at 6 and at 16 rows and no count that loses 0.2.
+    Another order of the sum's loads in the whole form saved 1.8 us at 1 row and 1.7 to 3.0 at 3 to 24 in the same run: more than the shared form at 1 row, less at all others. In whole
+    rounds that order then lost at 4 streams and was rejected (above), so these single launches do not decide for the shared form either. The shared form with that order: not tried.
+  * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. After 41 transitions on the GPUs the normalized rows are as near to FP64 as with whole residuals (rms error 2.9e-4, the
+    rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change.
+  * *Who else read whole residual rows.* Two Engram layers' gates: now part of the transition before the layer, with one more exchange inside it (a line a row: the four streams' dot products and squares) in
+    place of five launches. The draft taps of the last three layers: each GPU writes its columns in the transition, and one launch beside the head gathers all three. The drafter's confidences, a
+    product with its last collapse: summed in its last transition, 22 partial sums a row. Router, query and heads read the normalized row. Nothing of a residual outlives a round.
+  * *A transition waits for the lines of the one before it*, so a chain with a missing launch, or with another number of rows, would wait forever. The wrapper refuses both where the launches are made, and a step
+    with a shared residual runs without a pause. Prompt chunks may pause between two layer halves and keep whole residuals; so do steps of more than 64 rows and ETP1 and ETP2.
+  * *On eight emulated GPUs* (a CPU runs the kernel sources as they are, launches start apart, GPUs run at different speeds): chains of seven transitions with an Engram layer, draft taps and a probe.
+    With equal speeds 1 to 64 rows passed. With unequal ones a fault showed: a GPU reads its own line of gate sums in the launch that writes it, and saw the line's flag before its numbers, so one GPU's
+    gate was wrong and every later row with it (6 rows: 97 wrong results). That line's flag now follows by a release, as in the GPU's own stage-3 lines. Since then, at unequal speeds: the same bits on every
+    GPU at 17 row counts from 1 to 64 (31, 32, 63 and 64 among them), and where one GPU leaves out a launch (seven cases) every wait ends by the abort.
+  * *With the Engram rows made ahead* (`ENGRAM_AHEAD_ROWS`, adopted the same day): steps of 3 to 6 and from 24 rows on hand the projection that an earlier layer made to the gather before the transition; the
+    others look up and project there. The row counts come from rounds with whole residuals. Not yet measured with a shared one.
+  * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them.
 
 ### Did not work
 
@@ -668,6 +712,26 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+  By prompt size the same run says more. 512 rows: +0.0021 [+0.0007, +0.0035] at prompts of 1,000 to 3,000 tokens, -0.0003 [-0.0014, +0.0008]
+  at 3,000 to 9,000. 1,024 rows: +0.0009 [-0.0002, +0.0020] and +0.0003. That is 15,500 and 22,700 tokens, too few to judge a size alone.
+* **A shorter halo, judged by prompt size** (`99fffee1` and the next commit; `HALO_STEP`, `HALO_MOST` in `target.py`). **Adopted:** at most 640 rows
+  (2027-01-01); output changes a little. Most of the rows that layers 20 to 39 run serve windows of windows: a row reads 127 rows back in each layer,
+  so what a row 640 before the end had after layer 20 reaches the last row over six layers' windows at least. All rows stay in the compressed KV,
+  which every one of these layers reads. Known text after prompts in one engine, 314,624, 365,696 and 391,424 tokens in the three arms, loss against the exact number of rows in nats a token
+  (95% intervals; limits set before the run: +0.002, first 64 tokens +0.010):
+
+  | rows kept in layers 20 to 39 | all | first 64 tokens | 330 to 1,150 rows | 1,160 to 3,000 | 3,000 to 9,000 | more than 9,000 | later turns of a chat | verdict |
+  |---|---|---|---|---|---|---|---|---|
+  | at most 1,024 rows | -0.0001 [-0.0002, +0.0001] | -0.0004 [-0.0009, +0.0000] | same rows | -0.0001 [-0.0004, +0.0001] | -0.0001 [-0.0004, +0.0003] | -0.0001 [-0.0004, +0.0002] | +0.0000 [-0.0002, +0.0003] | holds |
+  | at most 640 rows | +0.0001 [-0.0000, +0.0003] | +0.0006 [+0.0002, +0.0010] | +0.0004 [+0.0001, +0.0008] | +0.0000 [-0.0003, +0.0003] | +0.0000 [-0.0003, +0.0004] | -0.0000 [-0.0004, +0.0004] | +0.0002 [-0.0000, +0.0005] | holds |
+  | 128 + 24 rows a layer | +0.0012 [+0.0010, +0.0014] | +0.0029 [+0.0023, +0.0035] | +0.0011 [+0.0008, +0.0015] | +0.0010 [+0.0006, +0.0014] | +0.0013 [+0.0009, +0.0018] | +0.0010 [+0.0006, +0.0015] | +0.0016 [+0.0012, +0.0020] | fails |
+
+  Change of that difference with each turn of a chat: at most 1,024 rows +0.00004 [-0.00013, +0.00023], at most 640 rows +0.00001 [-0.00014,
+  +0.00017], 128 + 24 rows a layer +0.00010 [-0.00020, +0.00037]. First token of new rows behind a 20K chat, prompt by prompt in one server, ms, exact
+  / at most 1,024 rows / at most 640 rows: 450 rows 176 / 177 / 176, 800 rows 218 / 220 / 208, 1,045 rows 248 / 251 / 223, 1,500 rows 300 / 277 / 254,
+  2,400 rows 390 / 344 / 323, 4,000 rows 519 / 467 / 443, 8,300 rows 925 / 872 / 852, 16,000 rows 1458 / 1385 / 1349. Mean gain over 1,045 to 16,000
+  rows: at most 1,024 rows 38.1 ms (standard error 1.9), at most 640 rows 64.0 ms (standard error 2.5).
+
 * **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
   of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
@@ -702,9 +766,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
-* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in
-  `target.py`). **Adopted** (2026-12-31). Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real
-  weights, us a layer, one block a token and the native turn / split:
+* **The decode rows' attention for 65 to 112 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX` in `target.py`). **Adopted** (2026-12-31; until 2027-01-01 up to 127).
+  Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real weights, us a layer, one block a token
+  and the native turn / split:
 
   | rows | 65 | 80 | 96 | 127 | 160 | 240 | 320 |
   |---|---|---|---|---|---|---|---|
@@ -714,6 +778,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   In a server, switched from prompt to prompt: the first token of 66 to 127 new tokens comes 2.2 ms (0.2) sooner, no size later. Last bits
   change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
   the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
+  * **One limit of 112 for all layers** (2027-01-01), after the split kernels had got faster. One V100, a prompt step on real operands behind 60,000 tokens, whole attention calls with their dense
+    products, by turns. The split form saves a step 1.5 ms at 65 rows, 1.1 at 80, 1.0 at 96, 0.34 at 112, and loses 0.15 at 127, 0.7 at 160, 1.4 at 200 (40 layers). Layers 0 and 1 alone
+    would gain 7 to 13 us more with a limit of 128, which is not worth a limit of their own.
 * **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
   rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
   256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,

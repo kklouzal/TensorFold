@@ -91,10 +91,11 @@ def install_wrappers():
     from providerone.families.deepseek_v4.cuda.kernels import (mu_packed, quant_rope, mhc, mhc_fused, router,
                                                               mu_state, norm, engram as kengram, attention_ops)
     from providerone.cuda.sm70 import (onecat_ds41, ds41_dense, ds41_decode_moe, ds41_experts, ds41_hc,
-                                      ds41_lattice_moe, ds41_query, ds41_route)
+                                      ds41_hc_quarter, ds41_lattice_moe, ds41_query, ds41_route)
     for name, label in [("begin", "begin"), ("end", "head"), ("attention", "attn"), ("_compress", "compress"),
                         ("_select", "indexer"), ("_attend", "attn.core"), ("moe", "moe"),
-                        ("engram_layer", "engram"), ("embed", "embed"), ("_norm", "norm"), ("_linear", "linear")]:
+                        ("engram_layer", "engram"), ("engram_rows_of", "engram"), ("_engram_ahead", "engram"),
+                        ("embed", "embed"), ("embed_terms", "embed"), ("_norm", "norm"), ("_linear", "linear")]:
         _wrap(T.Target, name, label)
     for name, label in [("insert_rows", "kv_insert"), ("insert_ring", "ring_insert"),
                         ("select_positions", "idx.select"), ("index_scores", "idx.scores"), ("_topk", "idx.topk"),
@@ -109,6 +110,8 @@ def install_wrappers():
     _wrap(mhc_fused, "hc_transition", "hc")
     for name in ("transition", "mixes"):
         _wrap(ds41_hc, name, "hc")
+    _wrap(ds41_hc_quarter.Residual, "transition", "hc")
+    _wrap(ds41_hc_quarter, "joined", "hc")
     _wrap(ds41_query.QueryRows, "__call__", "attn.query")
     _wrap(ds41_route, "route", "router.proj")
     _wrap(router, "route_topk", "router.topk")

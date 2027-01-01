@@ -675,6 +675,13 @@ GPUs.
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
   (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
+- **Shared residual.** At ETP4 the same four GPUs also share the residual of every step of up to 64 rows: each keeps, updates and
+  multiplies a quarter of its columns. The sum of a layer half goes straight into the update, in FP32, and the links carry the finished
+  next row in place of the sum (`ds41_hc_quarter`). Results differ in their last bits from whole residuals on every GPU, which prompts and
+  ETP1 and ETP2 keep. On eight GPUs 41 such updates end as near to 64-bit arithmetic as before in the rows that the layers read (error
+  2.9e-4) and nearer in the residual (5e-7 instead of 2.1e-4). One update takes 2.5, 5.2, 10.6 and 10.9 us less at 3, 6, 16 and 32 rows
+  (about 88 a round). A round is 0.9, 5.2, 7.9 and 6.6% shorter with 1, 2, 4 and 8 streams; the model's loss stays (+0.0005 nats a token, 95% range
+  -0.0003 to +0.0012).
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to
@@ -698,7 +705,7 @@ GPUs.
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. A prompt that arrives beside
   replies has its first group launched before their next round, unless another prompt's group just ran; there is one group at most
   between two rounds.
-- **The last 20 layers** run only the rows that a later forward reads
+- **The last 20 layers** run only the last rows before a position that a later forward continues from: 640 to layer 35 and 509 in the last four
   ([prompt rows](../records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - **Split by rows.** From 576 rows on each GPU takes an eighth of the rows. The ranks exchange expert numbers and probabilities
   before each one translates them to its own experts, for text and for images.
@@ -707,7 +714,7 @@ GPUs.
   exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48 rows high, by the rows of the
   chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
-  step of up to 127 rows (80 in layers 0 and 1, which read the window alone), such as a short message behind a chat, spreads each
+  step of up to 112 rows, such as a short message behind a chat, spreads each
   token over several blocks and turns the output in the same launch, as decode rows do; a step of more rows gives each token one
   block and turns the output in a launch of its own. The first text chunk of a new chat is an exception if it has 9 to 1,023 tokens:
   its attention reads other formats.
