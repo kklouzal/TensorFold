@@ -306,7 +306,7 @@ def test_shards_cover_every_row_once_and_none_is_empty(tokens):
     covered = [i for s in shards for i in range(s.first, s.first + s.rows)]
     assert covered == list(range(tokens))
     send = shards[0].send(2, "cpu")
-    assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float32 and not send[tokens:].any()
+    assert send.shape == (8 * shards[0].size, 2) and send.dtype == torch.float16 and not send[tokens:].any()
 
 
 def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():

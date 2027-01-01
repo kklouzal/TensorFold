@@ -178,8 +178,8 @@ def test_experts_are_deterministic_and_ignore_dropped_routes(lat, gate_kind, dow
         assert torch.equal(bits(got), bits(run()))
         assert torch.equal(bits(got), bits(run(torch.where(p == 0, (ids + 5) % experts, ids).to(torch.int32))))
         if inter == 576:
-            send = run(fp32_sp_rows=(m + 7) // 8 * 8)
-            assert torch.equal(send[:m].half(), got) and not send[m:].any()
+            wide = run(fp32=True)
+            assert wide.dtype == torch.float32 and torch.equal(wide.half(), got) and not torch.equal(wide, got.float())
 
 
 @pytest.mark.parametrize("kind", [16, 17, 29])

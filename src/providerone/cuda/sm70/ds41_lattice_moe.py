@@ -141,14 +141,13 @@ def check_banks(gate_up=(), down=()):
         raise RuntimeError("DeepSeek-V4.1 lattice prefill experts: a weight overflowed FP16")
 
 
-def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, tables, *, fp32_sp_rows=None):
+def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, tables, *, fp32=False):
     """Routed experts for FP16 x [M, 5120], top-6 local ids/probabilities -> FP16 [M, 5120] (see the module docstring).
-    ``fp32_sp_rows`` (ETP4): instead the FP32 rows of a reduce-scatter send buffer of that many rows, zero from M on."""
+    ``fp32`` (ETP4, up to 8,192 rows): the FP32 sums of the routes unrounded."""
     tokens = x.shape[0]
     experts_n, inter = gate.shape[0], gate.shape[1]
-    if fp32_sp_rows is not None and (inter != ROWS or not MIN_TOKENS <= tokens <= 8192
-                                     or type(fp32_sp_rows) is not int or fp32_sp_rows != (tokens + 7) // 8 * 8):
-        raise ValueError("a padded FP32 SP output requires the ETP4 grouped prefill path")
+    if fp32 and (inter != ROWS or not MIN_TOKENS <= tokens <= 8192):
+        raise ValueError("FP32 rows require the ETP4 grouped prefill path")
     if gate_type not in BLOCK or down_type not in BLOCK:
         raise ValueError("V4.1 lattice prefill experts require IQ2_XXS/IQ2_XS/IQ1_M carriers")
     if x.shape[1] != HIDDEN or ids.shape != (tokens, TOP) or down.shape[:2] != (experts_n, HIDDEN):
@@ -173,12 +172,10 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, t
     del projected
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
     ext.gemm_down(down_rows, hidden, offsets, tables.down(down, down_type, int(left), inter), down_type, tile)
-    if fp32_sp_rows is not None:
-        # Allocate the collective send at combine, after the larger gate/up operands retire.
-        send = torch.empty((fp32_sp_rows, HIDDEN), dtype=torch.float32, device=device)
-        ext.combine_fp32_sp(down_rows, inverse, valid, send[:tokens])
-        send[tokens:].zero_()
-        return send
-    out = torch.empty_like(x)
-    ext.combine(down_rows, inverse, valid, out, TOP)
+    # Allocated here, after the larger gate/up operands retire.
+    out = torch.empty_like(x, dtype=torch.float32 if fp32 else torch.float16)
+    if fp32:
+        ext.combine_fp32_sp(down_rows, inverse, valid, out)
+    else:
+        ext.combine(down_rows, inverse, valid, out, TOP)
     return out

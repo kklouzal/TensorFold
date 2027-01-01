@@ -17,8 +17,8 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
   passes of up to ``MAX_ROWS`` rows; every row's value is independent of the row count.
 * more rows: each member is restored to FP16 in bounded row chunks of ``Scratch.restore`` (the same weights,
   decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy);
-  ``Group.gemm`` instead has cuBLAS write the FP32 accumulator into caller-owned FP32 outputs (FP16 operands, FP32
-  compute, no FP16 rounding of the products' sums), at any row count.
+  ``Group.gemm`` instead has cuBLAS write into caller-owned outputs, at any row count: the FP32 accumulator itself (FP16
+  operands, FP32 compute, no FP16 rounding of the products' sums), or rounded once into FP16 ones.
 
 Caller-owned band outputs may be FP32 (all of a call's): each element is then the FP16-rounded output widened, the
 bits of the FP16 output's ``.float()`` without that pass (for FP32 consumers such as the cross-rank sums).
@@ -272,7 +272,7 @@ class Group:
 
     def _gemm(self, x, member, out=None):
         """x @ member^T through the restore chunk, in bounded row chunks of the weights: FP16 from torch.matmul, or
-        into FP32 ``out`` [rows, n] from cuBLAS's FP32 accumulator."""
+        into ``out`` [rows, n] from cuBLAS's FP32 accumulator (FP32: as it is, FP16: rounded)."""
         buffer = self.scratch.restore
         if buffer.numel() < 32 * self.k:
             raise RuntimeError("the dmv13 GEMM band has no restore chunk (Scratch.borrow_restore)")
@@ -283,6 +283,8 @@ class Group:
             weight = member.restore(buffer[:count * self.k].view(count, self.k), tile0=r0 // 32)
             if out is None:
                 parts.append(torch.matmul(x, weight.t()))
+            elif out.dtype == torch.float16:
+                torch.mm(x, weight.t(), out=out[:, r0:r0 + count])
             else:
                 torch.mm(x, weight.t(), out_dtype=torch.float32, out=out[:, r0:r0 + count])
         if out is not None:
@@ -297,13 +299,13 @@ class Group:
         return x
 
     def gemm(self, x, outs):
-        """The GEMM band at any row count into caller-owned FP32 ``outs`` [rows, n_i]: no FP16 rounding of the
-        outputs (cuBLAS FP16 operands, FP32 compute and output)."""
+        """The GEMM band at any row count into caller-owned ``outs`` [rows, n_i] (cuBLAS FP16 operands, FP32 compute):
+        FP32, without a rounding of the products' sums, or FP16."""
         x = self._input(x)
         if len(outs) != len(self.members) or any(
-                o.dtype != torch.float32 or tuple(o.shape) != (x.shape[0], n) or o.device != x.device
-                for o, n in zip(outs, self.widths)):
-            raise ValueError(f"dmv13 group gemm needs FP32 outputs [{x.shape[0]}, n] for widths {self.widths}")
+                o.dtype not in (torch.float32, torch.float16) or tuple(o.shape) != (x.shape[0], n)
+                or o.device != x.device for o, n in zip(outs, self.widths)):
+            raise ValueError(f"dmv13 group gemm needs FP32 or FP16 outputs [{x.shape[0]}, n] for widths {self.widths}")
         for out, member in zip(outs, self.members):
             self._gemm(x, member, out)
         return outs
