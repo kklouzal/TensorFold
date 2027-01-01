@@ -599,6 +599,30 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   19 to 34 ms sooner (100 to 76 ms at 8K tokens), but the loss of 2,915 texts of 66 to 126 tokens rose by 0.0021 [-0.0012, +0.0053] nats a
   token, and the limit of +0.002 was set before the run. Try again with about four times as much text. Up to 192 rows the steps gained
   8 to 16 ms, but take FP16 activations from rows that have them today.
+* **The decode rows' attention for 65 to 127 prompt rows** (`a37b5ca3`, `41fdbac4`; `SPLIT_MAX_COMPRESSED`, `SPLIT_MAX_WINDOW` in
+  `target.py`). **Adopted** (2026-12-31). Several blocks compute a token and turn the output in the same launch. One V100 at 200 W, real
+  weights, us a layer, one block a token and the native turn / split:
+
+  | rows | 65 | 80 | 96 | 127 | 160 | 240 | 320 |
+  |---|---|---|---|---|---|---|---|
+  | layers 20 to 39 | 215 / 130 | 219 / 148 | 242 / 176 | 284 / 219 | 286 / 266 | 389 / 386 | 482 / 509 |
+  | layers 0 and 1 | 44 / 37 | 44 / 42 | 46 / 47 | 49 / 59 | 50 / 69 | | |
+
+  In a server, switched from prompt to prompt: the first token of 66 to 127 new tokens comes 2.2 ms (0.2) sooner, no size later. Last bits
+  change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
+  the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
+* **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
+  rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
+  256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,
+  256 227 / 127, 512 405 / 225, 1,024 784 / 399; 1,296 transitions bit for bit equal. A prompt has two in each layer: about 4% of the time of
+  320 to 575 new rows and of a full chunk, by calculation. The decode kernel's form with more rows a program loses 6 to 39% there.
+* **The shared expert's gate and up as one product of 576 columns** (`ccfaecba`). **Open** (2026-12-31). One product takes 16 to 26% less time than
+  two (8,192 rows: 23%, about 1% of a full chunk, and every bit equal there). At the other sizes a third to a half of the outputs are equal;
+  the error against FP64 stays at 2.9e-4 up to 1,024 rows, but rises from 2.9e-4 to 3.3e-4 at 1,800 and from 2.1e-4 to 2.9e-4 at 4,096. It
+  needs a loss check.
+* **The native turn of prompt rows from 65 rows instead of 256** (`PROMPT_ROWS` in `kernels/rotor_rope.py`). **Adopted** (2026-12-31, same bits).
+  One query launch, Triton / native, us: 65 rows 15.4 / 12.3, 127 23.5 / 11.8, 255 38.9 / 13.8. From these times, not measured in a server:
+  0.1 to 0.5 ms of a prompt with 65 to 127 new tokens (one launch a layer) and 1 to 2 ms with 128 to 255 (two).
 * **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
   Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows

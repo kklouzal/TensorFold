@@ -126,7 +126,7 @@ rank 0's ends with `decoder`, where the loaded chats are entered into the prefix
 thread, one garbage collection, HTTP listener) is not in that line. Startup times that were measured:
 [diary](../records/deepseek-v41-v100-diary.md#startup-and-host-pinning).
 
-A first start compiles the native kernels, 22 of them in parallel (`startup.EXTENSIONS`).
+A first start compiles the native kernels, 24 of them in parallel (`startup.EXTENSIONS`).
 [`kernels.sh`](../../deploy/v100/ds41/kernels.sh) does that before the start, without a GPU. Two more (`ds41_gate`, `ds41_rotor_rope`)
 are built alone when startup first uses them. Builds are stored under the hash of their source, so an image with unchanged sources uses
 them again.
@@ -690,7 +690,10 @@ GPUs.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. ProviderOne's
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result.
-- **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients.
+- **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
+  step of up to 127 rows, such as a short message behind a chat, spreads each token over several blocks and turns the output in the
+  same launch, as decode rows do; a step of more rows gives each token one block and turns the output in a launch of its own. A new
+  chat of fewer than 1,024 tokens never takes the first form: its attention reads other formats.
 
 ### Order of prompts
 
