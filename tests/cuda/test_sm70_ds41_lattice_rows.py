@@ -5,8 +5,8 @@ The oracle is test_sm70_onecat_ds41.reference (NumPy in ggml-quants.c order, wit
 FP16. One-hot activations read back every weight of down exactly, and those of gate and up through the SwiGLU. With random
 activations every tile height gives the same bits, within the rounding bound of an FP32 accumulation from the product in FP64.
 Also: ETP4, ETP2 and ETP1 input cuts, experts without routes, dropped (probability 0) routes, determinism, the sum onto the
-shared expert's rows, and what ``check_banks`` and ``Tables`` refuse. And the launch that groups the routes, against a stable
-sort on the CPU.
+shared expert's rows, and what ``check_banks`` and ``Tables`` refuse. And the launches that group the routes, against a stable
+sort on the CPU, and list the tiles.
 """
 
 import numpy as np
@@ -121,26 +121,46 @@ def test_the_grouping_launch_refuses_other_forms(lat):
             grouped(lat, *other, 2)
 
 
+def listed(offsets, high):
+    """The GEMMs' tiles of at most ``high`` rows, as the launch lists them: an expert's together, the longest first."""
+    counts = [(int(end) - int(begin), e, int(begin)) for e, (begin, end) in enumerate(zip(offsets, offsets[1:]))]
+    step = [next(i for i, h in enumerate((8, 16, 32, 1 << 30)) if n <= h) for n, _, _ in counts]
+    tiles = [(at, e << 8 | min(high, begin + n - at)) for _, (n, e, begin) in sorted(zip([-v for v in step], counts), key=lambda t: t[0])
+             for at in range(begin, begin + n, high)]
+    return torch.tensor([(len(tiles), 0), *tiles], dtype=torch.int32)
+
+
+@pytest.mark.parametrize("experts", [1, 2, 33, 192, 384, 512])
+def test_the_tiles_hold_every_place_once_with_the_short_ones_last(lat, experts):
+    generator = torch.Generator().manual_seed(7500 + experts)
+    for most in (0, 1, 8, 20, 60, 500):
+        counts = (torch.rand(experts, generator=generator) ** 2 * (most + 1)).int()
+        counts[torch.rand(experts, generator=generator) < 0.2] = 0
+        offsets = torch.cat((torch.zeros(1, dtype=torch.int32), counts.cumsum(0).int()))
+        tiles = lat.extension().tiles(offsets.cuda(), max(6, int(offsets[-1])))
+        want = listed(offsets, 48)
+        assert len(tiles) >= len(want) and torch.equal(tiles[:len(want)].cpu(), want), most
+
+
 def gemms(lat, banks, kind, left):
-    """(gate|up, down): functions of (x, offsets, tile) over ``banks``, GGUF rows."""
+    """(gate|up, down): functions of (x, tiles) over ``banks``, GGUF rows."""
     inter = banks[0].shape[1]
     gate, up, down = ordered([bank.cuda() for bank in banks], kind, kind, left)
     tables, ext = lat.Tables(), lat.extension()       # the tables, held by the functions below, keep the banks alive
 
-    def gate_up(x, offsets, rows, scales, tile):
+    def gate_up(x, tiles, rows, scales):
         out = torch.full((rows.numel(), inter), float("nan"), dtype=torch.float16, device="cuda")
-        ext.gemm_gate_up(out, x, offsets, *tables.gate_up(gate, up, kind), rows, scales, kind, tile)
+        ext.gemm_gate_up(out, x, tiles.cuda(), *tables.gate_up(gate, up, kind), rows, scales, kind)
         return out
 
-    def down_of(x, offsets, tile):
+    def down_of(x, tiles):
         out = torch.full((x.shape[0], 5120), float("nan"), dtype=torch.float16, device="cuda")
-        ext.gemm_down(out, x, offsets, tables.down(down, kind, left, inter), kind, tile)
+        ext.gemm_down(out, x, tiles.cuda(), tables.down(down, kind, left, inter), kind)
         return out
     return gate_up, down_of
 
 
-def heights(lat):
-    return [height for _, height in lat.TILES]
+HEIGHTS = (8, 16, 32, 48)
 
 
 def swiglu(g, u, scale):
@@ -161,17 +181,17 @@ def test_one_hot_rows_read_back_every_weight(lat, kind, inter, left):
     banks = banks_of(kind, experts, inter, left, generator)
     gate_up, down = gemms(lat, banks, kind, left)
     gate, up, under = (weights_of(banks[0], kind), weights_of(banks[1], kind), weights_of(banks[2], kind, left, inter))
-    each = torch.arange(experts + 1, dtype=torch.int32, device="cuda")       # times the rows of an expert: one a column
-    one = torch.eye(5120, dtype=torch.float16, device="cuda") * 8
+    one = torch.eye(5120, dtype=torch.float16, device="cuda") * 8            # times the rows of an expert: one a column
     rows = torch.arange(5120, dtype=torch.int32, device="cuda").repeat(experts)
     scales = (torch.rand(rows.numel(), generator=generator).cuda() + 0.5) * 1024            # no result is subnormal
     want = swiglu(gate.mT.float() * 8, up.mT.float() * 8, scales.view(experts, 5120, 1)).half().float()
     hidden = torch.eye(inter, dtype=torch.float16, device="cuda").repeat(experts, 1)
-    for tile in heights(lat):
-        out = gate_up(one, each * 5120, rows, scales, tile).view(experts, 5120, inter).float()
+    for high in HEIGHTS:
+        out = gate_up(one, listed(range(0, 5120 * experts + 1, 5120), high), rows, scales).view(experts, 5120, inter).float()
         off = (out - want).abs()                # one weight's last bit would move half of its column; exp may differ in its own
-        assert bool((off <= ulp(want)).all()) and (off > 0).float().mean() < 1e-3, tile
-        assert torch.equal(down(hidden, each * inter, tile).view(experts, inter, 5120), under.mT), tile
+        assert bool((off <= ulp(want)).all()) and (off > 0).float().mean() < 1e-3, high
+        out = down(hidden, listed(range(0, inter * experts + 1, inter), high)).view(experts, inter, 5120)
+        assert torch.equal(out, under.mT), high
 
 
 def product(x, weights):
@@ -187,17 +207,17 @@ def test_every_tile_height_gives_the_same_sums(lat, kind, inter, left):
     generator = torch.Generator().manual_seed(7150 + kind + inter)
     banks = banks_of(kind, len(counts), inter, left, generator)
     gate_up, down = gemms(lat, banks, kind, left)
-    offsets = torch.tensor((0, *np.cumsum(counts)), dtype=torch.int32, device="cuda")
+    offsets = torch.tensor((0, *np.cumsum(counts)), dtype=torch.int32)
     routes_n = sum(counts)
     x = torch.randn(97, 5120, generator=generator).half().cuda()
     rows = torch.randint(97, (routes_n,), generator=generator, dtype=torch.int32).cuda()
     scales = torch.rand(routes_n, generator=generator).cuda()
     hidden = torch.randn(routes_n, inter, generator=generator).half().cuda()
-    first, *rest = heights(lat)
-    activated, out = gate_up(x, offsets, rows, scales, first), down(hidden, offsets, first)
-    for tile in rest:
-        assert torch.equal(bits(activated), bits(gate_up(x, offsets, rows, scales, tile))), tile
-        assert torch.equal(bits(out), bits(down(hidden, offsets, tile))), tile
+    tiles = lat.extension().tiles(offsets.cuda(), routes_n)
+    activated, out = gate_up(x, tiles, rows, scales), down(hidden, tiles)
+    for high in (*HEIGHTS, 5, 21):
+        assert torch.equal(bits(activated), bits(gate_up(x, listed(offsets, high), rows, scales))), high
+        assert torch.equal(bits(out), bits(down(hidden, listed(offsets, high)))), high
     gate, up, under = (weights_of(banks[0], kind), weights_of(banks[1], kind), weights_of(banks[2], kind, left, inter))
     for e, count in enumerate(counts):
         if not count:
@@ -222,7 +242,7 @@ def test_experts_are_deterministic_and_ignore_dropped_routes(lat, gate_kind, dow
     banks = ordered([bank.cuda() for bank in (gate, up, down)], gate_kind, down_kind, left)
     lat.check_banks(gate_up=[(*banks[:2], gate_kind)], down=[(banks[2], down_kind, left, inter)])
     tables = lat.Tables()
-    for m in (128, 700, 1200, 2200, 4700):       # one chunk per tile height
+    for m in (128, 700, 2200, 4700):
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routes(m, experts, generator)
         ids[0, 0], p[0, 0] = experts - 1, 0.5

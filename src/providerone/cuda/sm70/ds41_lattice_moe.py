@@ -1,11 +1,13 @@
 """DeepSeek-V4.1 routed experts of prompt rows: tensor-core GEMMs grouped by expert (SM70).
 
-One call: one launch gives every route its place, grouped by expert; gate and up of every route run as one grouped GEMM, whose
-last step is the clamped SwiGLU into the FP16 hidden rows; down runs as the second GEMM; a token's output is the FP32 sum of
-its routes in top-k order, rounded to FP16, plus the shared expert's row. The GEMMs are TurboMind's sm70 kernels as 1Cat-vLLM
-forked them (sources, changes and licenses: ds41_lattice/NOTICE.txt), with ProviderOne's weight operand: the thread that
-multiplies a column loads that column's GGUF fields and decodes them in its registers (ds41_lattice/gguf_rows.cuh,
-turbomind/kernels/gemm/lattice_exact.h). So weights have no other form in memory, and a call needs no buffer but its rows.
+One call: one launch gives every route its place, grouped by expert, and a small one lists the GEMMs' tiles; gate and up of
+every route run as one grouped GEMM, whose last step is the clamped SwiGLU into the FP16 hidden rows; down runs as the second
+GEMM; a token's output is the FP32 sum of its routes in top-k order, rounded to FP16, plus the shared expert's row. The GEMMs
+are TurboMind's sm70 main loops as 1Cat-vLLM forked them (sources, changes and licenses: ds41_lattice/NOTICE.txt), with
+ProviderOne's weight operand: the thread that multiplies a column loads that column's GGUF fields and decodes them in its
+registers (ds41_lattice/gguf_rows.cuh, turbomind/kernels/gemm/lattice_exact.h). So weights have no other form in memory, and a
+call needs no buffer but its rows. A tile decodes its weights once, so many rows want high tiles; an expert's last tile has the
+lowest height that holds its rest. One launch has tiles of every height (ds41_lattice/ds41kern_tiles.cuh).
 
 Operands are ``onecat_ds41.v41_experts``'s (one EP/ETP rank's GGUF expert weights, FP16 x [M, 5120], int32 local ids in
 [0, E) and FP32 probabilities [M, 6]). Gate, up and an ETP4 rank's down fragments lie in the order of
@@ -16,7 +18,7 @@ operands and tables must outlive current-stream completion.
 
 Numerics. Every weight is ggml's FP32 dequantized value rounded once to FP16. The FP32 sums of gate and up go into the SwiGLU
 (FP32), times the probability, rounded to FP16; down rounds to FP16 per route. An output's K order is the kernel's (no
-split) and the same for every tile height, so outputs do not depend on ``TILES``. (The FP16 decode arithmetic of the
+split) and the same for every tile height, so outputs do not depend on the tiles. (The FP16 decode arithmetic of the
 original had about 2.6 times the relative error against an FP32 oracle.) ``check_banks`` verifies once, at load, that no weight
 overflows FP16; afterwards only expert movement writes the banks, with experts already checked on a rank of the same ETP lane.
 """
@@ -34,11 +36,6 @@ COMPACT = {16: 150, 17: 168, 29: 132}      # ETP4 down fragment row bytes (ds41_
 # output 1.2e-2 (rel L2) from the FP16 activations' here, and the corpus prefill NLL moved +0.016 (CI [-0.003, +0.041]): less
 # accurate, so every chunk from 128 rows runs here. Below 128 rows the decode experts are the faster path.
 MIN_TOKENS = 128
-# (most chunk rows, rows of a GEMM tile). Every expert's last tile is partly empty, so few rows want low tiles; a tile decodes
-# its weights once, so many rows want high ones. One height for both GEMMs, all formats and every ETP: V100, 200 W, 192 real
-# experts at ETP4 and 96 at ETP2, even and skewed (log-normal) loads, 2026-12-30. Tiles of 40 and 64 rows were not better.
-TILES = ((384, 8), (896, 16), (1280, 24), (4608, 32), (1 << 30, 48))
-
 _HERE = Path(__file__).parent
 _VENDOR = _HERE / "ds41_lattice"
 
@@ -55,8 +52,7 @@ def extension():
     # rebuilds without the ~100 s torch parse).
     sources = [_HERE / "ds41_lattice_moe.cpp", _HERE / "ds41_lattice_moe.cu",
                *(_VENDOR / n for n in ("ds41kern_op.cpp", "ds41kern_op.cu", "ds41kern_t16.cu", "ds41kern_t17.cu",
-                                       "ds41kern_t29.cu")),
-               _VENDOR / "turbomind" / "kernels" / "gemm" / "kernel.cu"]
+                                       "ds41kern_t29.cu"))]
     headers = sorted(p for p in _VENDOR.rglob("*") if p.suffix in (".h", ".cuh"))
     headers += [_HERE / "ds41_expert_planes.cuh", _HERE / "ds41_lattice_moe_launch.h"]
     # The friend's kern340/src/build.sh flags (default FMA contraction, like his build); TurboMind uses the CUDA
@@ -160,11 +156,11 @@ def experts(x, ids, probabilities, gate, up, down, gate_type, down_type, left, t
     weights = torch.empty(routes, dtype=torch.float32, device=device)
     inverse = torch.empty(routes, dtype=torch.int32, device=device)
     ext.group(ids, probabilities, offsets, rows, weights, inverse)
-    tile = next(height for most, height in TILES if tokens <= most)
+    tiles = ext.tiles(offsets, routes)
 
     hidden = torch.empty(routes, inter, dtype=torch.float16, device=device)
-    ext.gemm_gate_up(hidden, x, offsets, *tables.gate_up(gate, up, gate_type), rows, weights, gate_type, tile)
+    ext.gemm_gate_up(hidden, x, tiles, *tables.gate_up(gate, up, gate_type), rows, weights, gate_type)
     down_rows = torch.empty(routes, HIDDEN, dtype=torch.float16, device=device)
-    ext.gemm_down(down_rows, hidden, offsets, tables.down(down, down_type, int(left), inter), down_type, tile)
+    ext.gemm_down(down_rows, hidden, tiles, tables.down(down, down_type, int(left), inter), down_type)
     ext.combine(down_rows, inverse, offsets[experts_n:], out, scale, fp32)
     return out

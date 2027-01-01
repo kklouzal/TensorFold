@@ -7,12 +7,14 @@
 #include <c10/cuda/CUDAGuard.h>
 #include <cstdint>
 #include <initializer_list>
+#include <iterator>
+#include "ds41_lattice/ds41kern_launch.h"
 #include "ds41_lattice_moe_launch.h"
 
 namespace ds41kern {
 void gemm_gate_up(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&,
-                  const torch::Tensor&, const torch::Tensor&, int64_t, int64_t);
-void gemm_down(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t, int64_t);
+                  const torch::Tensor&, const torch::Tensor&, int64_t);
+void gemm_down(torch::Tensor, const torch::Tensor&, const torch::Tensor&, const torch::Tensor&, int64_t);
 }  // namespace ds41kern
 namespace {
 
@@ -43,6 +45,21 @@ void ds41_lattice_group(const torch::Tensor& ids, const torch::Tensor& probabili
   C10_CUDA_CHECK(launch::group(ids.data_ptr<int32_t>(), probabilities.data_ptr<float>(), int(ids.size(0)), int(experts),
                                offsets.data_ptr<int32_t>(), rows.data_ptr<int32_t>(), weights.data_ptr<float>(),
                                inverse.data_ptr<int32_t>(), at::cuda::getCurrentCUDAStream()));
+}
+
+// The GEMMs' tiles for a call of `routes` routes (ds41_lattice_moe_launch.h): int32 [1 + N, 2], N at least their number.
+torch::Tensor ds41_lattice_tiles(const torch::Tensor& offsets, int64_t routes) {
+  const int64_t experts = offsets.numel() - 1;
+  TORCH_CHECK(offsets.is_cuda() && offsets.scalar_type() == torch::kInt && offsets.is_contiguous() && experts >= 1 &&
+                  experts <= launch::kMaxExperts && routes >= 1 && routes <= int64_t(launch::kMaxTokens) * launch::kTop,
+              "ds41 lattice MoE tiles: int32 CUDA offsets [E + 1] of at most ", launch::kMaxExperts, " experts, and the routes of "
+              "at most ", launch::kMaxTokens, " tokens");
+  const c10::cuda::CUDAGuard guard(offsets.device());
+  const int64_t most = routes / ds41kern::kHeights[std::size(ds41kern::kHeights) - 1] + experts;
+  torch::Tensor tiles = torch::empty({1 + most, 2}, offsets.options());
+  C10_CUDA_CHECK(launch::tiles(offsets.data_ptr<int32_t>(), int(experts), tiles.data_ptr<int32_t>(),
+                               at::cuda::getCurrentCUDAStream()));
+  return tiles;
 }
 
 // out[t] = fp16((routed[t] + out[t]) * scale) (ds41_lattice_moe_launch.h).
@@ -99,5 +116,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("gemm_down", &ds41kern::gemm_down);
   m.def("check", &ds41_lattice_check);
   m.def("group", &ds41_lattice_group);
+  m.def("tiles", &ds41_lattice_tiles);
   m.def("combine", &ds41_lattice_combine);
 }

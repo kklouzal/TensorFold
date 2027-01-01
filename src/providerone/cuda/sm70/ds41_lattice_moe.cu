@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // DeepSeek-V4.1 routed-expert prefill on the friend's TurboMind lattice path (1Cat-vLLM patch 140 + 340), the
-// glue kernels: where each route runs, and the sum of a token's routes (ported from patch 140's Triton kernel
+// glue kernels: where each route runs, the GEMMs' tiles, and the sum of a token's routes (ported from patch 140's Triton kernel
 // local_ds41_pf_moe.py: _pf_combine, with the same expressions and rounding points) with its shared expert's row. ProviderOne
 // changes for the EP2 x ETP4 layout: the routes outside this rank's expert half (probability 0) have their places behind all
 // others, from offsets[E] on, and the sum skips them (they contribute exactly +/-0 in the reference). No host synchronization.
@@ -10,12 +10,16 @@
 #include <algorithm>
 #include <climits>
 #include <cstdint>
+#include <iterator>
 #include <type_traits>
 #include "ds41_expert_planes.cuh"
+#include "ds41_lattice/ds41kern_launch.h"
 #include "ds41_lattice_moe_launch.h"
 
 namespace {
 
+using ds41kern::kHeights;
+using providerone::ds41_lattice_moe::kMaxExperts;
 using providerone::ds41_lattice_moe::kTop;
 
 // ---- where each route runs ----
@@ -120,6 +124,45 @@ __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __res
       place += __shfl_sync(kAll, upto, 31);
     }
   }
+}
+
+// ---- the GEMMs' tiles ----
+
+// The tiles of every expert's places (ds41_lattice/ds41kern_launch.h). One block, a thread an expert. An expert's tiles lie
+// together. Experts that need one of the greatest height go first, then those whose only tile has the next one, and so on: so a
+// GEMM's last blocks are its shortest, and its end leaves the fewest waiting for a long one.
+__global__ void tiles_kernel(const int32_t* __restrict__ offsets, int experts, int2* __restrict__ tiles) {
+  constexpr int kSizes = 4, kWarps = kMaxExperts / 32, kMost = kHeights[kSizes - 1];
+  static_assert(std::size(kHeights) == kSizes && kMaxExperts % 32 == 0);
+  __shared__ int counts[kSizes][kWarps];  // the tiles of a warp's experts, by their greatest height, from the greatest
+  const int expert = threadIdx.x, lane = expert % 32, warp = expert / 32;
+  const int begin = expert < experts ? offsets[expert] : 0, end = expert < experts ? offsets[expert + 1] : 0;
+  const int rows = end - begin, count = (rows + kMost - 1) / kMost;
+  const int size = (rows <= kHeights[2]) + (rows <= kHeights[1]) + (rows <= kHeights[0]);
+  int place = 0;
+#pragma unroll
+  for (int i = 0; i < kSizes; ++i) {
+    const int own = i == size ? count : 0;
+    int upto = own;
+#pragma unroll
+    for (int by = 1; by < 32; by *= 2) {
+      const int less = __shfl_up_sync(kAll, upto, by);
+      if (lane >= by) upto += less;
+    }
+    if (lane == 31) counts[i][warp] = upto;
+    if (i == size) place = upto - own;
+  }
+  __syncthreads();
+  int all = 0;
+#pragma unroll 1
+  for (int i = 0; i < kSizes * kWarps; ++i) {
+    const int more = counts[i / kWarps][i % kWarps];
+    if (i < size * kWarps + warp) place += more;
+    all += more;
+  }
+  if (expert == 0) tiles[0] = {all, 0};
+#pragma unroll 1
+  for (int at = begin; at < end; at += kMost) tiles[1 + place++] = {at, expert << 8 | min(kMost, end - at)};
 }
 
 // ---- the sum ----
@@ -248,6 +291,11 @@ cudaError_t group(const int32_t* ids, const float* probabilities, int tokens, in
   const int routes = tokens * kTop, words = (routes + 32 * kAhead - 1) / (32 * kAhead) * kAhead;
   group_kernel<<<unsigned(experts / kKeys + 1), 32 * kWarps, kKeys * words * sizeof(uint32_t), stream>>>(
       ids, probabilities, routes, words, experts, offsets, rows, weights, inverse);
+  return cudaGetLastError();
+}
+
+cudaError_t tiles(const int32_t* offsets, int experts, int32_t* tiles, cudaStream_t stream) {
+  tiles_kernel<<<1, kMaxExperts, 0, stream>>>(offsets, experts, reinterpret_cast<int2*>(tiles));
   return cudaGetLastError();
 }
 

@@ -384,6 +384,7 @@ at about 1,100 of 1,290 MHz, so a change counts by the work it removes.
 | tiles of 8, 16 and 24 rows for small chunks | -9 to -29% at 128 to 768 rows (IQ2_XXS): adopted |
 | the thread that multiplies a column loads and decodes it; no weights in shared memory, no conversion before the call | see below, adopted |
 | tiles of 48 rows | the best from 4,608 rows on: adopted |
+| one launch with tiles of 8, 16, 32 and 48 rows instead of one height by the chunk's rows | see below, not yet measured |
 | tiles of 40 rows; 24 x 32 and 48 x 32 for down | about 1% around 4,096 rows; no gain: not adopted |
 | tiles of 64 rows | -4 to -16% at 8,192 rows with the old decode; with the new one 48 rows are better |
 | tiles of 256 columns | won only for down from 6,144 rows on: not adopted |
@@ -431,6 +432,30 @@ the buffer that crosses the links, and the sum of the routes is added there and 
 activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
 same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.4 to
 0.6 ms a layer at 8,192 rows, 1 to 1.5% of a full chunk.
+
+**Tiles of four heights in one launch** (2027-01-01, same bits by construction). **Built, not yet measured.** A tile multiplies rows of one expert, so an expert's last
+tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
+routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 5,000 | 8,192 |
+|---|---|---|---|---|---|---|---|---|
+| tiles until now, rows | 8 | 8 | 16 | 24 | 32 | 32 | 48 | 48 |
+| padding, % of the tiles' rows | 46 | 29 | 39 | 41 | 29 | 20 | 25 | 16 |
+| padding with four heights, % | 47 | 32 | 25 | 19 | 10 | 7 | 6 | 4 |
+| both products, expected saving, % | 16-18 | 30-32 | 19-23 | 18-23 | 13-15 | 10-13 | 11-12 | 7 |
+
+Now an expert's rows fill tiles of 48 rows, and its last tile is the lowest of 8, 16, 32 or 48 that holds the rest. A small launch lists the tiles, and one launch of
+each product runs them all; its blocks choose the height's code. A launch for every height would lose more: a tile takes 240 to 290 us at every height, so the end of each launch leaves
+most of the GPU idle for about 130 us. For the same reason the short tiles come last. The list has no gaps: of the 102,400 blocks of down's launch at
+8,192 rows about 24,400 had work. All blocks have the registers of the 48-row tile (at most 168 a thread, three blocks an SM),
+where short tiles alone would fit five or six times. The stored times say that this costs little: what an SM spends on a block follows the block's
+instructions, not the number of blocks that fit (gate and up, 48 rows: 125 us with two blocks an SM for IQ1_M, 127 with three for IQ2_XXS; over all 15
+kernels of that product the number of blocks explains nothing beyond the work, which alone fits them within 4%). Nothing depends on the chunk's rows any more, so the table of heights
+is gone, with TurboMind's scheduler and launcher. An older entry rejected a lower last tile ([decode kernels](experiments-before-1214.md)); that was
+another kernel, with one to sixteen rows a pass.
+
+Not built: a set with a 24-row tile as well (0.2% more by the model, for a fifth more code). A set of 8, 16 and 32 rows, whose blocks fit four times, is level by the
+model for short chunks; the benchmark measures it beside the other.
 
 ### Copies and placement
 

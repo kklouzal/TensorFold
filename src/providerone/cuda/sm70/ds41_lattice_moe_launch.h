@@ -12,6 +12,7 @@
 namespace providerone::ds41_lattice_moe {
 
 constexpr int kTop = 6;              // routes of a token
+constexpr int kMaxExperts = 512;     // one block lists the tiles, a thread an expert
 constexpr int kMaxTokens = 16384;    // a block of the grouping launch marks 3 bits a route in shared memory
 
 // Places for the routes of `tokens` rows, grouped by expert: route r = kTop * token + j belongs to expert ids[r], in
@@ -21,6 +22,11 @@ constexpr int kMaxTokens = 16384;    // a block of the grouping launch marks 3 b
 // other entries of both are not written.
 cudaError_t group(const int32_t* ids, const float* probabilities, int tokens, int experts, int32_t* offsets, int32_t* rows,
                   float* weights, int32_t* inverse, cudaStream_t stream);
+// The GEMMs' tiles for the places of `experts` (at most kMaxExperts) experts, in the form of ds41_lattice/ds41kern_launch.h: pairs
+// of ints, their number and 0, then each tile's first place and its expert * 256 + its rows. At most offsets[experts] / 48 (its
+// greatest height) + experts tiles.
+cudaError_t tiles(const int32_t* offsets, int experts, int32_t* tiles, cudaStream_t stream);
+
 // out[t] = fp16((routed[t] + out[t]) * scale) for the rows t < tokens of `hidden` columns, a multiple of 8: routed[t] is the
 // sum of down[inverse[kTop * t + j]] in ascending j without the places from *valid on, in FP32 and, unless `exact`, rounded
 // to FP16. Rows are 16-byte aligned, `inverse` is 8-byte aligned.

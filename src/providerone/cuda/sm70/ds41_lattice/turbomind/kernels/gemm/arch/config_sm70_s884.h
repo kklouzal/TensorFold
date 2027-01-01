@@ -8,10 +8,8 @@
 #include "mma_sm70.h"
 #include "operand_sm70_s884.h"
 #include "../epilogue.h"
-#include "../gemm_universal.h"
 #include "../iterator_sm70.h"
 #include "../mainloop_sm70.h"
-#include "../scheduler_sm70.cuh"
 #include "../thread_group_map.h"
 #include "../tiled_mma.h"
 #include "../transform.h"
@@ -64,20 +62,12 @@ struct Sm70_s884 {
                      TransformB, V, GroupSizeV, Stages, true,
                      GmemLookahead>;  // FusePrefetch_
 
-    static constexpr int CHUNK_K =
-        std::lcm(std::lcm(GroupSizeU, GroupSizeV), CTA_K);
-
-    using Scheduler = SchedulerSm70<raster_order, CTA_M, CTA_N, CTA_K, CHUNK_K,
-                                    SplitK, group_axis>;
-
     static constexpr int TILE_C_M = TILE_C_M_ == -1 ? CTA_M : TILE_C_M_;
     static constexpr int TILE_C_N = TILE_C_N_ == -1 ? CTA_N : TILE_C_N_;
 
     using Epilogue = gemm::Epilogue_<Tc, CTA_M, CTA_N, TILE_C_M, TILE_C_N,
                                      MMA::kThreadCount, Rearrange<MMA>,
                                      Operand_C<float, order_C>, MODE_C, SplitK>;
-
-    using Kernel = GemmUniversal<Sm70, Mainloop, Epilogue, Scheduler>;
   };
 };
 
