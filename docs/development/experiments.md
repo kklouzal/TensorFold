@@ -597,16 +597,16 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
     scale fields share one word, 5 bits a step: 7.5 MiB less a GPU.
   * *On paper.* A model of a quarter of an SM (stall counts and waits of the machine code, a read of 800 cycles) gives 2,500 to 1,480 cycles for a group of the gate
     / up loop and 12,200 to 7,000 for a tile of the down loop. At one stream, where a GPU has about 7 units of routes, that is 12 to 18 us of about 50 and 6 to 9 of
-    about 27 a stage, 0.6% of a round at best. From 4 streams on the reads themselves (3.1 and 1.6 MB a unit) take most of both kernels' time, so little is left to
+    about 27 a stage, 0.5 to 0.7% of a round. From 4 streams on the reads themselves (3.1 and 1.6 MB a unit) take most of both kernels' time, so little is left to
     gain there.
   * *Tried in the machine code only.* Two sets of registers that take turns: ptxas gives both the same wait flags, and half of the reads wait at once again. Groups
     of eight steps: no gain in the model, 180 registers.
   * *Checked without a GPU.* Both kernels, compiled for the CPU, give the old ones' bits in 16 launches of 1 to 40 draft rows with 371 routes. To be compared on a
     GPU: one down tile a warp instead of two, which fills more SMs at one stream.
-  * *Loops of this kind elsewhere*, read in the machine code at 3 to 32 rows, with the most that the wait can cost in a round. **Ruled out**: each is below 0.15% of
-    a round, or was measured before. The router waits for every further 32 experts from 9 rows on: 10 us (the version that routes on 8 blocks has no such wait). The
+  * *Loops of this kind elsewhere*, read in the machine code at 3 to 32 rows, with the most that the wait can cost in a round. **Ruled out**: each is 0.15% of a
+    round or less, or was measured before. The router waits for every further 32 experts from 9 rows on: 10 us (the version that routes on 8 blocks has no such wait). The
     compressor asks two steps ahead up to 32 rows, but at few rows the products are done sooner than the read: 7 us. The split attention's launches have no loop over
-    reads; two of the window's eight reads in `split_scores` leave late, with 52 and 66 products before the wait: 10 us, and more registers than its 64 would make it
+    reads; two of the window's eight reads in `split_scores` leave late, with 52 and 66 products before the wait: 10 to 17 us, and more registers than its 64 would make it
     spill. The [routed experts](#other-attempts-inside-the-experts-kernel) and the [indexer](#did-not-work-or-open) have entries of their own.
 * **Fewer or more drafts by the number of streams.** The old fixed table was confirmed on 2026-12-20: five drafts are
   best at one stream (tokens/s 218.6 for five, 202.9 for four, 80.0 for none). A CPU model fitted to a small chat
