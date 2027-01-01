@@ -4,8 +4,8 @@ collapsed rows instead of the sum, so that every GPU gets the whole normalized r
 communicator's mailbox, as four partial sums a row, for the next ``transition``.
 
 For a decode step of up to ``extension().MAX_TOKENS`` rows over eight GPUs, whose every sum is a ``Collectives.pending``. Every rank
-makes the same calls. ``State`` holds the counters of the meetings, one per device and stream order. The caller retains operands
-until current-stream completion.
+makes the same calls. ``State`` is what the launches of one communicator share within a GPU: the meetings' counter and the words in
+which a launch's CTAs hand each other the partial dots. The caller retains operands until current-stream completion.
 """
 
 from functools import lru_cache
@@ -32,9 +32,12 @@ def extension():
 
 
 class State:
+    """One per communicator and the one stream order of its calls."""
+
     def __init__(self, device):
+        native = extension()
         self.gate = torch.zeros(1, dtype=torch.int64, device=device)
-        self.arrived = torch.zeros(extension().GROUPS, dtype=torch.int32, device=device)
+        self.parts = torch.zeros((native.MAX_TOKENS, native.PAIRS, native.WORDS), dtype=torch.int64, device=device)
 
 
 def transition(residual, y, taken, norm_weight, fn, state, *, norm_eps=1e-20, hc_eps=1e-6, iters=20):
@@ -42,11 +45,9 @@ def transition(residual, y, taken, norm_weight, fn, state, *, norm_eps=1e-20, hc
     ``taken``: (scale, base) of the last ``transition``'s ``fn``, whose logits this one solves its mixes from: the last one had
     the same M rows, or this one waits for lines that nobody sends. None for a new residual, which starts as ``y`` in each
     stream (its stored values are not read). The logits of ``fn`` [24, 20480] go to the next transition."""
-    native, tokens = extension(), residual.shape[0]
-    out = torch.empty((tokens, HIDDEN), dtype=torch.float16, device=residual.device)
-    parts = torch.empty((tokens, native.PAIRS, native.LINE), dtype=torch.float32, device=residual.device)
+    out = torch.empty((residual.shape[0], HIDDEN), dtype=torch.float16, device=residual.device)
     scale, base = taken or (None, None)
     with y.call() as parameters:
-        native.transition(residual, parameters, norm_weight, fn, scale, base, out, parts, state.arrived, state.gate, norm_eps,
-                          hc_eps, iters)
+        extension().transition(residual, parameters, norm_weight, fn, scale, base, out, state.parts, state.gate, norm_eps, hc_eps,
+                               iters)
     return out
