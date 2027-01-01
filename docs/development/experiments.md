@@ -154,6 +154,7 @@ launches for this, scores and values (`ds41_sparse_attention`), then two dense l
 | rows' cosines and sines once a frame (`9b21e13f`) | at 270K, 48 rows 71.0 to 63.2 us | [recipe][r-full] |
 | `ds41_attend_rows` deleted, separate launches everywhere (#131) | 6 streams -1.90%, 8: -1.09% | [recipe][r-apart] |
 | layers with the same selected keys share a table of places (#130) | -0.20% (0.09) at 1 to 8 streams | [recipe][r-l2] |
+
 * **The prompt's attention rounds a page key's eight magnitudes once** (`688488be`). **Adopted** (2026-12-31, same bits). The kernel multiplied a centroid by the key's scale and
   rounded it for every value. The centroids are symmetric, so now each half group's eight magnitudes are made once and a byte permute picks the values and signs;
   codes and scales are read one to four steps ahead. Instructions for each tensor-core product: 36.4 to 16.6 in the scores, 32.1 to 19.4 in the values. All layers
