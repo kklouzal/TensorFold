@@ -22,6 +22,8 @@ using ds41kern::kHeights;
 using providerone::ds41_lattice_moe::kMaxExperts;
 using providerone::ds41_lattice_moe::kTop;
 
+constexpr unsigned kAll = 0xffffffffu;  // every lane of a warp
+
 // ---- where each route runs ----
 
 // A route's key is its expert, or `experts` if its probability is 0. Places are the routes' order by key and, within a key, by
@@ -36,7 +38,6 @@ __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __res
   extern __shared__ uint32_t marks[];           // [kKeys][words]: the routes of a word that have the key
   __shared__ int counts[(1 + kKeys) * kWarps];  // routes of a warp: with a key below the block's first, then with each key
   static_assert((1 + kKeys) * kWarps == 64);    // two a lane
-  constexpr unsigned kAll = 0xffffffffu;
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, first = int(blockIdx.x) * kKeys;
   const int each = (words / kAhead + kWarps - 1) / kWarps * kAhead;
   const int begin = min(warp * each, words), end = min(begin + each, words);
