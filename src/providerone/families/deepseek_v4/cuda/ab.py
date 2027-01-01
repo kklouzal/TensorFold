@@ -72,6 +72,8 @@ def install() -> None:
     for variant in VARIANTS[1:]:
         if not re.fullmatch("whole|(whole|quarter)[2-9]", variant):
             raise ValueError(f"PROVIDERONE_DS41_AB names the unknown variant {variant!r}")
+    if len(VARIANTS) == 1:
+        return
     for name in MODULES.values():
         wrapper = import_module(f"providerone.cuda.sm70.{name}")
         own, modules = wrapper.extension(), {}
