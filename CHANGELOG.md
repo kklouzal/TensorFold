@@ -18,6 +18,8 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
+  turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and

@@ -232,7 +232,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
 def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypatch, kind, limit):
     """H64 prompt rows up to the layer kind's limit: the split attention turns the output, by the operand of the query's
     turn. More rows, window rows left out before them, and a cold prompt's operands: no split, the output turns after, by
-    an operand only from PROMPT_ROWS on, where the native chains take one."""
+    the same operand."""
     from dataclasses import replace
 
     from providerone.families.deepseek_v4.cuda import target
@@ -240,12 +240,11 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
 
     limit = getattr(target, limit)
     assert 64 < limit < target.SP_MIN                       # the split form never meets one rank's part of the rows
-    native = rotor_rope.PROMPT_ROWS
+    assert rotor_rope.PROMPT_ROWS == 65                     # from the first row count behind the decode launches'
     ly = _layer(kind, torch.Generator().manual_seed(5))
     monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
     for tokens, first, cold, split in ((65, 0, False, True), (limit, 0, False, True), (limit + 1, 0, False, False),
-                                       (65, 9, False, False), (65, 0, True, False),
-                                       (max(native, limit + 1), 0, False, False)):
+                                       (65, 9, False, False), (65, 0, True, False)):
         seen, calls = SimpleNamespace(), []
         record = _patch_kernels(monkeypatch, seen)
         seen.local.log = {}
@@ -260,7 +259,7 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
         owner._attend = lambda query, *_, turn=None, **__: calls.append(("attention", turn)) or query / 512
         step = replace(_step(tokens), window_from=first)
         assert target.Target.attention(owner, ly, torch.ones(tokens, HIDDEN).half(), step, "table", shared) is not None
-        cs = ("table", tokens) if split or tokens >= native else None
+        cs = ("table", tokens)
         assert calls == ([("attention", None)] if cold else [("query", cs), ("attention", (cs, "status", ly.index))]
                          if split else [("query", cs), ("attention", None), ("output", cs)]), (tokens, first, cold)
 

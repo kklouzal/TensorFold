@@ -47,13 +47,15 @@ if ATTENTION_FP8_GROUP != 32:
 # one warp is best or within noise for the query at 1..2,048 rows and for the output from 16 rows; two warps are
 # best for the output at 1..8 rows.
 WARPS = {"query": (1, 1), "output": (2, 1)}      # (rows <= 8, rows > 8)
-# Fewest rows of the native prompt chains (_prompt_chain); fewer rows (decode, verify frames, short prompts) keep the
-# Triton kernels and their tuned launches. rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
+# Fewest rows of the native prompt chains (_prompt_chain). Up to 64 rows the target's query and attention launches turn
+# their own rows (``ds41_query``, ``ds41_sparse_attention``). One V100, 200 W, 2026-12-31, us a query launch, Triton / native,
+# with rope_cs (7 us) made once a forward: 65 rows 15.4 / 12.3, 80 17.4 / 11.8, 127 23.5 / 11.8, 200 32.3 / 12.8, 255 38.9 / 13.8.
+# More rows, rotor-prompt call 2 (one V100, 185 W, 8 heads, CUDA graphs of 10 calls,
 # us per call incl. rope_cs, the former grouped Triton kernels -> native): query 256 rows 28.2 -> 11.3, 1024 101.4
 # -> 34.7, 2048 206.6 -> 56.3, 4096 425.6 -> 102.7, 8192 894.9 -> 191.1; output 256 38.5 -> 14.5, 1024 113.9 -> 42.5,
 # 2048 229.4 -> 71.0, 4096 458.7 -> 127.7, 8192 984.9 -> 234.9 (the HBM floor at 8192 rows is ~170 us: 64 MiB in,
 # 64 MiB out). Eager with one rope_cs per forward: 256 rows 39.4 -> 18.1 (query), 43.1 -> 17.3 (output).
-PROMPT_ROWS = 256
+PROMPT_ROWS = 65
 CS_ROWS = 32                                     # rows per _rope_cs program
 
 
