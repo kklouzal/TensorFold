@@ -40,11 +40,11 @@ def wrappers(monkeypatch):
 
 
 def test_every_variant_launches_its_own_modules_and_the_servers_otherwise(monkeypatch, wrappers):
-    monkeypatch.setattr(ab, "VARIANTS", ["base", "sum", "eng", "sumfirst", "none", "sum2", "sum+eng"])
+    monkeypatch.setattr(ab, "VARIANTS", ["base", "sum", "eng", "none", "sum2", "sum+eng"])
     own = {name: module.extension() for name, module in wrappers.modules.items()}
     ab.install()
     assert source_cache.load_extension is wrappers.load and os.environ["TORCH_EXTENSIONS_DIR"] == "/shared"
-    runs = {"sum": "sum", "sumfirst": "sumfirst", "none": "none", "sum2": "sum2", "sum+eng": "sum"}
+    runs = {"sum": "sum", "none": "none", "sum2": "sum2", "sum+eng": "sum"}
     for variant in ab.VARIANTS:
         ab.choose(variant)
         assert ab.on("eng") == (variant in ("eng", "sum+eng"))
@@ -69,9 +69,8 @@ def test_a_server_without_variants_keeps_its_modules_and_a_wrong_name_is_refused
         ab.install()
 
 
-@pytest.mark.parametrize("feature", ["sum", "sumfirst"])
-def test_an_arm_differs_from_the_servers_sources_only_where_its_branch_does(feature):
-    root = ab.PACKAGE / "arms" / feature
+def test_the_arm_differs_from_the_servers_sources_only_where_its_branch_does():
+    root = ab.PACKAGE / "arms" / "sum"
     differ = {str(path.relative_to(root)) for path in root.rglob("*") if path.is_file()
               and path.read_bytes() != (ab.PACKAGE / path.relative_to(root)).read_bytes()}
     assert differ == {"small_gather_lines.cuh", "small_gather_lines128.cuh", "sm70/ds41_hc.cu", "sm70/ds41_hc_launch.h"}

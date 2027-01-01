@@ -18,7 +18,7 @@ This branch's features:
   eng     Engram rows and their projections beside earlier layers, in steps of up to 6 rows or from 24 on
           (``target.Target._engram_ahead``); every variant without it reads them where they are added
   sum     the transition that makes its sum with one flag a lane polled, its lines loaded together and its weights asked
-          for behind the second hop; sumfirst: without the last commit, which reads the sums by strong loads
+          for behind the second hop
   none    the server's own transition, loaded once more: what a kernel's place in memory alone does
 
 All but eng are ARMS: native modules built from cuda/arms/FEATURE (none: from the server's own sources) under names of
@@ -37,7 +37,7 @@ WIDTHS = tuple(int(width) for width in os.environ.get("PROVIDERONE_DS41_AB_WIDTH
 END = int(os.environ.get("PROVIDERONE_DS41_AB_END", "1"))
 VARIANT_BYTES = 160 << 20       # KV memory given up for each variant's captures and buffers
 WRITE = 512
-ARMS = dict.fromkeys(("sum", "sumfirst", "none"), ("ds41_hc",))
+ARMS = dict.fromkeys(("sum", "none"), ("ds41_hc",))
 PACKAGE = Path(__file__).resolve().parents[3] / "cuda"
 current = VARIANTS[0]
 calls = Counter()       # (variant, module of an arm): how often the variant's capture called for it
