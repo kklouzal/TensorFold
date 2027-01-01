@@ -26,7 +26,7 @@ Newest first within each part.
 - **A reply's first token is sent about half a millisecond sooner.** The thread that writes it no longer waits behind the scheduler's next round. Measured without
   GPUs; all models on CUDA.
 - **Very long chats are read sooner.** Of a chat whose body was sent before, the server parses only the new end. A turn at 300,000 tokens that the client counts first
-  is prepared in 6 ms instead of 18, measured without GPUs; the effect on the first token is not yet measured. All models on CUDA.
+  is prepared in 5 ms instead of 19, measured without GPUs; the effect on the first token is not yet measured. All models on CUDA.
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

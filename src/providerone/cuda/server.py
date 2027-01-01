@@ -25,8 +25,8 @@ from providerone.server.cancellation import RequestCancelled
 from providerone.server.errors import CONTEXT_LIMIT, RequestError, refusal
 from providerone.server.messages import validate_modalities
 from providerone.server.probabilities import TokenBytes, probability_options
-from providerone.server.request_ids import new_request_id
 from providerone.server.request_body import loads
+from providerone.server.request_ids import new_request_id
 from providerone.server.request_options import (
     PENALTY_FIELDS, drop_penalties, effort_aliases, fixed_thinking, heard_effort, parse_numbers, thinking_fields,
     thinking_budget, thinking_loop_guard,

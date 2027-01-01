@@ -153,9 +153,12 @@ def _refuse_deep(text, kw):
 
 
 def check(text, kw=None):
-    """Refuse ``text`` as ``loads`` does where it nests deeper than NESTING_LIMIT: for a caller that parses it itself."""
-    if text.count("[") + text.count("{") > NESTING_LIMIT:
+    """Refuse ``text`` as ``loads`` does where it nests deeper than NESTING_LIMIT: for a caller that parses it itself.
+    Returns how many opening brackets it holds, those in strings included."""
+    brackets = text.count("[") + text.count("{")
+    if brackets > NESTING_LIMIT:
         _refuse_deep(text, kw or {})
+    return brackets
 
 
 def loads(raw, **kw):

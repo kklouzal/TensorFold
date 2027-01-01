@@ -756,8 +756,8 @@ the ids those of the whole text. A file of 17,000 tokens took 26 ms instead of 5
 (2027-01-01); the first token of a server is not yet measured.
 
 **The body of a long chat** holds the whole chat with every turn, and twice where the client counts the prompt first. The server keeps the parsed messages
-of the last 8 chats whose bodies have 128 KiB to 8 MiB and parses only what stands behind them. At 300,000 tokens a turn that is counted first is prepared
-in 6 ms instead of 18 (2027-01-01, the real HTTP server without GPUs). Bodies with images inline are read whole.
+of the last 8 chats whose bodies have 128 KiB to 8 MiB (32 MiB together) and parses only what stands behind them. At 300,000 tokens a turn that is counted first is prepared
+in 5 ms instead of 19 (2027-01-01, the real HTTP server without GPUs). Bodies with images inline are read whole.
 
 ## Quality gate
 

@@ -6,7 +6,7 @@ import random
 import pytest
 
 from providerone.cuda.prompt_reuse import PromptReuse
-from providerone.server.long_chats import MOST, LongChats
+from providerone.server.long_chats import HELD, MOST, LongChats
 from providerone.server.request_body import loads
 from tests.test_deepseek_v41_serving import TOOLS, app_for, model_dir  # noqa: F401
 
@@ -77,7 +77,8 @@ def test_what_is_not_a_plain_chat_is_read_whole_with_its_own_refusal():
     chats = LongChats(least=0)
     for raw in (first + b"]}", first + b',{"role":"assistant"}]}', first + b"]", first + b",]}", first + b"]}x", first + b',{"a":\xff}]}',
                 first + b'],"messages":[{"role":"user","content":"other"}]}', first + b'],"messages":3}', first + b',1,"s",null]}',
-                *(first + tail + b"]}" for tail in (b".5", b"e5", b'.5,{"role":"user"}', b"5", b'"', b'""', b"[]", b"null")), first + b'],"a":NaN}', first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}", first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}",
+                *(first + tail + b"]}" for tail in (b".5", b"e5", b'.5,{"role":"user"}', b"5", b'"', b'""', b"[]", b"null")),
+                first + b'],"a":NaN}', first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}",
                 *(first + b"," + b"[" * deep + b"]" * deep + b"]}" for deep in (9998, 9999, 10001)),
                 first + b'],"deep":' + b"[" * 10001 + b"]" * 10001 + b"}",
                 b'{"messages":[{"role":"user","content":"data:image/png;base64,AA"}]}', b'{"messages":[]}', b'{"messages":"[1]"}', b'{"a":{"messages":[{"b":1}]}}', b'{"a":"\\"messages\\":[1]"}',
@@ -97,6 +98,24 @@ def test_short_and_huge_bodies_and_host_credits_keep_nothing(model_dir):
     app._prompt_reuse.chats.least, app.host_payload_pool = 0, object()
     app.chat_body(b'{"messages":[{"role":"user","content":"a"}]}')
     assert not app._prompt_reuse.chats._chats
+
+
+def test_what_the_kept_chats_hold_is_bounded():
+    def body(k, content):
+        return json.dumps({"messages": [{"role": "user", "content": str(k)}, {"role": "user", "content": content}]}).encode()
+
+    chats = LongChats(least=0)
+    for k in range(6):
+        chats.loads(body(k, "a" * (HELD // 5)))
+        assert sum(chat.cost for chat in chats._chats) <= HELD
+    assert [chat.messages[0]["content"] for chat in chats._chats] == ["2", "3", "4", "5"]       # the oldest went
+    small = body(7, [[] for _ in range(HELD // 64)])            # many lists in few bytes: no chat goes for it, and it is not kept
+    assert len(small) < MOST and chats.loads(small) == loads(small)
+    assert len(chats._chats) == 4
+    grown = chats._chats[-1]
+    twin = type(grown)(bytes(bytearray(grown.raw)), tuple(map(dict, grown.messages)), grown.cost)
+    chats._keep(None, twin)                     # the same body parsed by two requests at once
+    assert len(chats._chats) == 4 and chats._chats[-1] is twin
 
 
 def test_a_count_its_chat_and_the_next_turns_make_the_prompts_of_a_fresh_server(model_dir):
