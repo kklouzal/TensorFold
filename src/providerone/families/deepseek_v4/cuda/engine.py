@@ -118,7 +118,9 @@ def draft_graph_bytes(shapes, context, etp):
                    for width, depth, rows, menu in shapes)
     fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
     widest = max(DRAFT_GRAPH_ROWS, *(rows for _, _, rows, _ in shapes))
-    return fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
+    from . import ab    # experiment only: each variant's captures and buffers
+    return (fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
+            + ab.VARIANT_BYTES * (len(ab.VARIANTS) - 1))
 
 
 def prompt_room_bytes() -> int:
