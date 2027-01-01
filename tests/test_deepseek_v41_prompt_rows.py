@@ -16,7 +16,8 @@ def _model():
 
 
 def _halo(monkeypatch, step, most):
-    monkeypatch.setattr(_model(), "_needed", lambda layer, layers: min(WINDOW + step * (layers - 1 - layer), most))
+    monkeypatch.setattr(_model(), "HALO_STEP", step)
+    monkeypatch.setattr(_model(), "HALO_MOST", most)
 
 
 @pytest.fixture
