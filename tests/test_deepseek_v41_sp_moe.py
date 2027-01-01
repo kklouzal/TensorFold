@@ -54,12 +54,6 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         patch.setattr(band, "route_local", local_router)
     patch.setattr(mhc, "fp32_projection", lambda rows, gate, shift: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
-    if device == "cpu":         # the Triton kernel's sums (Collectives.scatter_sum_pair), restated for CPU rows
-        def add_halves(a, b, out, scale):
-            out.zero_()[:len(a)] = (a.float() + b.float()) * scale
-
-        patch.setattr(band, "add_halves", add_halves)
-
     def invoke(image):
         retained = fp32_sp and moved and image is None
         # Reference routes all rows, with no sequence sharding or EP filtering.
@@ -77,11 +71,12 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         result = (4 * (parts[0] + parts[1])).half()
         calls = []
 
-        def experts(values, local, weights, *_, fp32=False):
+        def experts(values, local, weights, *operands, scale, fp32=False):
             assert fp32 is retained
             calls.append((local, weights))
-            routed = weights.sum(-1, keepdim=True).expand_as(values)
-            return (routed if retained else routed.half()).contiguous()
+            routed, out = weights.sum(-1, keepdim=True).expand_as(values), operands[-1]
+            assert (out == 0.25).all()                      # the shared expert's rows
+            out.copy_(((routed if retained else routed.half().float()) + out.float()) * scale)
 
         patch.setattr(ds41_lattice_moe, "experts", experts)
         if comm is None:
@@ -96,8 +91,8 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
                 assert part.dtype == torch.float16 and part.shape == (8 * sh.size, width)
                 assert not torch.count_nonzero(part[tokens:])
                 wanted = expected_p.sum(-1, keepdim=True).expand(tokens, width)
-                wanted = wanted if retained else wanted.half()
-                assert torch.equal(part[:tokens], (wanted * EXPERT_SCALE).half())
+                wanted = wanted if retained else wanted.half().float()
+                assert torch.equal(part[:tokens], ((wanted + 0.25) * EXPERT_SCALE).half())
                 return sh.take(result[:, None] * EXPERT_SCALE).repeat(1, width)
 
             collectives = Collectives(SimpleNamespace())
@@ -107,7 +102,7 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
                                 w=SimpleNamespace(compact_expert_down=fp32_sp), lattice=None, fp32_sp=fp32_sp,
                                 max_tokens=8192,
-                                bias_vl=image_bias[None], _linear=lambda y, w: torch.zeros_like(y))
+                                bias_vl=image_bias[None], _linear=lambda y, w, out: out.fill_(0.25))
         actual = target.Target.moe(owner, layer, x, image=image, shard=shard, x_rows=shard.take(x))
         (local, weights), = calls
         assert torch.equal(local, expected_ids), f"incorrect local expert IDs on rank {rank}"

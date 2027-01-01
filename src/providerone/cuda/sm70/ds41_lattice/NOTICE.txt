@@ -9,8 +9,8 @@ Sources:
   LICENSES/GGML-MIT.txt).
 - The friend's 1Cat overlay patch 340 (ds41_kern340, rev 1; kern340/src/ds41kern_*.{cu,cuh}, SPDX Apache-2.0):
   the tile-variant instantiations and the fixed-kernel launch op.
-- The SwiGLU and the sum of a token's routes in ../ds41_lattice_moe.cu port patch 140 (ds41_pf_moe, local_ds41_pf_moe.py
-  Triton kernels). The launch that groups the routes there is ProviderOne's.
+- The SwiGLU (ds41kern_variants.cuh) and the sum of a token's routes (../ds41_lattice_moe.cu) port patch 140 (ds41_pf_moe,
+  local_ds41_pf_moe.py Triton kernels). The launch that groups the routes there is ProviderOne's.
 
 ProviderOne changes to the vendored files ("modified" rows below):
 - every quoted #include is rewritten to a path relative to the including file (ProviderOne's SM70 JIT admits no
@@ -22,8 +22,8 @@ ProviderOne changes to the vendored files ("modified" rows below):
   threads that multiply them, and lattice_exact.h (new file; from the fork's lattice_transform.h) turns them into the
   exact FP16 weights. mainloop_sm70.h takes a decoder that holds its weights (``kHeldWeights``: no B tile in shared
   memory). config_sm70_s884.h includes lattice_exact.h and drops the fork's packet configuration.
-- ds41kern_variants.cuh instantiates one tiling per height (8 to 48 rows) for gate|up with FP32 output and down with
-  FP16 output; ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them for a format each; ds41kern_op.cu keeps
+- ds41kern_variants.cuh instantiates one tiling per height (8 to 48 rows) for gate|up, which ends in the SwiGLU, and down,
+  both with FP16 output; ds41kern_t16.cu / ds41kern_t17.cu / ds41kern_t29.cu define them for a format each; ds41kern_op.cu keeps
   the kernel cache and one grouped launch.
 - removed: the fork's packets and statistics with their transcode (gguf_prefill_transcode{.cuh,_sm70.cu},
   lattice_transform.h) and the friend's FP16 lattice arithmetic (2.6x the operator error).

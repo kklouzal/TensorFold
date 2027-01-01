@@ -292,7 +292,7 @@ def test_spec_valid_is_the_mask_expression():
 @pytest.mark.parametrize("routed_dtype", (torch.float16, torch.float32))
 @pytest.mark.parametrize("tokens", (81, 1025, 1031, 1032))
 def test_add_halves_scales_rounds_once_and_zeroes_the_rows_behind(tokens, routed_dtype):
-    """The send buffer of a prompt's experts (``Collectives.scatter_sum_pair``) against NumPy's FP32 arithmetic and FP16
+    """The send buffer of a prompt's experts (``Collectives.sum_parts_pair``) against NumPy's FP32 arithmetic and FP16
     rounding: an eighth of the routed plus the shared rows, rounded once, and +0 up to a multiple of eight rows."""
     import numpy as np
 

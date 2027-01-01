@@ -702,7 +702,8 @@ GPUs.
   before each one translates them to its own experts, for text and for images.
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. One launch on the
   GPU gives every route its place in its expert's group; the host waits for nothing. ProviderOne's kernels decode the stored weights
-  exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48 rows high, by the rows of the
+  exactly in the registers of the threads that multiply them, with FP32 gate and up. The product of gate and up ends in the activation,
+  and a token's routes are added to the shared expert's row in the buffer that crosses the links. Tiles are 8 to 48 rows high, by the rows of the
   chunk; the height does not change a bit of the result.
 - **Attention** is one fused sparse kernel at eight heads a rank; the dense products restore Q5_K with exact FP32 coefficients. A
   step of up to 127 rows (80 in layers 0 and 1, which read the window alone), such as a short message behind a chat, spreads each

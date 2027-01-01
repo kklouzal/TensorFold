@@ -424,6 +424,14 @@ read (393 KB each), and no change at 128 to 1,000 rows. The kernel's text, run o
 16,384 rows. What the compiler taught on the way: loads under a condition share their registers and go out one by one; the same loads
 without the condition go out together. So whole rounds of eight words load unconditionally, and the last, partial one has code of its own.
 
+**One pass from the products to the links** (2027-01-01, same bits by construction). **Built, not yet measured.** The gate and up product used to
+write its FP32 sums, a launch turned them into the activation, and another one added a token's six routes into rows that a third added to the shared
+expert's. Now the product's last step is the activation (SwiGLU) and writes its FP16 values; the shared expert's product writes into
+the buffer that crosses the links, and the sum of the routes is added there and rounded once. At 8,192 rows that saves 113 MB written and as much read for the
+activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
+same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.4 to
+0.6 ms a layer at 8,192 rows, 1 to 1.5% of a full chunk.
+
 ### Copies and placement
 
 * **Four copies instead of two** (`c1c22ec6` (a), `4adc3000` (a)). **Not adopted.** Another -0.24% for twice the

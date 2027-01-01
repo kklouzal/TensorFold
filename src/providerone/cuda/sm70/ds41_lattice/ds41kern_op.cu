@@ -45,13 +45,13 @@ Kernel* get_kernel(int device, int type, Weights from, int tile)
 
 Status grouped_gemm(int device, int type, Weights from, int tile, int m, int n, int k, int experts, const void* x,
                     int x_stride, const int* rows, const int* offsets, const void* table, const int64_t* second,
-                    void* out, cudaStream_t stream)
+                    const float* scales, void* out, cudaStream_t stream)
 {
   if (tile <= 0 || tile > kMaxTile || tile % 8) return Status::kNotBuilt;
   Kernel* const kernel = get_kernel(device, type, from, tile);
   if (kernel == nullptr) return Status::kNotBuilt;
   int* const groups = const_cast<int*>(offsets);
-  MatrixLayout a{kHalf, kRowMajor, m, k, x_stride}, d{from == Weights::gate_up ? kFloat : kHalf, kRowMajor, m, n, n};
+  MatrixLayout a{kHalf, kRowMajor, m, k, x_stride}, d{kHalf, kRowMajor, m, n, from == Weights::gate_up ? n / 2 : n};
   a.num = d.num = experts;
   a.offsets = d.offsets = groups;
   a.idxs = const_cast<int*>(rows);
@@ -60,7 +60,10 @@ Status grouped_gemm(int device, int type, Weights from, int tile, int m, int n, 
   // The order in which the tiles run (2^swizzle tiles of rows together), measured: they share activations or weights in L2.
   const int swizzle = std::min(from == Weights::gate_up ? 0 : 3, kernel->GetMaxSwizzle({m, n, k, experts}));
   Workspace workspace{};
-  const int result = kernel->Launch(Operation{}, 1.f, x, a, nullptr, {}, table, b, nullptr, {}, 0.f, out, d, out, d, swizzle, 1,
+  MoeWeightedReduceParam weighted{nullptr, scales, groups};
+  Operation operation{};
+  operation.reserved = &weighted;
+  const int result = kernel->Launch(operation, 1.f, x, a, nullptr, {}, table, b, nullptr, {}, 0.f, out, d, out, d, swizzle, 1,
                                     workspace, stream);
   return result == 0 ? Status::kOk : Status::kLaunchFailed;
 }
