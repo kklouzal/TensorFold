@@ -611,8 +611,9 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
   +1.5% (0.3), five +0.4% (0.1), nine +4.5% (0.8), ten +2.7% (0.5); nothing that stands out at six, seven, eight, eleven and
   twelve. The number at ten streams contradicts the measurement of `24/32@.50` above, which was made with the older round times.
   First the times of up to eight row counts at each number of streams are measured, then the table is calculated again, then it
-  runs against the present one by turns in one server. A row is taken above 3 standard errors, if no kind of text loses more than
-  .3%.
+  runs against the present one by turns in one server. The widest count at one to four streams stays as it is: it also sets how
+  many drafts can be copied from earlier text, and the recordings hold too few copies to judge that. A row is taken above 3
+  standard errors, if no kind of text loses more than .3%.
   Any row table keeps the output law: its counts and prices are constants. Whether a stream's next draft is verified depends on
   how likely the drafter thinks it, which reads only the drafts before it, and on confidences that no draft of the round moves. So
   nothing has looked at a draft when it is taken or left out. A verified draft then passes the rejection test, one that is left
