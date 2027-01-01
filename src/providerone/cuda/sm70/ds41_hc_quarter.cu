@@ -424,10 +424,8 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
 #pragma unroll 1
     for (int k = solver; 8 * k < rows; k += solvers) {
       if (k != solver) aborted = aborted || !load_logits(a, q, taken, group, rows, 8 * k, logits);
-      ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float4& comb) {
-        reinterpret_cast<float*>(&local.mixes[t].pre)[r] = pre;
-        reinterpret_cast<float*>(&local.mixes[t].post)[r] = post;
-        local.mixes[t].comb[r] = comb;
+      ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float (&comb)[4]) {
+        ds41_hc::store_mixes(local.mixes[t], r, pre, post, comb);
       });
     }
   if (warp < units) aborted = aborted || !take_sums(q, here, generation, sa, sb, released);
