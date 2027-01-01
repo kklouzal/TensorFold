@@ -35,6 +35,19 @@ __device__ __forceinline__ int out_col(int lane, int e) {
   return ((lane >> 2) & 3) * 8 + ((e & 1) | (((lane >> 1) & 1) << 1) | ((e >> 2) << 2));
 }
 
+// Loads that leave where they stand.
+__device__ __forceinline__ uint4 load_keys(const uint4* from) {
+  uint4 v;
+  asm volatile("ld.global.nc.v4.b32 {%0, %1, %2, %3}, [%4];" : "=r"(v.x), "=r"(v.y), "=r"(v.z), "=r"(v.w)
+               : "l"(from) : "memory");
+  return v;
+}
+__device__ __forceinline__ half2 load_pair(const half* from) {
+  uint32_t v;
+  asm volatile("ld.global.nc.b32 %0, [%1];" : "=r"(v) : "l"(from) : "memory");
+  return *reinterpret_cast<const half2*>(&v);
+}
+
 __device__ __forceinline__ float warp_sum(float v) {
 #pragma unroll
   for (int offset = 16; offset; offset >>= 1) v += __shfl_xor_sync(0xffffffffu, v, offset);
@@ -49,11 +62,14 @@ __device__ __forceinline__ float warp_max(float v) {
 // This thread's rotation of the row at position anchor + j (dims 448..511; others: none).
 template <int N>
 struct Turn {
-  float c[N], s[N];
+  float c[N], s[N], frequency;
   bool on;
-  __device__ __forceinline__ Turn() : on(static_cast<int>(threadIdx.x) >= (kDim - kRope) / 2) {}
-  __device__ __forceinline__ void set(int j, int64_t position, const float* frequencies) {
-    if (on) sincosf(static_cast<float>(position) * __ldg(frequencies + threadIdx.x - (kDim - kRope) / 2), &s[j], &c[j]);
+  __device__ __forceinline__ explicit Turn(const float* frequencies)
+      : on(static_cast<int>(threadIdx.x) >= (kDim - kRope) / 2) {
+    if (on) frequency = __ldg(frequencies + threadIdx.x - (kDim - kRope) / 2);
+  }
+  __device__ __forceinline__ void set(int j, int64_t position) {
+    if (on) sincosf(static_cast<float>(position) * frequency, &s[j], &c[j]);
   }
 };
 template <int N>
@@ -124,24 +140,28 @@ __global__ void __launch_bounds__(kThreads, 2) attend_kernel(Args a) {
   const uint4* window = reinterpret_cast<const uint4*>(a.ring + slot * a.slot_stride);
   const auto row_of = [&](int k) { return window + ((first + k) & (a.ring_rows - 1)) * (kDim / 8); };
 
-  // The first keys of the scores are on their way while the rows below are prepared.
+  // The first keys of the scores are on their way while the rows below are prepared (asm: ptxas moves a plain load down
+  // to its use, behind them).
   constexpr int batch = 8, span = kDim / 8 / 2;  // a warp: 32 window keys, half of the dims
   const int tile = warp >> 1, half_first = (warp & 1) * span;
   const uint4* key = row_of(tile * 32 + col_row(lane)) + half_first;
   uint4 k[batch];
 #pragma unroll
-  for (int i = 0; i < batch; ++i) k[i] = __ldg(key + i);
+  for (int i = 0; i < batch; ++i) k[i] = load_keys(key + i);
 
-  Turn<kBlock> turn;
-  half2 v[kBlock];
+  Turn<kBlock> turn(a.frequencies);
+  half2 q[kBlock], v[kBlock];
   {
 #pragma unroll
     for (int j = 0; j < kBlock; ++j) {
-      turn.set(j, anchor + j, a.frequencies);
       const int64_t row = request * int64_t(kBlock) + j;
-      const half2 q = __ldg(reinterpret_cast<const half2*>(a.queries + (row * kHeads + head) * kDim) + t);
-      reinterpret_cast<half2*>(query + t / 4 * 8 + j)[t % 4] = rotate(turn, j, q, false);
-      v[j] = __ldg(reinterpret_cast<const half2*>(a.kv + row * kDim) + t);
+      q[j] = load_pair(a.queries + (row * kHeads + head) * kDim + 2 * t);
+      v[j] = load_pair(a.kv + row * kDim + 2 * t);
+    }
+#pragma unroll
+    for (int j = 0; j < kBlock; ++j) {
+      turn.set(j, anchor + j);
+      reinterpret_cast<half2*>(query + t / 4 * 8 + j)[t % 4] = rotate(turn, j, q[j], false);
     }
 #pragma unroll
     for (int j = kBlock; j < 8; ++j) reinterpret_cast<half2*>(query + t / 4 * 8 + j)[t % 4] = __float2half2_rn(0.f);
@@ -294,8 +314,8 @@ __global__ void __launch_bounds__(kThreads, 6) store_kernel(Store a) {
   const int64_t slot = a.slots[row], position = a.positions[row];
   const int64_t at = slot == a.scratch_slot ? a.scratch_rows[row] : position & (a.ring_rows - 1);
   if (slot < 0 || slot >= a.slot_count || at < 0 || at >= a.ring_rows) __trap();
-  Turn<1> turn;
-  turn.set(0, position, a.frequencies);
+  Turn<1> turn(a.frequencies);
+  turn.set(0, position);
   half2 v[1] = {__ldg(reinterpret_cast<const half2*>(a.kv[stage] + int64_t(row) * kDim) + t)};
   finish_kv(v, turn, a.kv_norm[stage], a.eps, line);
   reinterpret_cast<half2*>(a.ring + ((slot * kStages + stage) * a.ring_rows + at) * kDim)[t] = v[0];
