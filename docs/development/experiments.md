@@ -119,7 +119,7 @@ parts.
   links that was fitted to the measured 12.3, 22.7 and 40.1 us of the old form at 8, 24 and 48 rows gives 57, 89 and about 126 us, so 40, 40 and 31 us less a sum, 2.5 to
   3.2 ms a prompt of 40 layers. It meets NCCL's times near 500 rows. Each own column stays unrounded and a half's four parts are added in FP32, so a sum is
   1.5 (attention) to 1.8 times (experts) less exact than one rounding, against 2.2 and 2.5 times for NCCL's order of additions (an emulation of the kernel
-  against FP64). 6.3 MB more a GPU, 0.1% of the KV pages. Limits set before: at least 20 us a sum saved at 129 and at 216 rows on eight GPUs, no size slower,
+  against FP64). 6.4 MB more a GPU, 0.1% of the KV pages. Limits set before: at least 20 us a sum saved at 129 and at 216 rows on eight GPUs, no size slower,
   and the loss of known texts. Considered and left out: FP32 on the hop between the halves (1.4 times instead of 1.8, but 70, 107 and 150 us in the model).
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
@@ -816,13 +816,18 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **The gather of the experts' inputs beside the router** (`Collectives.gather_ahead`, `Target.moe`). **Built, not yet measured on the GPUs**; same bits. In chunks of
   576 rows and more every GPU gathers the experts' inputs, 0.16, 0.20, 0.42 and 0.80 ms a layer at 879, 1,436, 3,500 and 8,192 rows, and then routes its own
   rows, which needs nothing of the gather: 0.13, 0.15, 0.22 and 0.28 ms. The gather now runs on the second stream that replies use for the shared expert, and the
-  chunk waits for it before it gathers the routes. Both streams meet again inside the half layer, so a chunk still pauses anywhere. NCCL's kernel has one block for each of
-  its 12 rings, so 68 of the 80 SMs are free beside it; two kernels that each fill the GPU, like decoding beside a prompt, overlapped only by
-  11%. Bound: 11 ms of a full chunk, 0.9%, and 5 to 6 ms at 879 and 1,436 rows, 1.5 to 2%. At 8,192 rows the GPUs run at their power limit, so less is likely.
-  Limit set before: more than half of the router hidden on eight GPUs at each of these sizes, otherwise only from the size where it is.
+  chunk waits for it before it gathers the routes. Both streams meet again inside the half layer, so a chunk still pauses anywhere. Bound: 11 ms of a full
+  chunk, 0.9%, and 5 to 6 ms at 879 and 1,436 rows, 1.5 to 2%. These profiles are from before layers 20 to 39 ran at most 640 rows, which leaves a long
+  chunk less to gain. Against it: two kernels that each fill the GPU, like decoding beside a prompt, overlapped only by 11%, and at 8,192 rows the GPUs run at their
+  power limit. NCCL's kernel has one block for each of its 12 rings, which leaves 68 of the 80 SMs free, but each block needs 46,000 to 61,000 of an SM's
+  65,536 registers (84 or 96 for each of 544 to 640 threads, read from the library's code). If the router's blocks are on every SM first, the gather waits for them and
+  hides little. Up to 600 rows the gather goes over the 128-byte-line mailbox instead. Limit set before: more than half of the router hidden on eight GPUs at 640 (what
+  most layers from the 20th on run), 879, 1,436, 3,500 and 8,192 rows, otherwise only from the size where it is. The bench also times the router on the second
+  stream and the gather on the first, which decides nothing.
 * **The gather of a chunk's window values beside the query's projection** (`Target._prompt_rows`). **Built, not yet measured on the GPUs**; same bits. The same for the
   attention: the gathered KV projection takes 0.025, 0.03, 0.06 and 0.16 ms a layer at 879, 1,436, 3,500 and 8,192 rows, and the query's second projection, which needs only the
-  other gathered half, 1.32 ms at 8,192. Bound: 6.4 ms of a full chunk, 0.5%, and about 1 ms below 1,500 rows, where a fork and a join may cost as much as they hide. Same limit.
+  other gathered half, 1.32 ms at 8,192. Up to 6,000 rows this gather is the mailbox kernel's, which may take half of the GPU's blocks, above that NCCL's. Bound: 6.4 ms of a
+  full chunk, 0.5%, and about 1 ms below 1,500 rows, where a fork and a join may cost as much as they hide. Same limit.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
