@@ -309,13 +309,8 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 
 | Kernel files (`cuda/sm70/…`) | Used for |
 | --- | --- |
-<<<<<<< HEAD
 | `ds41_hc_quarter`, `ds41_hc`, `ds41_hc_prompt` | Residual transition between units: for a residual that four linked GPUs share (decode and verify steps), for a whole one, and its first launch for prompt rows |
-| `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX_*` prompt rows) and one for larger ones |
-=======
-| `ds41_hc`, `ds41_hc_prompt` | Residual transition between units; its first launch for prompt rows |
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX` prompt rows) and one for larger ones |
->>>>>>> c07a3d38ccd9ddb63a3479e337ab827de13b0f97
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
@@ -329,11 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-<<<<<<< HEAD
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `ENGRAM_AHEAD_ROWS` and `SP_MIN` in `target.py`.
-=======
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
->>>>>>> c07a3d38ccd9ddb63a3479e337ab827de13b0f97
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX`, `ENGRAM_AHEAD_ROWS` and `SP_MIN` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
