@@ -308,7 +308,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | Kernel files (`cuda/sm70/…`) | Used for |
 | --- | --- |
 | `ds41_hc` | Residual transition between units |
-| `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself |
+| `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX_*` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
@@ -322,7 +322,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EMBED_TERMS_MAX` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 

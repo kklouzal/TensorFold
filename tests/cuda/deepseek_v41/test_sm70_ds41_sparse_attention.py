@@ -494,6 +494,9 @@ SPLIT_CASES = [
     ("streams shorter than their window, ratio 2", [(0, 7), (20, 3), (126, 6)], 8, True),
     ("32 one-row streams, ratio 2", [(4000 + 131 * r, 1) for r in range(32)], 14, True),
     ("window-only layer", [(3000, 6), (0, 3), (90, 16)], 0, False),
+    ("a short message behind a chat, ratio 2", [(5000, 127)], 14, True),
+    ("a short message behind a chat, ratio 1", [(5000, 127)], 20, True),
+    ("a short message behind a chat, window-only layer", [(5000, 127)], 0, False),
 ]
 
 
@@ -605,7 +608,8 @@ def test_turned_output_is_as_accurate_as_the_separate_launch(name, requests, sou
         rotor_rope._rope_cs[(1,)](positions, table, cs, table.shape[0] - 1, len(positions), BLOCK=128,
                                   num_warps=4, enable_fp_fusion=False)
         exact, quantized = turned_exactly(exact_attention(query, sink, keys, unused), cs)
-        turns = rope_rows(positions, (table, table))[0]
+        # ``Target.attention``'s operand: up to 64 rows from ``rope_rows``, more (prompt rows) from ``rope_cs``
+        turns = rope_rows(positions, (table, table))[0] if len(positions) <= 64 else rotor_rope.rope_cs(positions, table)
         got = {"one launch": fused(args, kw, split=True, turn=(turns, status, 5)),
                "two": rotor_rope.rotate_rope_qdq(fused(args, kw, split=True), positions, table, live, status=status,
                                                  layer=5)}
