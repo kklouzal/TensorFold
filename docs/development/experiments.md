@@ -474,7 +474,7 @@ in it. Not built, by estimates:
 * **Load the gate in two halves of four instead of two and six** (`357fe4e3`). **Equal**, reverted.
 * **`log1p` for softplus.** **Adopted** for accuracy: [recipe][r-soft].
 * **Route the tokens on 8 blocks, not on one block each** (2027-01-01). **Built, not yet measured on a GPU.** Until now each token kept an
-  SM busy while it picked its experts: in node traces of 2026-12-22 to 24 the router ends 7 to 11 us after the first blocks of the shared
+  SM busy while it picked its experts: in node traces of 2026-12-22 to 24 the router ends 7 to 12 us after the first blocks of the shared
   expert's first launch have found an SM. That launch has 72 blocks, so from 9 rows on not all of them found one. The last had to wait for the
   router, and then the routed experts had to wait for them, because their launch needs all 80 SMs. In the same traces the shared expert's launch
   still runs for 5 to 10 us a layer after the experts' has started at 12 and 16 rows, 14 at 32, and 0 to 3 at 6 and 8 (means of a run). Now 8 blocks route
