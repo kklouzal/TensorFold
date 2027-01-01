@@ -406,13 +406,23 @@ errors 0.8 to 4.4), and the grouping alone:
 | saved, us | 75 | 65 | 66 | 69 | 77 | 74 | 81 | 65 |
 | the grouping alone, before / after | 57 / 8 | 53 / 8 | 54 / 9 | 58 / 10 | 78 / 13 | 83 / 25 | 92 / 39 | 105 / 74 |
 
-The host sends a call in 80 to 114 us instead of 181 to 275. **Open:** at 8,192 rows the launch takes three times its estimate of 20 to 25 us, so up to 2 ms of a full chunk of 750 are left
-in it. Not built, by estimates:
+The host sends a call in 80 to 114 us instead of 181 to 275. At 8,192 rows the launch takes three times its estimate of 20 to 25 us; the next entry is about
+that. Not built, by estimates:
 
 * a comparison of every route with every other: 590,000 at 128 rows against this launch's 200,000, and it grows with the square of the
   routes;
 * keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
 * the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
+
+**The launch that groups the routes waits less** (2027-01-01, same bits). **Built, not yet measured.** The machine code shows what it waited for. Its second pass
+went through the words of 32 routes one after another, for each of a block's three experts, and asked for a word's probabilities only
+when it got there: a wait for the memory at every word that holds a route of the expert, longest in the block with the busiest expert. Its first pass asked for
+the next words only after it had used up the last four. Now the first pass asks for eight words at once; in the second each lane takes a word of its
+own, so 32 words go on together, and asks for up to four probabilities at once. 976 instructions instead of 1,104, and 32 registers
+a thread instead of 40. Estimate: 20 to 25 us instead of 74 at 8,192 rows, about the time in which the L2 cache can deliver what the 65 blocks
+read (393 KB each), and no change at 128 to 1,000 rows. The kernel's text, run on a CPU, gave the places of a stable sort in 40 cases of 1 to
+16,384 rows. What the compiler taught on the way: loads under a condition share their registers and go out one by one; the same loads
+without the condition go out together. So whole rounds of eight words load unconditionally, and the last, partial one has code of its own.
 
 ### Copies and placement
 
