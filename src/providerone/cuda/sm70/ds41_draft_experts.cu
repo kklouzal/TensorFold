@@ -21,7 +21,8 @@ namespace {
 constexpr int kWarps = 8, kThreads = 32 * kWarps;
 constexpr int kPairTiles = 2;  // gate tiles (and as many up tiles) of one gate / up work item, two warps each
 constexpr int kGateUpItems = kInner / 32 / kPairTiles;
-constexpr int kDownPasses = 2;  // consecutive down tiles of one warp
+// Consecutive down tiles of one warp. The loop over them stays although it is one: without it ptxas reads the weights under a condition again.
+constexpr int kDownPasses = 1;
 constexpr int kDownItems = kDownTiles / (kWarps * kDownPasses);
 static_assert(kGateUpItems * kPairTiles * 32 == kInner && kDownItems * kWarps * kDownPasses == kDownTiles);
 

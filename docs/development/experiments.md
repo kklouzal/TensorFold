@@ -588,7 +588,7 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
 * **Six drafted tokens** (`1c237d4c` (a)). **Rejected.** Tokens/s x0.961 (0.016), x0.995 (0.006) and x0.998 (0.004) at
   1, 2 and 4 streams. The drafter was trained with five: the first five get slightly worse, and the sixth is kept
   21.5% of the time. Try again only with a drafter trained for longer blocks.
-* **The drafter's experts multiply while the next weights are on their way** (2027-01-01). **Built, not yet measured on a GPU.** Same bits. The kernels of
+* **The drafter's experts multiply while the next weights are on their way** (2027-01-01). **Adopted**, with one down tile a warp. Same bits. The kernels of
   `ds41_draft_experts` read a group of weights, multiply it and read the next. The source asked for the next group first, but the machine code waited for a part of
   it at once: in the gate / up loop two of five reads had no product between the read and the wait for it and the others 80 of 128, in the down loop one of five had
   none. Now 112 of 128 products stand there for every read of the first, and all 192 in the down loop.
@@ -601,8 +601,17 @@ it was 174 to 170. The least free memory of one build differs by up to 360 MiB b
     gain there.
   * *Tried in the machine code only.* Two sets of registers that take turns: ptxas gives both the same wait flags, and half of the reads wait at once again. Groups
     of eight steps: no gain in the model, 180 registers.
-  * *Checked without a GPU.* Both kernels, compiled for the CPU, give the old ones' bits in 32 launches of 1 to 40 draft rows with 743 routes. To be compared on a
-    GPU: one down tile a warp instead of two, which fills more SMs at one stream.
+  * *One V100, a stage of 110, 151, 225 and 308 us at 5, 10, 20 and 40 draft rows* (1, 2, 4 and 8 streams), us saved: gate / up 11.0, 18.7, 28.8, 29.6 (standard errors
+    0.5 to 2.1); down 4.5 and 5.5 at 5 and 10 rows with two tiles a warp, 6.8, 6.6, 10.7 and 14.5 with one, which fills more SMs; both 18.7, 24.9, 37.2 and 46.7.
+  * *Whole rounds in one server*, old and new kernels by turns, six copies of each, change of a round in % (standard error):
+
+    | Streams | 1 | 2 | 4 | 8 |
+    |---|---|---|---|---|
+    | gate / up | -0.27 (0.02) | -0.24 (0.03) | -0.27 (0.07) | -0.22 (0.06) |
+    | down, one tile a warp | -0.15 (0.02) | -0.15 (0.03) | -0.03 (0.07) | -0.10 (0.06) |
+
+    Together 44 to 67 us of a round. A drafted block has three such stages.
+  * *The loop over one tile stays in the source.* Without it ptxas puts the reads of the weights under a condition, the form this change removes.
   * *Loops of this kind elsewhere*, read in the machine code at 3 to 32 rows, with the most that the wait can cost in a round. **Ruled out**: each is 0.15% of a
     round or less, or was measured before. From 9 rows on the router waits once for every further eight rows: 9 us at 9 to 16 rows, 26 (0.1%) at 32, at 0.2 us a
     read from L2 (the version that routes on 8 blocks has no such wait). The compressor asks two steps ahead up to 32 rows, but at few rows the products are done
