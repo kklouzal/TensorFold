@@ -152,7 +152,7 @@ def frame(monkeypatch, rows):
 @pytest.mark.parametrize("rows", [2, 3, 6, 40])
 def test_the_drafters_context_runs_beside_the_last_attention_and_the_head(monkeypatch, rows):
     """``Launches`` checks every buffer's order; here, what may run at the same time as each launch of the context."""
-    monkeypatch.setattr(ab, "current", "beside")
+    monkeypatch.setattr(ab, "current", "tap")
     launch = frame(monkeypatch, rows)
     order, last = list(launch.past), f"transition {2 * LAYERS - 1}"
     forks = rows >= SHARED_FORK_MIN

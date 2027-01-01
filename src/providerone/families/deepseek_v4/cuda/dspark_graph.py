@@ -557,7 +557,7 @@ class SpecShape:
         target.index_context = self.index_context
         try:
             state = target.begin(step)
-            if ab.on("beside"):     # experiment only; otherwise the order before: window rows, projection, gather, rows, head
+            if ab.on("tap"):     # experiment only; otherwise the order before: window rows, projection, gather, rows, head
                 target.layers_with_draft_taps(state, target.units, indices, taps, beside=project)
             else:
                 target.layers_with_draft_taps(state, target.units, indices, taps)
@@ -1006,9 +1006,10 @@ class FixedVerifyOwner:
                 shape.capture(pool, stream, outer)
             torch.cuda.synchronize()
             after = torch.cuda.mem_get_info()[0] + torch.cuda.memory_reserved() - torch.cuda.memory_allocated()
+            launches = ", ".join(f"{name} {count}" for (of, name), count in ab.calls.items() if of == ab.current)
             print(f"[providerone] A/B variant {variant} {ab.current}: rank {self.shape.engine.rank}, {len(own)} shapes, "
                   f"{sum(len(s.sizes) for s in own)} forwards, {(before - after) / (1 << 20):.0f} MiB of "
-                  f"{ab.VARIANT_BYTES >> 20}", flush=True)
+                  f"{ab.VARIANT_BYTES >> 20}, launches of its own modules: {launches or 'none'}", flush=True)
         ab.choose(ab.VARIANTS[0])
         torch.cuda.synchronize()
         for posted in {shape.posted for shape in self.shapes} - {None}:
