@@ -118,7 +118,9 @@ def draft_graph_bytes(shapes, context, etp):
                    for width, depth, rows, menu in shapes)
     fixed, each_row, each_forward = DRAFT_GRAPH_BYTES[etp]
     widest = max(DRAFT_GRAPH_ROWS, *(rows for _, _, rows, _ in shapes))
-    return fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
+    from . import ab    # experiment only: each variant's captures and buffers
+    return (fixed + each_row * widest + each_forward * forwards * len(verify_classes(context))
+            + ab.VARIANT_BYTES * (len(ab.VARIANTS) - 1))
 
 
 def prompt_room_bytes() -> int:
@@ -774,6 +776,7 @@ class DS41Engine:
             draft_budget = dict(draft_state_bytes=draft_state,      # no vector is wider than the funded lanes
                                 draft_graph_bytes=lambda lanes: draft_graph_bytes(draft_shapes[:lanes], self.context, etp))
         if full_windows_auto:
+            from . import ab    # experiment only: the variants' ordinary captures
             from .prefix import full_window_plan
 
             records = every.view(tp, mine.numel()).tolist()
@@ -781,7 +784,8 @@ class DS41Engine:
                 raise ValueError("DeepSeek-V4.1 ranks must agree on full-window sizing inputs")
             funding = full_window_plan(min(row[0] for row in records), self.context, slots, None,
                                        layout, ring_bytes_per_slot, c2_sources,
-                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES, graph_each=GRAPH_EACH_BYTES[etp],
+                                       prompt_reserve=prompt_reserve, graph_fixed=GRAPH_BYTES + ab.batch_bytes(),
+                                       graph_each=GRAPH_EACH_BYTES[etp],
                                        windows=guaranteed_windows, **draft_budget)
             slots, keep_slots = funding["funded_lanes"], funding["keep_slots"]
             self.streams, self.keep_slots = slots, keep_slots
