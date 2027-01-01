@@ -576,7 +576,11 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   sessions took 459.3 against 461.8 s, but a first token took 6.5 instead of 3.7 s. At 13 the prompt lost 22 to 24% of
   its speed beside 8 streams. **Tried again at 13** (2026-12-31, the turns described under [the drafter](#drafter-and-draft-depth)): tokens/s +1.97% (0.54), but the first
   token of a prompt of 1,500 to 12,000 tokens comes 101 ms later (6). Against ordinary rounds that store the drafter's rows it gains 0.42% (0.52), so those were adopted instead.
-* **The 99th percentile gap beside prompts.** **Closed.** It sits at the scheduler's own limit of 160 ms.
+* **The 99th percentile gap beside prompts.** **Fixed** (`db34b9f5`, 2026-12-31; same bits). With 16 agent sessions it was 252 ms, over the budget of
+  200. Since #132 every trim of a prompt chunk built two numbers from a Python list, which is a blocking copy to the GPU: the main thread of
+  each rank waited for all queued work, and finished rounds lay uncollected. The numbers are now made on the GPU. One server by turns, four
+  runs each: p99 252.0 (1.1) to 180.2 (0.2) ms, gaps above 200 ms from 2.8 to 0.3%, a trim's time on the host from 28 to 1.6 ms (median), and
+  the whole test as long as before. Look for such copies with PyTorch's `torch.cuda.set_sync_debug_mode`.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
   700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
   the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not

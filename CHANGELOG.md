@@ -18,6 +18,12 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
+  two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
+  host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.
+- **DeepSeek-V4.1 on V100: a new prompt starts sooner beside running replies.** Its first group of layers goes before their next round instead of
+  behind it. The first token comes 16, 19 and 37 ms sooner beside 1, 3 and 8 replies (of 400 to 446 ms; standard errors 5 to 6); the replies' speed and
+  longest pauses stay. [Prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
   ordinary (one token, no drafts). Those rounds now store the rows the drafter reads, so its window no longer starts empty behind them. With
   a prompt of 1,500 to 12,000 new tokens arriving every 2.5 seconds beside 5 to 11 replies, tokens a second gain 1.55% (standard error 0.54), and
