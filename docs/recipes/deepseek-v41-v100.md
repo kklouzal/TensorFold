@@ -161,10 +161,21 @@ graphs, and works with ETP 1, 2 and 4 and with `--vision`.
 | `N` (1 in daily use) | all of `--parallel` | N requests with a full context at once; the streams share the pool (policy `deepseek-shared-windows-v1`) |
 | `auto` | as many as the memory gives a full context each, at most `--parallel` (at most 32 without that flag) | a full context for every stream |
 
-A request reserves the pages for its prompt and its whole `max_tokens` when it is admitted. Kept prompts are evicted to make room. A
-request that does not fit waits, first in line, until others finish. A running stream therefore never runs out of pages. Clients should
-send a realistic `max_tokens`, because all of it is reserved. `/stats` `kv` and each reply's `usage.kv` show the pool, the reservations
-and the largest request that fits now.
+<a id="pages-for-replies"></a>
+A request gets the pages for its prompt and the first 16,384 tokens of its reply when it is admitted, and the next 16,384 each time the
+reply nears their end. Kept prompts are evicted to make room. So a large `max_tokens` costs pages only where the reply is long, and
+clients may leave it at the rest of the window. Every step is checked so that no reply can ever fail for lack of pages:
+
+- The oldest request can always get all it may still need, the next one once the oldest has ended, and so on. A step or a new request that
+  would break this waits.
+- A reply that must wait pauses in place. It keeps its pages and its slot and goes on as soon as an older request ends or needs less.
+  Nothing is computed again or copied to host memory.
+- While a reply is paused, no request is admitted. Short messages that keep arriving therefore never hold up a long reply, and a new
+  request that does not fit waits first in line, so they do not hold it up either.
+
+With plenty of pages nothing changes: the order of the work and the replies are the same as when the whole `max_tokens` was reserved.
+Why this holds is proved at the top of `families/deepseek_v4/cuda/reply_pages.py`. `/stats` `kv` and each reply's `usage.kv` show the pool,
+what the running requests hold and the largest request that is sure to be admitted now; `kv.pauses` counts the pauses.
 
 Each stream also costs fixed memory (window rings, draft state, decode graphs), so more streams leave a smaller pool. The planner takes
 the smallest free memory of the eight GPUs after the model, vision tower, drafter and expert workspace are loaded. It subtracts the

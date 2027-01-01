@@ -11,7 +11,8 @@ constexpr int kHidden = 5120, kExperts = 384;
 constexpr int kColumns = 512, kColumnBlocks = kHidden / kColumns;       // a CTA's columns
 constexpr int kRowExperts = 48, kExpertBlocks = kExperts / kRowExperts;  // a CTA's experts
 constexpr int kBlocks = kColumnBlocks * kExpertBlocks;                   // 80
-constexpr int kMaxTokens = kBlocks, kMaxPicks = 8;                       // a token routed by each CTA
+constexpr int kRouters = 8, kTogether = 4;     // the CTAs that route: 8, or more where each would have more than 4 tokens
+constexpr int kMaxTokens = 80, kMaxPicks = 8;
 constexpr int kParts = 2 * kColumnBlocks;                                // a token's partial sums per expert
 constexpr int kThreads = 384, kRegisters = 168;
 
