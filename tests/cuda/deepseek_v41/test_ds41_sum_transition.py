@@ -197,10 +197,10 @@ def bench(c, rank):
 
 def rank_main(rank, world, port, mode):
     from providerone.cuda.comm import NCCL
-    from providerone.families.deepseek_v4.cuda.collectives import Collectives
+    from providerone.families.deepseek_v4.cuda.collectives import MIDDLE_ROWS, Collectives
 
     comm = NCCL()
-    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120))
+    comm.open(rank, world, "127.0.0.1", port, row_reduce=True, hier128=(80, 5120, MIDDLE_ROWS))      # the engine's
     c = Collectives(comm)
     lines = comm.small_gather is not None and comm.small_gather.hier128_units(80, 5120) > 0
     report = {"lines": lines, **({"check": check, "bench": bench}[mode](c, rank) if lines else {})}
