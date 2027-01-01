@@ -205,8 +205,8 @@ def test_a_packed_window_row_has_the_codecs_bits_and_accuracy(dtype):
 
 def kept_kv(call, rows):
     """FP16 [rows, 512]: the kv of the last launch, from the lines of its mailbox (ds41_query_launch.h, eight_at)."""
-    box = call.shares.box                       # both parities' lines, the last call's generation and an abort flag
-    lines = box[:-2].view(torch.float16).view(2, 64, 4, 8, 8, 8)[box[-2].item() % 2, :rows]
+    box = call.shares.box                       # both parities' lines, the compressor's, the last generation and an abort flag
+    lines = box[:2 * 64 * 32 * 16].view(torch.float16).view(2, 64, 4, 8, 8, 8)[box[-2].item() % 2, :rows]
     eights = lines[:, :, :, :7].reshape(rows, 4, 56, 8)         # a share's: 40 of low, 16 of kv
     return eights[:, :, 40:].reshape(rows, 512)
 

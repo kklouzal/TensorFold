@@ -54,9 +54,9 @@ py::bytes own_call(Tensor box) {
                   reinterpret_cast<uintptr_t>(box.data_ptr()) % kLineBytes == 0, "query rows: a mailbox of ", kOwnMailBytes, " bytes");
   Call call{};
   call.box[0] = reinterpret_cast<unsigned char*>(box.data_ptr());
-  call.state = reinterpret_cast<uint64_t*>(call.box[0] + 2 * int64_t(kMailLines) * kLineBytes);
+  call.state = reinterpret_cast<uint64_t*>(call.box[0] + 2 * int64_t(ds41_shares::kLines) * kLineBytes);
   call.abort = reinterpret_cast<const int*>(call.state + 1);
-  call.slot = kMailLines;
+  call.slot = ds41_shares::kLines;
   call.members = 1;
   return py::bytes(reinterpret_cast<const char*>(&call), sizeof(call));
 }
@@ -170,7 +170,7 @@ void pack_window(const Tensor& values, const Tensor& valid, Tensor out, Tensor s
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.attr("ROW_BYTES") = kRowBytes;
-  m.attr("MAILBOX_LINES") = kMailLines;
+  m.attr("MAILBOX_LINES") = ds41_shares::kLines;
   m.attr("OWN_MAILBOX") = kOwnMailBytes;
   m.def("work_floats", &work_floats);
   m.def("own_call", &own_call);

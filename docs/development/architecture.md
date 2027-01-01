@@ -311,7 +311,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | --- | --- |
 | `ds41_hc_quarter`, `ds41_hc`, `ds41_hc_prompt` | Residual transition between units: for a residual that four linked GPUs share (decode and verify steps), for a whole one, and its first launch for prompt rows |
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX` prompt rows) and one for larger ones |
-| `ds41_compress` | Compressed KV row and index key of a source layer |
+| `ds41_compress` | Compressed KV row and index key of a source layer, whose projections four linked GPUs share too (`ds41_shares.h`: one mailbox for both) |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
@@ -573,8 +573,8 @@ This rule is different for each part. Read the docstring of the kernel before yo
   [Reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda).
 - **Other families.** Flash Next, dense Qwen and GLM promise equal bits for serial and verify rows on newer GPUs. See
   [Adding a CUDA family](../recipes/adding-a-cuda-family.md#exactness).
-- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: shared
-  projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
+- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: the
+  query's and the compressor's shared projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
   `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`, `cuda:test_sm70_row_invariance.py`.
 - **In practice.** If you change a kernel that promises independence, keep the promise, or change the docstring, the
   test and all callers that rely on it.

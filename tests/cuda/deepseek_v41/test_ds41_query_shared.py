@@ -1,5 +1,6 @@
-"""The query launch whose QA and KV tiles the four linked GPUs of a half share (``ds41_query.Shares`` with a communicator)
-against each GPU computing all of them: the same bits on every rank, eager and in graphs, with ranks that start apart.
+"""The query launch and the compressor whose projections the four linked GPUs of a half share (``ds41_query.Shares`` with a
+communicator: one mailbox for both) against each GPU computing all of them: the same bits on every rank, eager and in graphs,
+with ranks that start apart.
 Needs the V100 cube mesh (8 GPUs)."""
 
 import json
@@ -57,30 +58,49 @@ def test_shared_projections_have_the_bits_of_a_gpus_own():
 def check(comm, rank):
     from providerone.cuda.sm70 import ds41_dense as dense
     from providerone.cuda.sm70 import ds41_query
+    import test_ds41_compress as compress
     from test_ds41_query import EPS, inputs, layer, status, table
 
     rope, latch, own, apart = table(), status(), dense.Scratch("cuda", 0), random.Random(rank)
     formats = dense.Q8, dense.Q5K
     parts = [layer(formats[i % 2], i, own, rows=formats[i // 2], index=True) for i in range(4)]
-    forms = [[ds41_query.QueryRows(*p[:4], EPS, p[4], shares) for p in parts]
-             for shares in (ds41_query.Shares("cuda", comm), ds41_query.Shares("cuda"))]
+    both = ds41_query.Shares("cuda", comm), ds41_query.Shares("cuda")
+    forms = [([ds41_query.QueryRows(*p[:4], EPS, p[4], shares) for p in parts],
+              [compress.layer(ratio, ratio, own, shares) for ratio in (1, 2)]) for shares in both]
     errors, calls = [], 0
     for rows in ROWS:
         x, positions, valid = inputs(rows, rows)
         valid[rows // 3] = rows < 3
         turns = ds41_query.rope_rows(positions, (rope, rope))[0]
         slots = torch.arange(rows, dtype=torch.int32, device="cuda")
+        requests = -(-rows // 6)
+        starts = [1000 + 37 * r for r in range(requests)]
+        frame = compress.frame([6] * (requests - 1) + [rows - 6 * (requests - 1)], starts, rows,
+                               [min(r, compress.SLOTS) for r in range(requests)])
+        for _, compressors in forms:
+            state = compressors[1][1].state
+            state.committed[:requests] = torch.tensor(starts[:compress.SLOTS + 1], device="cuda")
 
         def run(form):
-            """Launches back to back, the layers in turn: an indexer layer's operands and the rings of every other one."""
-            outs = []
+            """Launches back to back, the layers in turn: an indexer layer's operands and the rings of every other one, and
+            behind it a compressor."""
+            (query, compressors), outs = form, []
             for i in range(CALLS):
                 extra = {}
                 if i % 2:
                     extra = {"index": torch.empty(rows, 516, dtype=torch.float16, device="cuda"),
                              "ring": (torch.zeros(rows + 1, 128, 528, dtype=torch.uint8, device="cuda"), slots)}
-                outs += form[i % len(form)](x, positions, turns, valid, status=latch, layer=i, **extra)
-                outs += [extra["index"], extra["ring"][0]] if extra else []
+                outs += query[i % len(query)](x, positions, turns, valid, status=latch, layer=i, **extra)
+                if not extra:
+                    continue
+                ratio = 1 + i // 2 % 2
+                pages, more = compress.cache(frame, ratio), {}
+                if ratio == 2:
+                    kept = (compress.SLOTS + 1, compress.KEPT)
+                    more = {"kept": (torch.zeros(*kept, 2, 512, device="cuda"), torch.zeros(kept, dtype=torch.int64, device="cuda")),
+                            "projected": torch.empty(2, rows, 512, device="cuda")}
+                compress.one(*compressors[ratio - 1], frame, rope, pages, latch, **more)
+                outs += [extra["index"], extra["ring"][0], pages, *more.get("kept", ()), *([more["projected"]] if more else [])]
             return outs
 
         want = [t.clone() for t in run(forms[1])]

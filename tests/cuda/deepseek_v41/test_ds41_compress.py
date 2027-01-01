@@ -31,7 +31,7 @@ def decoded(packed):
     return centers[codes] * scales.repeat_interleave(64, 1)
 
 
-def layer(ratio, seed=0, scratch=None):
+def layer(ratio, seed=0, scratch=None, shares=None):
     """(CompressRows, its weights) of random projections."""
     from providerone.cuda.sm70.ds41_gate import fp16_shift
 
@@ -48,7 +48,8 @@ def layer(ratio, seed=0, scratch=None):
         w.state.partial.copy_(torch.randn(SLOTS + 1, 2, 512, generator=g, device="cuda"))
         more = dict(scores=w.scores, shifts=w.shifts, state=w.state)
     assert ds41_compress.admits(ratio, w.values, getattr(w, "shifts", ()))
-    return ds41_compress.CompressRows(w.values, w.norm, w.key, w.key_norm, EPS, scratch or dense.Scratch("cuda", 0), **more), w
+    return ds41_compress.CompressRows(w.values, w.norm, w.key, w.key_norm, EPS, scratch or dense.Scratch("cuda", 0),
+                                      shares=shares, **more), w
 
 
 def frame(counts, starts, seed=0, slots=None):

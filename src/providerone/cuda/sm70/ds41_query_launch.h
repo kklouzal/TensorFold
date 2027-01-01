@@ -3,6 +3,7 @@
 #pragma once
 #include "../small_gather_launch.h"
 #include "ds41_dense_launch.h"
+#include "ds41_shares.h"
 
 namespace ds41_query {
 
@@ -19,12 +20,12 @@ static_assert(kRowGroups % kRowStage == 0 && kRowTiles % ds41_dense::kSpreadTile
 // A row's low and kv make 224 eights of columns (low's 160 first), what a thread stores of a 128-byte line; seven and the
 // call's generation fill it. They are four shares, a quarter of either projection's tiles each, in 8 lines: a half's four
 // GPUs compute a share each, a GPU by itself all of them.
-constexpr int kShares = 4, kLowShare = kLowTiles / kShares, kShareTiles = kRowTiles / kShares, kValueShare = kShareTiles - kLowShare;
+constexpr int kShares = ds41_shares::kShares, kLowShare = kLowTiles / kShares, kShareTiles = kRowTiles / kShares, kValueShare = kShareTiles - kLowShare;
 constexpr int kLowEights = kLow / 8, kShareEights = 4 * kShareTiles, kLineEights = 7, kShareLines = kShareEights / kLineEights;
 constexpr int kRowLines = kShares * kShareLines;
 constexpr int kLineBytes = providerone::small_gather::kLineBytes, kMailLines = kMaxTokens * kRowLines;    // of a parity
 static_assert(kLowTiles % kShares == 0 && kRowTiles % kShares == 0 && kShareEights % kLineEights == 0 &&
-              (kShareLines & (kShareLines - 1)) == 0);
+              (kShareLines & (kShareLines - 1)) == 0 && kMailLines == ds41_shares::kQueryLines);
 // Eight e of a row in the order of the shares, whose tiles are low's and then kv's.
 __host__ __device__ constexpr int shared_eight(int e) {
   const int k = e - kLowEights;
@@ -89,8 +90,8 @@ constexpr int64_t head_floats(int64_t mt) { return kTiles * kChunks * mt * 256; 
 constexpr int64_t index_floats(int64_t mt) { return head_floats(mt) + kRowChunks * mt * 256; }
 constexpr int64_t work_floats(int64_t mt) { return index_floats(mt) + kIndexTiles * kChunks * mt * 256; }
 
-// The mailbox of a rank by itself: both parities, the generation and an abort flag that stays 0.
-constexpr int64_t kOwnMailBytes = 2 * int64_t(kMailLines) * kLineBytes + 2 * sizeof(uint64_t);
+// The mailbox of a rank by itself (ds41_shares.h): both parities, the generation and an abort flag that stays 0.
+constexpr int64_t kOwnMailBytes = 2 * int64_t(ds41_shares::kLines) * kLineBytes + 2 * sizeof(uint64_t);
 
 // 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8. Planes (their outs are unused): qa [1280][5120], kv [512][5120], wq_b
 // [4096][1280], each Q5_K or Q8_0. kUnsupported: no instance; kAttribute: its shared memory was refused.

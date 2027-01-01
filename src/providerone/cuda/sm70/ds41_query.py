@@ -8,8 +8,9 @@ and meeting counter), so its calls share the Scratch's stream order and no other
 (``ds41_meeting.cuh``) may run beside them. A call enqueues one kernel and allocates only its outputs from the current
 stream's caching allocator; graph-capturable. The caller retains operands until current-stream completion.
 
-``Shares`` says who computes ``wq_a`` and ``wkv``: the four fully linked GPUs of a half a quarter each, which they store into
-each other's memory inside the launch, or a GPU by itself all of it. The bits are the same.
+``Shares`` says who computes ``wq_a`` and ``wkv``, and the compressor's projections (``ds41_compress``): the four fully linked
+GPUs of a half a quarter each, which they store into each other's memory inside the launch, or a GPU by itself all of it. The
+bits are the same.
 """
 
 import math
@@ -21,7 +22,7 @@ import torch
 
 CUDA_FLAGS = ("-O3",)
 MAX_ROWS = 64
-MAILBOX_LINES = MAX_ROWS * 32       # a parity's (kMailLines), needed before the build
+MAILBOX_LINES = MAX_ROWS * (32 + 36)        # a parity's, this launch's and the compressor's (ds41_shares.h); before the build
 SHAPES = (1280, 5120), (512, 5120), (4096, 1280)
 
 
@@ -33,7 +34,7 @@ def extension():
         raise RuntimeError("the DeepSeek-V4.1 query rows require a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
     sources = [here / "ds41_query.cpp", here / "ds41_query.cu"]
-    headers = [here / "ds41_query_launch.h", here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
+    headers = [here / "ds41_query_launch.h", here / "ds41_shares.h", here / "ds41_dense_launch.h", here / "ds41_dense_planes.cuh",
                here / "ds41_row_ops.cuh", here / "onecat_dmv13_core.cuh", here / "rotorquant_q4.cuh", here / "rotorquant_q4_tables.cuh",
                here / "ds41_meeting.cuh", here / "ds41_meeting.h",
                *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh", "small_gather_lines128.cuh"))]
@@ -71,11 +72,13 @@ class Shares:
     """The mailbox of the launches of one stream order. With ``comm`` (``providerone.cuda.comm.NCCL``) that was opened with
     ``half128=MAILBOX_LINES`` on a cohort whose halves are fully linked, the ranks of a half share the projections: all of them
     make the same calls in the same order with the same rows, and a launch holds its GPU until every rank of the half has
-    started the same one. Otherwise this GPU's own, 0.5 MB."""
+    started the same one. Otherwise this GPU's own, 1.1 MB. ``member`` of ``members``: whose quarters this GPU computes."""
 
     def __init__(self, device, comm=None):
         small = getattr(comm, "small_gather", None)
         self.comm, self.own = comm if small is not None and small.half128_slot() else None, None
+        self.members = 1 if self.comm is None else comm.world // 2
+        self.member = 0 if self.comm is None else comm.rank % self.members
         if self.comm is None:
             self.box = torch.zeros(extension().OWN_MAILBOX // 8, dtype=torch.int64, device=device)
             self.own = extension().own_call(self.box)

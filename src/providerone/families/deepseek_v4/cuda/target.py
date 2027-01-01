@@ -294,8 +294,8 @@ class Target:
         if self.native_hc:
             comm.share_residuals(device)
             self.engram_weights = {ly.index: ly.engram_q * ly.engram_k for ly in w.layers if ly.engram_wkv is not None}
-        # layer index -> its decode rows' attention up to the scores' operands, in one launch, whose projections the linked
-        # GPUs share
+        # layer index -> its decode rows' attention up to the scores' operands, in one launch. Its projections, and the
+        # compressors', are shared by the linked GPUs: `shares`, one for both, whose launches are all on the forward's stream
         self.decode_query = {}
         if layout.rotorquant:
             from providerone.cuda.sm70.ds41_query import QueryRows, Shares
@@ -331,7 +331,7 @@ class Target:
                     pooled = (dict(scores=ly.comp_wgate, shifts=ly.comp_shifts, state=self.c2[ly.index])
                               if ly.ratio == 2 else {})
                     self.compressors[ly.index] = ds41_compress.CompressRows(
-                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, **pooled)
+                        ly.comp_wkv, ly.comp_norm, ly.idx_wk, ly.idx_k_norm, self.g.eps, ly.wq_b.scratch, shares=shares, **pooled)
         self.local = w.local_experts
         from providerone.cuda.sm70 import ds41_decode_moe
         # Routed experts below the grouped-prefill threshold.

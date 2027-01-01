@@ -685,7 +685,9 @@ GPUs.
   itself, there or beside layer 8 (`target.ENGRAM_AHEAD`).
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
-  (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
+  (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes. The compressor of layers
+  2, 8, 14 and 20 does the same with its two projections, through the same mailbox (1.1 MB a GPU). For decode rows each GPU keeps a second copy of
+  its quarter of these weights, in the order in which the launch reads them: 8.8 MiB, and 35 MiB on a GPU without linked peers.
 - **Shared residual.** At ETP4 the same four GPUs also share the residual of every step of up to 64 rows: each keeps, updates and
   multiplies a quarter of its columns. The sum of a layer half goes straight into the update, in FP32, and the links carry the finished
   next row in place of the sum (`ds41_hc_quarter`). Results differ in their last bits from whole residuals on every GPU, which prompts and

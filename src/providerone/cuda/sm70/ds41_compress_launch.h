@@ -5,12 +5,21 @@
 #include <cuda_runtime.h>
 #include <cstdint>
 
+#include "../small_gather_launch.h"
+#include "ds41_shares.h"
+
 namespace ds41_compress {
 
 constexpr int kHidden = 5120, kLatent = 512, kKey = 128, kMaxTokens = 64;
 constexpr int kLatentRow = kLatent / 2 + kLatent / 64 * 2;  // a page's RotorQuant row: codes, then a FP16 scale per 64 values
 constexpr int kKeyRow = kKey / 2 + kKey / 32;               // a page's index key: FP4 codes, then an exponent per 32 values
 constexpr int kBlocks = 80, kThreads = 256, kRegisters = 256;   // a CTA takes an SM's registers
+// The matrices' outputs are 16 tiles of 32, a share four of them. A row's sums of a share, FP32, go in lines of 15 pairs of
+// outputs, the values' and then, at ratio 2, the scores', and the call's generation.
+constexpr int kShares = ds41_shares::kShares, kShareTiles = kLatent / 32 / kShares, kMatrixSteps = kHidden / 32;
+constexpr int kLinePairs = 15, kShareLines = ds41_shares::kCompressLines / (ds41_shares::kMaxRows * kShares);
+constexpr int kLineBytes = providerone::small_gather::kLineBytes;
+static_assert(kMaxTokens == ds41_shares::kMaxRows && kLineBytes == (kLinePairs + 1) * 8);
 constexpr int shared_bytes(int ratio, int mt) { return mt * ratio * 128 * 16 + 4 * 1024 + 64; }
 // The projections' products: a column chunk's of every output and row tile.
 constexpr int64_t work_floats(int64_t mt) { return int64_t(kLatent) * 40 * mt * 8; }
@@ -18,9 +27,9 @@ constexpr int64_t work_floats(int64_t mt) { return int64_t(kLatent) * 40 * mt * 
 struct Args {
   const __half* rows;          // [tokens][stride]: the attention's 5120 inputs
   int64_t stride;
-  const void* values;          // [512][5120]: BF16 at ratio 2, FP16 at ratio 1
-  const uint16_t* scores;      // ratio 2: [512][5120] BF16
-  float lift[2], drop[2];      // ratio 2: 2^shift, with which every value of the matrix is exactly FP16, and 2^-shift
+  const __half* weights;       // this GPU's shares of the matrices (ds41_compress.py, share_of):
+                               //   [1 << share_log][ratio x kShareTiles][kMatrixSteps][4][32 lanes][8 columns]
+  float drop[2];               // ratio 2: by what the values' and the scores' sums are multiplied
   const float* latent_norm;    // [512]: the RMS weight
   const __half* key_weight;    // [128][512]
   const float* key_norm;       // [128]: the RMS weight
@@ -49,6 +58,10 @@ struct Args {
   uint64_t* meeting;           // ds41_meeting.cuh
   int* status;                 // [2]: error bits, first layer (rotorquant_q4.cu)
   int tokens, layer;
+  // The mailbox (ds41_shares.h) and the ranks that share the projections (4, 2 or 1): this one has the 1 << share_log shares
+  // from first_share on.
+  providerone::small_gather::Half128Params call;
+  int first_share, share_log;
 };
 
 // 1 <= tokens <= 8 mt, mt 1, 2, 3, 4, 6 or 8; ratio 1 or 2. *launched false: no such instance.

@@ -5,6 +5,8 @@
 #include <torch/extension.h>
 
 #include <cmath>
+#include <cstring>
+#include <string>
 
 #include "ds41_compress_launch.h"
 #include "ds41_meeting.h"
@@ -25,7 +27,7 @@ void aligned(const void* p, const char* name) {
   TORCH_CHECK(reinterpret_cast<uintptr_t>(p) % 16 == 0, "compressed rows: ", name, " must be 16-byte aligned");
 }
 
-using Projections = std::tuple<Tensor, std::optional<Tensor>, int64_t, int64_t>;  // values, scores, their shifts
+using Projections = std::tuple<Tensor, int64_t, int64_t>;          // this rank's shares, the values' and the scores' shift
 using Norms = std::tuple<Tensor, double, Tensor, Tensor, double>;  // latent weight, eps, key projection, key weight, eps
 using Rows = std::tuple<Tensor, Tensor, Tensor, Tensor>;           // positions, valid, token_req, RoPE table
 using Pages = std::tuple<Tensor, Tensor, int64_t, int64_t, int64_t>;  // cache, table, page tokens, latent and key offsets
@@ -34,7 +36,7 @@ using Kept = std::tuple<Tensor, Tensor>;                            // the slots
 
 void run(const Tensor& x, const Projections& projections, const Norms& norms, const Rows& rows, const Pages& pages,
          const std::optional<State>& state, const std::optional<Kept>& kept, const std::optional<Tensor>& projected,
-         Tensor work, Tensor meeting, Tensor status, int64_t layer) {
+         Tensor work, Tensor meeting, Tensor status, int64_t layer, const std::string& call) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2, "compressed rows: CUDA operands");
   const auto device = x.device();
   const c10::cuda::CUDAGuard guard(device);
@@ -49,19 +51,24 @@ void run(const Tensor& x, const Projections& projections, const Norms& norms, co
   aligned(a.rows, "the input");
   a.stride = x.stride(0);
 
-  const auto& [values, scores, value_shift, score_shift] = projections;
-  const int ratio = scores ? 2 : 1;
-  a.values = data<const uint16_t>(values, device, scores ? at::kBFloat16 : at::kHalf, {kLatent, kHidden}, "the values' projection");
-  aligned(a.values, "the values' projection");
-  if (scores) {
-    a.scores = data<const uint16_t>(*scores, device, at::kBFloat16, {kLatent, kHidden}, "the scores' projection");
-    aligned(a.scores, "the scores' projection");
-    for (int i = 0; i < 2; ++i) {
-      const int shift = static_cast<int>(i ? score_shift : value_shift);
-      TORCH_CHECK(shift >= -100 && shift <= 100, "compressed rows: a projection's shift");
-      a.lift[i] = std::ldexp(1.f, shift);
-      a.drop[i] = std::ldexp(1.f, -shift);
-    }
+  TORCH_CHECK(call.size() == sizeof(a.call), "compressed rows: the mailbox's parameters");
+  std::memcpy(&a.call, call.data(), sizeof(a.call));
+  TORCH_CHECK(a.call.slot >= ds41_shares::kLines && a.call.members >= 1 && kShares % a.call.members == 0 && a.call.member >= 0 &&
+                  a.call.member < a.call.members, "compressed rows: a mailbox of ", ds41_shares::kLines,
+              " lines a parity for 1, 2 or 4 ranks");
+  a.share_log = a.call.members == 4 ? 0 : a.call.members == 2 ? 1 : 2;
+  a.first_share = a.call.member << a.share_log;
+
+  const auto& [weights, value_shift, score_shift] = projections;
+  TORCH_CHECK(weights.dim() == 6, "compressed rows: the projections' shares");
+  const int ratio = static_cast<int>(weights.size(1) / kShareTiles);
+  a.weights = data<const __half>(weights, device, at::kHalf, {int64_t(1) << a.share_log, int64_t(ratio) * kShareTiles, kMatrixSteps, 4, 32, 8},
+                                 "the projections' shares");
+  aligned(a.weights, "the projections' shares");
+  for (int i = 0; i < 2; ++i) {
+    const int shift = static_cast<int>(i ? score_shift : value_shift);
+    TORCH_CHECK(shift >= -100 && shift <= 100 && (ratio == 2 || shift == 0), "compressed rows: a projection's shift");
+    a.drop[i] = std::ldexp(1.f, -shift);
   }
   const auto& [latent_norm, latent_eps, key_weight, key_norm, key_eps] = norms;
   a.latent_norm = data<const float>(latent_norm, device, at::kFloat, {kLatent}, "the latent's RMS weight");
