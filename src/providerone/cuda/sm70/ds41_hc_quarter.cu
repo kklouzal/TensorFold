@@ -176,9 +176,14 @@ __device__ __forceinline__ bool load_logits(const Args& a, const Hier128Params& 
   return true;
 }
 
+// Whose mailboxes get a line: one that this GPU reads in the same launch goes to its own by itself (kHere), for no single store
+// makes it visible there at once: its flag follows by a release.
+enum class To { kAll, kPeers, kHere };
+
 // The first 4 `fours` values of a row's partials (a.parts) that a group's CTAs left, added up by one warp in a fixed tree, as line
-// `line` of every member's mailbox.
-__device__ __forceinline__ void send_row(const Args& a, const Hier128Params& q, long long line, uint64_t generation, int row, int fours) {
+// `line` of those mailboxes.
+__device__ __forceinline__ void send_row(const Args& a, const Hier128Params& q, To to, long long line, uint64_t generation, int row,
+                                         int fours) {
   constexpr int kDeep = (kPairs + 3) / 4;
   const int lane = threadIdx.x & 31, quarter = lane >> 3, eighth = lane & 7;       // values 4 eighth .. + 3
   float4 part[kDeep];
@@ -199,9 +204,16 @@ __device__ __forceinline__ void send_row(const Args& a, const Hier128Params& q, 
   const int member = q.rank % kMembers;
   const unsigned long long x = eighth < 6 ? bits(sum.x, sum.y) : eighth == 6 ? __float_as_uint(sum.x) : 0ull;
   const unsigned long long y = eighth < 6 ? bits(sum.z, sum.w) : eighth == 6 ? 0ull : generation;
-  if (lane < kLineEights)
+  const auto at = [&](int j) { return q.box[q.rank - member + j] + line * kLineBytes + lane * 16; };
+  if (to == To::kHere) {
+    if (lane < kLineEights - 1) store16(at(member), x, y);
+    __syncwarp();
+    if (lane == kLineEights - 1) ds41_meeting::store_release(reinterpret_cast<uint64_t*>(at(member) + 8), y);
+  } else if (lane < kLineEights) {
 #pragma unroll 1
-    for (int j = 0; j < kMembers; ++j) store16(q.box[q.rank - member + j] + line * kLineBytes + lane * 16, x, y);
+    for (int j = 0; j < kMembers; ++j)
+      if (to == To::kAll || j != member) store16(at(j), x, y);
+  }
 }
 
 // Whether this CTA is the last of its group to come, for thread 0: the stores that any of them made before are then visible.
@@ -573,10 +585,12 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
     __syncthreads();
     if (*local.last)
 #pragma unroll 1
-      for (int row = warp; row < rows; row += kWarps) {
-        const int token = group + kGroups * row;
-        send_row(a, q, gate_line(a, member, token), generation, a.tokens + token, 3);
-      }
+      for (int own = 0; own < 2; ++own)         // up to four rows, by warps whose release waits for no stores to the peers
+#pragma unroll 1
+        for (int row = (warp + own * kWarps / 2) % kWarps; row < rows; row += kWarps) {
+          const int token = group + kGroups * row;
+          send_row(a, q, own ? To::kHere : To::kPeers, gate_line(a, member, token), generation, a.tokens + token, 3);
+        }
     if (warp < units) {
       float gate[kStreams] = {};
       aborted = aborted || !load_gates(a, q, generation, here, gate);
@@ -686,7 +700,7 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
 #pragma unroll 1
       for (int row = solver; row < rows; row += kWarps) {
         const int token = group + kGroups * row;
-        send_row(a, q, logit_line(a, taken + 1, member, token), taken + 1, token, 7);      // value 24: the squares' sum
+        send_row(a, q, To::kAll, logit_line(a, taken + 1, member, token), taken + 1, token, 7);      // value 24: the squares' sum
       }
   }
 
