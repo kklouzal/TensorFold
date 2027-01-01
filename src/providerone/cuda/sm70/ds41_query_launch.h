@@ -83,10 +83,9 @@ struct Args {
   providerone::small_gather::Half128Params call;
   int first_share, share_log;
 };
-// The products of either projection, then the rows' RMS factors and the products of the head weights and of the index query.
+// The products of either projection, then those of the head weights and of the index query.
 static_assert(kTiles * kChunks > kRowTiles * kRowChunks);
-constexpr int64_t factor_floats(int64_t mt) { return kTiles * kChunks * mt * 256; }
-constexpr int64_t head_floats(int64_t mt) { return factor_floats(mt) + 2 * kMaxTokens; }
+constexpr int64_t head_floats(int64_t mt) { return kTiles * kChunks * mt * 256; }
 constexpr int64_t index_floats(int64_t mt) { return head_floats(mt) + kRowChunks * mt * 256; }
 constexpr int64_t work_floats(int64_t mt) { return index_floats(mt) + kIndexTiles * kChunks * mt * 256; }
 

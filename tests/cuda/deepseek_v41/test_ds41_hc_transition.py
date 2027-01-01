@@ -1,9 +1,9 @@
 """kernels.mhc_fused.hc_transition is bitwise the pre-2026-12-04 kernels (v41_hc_transition_oracle, kept verbatim) on
 CUDA: the V3 band (1..HC_ROWS tokens, every split the dispatch table uses and every one the kernel supports; above 16
-tokens the oracle takes its windowed kernels, the same bits) and the windowed per-token path, with and without the next
-mixes, over random and adverse inputs (signed zeros, subnormals, a wide dynamic range, saturated sigmoid/exp, overflow
-to inf and NaN in one token). Compared as integer words: inputs (FP16), the in-place residual and pre/post/comb
-(FP32)."""
+tokens the oracle takes its windowed kernels, the same bits) and prompt rows (``ds41_hc_prompt`` and the per-token
+finish, in windows), with and without the next mixes, over random and adverse inputs (signed zeros, subnormals, a wide
+dynamic range, saturated sigmoid/exp, overflow to inf and NaN in one token). Compared as integer words: inputs (FP16),
+the in-place residual and pre/post/comb (FP32)."""
 
 import pytest
 import torch
@@ -79,7 +79,7 @@ def assert_same(new, old):
 
 @pytest.mark.parametrize("kind", ["random", "adverse"])
 @pytest.mark.parametrize("mix", [True, False])
-@pytest.mark.parametrize("tokens", list(range(1, HC_ROWS + 1)) + [HC_ROWS + 1, 100])
+@pytest.mark.parametrize("tokens", list(range(1, HC_ROWS + 1)) + [HC_ROWS + 1, 71, 72, 73, 100, 575, 1024])
 def test_hc_transition_is_the_oracle(tokens, mix, kind):
     v = inputs(tokens, kind, seed=tokens * 4 + 2 * mix + (kind == "adverse"))
     assert_same(run(mhc_fused, v, mix), run(oracle, v, mix))
@@ -99,19 +99,28 @@ def test_every_supported_fn_split_is_the_oracle(tokens, monkeypatch):
                         assert_same(run(mhc_fused, v, True), expected)
 
 
-def test_windowed_path_over_several_windows_is_the_oracle(monkeypatch):
-    v = inputs(40, "adverse", seed=7)  # three windows, one partial
-    monkeypatch.setattr(oracle, "_WINDOW", 16)
-    expected = run(oracle, v, True)
-    monkeypatch.setattr(mhc_fused, "_WINDOW", 16)
-    assert_same(run(mhc_fused, v, True), expected)
+@pytest.mark.parametrize("mix", [True, False])
+def test_prompt_rows_over_several_windows_are_the_oracle(mix, monkeypatch):
+    v = inputs(100, "adverse", seed=7)
+    expected = run(oracle, v, mix)
+    for window in (40, 33, 7):      # the last one partial, and blocks of eight rows that no window fills
+        monkeypatch.setattr(mhc_fused, "_WINDOW", window)
+        assert_same(run(mhc_fused, v, mix), expected)
+
+
+def test_a_prompt_row_does_not_depend_on_the_rows_beside_it():
+    v = inputs(90, "random", seed=11)
+    whole = run(mhc_fused, v, True)
+    for first in (1, 5, 13):        # the rows' places in a block of eight change
+        part = {k: x[first:first + 70] if k not in ("norm_weight", "fn", "scale", "base") else x for k, x in v.items()}
+        assert_same(run(mhc_fused, part, True), [x[first:first + 70] for x in whole])
 
 
 @pytest.mark.parametrize("mix", [True, False])
 @pytest.mark.parametrize("tokens", [1, 6, 16, 32, 48, HC_ROWS + 1, 100])
 def test_fp32_y_is_rounded_as_loaded(tokens, mix):
     """Collectives.sum_half hands the NCCL path's FP32 total to hc_transition: the kernels round it to FP16 (round
-    to nearest even) as they load it, so the outputs are the oracle's on y.half() bit for bit, V3 and windowed."""
+    to nearest even) as they load it, so the outputs are the oracle's on y.half() bit for bit, V3 and prompt rows."""
     v = inputs(tokens, "adverse", seed=300 + tokens + mix)
     g = torch.Generator(device="cuda").manual_seed(tokens)
     y = torch.randn(tokens, H, generator=g, device="cuda") * torch.logspace(-9, 4, H, device="cuda")

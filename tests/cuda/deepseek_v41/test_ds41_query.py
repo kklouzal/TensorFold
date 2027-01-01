@@ -211,20 +211,30 @@ def kept_kv(call, rows):
     return eights[:, :, 40:].reshape(rows, 512)
 
 
+def rms_factors(rows):
+    """FP32 [n, 1]: 1 / rms of FP16 ``rows`` [n, 512] in the launch's order (ds41_row_ops.cuh, rms_factor): each of 32 lanes adds
+    the squares, which FP32 holds, of two eights of values in turn, then the lanes' sums are added by halves."""
+    squares = rows.float().square().view(-1, 2, 32, 8).transpose(1, 2).reshape(-1, 32, 16)
+    total = torch.zeros_like(squares[:, :, 0])
+    for k in range(16):
+        total = total + squares[:, :, k]
+    while total.shape[1] > 1:
+        total = sum(total.chunk(2, 1))
+    return (total / 512 + EPS).rsqrt()
+
+
 @pytest.mark.parametrize("start", STARTS)
 def test_both_writers_of_a_window_row_give_its_bits(start):
     """The launch's window rows against ``pack_window`` of the FP32 values that the launch itself packs: its mailbox still
-    holds the FP16 products, its workspace the rows' RMS factors. The RoPE of position 0 is the identity."""
+    holds the FP16 products. The RoPE of position 0 is the identity."""
     parts, rope = layer(dense.Q5K, 21), table()
     call = Rows(*parts, EPS)
-    for rows in (1, 6, 24, 64):
+    for rows in (1, 6, 8, 9, 24, 64):
         x, positions, valid = inputs(rows, rows + start, start)
         turned = call(x, positions, rope, valid, status=status(), layer=0)[1]
         plain = call(x, torch.zeros_like(positions), rope, valid, status=status(), layer=0)[1]
-        tiles = {5: 6, 7: 8}.get((rows + 7) // 8, (rows + 7) // 8)
-        kv = kept_kv(call, rows).float()
-        factor = call.scratch.ws[128 * 5 * tiles * 256 + 64:][:rows, None]
-        values = kv * factor * parts[3]
+        kv = kept_kv(call, rows)
+        values = kv.float() * rms_factors(kv) * parts[3]
         packed = ds41_query.pack_window(values, valid, status=status(), layer=0)
         assert torch.equal(packed, plain)
         assert torch.equal(packed[:, :448], turned[:, :448]) and torch.equal(packed[:, 512:526], turned[:, 512:526])
