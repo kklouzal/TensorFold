@@ -187,7 +187,8 @@ class SegmentEncoder:
         if ids_credit is not None:
             ids_credit(0, entries=entries)  # Before batch Encoding wrappers/fresh containers exist.
         # A caller that accounts its memory counts one encoding a segment, so its segments stay whole.
-        cuts = self._pieces(missing) if self._lines and ids_credit is None else [[segment] for segment in missing]
+        whole = not self._lines or ids_credit is not None or len(raw) < 2 * PIECE_CHARS     # (too short for two pieces)
+        cuts = [[segment] for segment in missing] if whole else self._pieces(missing)
         encodings = iter(self.tok.encode_batch([piece for pieces in cuts for piece in pieces], add_special_tokens=False))
         for segment, pieces in zip(missing, cuts):
             encoded = [next(encodings) for _ in pieces]
