@@ -998,9 +998,12 @@ class Target:
         else:       # a prompt's raw rows lie in the restore chunk, which the projection below overwrites
             rows = self.engram.lookup(hashes, channel, buffer[:tokens], self.c.world,
                                       None if buffer is self.engram_rows else self.scratch)
-        projected = self.c.gather(self._linear(rows, ly.engram_wkv))
-        if shard is not None:       # every rank projects all rows (column-sharded weight); gates its own rows
-            projected, valid = shard.take(projected), shard.take(valid)
+        projected = self._linear(rows, ly.engram_wkv)
+        if shard is None:
+            projected = self.c.gather(projected)
+        else:       # every rank projects all rows (column-sharded weight) and puts together and gates its own
+            projected = torch.cat([shard.take(part) for part in self.c.gather_rank_major(projected)], dim=-1)
+            valid = shard.take(valid)
         return apply_engram_gate(hidden, projected, ly.engram_q, ly.engram_k, valid, inplace=True)
 
     # ---- the whole forward (begin / layers / end: a prompt chunk may pause between layers while decode rounds run)

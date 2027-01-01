@@ -320,13 +320,16 @@ def test_a_prompts_raw_engram_rows_lie_beside_its_decoded_ones():
     assert shared_bytes(9, 8) == 16 * HEADS * ROW_BYTES         # equal parts of whole tokens
 
 
+@pytest.mark.parametrize("split", [False, True])
 @pytest.mark.parametrize("prompt", [False, True])
-def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch, prompt):
-    """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows."""
+def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypatch, prompt, split):
+    """K15: the column-sharded Engram projection needs every row on every rank; the gate takes the shard's rows, which are the
+    whole gathered projection's."""
     from providerone.families.deepseek_v4.cuda import target as T
+    from providerone.families.deepseek_v4.cuda.collectives import Collectives
     from providerone.families.deepseek_v4.cuda.kernels import engram as kengram
     tokens, h = 64, 4
-    shard = T.Shard.of(tokens, 3, 8)
+    shard = T.Shard.of(tokens, 3, 8) if split else None
     seen = {}
 
     class Engram:
@@ -348,16 +351,17 @@ def test_engram_layer_with_a_shard_looks_up_every_row_and_gates_its_own(monkeypa
     t.engram_rows = torch.empty(tokens - prompt, 6, dtype=torch.float16)
     t.engram_prompt_rows = torch.empty(tokens, 6, dtype=torch.float16)
     t.scratch = object()
-    t.c = SimpleNamespace(gather=lambda x: x, world=object())
+    t.c = object.__new__(Collectives)
+    t.c.world = SimpleNamespace(all_gather=lambda part, parts: [parts[r].copy_(part + 100 * r) for r in range(8)])
     t._linear = lambda x, w: x
     hashes = torch.arange(tokens)[:, None, None].expand(tokens, 2, 24).contiguous()
     step = SimpleNamespace(valid=torch.arange(tokens) % 5 != 0)
-    hidden = torch.zeros(shard.rows, 4, h)
+    rows = torch.arange(shard.first, shard.first + shard.rows) if split else torch.arange(tokens)
+    hidden = torch.zeros(len(rows), 4, h)
     ly = SimpleNamespace(index=1, engram_wkv=None, engram_q=None, engram_k=None)
     t.engram_layer(ly, hidden, hashes, step.valid, shard)
-    rows = torch.arange(shard.first, shard.first + shard.rows)
-    assert seen["hidden"] == (shard.rows, 4, h)
-    assert torch.equal(seen["projected"][:, 0], rows.half())
+    assert seen["hidden"] == (len(rows), 4, h) and seen["projected"].is_contiguous()
+    assert torch.equal(seen["projected"], (rows[:, None] + 100 * (torch.arange(48) // 6)).half())       # rank r's six columns
     assert torch.equal(seen["valid"], step.valid[rows])
 
 

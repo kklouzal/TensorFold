@@ -22,6 +22,8 @@ Newest first within each part.
   experts are computed for an eighth of the rows on each GPU and exchanged, where every GPU used to compute them for all rows (up to 575), and
   run in the kernels of the replies. With up to 127 new tokens the routed experts run in the replies' kernel too (ETP4). The gain and the loss on
   known texts are not yet measured. [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
+- **DeepSeek-V4.1 on V100: a long prompt's Engram step needs 350 MiB less of a GPU for a moment.** Each GPU puts together only its own rows of the
+  projections that the eight of them gather. Same results bit for bit.
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

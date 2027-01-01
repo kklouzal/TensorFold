@@ -670,6 +670,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
   34 / 26, 16 79 / 31, 32 150 / 43, 64 291 / 65. **Open:** read both tables' rows ahead of layers 1 and 14 on a second stream (at most 1.2% of a
   chunk); decode a chunk's rows in pieces (72 MiB a GPU).
+* **A split chunk's Engram projections: each GPU joins only its own rows** of the eight gathered parts. **Built** (same bits), time not yet
+  measured. Before, it joined the parts of all rows and then took its eighth: at 8,192 rows 400 MiB were written of which 50 were read, so
+  that step needs 350 MiB less. Expected: 0.2 to 0.3% of a full chunk.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
   prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
