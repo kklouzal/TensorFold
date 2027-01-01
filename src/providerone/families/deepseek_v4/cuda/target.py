@@ -723,8 +723,10 @@ class Target:
                 projected = torch.empty((2, x.shape[0], 512), dtype=torch.float32, device=x.device)
             more = dict(requests=(step.qsl, step.req_slot), commit=single, projected=projected,
                         kept=None if step.spec is None else step.spec.kept_c2(ly.index))
-        self.compressors[ly.index](x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table,
-                                   layout=self.pool.layout, status=self.rotor_cache.status, layer=ly.index, **more)
+        from . import ab    # experiment only
+        ab.compressor(self.compressors[ly.index], ly)(
+            x, step.positions, table, valid, step.token_req, self.pool.cache, step.block_table, layout=self.pool.layout,
+            status=self.rotor_cache.status, layer=ly.index, **more)
         if projected is not None:
             self.c2[ly.index].commit_all(*projected, step.positions, step.qsl, step.req_slot, step.num_reqs, step.token_req)
 
