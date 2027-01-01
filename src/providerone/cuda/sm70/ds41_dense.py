@@ -17,7 +17,6 @@ exactly: Q5_K ``fp16(d * sc * q - dmin * m)`` in FP32 from the kept headers (the
   passes of up to ``MAX_ROWS`` rows; every row's value is independent of the row count.
 * more rows: each member is restored to FP16 in bounded row chunks of ``Scratch.restore`` (the same weights,
   decoded by the kernel's own ``decode``) and multiplied with ``torch.matmul`` (no persistent FP16 copy);
-  a ``joined`` group multiplies all its members at once, and its outputs then share one matrix (so a row stride);
   ``Group.gemm`` instead has cuBLAS write the FP32 accumulator into caller-owned FP32 outputs (FP16 operands, FP32
   compute, no FP16 rounding of the products' sums), at any row count.
 
@@ -211,14 +210,13 @@ class Group:
     """1..4 same-input projections; ``group(x)`` -> list of FP16 [rows, n_i] outputs, one dmv13 launch (in the
     dense_rows band, caller-owned ``outs`` may instead be FP32: the FP16-rounded values widened, module docstring)."""
 
-    def __init__(self, members, scratch: Scratch, *, joined: bool = False):
-        """``joined``: in the GEMM band one product for all members, not one each."""
+    def __init__(self, members, scratch: Scratch):
         members = list(members)
         if not 1 <= len(members) <= 4 or len({m.k for m in members}) != 1:
             raise ValueError("a dmv13 group has 1..4 projections of one input width")
         if len({m.fmt for m in members}) > 2:
             raise ValueError("a dmv13 launch takes at most two formats")
-        self.members, self.scratch, self.joined = members, scratch, joined
+        self.members, self.scratch = members, scratch
         self.k = members[0].k
         self.widths = [m.n for m in members]
         tiles = sum(m.tiles for m in members)
@@ -291,17 +289,6 @@ class Group:
             return out
         return parts[0] if len(parts) == 1 else torch.cat(parts, dim=-1)
 
-    def _gemm_joined(self, x):
-        """Every member's product in one: their weights below one another in the restore chunk, their outputs views of
-        one FP16 [rows, all n] matrix."""
-        rows, buffer = sum(self.widths), self.scratch.restore
-        if buffer.numel() < rows * self.k:
-            raise RuntimeError("the restore chunk does not hold a joined group's weights")
-        weight = buffer[:rows * self.k].view(rows, self.k)
-        for member, part in zip(self.members, weight.split(self.widths)):
-            member.restore(part)
-        return list(torch.matmul(x, weight.t()).split(self.widths, dim=-1))
-
     def _input(self, x):
         if x.dtype != torch.float16 or x.ndim != 2 or x.shape[1] != self.k or x.device != self.scratch.device:
             raise ValueError(f"dmv13 group expects FP16 [rows, {self.k}] on {self.scratch.device}")
@@ -331,7 +318,7 @@ class Group:
             return outs
         if outs is not None:
             raise ValueError("caller-owned outputs are admitted for the dense_rows band only")
-        return self._gemm_joined(x) if self.joined else [self._gemm(x, m) for m in self.members]
+        return [self._gemm(x, m) for m in self.members]
 
 
 def q5k_rows(table: torch.Tensor, ids: torch.Tensor, first: int, out: torch.Tensor) -> torch.Tensor:
