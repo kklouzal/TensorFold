@@ -614,6 +614,14 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   each rank waited for all queued work, and finished rounds lay uncollected. The numbers are now made on the GPU. One server by turns, four
   runs each: p99 252.0 (1.1) to 180.2 (0.2) ms, gaps above 200 ms from 2.8 to 0.3%, a trim's time on the host from 28 to 1.6 ms (median), and
   the whole test as long as before. Look for such copies with PyTorch's `torch.cuda.set_sync_debug_mode`.
+* **Pages for a reply as it grows, instead of its whole `max_tokens` at admission.** **Built, not yet measured on the GPUs** (2026-12-31).
+  Clients that leave `max_tokens` at the rest of the window take about a million tokens of the pool each for replies of some hundred
+  tokens: ten of them run, and the next waits. A request now gets its prompt and 16,384 tokens, then steps of 16,384. The rule that keeps
+  every reply able to finish (the banker's rule over the requests in their order, with the proof) is in
+  `families/deepseek_v4/cuda/reply_pages.py`. On the CPU, over a modelled GPU: the same launches in the same order as before where the pool
+  holds every claim; 300 random loads over pools of 1.5 to 6 windows end without a failed reply, a row past its pages or a wait
+  without end. **Ruled out by reasoning:** moving a paused reply to host memory. The rule already lets the others finish without its
+  pages, and the copy would cost both ways. To measure: 13 chats of 100K to 250K tokens by turns in one server, first token and tokens/s.
 * **Prefix points inside a chunk.** **Not pursued.** A kept prefix point must end a chunk, so points split a chunk: a new prompt of
   700 to 2,700 tokens runs at 1,986 instead of 3,647 tokens/s with three points, a 32K prompt at 8,189 instead of 9,978. Storing
   the ring rows, the compressor's partial sums and the Engram history at an inner row would avoid that. But agent turns are not

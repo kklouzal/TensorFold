@@ -18,6 +18,12 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1 on V100: a large `max_tokens` no longer keeps other requests waiting.** A request used to take the KV pages of its whole
+  `max_tokens` at once, so ten requests that allow replies up to the end of the window filled the pool, and the next one waited although
+  most of it was never written. Now it takes the pages of its prompt and of the next 16,384 reply tokens, and more as the reply grows. No
+  reply can fail for it and none waits forever: the oldest can always finish, and while a reply waits for pages no new request is admitted.
+  Kept chats also stay on the GPUs longer. Same order of work and same replies where the pool was large enough before. The gain is not
+  measured on the GPUs yet. `/stats` has `kv.pauses`. [Pages for replies](docs/recipes/deepseek-v41-v100.md#pages-for-replies)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.

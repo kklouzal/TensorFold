@@ -396,7 +396,7 @@ def test_retained_token_ids_are_compact_and_cut_from_the_prepared_prompt(monkeyp
     compact_only()
     hits = o.prefix_counters["host_hits"]
     p2 = p1 + _msg(4, 300) + [U] + _msg(5, 200) + [A, T]
-    s = SimpleNamespace(prompt=list(p2), count=4, draft=True, vision=None)
+    s = SimpleNamespace(sid=0, prompt=list(p2), count=4, draft=True, vision=None)
     o.prepare_prompt(s, np.asarray(p2, dtype=np.int64))
     prepared = s.prompt_hash
     assert type(prepared) is PromptHash and type(prepared.ids) is array

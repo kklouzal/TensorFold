@@ -263,7 +263,7 @@ def _serve(o, prompt, reuse=True, reply=None, fed=-1, publish=True):
     generated, its slot's state holding prompt + reply up to ``fed`` positions past the end (-1: the last reply
     token unfed) when it finishes (``keep_reply``, as ``Decoder.finish`` calls it)."""
     from providerone.families.deepseek_v4.cuda.prefix import chunk_end
-    s = SimpleNamespace(prompt=list(prompt), count=4, draft=True)
+    s = SimpleNamespace(sid=0, prompt=list(prompt), count=4, draft=True)
     o.place(s, o._cap(len(prompt) + 4), reuse, publish=publish)
     cached = s.cached
     s.chunks = []
@@ -774,9 +774,10 @@ def test_decoder_usage_splits_reserved_cached_and_free_pool():
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.device_free_min = engine, 3, 2 << 30
     # 10 pages reserved; a 436-token prompt and 64 reply tokens: context 500 (``pos`` stops at the prompt end)
-    live = SimpleNamespace(st=SimpleNamespace(capacity=640), pos=436, out=[7] * 64)
-    filling = SimpleNamespace(st=SimpleNamespace(capacity=1280), pos=64, out=[])  # 20 pages, 64 prompt rows
-    decoder.streams, decoder.filling = {1: live}, [filling, SimpleNamespace(st=None, pos=0)]
+    live = SimpleNamespace(sid=1, claim=640, st=SimpleNamespace(capacity=640), pos=436, out=[7] * 64)
+    filling = SimpleNamespace(sid=2, claim=1280, st=SimpleNamespace(capacity=1280), pos=64, out=[])  # 20 pages, 64 prompt rows
+    decoder.streams, decoder.filling = {1: live}, [filling, SimpleNamespace(sid=3, st=None, pos=0)]
+    decoder.kept, decoder.snap_bytes, decoder.pauses = [], page, 0
     decoder.held = 30 * page + 45 * page                                  # live slots + idle chains/snapshots
     decoder.prefix_usage = lambda: {"entries": 0}
     kv = decoder.usage()["kv"]
@@ -831,7 +832,7 @@ def test_decoder_usage_counts_live_slots_snapshots_as_reserved():
     decoder = object.__new__(Decoder)
     decoder.e, decoder.memory_waits, decoder.snap_bytes, decoder.device_free_min = engine, 0, 2 * page, None
     busy, idle = SimpleNamespace(capacity=640), SimpleNamespace(capacity=640)
-    decoder.streams, decoder.filling = {1: SimpleNamespace(st=busy, pos=100, out=[])}, []
+    decoder.streams, decoder.filling, decoder.pauses = {1: SimpleNamespace(sid=1, claim=640, st=busy, pos=100, out=[])}, [], 0
     end = {"state": {"sid": 2}}
     decoder.kept = [([1], busy, {"sid": 1, "prompt_end": end}, None), ([2], idle, {"sid": 3}, None)]
     decoder.held = 10 * page + 10 * page + 3 * 2 * page          # two slots + three snapshots
@@ -1020,7 +1021,7 @@ def test_retirement_releases_the_prompt_list_and_keeps_and_resumes_as_before():
     from providerone.families.deepseek_v4.cuda.engine import Decoder
 
     def turn(o, prompt, reply, release, kind):
-        s = SimpleNamespace(prompt=kind(prompt), count=4, draft=True, vision=None, publish=True)
+        s = SimpleNamespace(sid=0, prompt=kind(prompt), count=4, draft=True, vision=None, publish=True)
         o.prepare_prompt(s)                                  # on the submitting thread, as Scheduler.submit
         cached, _ = _serve_placed(o, s)
         s.out, s.error, s.owed = list(reply), None, []

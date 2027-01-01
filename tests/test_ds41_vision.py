@@ -250,7 +250,7 @@ def _decoder(streams=0, block_ms=40.0):
     from providerone.families.deepseek_v4.cuda.schedule import GROUPS_AHEAD, PromptTurns
     d = object.__new__(Decoder)
     d.e = _Engine(block_ms)
-    d.streams = {i: SimpleNamespace(background=False, done=False) for i in range(streams)}
+    d.streams = {i: SimpleNamespace(background=False, done=False, waiting=False) for i in range(streams)}
     d.filling, d.groups, d.turns, d.launched = [], deque(maxlen=GROUPS_AHEAD), PromptTurns(lambda: 0.0), []
     d.turns.ran = lambda s, ms, filling, streams: d.launched.append(ms)
     d.GAP_MS = 175.0
@@ -577,7 +577,8 @@ def test_image_prompts_are_keyed_and_hashed_off_the_scheduler_thread_with_the_sa
         return d
 
     def serve(o, vision, old):
-        s = SimpleNamespace(prompt=vision.token_ids, count=4, draft=True, vision=vision, publish=True, probabilities=None)
+        s = SimpleNamespace(sid=0, prompt=vision.token_ids, count=4, draft=True, vision=vision, publish=True,
+                            probabilities=None)
         if old:
             s.prompt = V.prefix_ids(vision, vocab).tolist()
         else:
