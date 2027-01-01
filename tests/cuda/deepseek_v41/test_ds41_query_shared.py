@@ -19,7 +19,8 @@ ROWS = (1, 3, 6, 8, 9, 12, 16, 17, 24, 31, 32, 33, 48, 63, 64)
 CALLS = 12
 
 
-def run_ranks(world=8):
+def run_ranks(script=__file__, world=8):
+    """The JSON that each of ``world`` processes of a test file, one a GPU, prints last."""
     from providerone.cuda import small_gather
 
     with socket.socket() as probe:
@@ -29,7 +30,7 @@ def run_ranks(world=8):
     devices = visible.split(",") if visible else [str(i) for i in range(world)]
     paths = [str(ROOT / "src"), str(Path(__file__).parent), os.environ.get("PYTHONPATH", "")]
     environment = {**os.environ, small_gather.ENV: str(small_gather.MAX_CAPACITY), "PYTHONPATH": os.pathsep.join(paths)}
-    ranks = [subprocess.Popen([sys.executable, __file__, str(r), str(world), str(port)],
+    ranks = [subprocess.Popen([sys.executable, script, str(r), str(world), str(port)],
                               env={**environment, "CUDA_VISIBLE_DEVICES": devices[r]}, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, text=True) for r in range(world)]
     reports = []

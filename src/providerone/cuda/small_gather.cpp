@@ -281,9 +281,9 @@ class SmallGather {
   }
   int64_t gather128_slot() const { return g128_connected_ ? g128_slot_ : 0; }
 
-  // A mailbox of 2 x `lines` zeroed 128-byte lines among the half-members, after connect_hier, for a kernel of another module
-  // (sm70/ds41_query.cu) with a generation of its own: half128_call() has its parameters. Such a kernel's launch goes between
-  // begin(stream) and finish(stream, begin's result).
+  // A mailbox of 2 x `lines` zeroed 128-byte lines among the half-members, after connect_hier, for kernels of other modules
+  // (sm70/ds41_query.cu, sm70/ds41_route_quarter.cu), whose calls share one sequence of generations: half128_call() has their
+  // parameters. Such a kernel's launch goes between begin(stream) and finish(stream, begin's result).
   py::bytes open_half128(int64_t lines) {
     TORCH_CHECK(hier_connected_ && half128_own_ == nullptr && lines > 0 && lines <= kMaxBulkBytes / kLineBytes,
                 "the half's 128-byte-line mailbox opens once after connect_hier with up to ", kMaxBulkBytes, " bytes");

@@ -735,8 +735,8 @@ class NCCL:
     @contextmanager
     def half128_call(self):
         """The mailbox of 128-byte lines among this rank's half (``Half128Params``' bytes), lent to exactly one launch of another
-        module's kernel (``sm70.ds41_query``) on the current stream inside the context, which makes its exchange there. Every
-        rank does the same for the same call. Only where ``small_gather.half128_slot()`` is not 0."""
+        module's kernel (``sm70.ds41_query``, ``sm70.ds41_route``) on the current stream inside the context, which makes its
+        exchange there. Every rank does the same for the same call. Only where ``small_gather.half128_slot()`` is not 0."""
         with self._close_lock:
             if self.closed or not self._opened:
                 raise RuntimeError("half128_call: communicator admission is closed")

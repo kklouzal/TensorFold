@@ -4,7 +4,9 @@
 #include <ATen/cuda/CUDAContext.h>
 #include <c10/cuda/CUDAException.h>
 #include <c10/cuda/CUDAGuard.h>
+#include <cstring>
 #include <optional>
+#include <string>
 #include "ds41_meeting.h"
 #include "ds41_route_launch.h"
 
@@ -19,11 +21,13 @@ void* storage(const at::Tensor& t, at::ScalarType type, at::IntArrayRef shape, c
   return t.data_ptr();
 }
 
-void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, at::Tensor parts, at::Tensor local,
+// Either `parts`, and this GPU routes by itself, or `box`, a mailbox's parameters (Half128Params' bytes), and its half does together.
+void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, const std::optional<at::Tensor>& parts, at::Tensor local,
            at::Tensor weights, at::Tensor meeting, double scale, int64_t first, int64_t count,
            const std::optional<at::Tensor>& expert_to_local, const std::optional<at::Tensor>& counts,
            const std::optional<at::Tensor>& sample, const std::optional<at::Tensor>& slots,
-           const std::optional<at::Tensor>& requests, int64_t scratch_slot, int64_t shift) {
+           const std::optional<at::Tensor>& requests, int64_t scratch_slot, int64_t shift,
+           const std::optional<std::string>& box) {
   TORCH_CHECK(x.is_cuda() && x.dim() == 2 && local.dim() == 2, "router: x must be CUDA FP16 [M, 5120]");
   const auto device = x.device();
   const int64_t m = x.size(0), picks = local.size(1);
@@ -34,7 +38,8 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
   a.x = static_cast<const __half*>(storage(x, at::kHalf, {m, kHidden}, device, "x"));
   a.gate = static_cast<const uint16_t*>(storage(gate, at::kBFloat16, {kExperts, kHidden}, device, "gate"));
   a.bias = static_cast<const float*>(storage(bias, at::kFloat, {kExperts}, device, "bias"));
-  a.parts = static_cast<float*>(storage(parts, at::kFloat, {m, kParts, kExperts}, device, "parts"));
+  TORCH_CHECK(parts.has_value() != box.has_value(), "router: parts or a mailbox");
+  if (parts) a.parts = static_cast<float*>(storage(*parts, at::kFloat, {m, kParts, kExperts}, device, "parts"));
   a.local = static_cast<int*>(storage(local, at::kInt, {m, picks}, device, "local"));
   a.weights = static_cast<float*>(storage(weights, at::kFloat, {m, picks}, device, "weights"));
   a.meeting = ds41_meeting::counter(meeting, device);
@@ -74,9 +79,18 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
   TORCH_CHECK(shift >= -100 && shift <= 100, "router: shift outside [-100, 100]");
   a.lift = std::ldexp(1.f, static_cast<int>(shift));
   a.drop = std::ldexp(1.f, -static_cast<int>(shift));
-  ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, 0);
   const c10::cuda::CUDAGuard guard(device);
-  C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
+  if (!box) {
+    ds41_meeting::require_together(device.index(), kBlocks, kThreads, kRegisters, 0);
+    C10_CUDA_CHECK(launch(a, at::cuda::getCurrentCUDAStream()));
+    return;
+  }
+  providerone::small_gather::Half128Params q;
+  TORCH_CHECK(box->size() == sizeof(q), "router: the mailbox's parameters");
+  std::memcpy(&q, box->data(), sizeof(q));
+  TORCH_CHECK(m <= kMaxShared && q.members == kMembers && q.member >= 0 && q.member < kMembers && q.slot >= kMailLines,
+              "router: 1..", kMaxShared, " tokens and a mailbox of ", kMailLines, " lines a parity for ", kMembers, " ranks");
+  C10_CUDA_CHECK(launch(a, q, at::cuda::getCurrentCUDAStream()));
 }
 
 }  // namespace
@@ -84,4 +98,6 @@ void route(const at::Tensor& x, const at::Tensor& gate, const at::Tensor& bias, 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("route", &route);
   m.attr("PARTS") = kParts;
+  m.attr("MAILBOX_LINES") = kMailLines;
+  m.attr("MAX_SHARED") = kMaxShared;
 }

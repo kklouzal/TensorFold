@@ -105,8 +105,9 @@ struct Gather128Params {
   int order[kMaxWorld];
 };
 
-// A mailbox of 128-byte lines among the half-members alone (sm70/ds41_query.cu, whose header has its ordering): two parities
-// of `slot` lines, each line written by one member, the same one in every member's mailbox.
+// A mailbox of 128-byte lines among the half-members alone (sm70/ds41_query.cu, whose header has its ordering, and
+// sm70/ds41_route_quarter.cu): two parities of `slot` lines. In a call a line is written by one member, the same one in every
+// member's mailbox, and every member waits for all lines of the call.
 struct Half128Params {
   unsigned char* box[kMaxWorld / 2];  // the mapped mailbox of every half-member, this rank's own too
   uint64_t* state;                    // [0] last generation of this mailbox

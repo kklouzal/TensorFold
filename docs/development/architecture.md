@@ -318,7 +318,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
-| `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
+| `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch, whose projection four linked GPUs share (`ds41_route_quarter.cu`) |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
 | `ds41_lattice_moe` with `ds41_lattice/` | Routed experts of prompt rows |
 | `ds41_dense`, `onecat_ds41` | Quantized dense projections; shared adopted expert code |
@@ -576,8 +576,8 @@ This rule is different for each part. Read the docstring of the kernel before yo
   [Reproducibility](../api.md#reproducibility-on-deepseek-v41-cuda).
 - **Other families.** Flash Next, dense Qwen and GLM promise equal bits for serial and verify rows on newer GPUs. See
   [Adding a CUDA family](../recipes/adding-a-cuda-family.md#exactness).
-- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_query_shared.py` (on eight GPUs: shared
-  projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
+- **Tests.** `gpu:test_ds41_route.py`, `gpu:test_ds41_query.py`, `gpu:test_ds41_route_shared.py` and
+  `gpu:test_ds41_query_shared.py` (on eight GPUs: shared projections have the bits of a GPU's own), `gpu:test_ds41_gate_rows.py`, `gpu:test_dspark_fused.py`,
   `cuda:test_sm70_ds41_experts.py`, `cuda:test_sm70_ds41_lattice_rows.py`, `cuda:test_sm70_row_invariance.py`.
 - **In practice.** If you change a kernel that promises independence, keep the promise, or change the docstring, the
   test and all callers that rely on it.

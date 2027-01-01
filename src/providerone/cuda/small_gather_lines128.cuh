@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 // The hierarchical row all-reduce on 128-byte lines, by warps: hier128_kernel (small_gather.cu, whose header has the
 // protocol's reuse-ordering, progress and bounded-wait arguments) and sm70/ds41_hc.cu, whose launch goes on from the sums.
-// The loads and stores of such lines also serve the gather there, sm70/ds41_indexer.cu and sm70/ds41_query.cu.
+// The loads and stores of such lines also serve the gather there, sm70/ds41_indexer.cu, ds41_query.cu and ds41_route_quarter.cu.
 //
 // hier_allreduce_kernel's three stages and sums (bitwise), with 120
 // payload bytes in 128 instead of 8 in 16. A line is what 8 consecutive threads store with one instruction, 16 bytes

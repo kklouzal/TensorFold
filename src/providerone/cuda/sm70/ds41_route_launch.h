@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: Apache-2.0
-// Launch API of ds41_route.cu (torch-free).
+// Launch API of ds41_route.cu and ds41_route_quarter.cu (torch-free).
 #pragma once
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 #include <cstdint>
+
+#include "../small_gather_launch.h"
 
 namespace ds41_route {
 
@@ -13,14 +15,28 @@ constexpr int kRowExperts = 48, kExpertBlocks = kExperts / kRowExperts;  // a CT
 constexpr int kBlocks = kColumnBlocks * kExpertBlocks;                   // 80
 constexpr int kRouters = 8, kTogether = 4;     // the CTAs that route: 8, or more where each would have more than 4 tokens
 constexpr int kMaxTokens = 80, kMaxPicks = 8;
-constexpr int kParts = 2 * kColumnBlocks;                                // a token's partial sums per expert
+constexpr int kParts = 2 * kColumnBlocks, kPartColumns = kColumns / 2;   // a token's partial sums per expert, each over these columns
 constexpr int kThreads = 384, kRegisters = 168;
+constexpr
+#ifdef __CUDACC__
+__host__ __device__
+#endif
+int routers_of(int tokens) { return tokens > kRouters * kTogether ? (tokens + kTogether - 1) / kTogether : kRouters; }
+
+// Four linked GPUs that share the gate: each has five of the columns' parts. A token's sums of a GPU are kRowLines lines of a mailbox
+// (Half128Params), each with those of kLineExperts experts, part after part, and the call's generation.
+constexpr int kMembers = 4, kMemberParts = kParts / kMembers;
+constexpr int kLineExperts = 6, kLineFloats = kLineExperts * kMemberParts, kRowLines = kExperts / kLineExperts;
+constexpr int kQuarterBlocks = kExpertBlocks;                            // the CTAs that multiply: 8, whose rows' lines are
+constexpr int kBlockLines = kRowLines / kQuarterBlocks;                  // these many a token
+constexpr int kMaxShared = 64, kMailLines = kMaxShared * kMembers * kRowLines;      // tokens; lines of a parity
+static_assert(kLineFloats * sizeof(float) + sizeof(uint64_t) == providerone::small_gather::kLineBytes && kRowExperts == kBlockLines * kLineExperts);
 
 struct Args {
   const __half* x;             // [M][5120]
   const uint16_t* gate;        // [384][5120] BF16
   const float* bias;           // [384]
-  float* parts;                // [M][20][384] scratch
+  float* parts;                // [M][20][384] scratch; not with a mailbox
   int* local;                  // [M][picks]
   float* weights;              // [M][picks]
   uint64_t* meeting;           // the meeting's counter
@@ -36,5 +52,7 @@ struct Args {
 };
 
 cudaError_t launch(const Args& a, cudaStream_t stream);
+// The same routes, of up to kMaxShared tokens, by the GPUs of a linked half, each of which makes this launch.
+cudaError_t launch(const Args& a, const providerone::small_gather::Half128Params& box, cudaStream_t stream);
 
 }  // namespace ds41_route

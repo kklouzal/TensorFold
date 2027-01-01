@@ -471,14 +471,14 @@ class DS41Engine:
         prebuild = Prebuild(clock)         # every native extension, built/loaded in parallel beside the startup
         prebuild.wait(small_gather.__name__)
         with clock.phase("comm"):
-            from providerone.cuda.sm70 import ds41_query
+            from providerone.cuda.sm70 import ds41_query, ds41_route
             from providerone.cuda.sm70.ds41_draft_tokens import MAILBOX_LINES
 
             from .kernels.index_shard import GATHER_BYTES
             self.comm = open_comm(rank, tp, master or "127.0.0.1", master_port,
                                   hier128=(80, 5120) if etp == W.ETP else None,
                                   lines=MAILBOX_LINES if draft_root is not None else 0, gather128=GATHER_BYTES,
-                                  half128=ds41_query.MAILBOX_LINES if rotorquant else 0)
+                                  half128=max(ds41_query.MAILBOX_LINES, ds41_route.MAILBOX_LINES))
             self.coll = Collectives(self.comm, etp=etp)
             mode = (int(expert_balance_live) | (int(w576_fp32) << 1) | (int(sp_fp32) << 2)
                     | (int(rotorquant) << 3) | (int(full_windows_auto) << 4) | (int(draft_root is not None) << 5)

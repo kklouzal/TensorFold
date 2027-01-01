@@ -31,9 +31,9 @@ __host__ __device__ constexpr int shared_eight(int e) {
   return k < 0 ? e / (4 * kLowShare) * kShareEights + e % (4 * kLowShare)
                : k / (4 * kValueShare) * kShareEights + 4 * kLowShare + k % (4 * kValueShare);
 }
-// Its 16 bytes in the mailbox: the eights are in this order, but a line's last 16 bytes end with the generation.
-__host__ __device__ constexpr int64_t eight_at(int parity, int token, int shared) {
-  return (int64_t(parity * kMaxTokens + token) * (kRowLines * (kLineEights + 1)) + shared + shared / kLineEights) * 16;
+// Its 16 bytes among a parity's lines: the eights are in this order, but a line's last 16 bytes end with the generation.
+__host__ __device__ constexpr int64_t eight_at(int token, int shared) {
+  return (int64_t(token) * (kRowLines * (kLineEights + 1)) + shared + shared / kLineEights) * 16;
 }
 // One of 8 of the 32 low eights that chunk c of wq_b's columns takes: together they are in every line that has one of them.
 __host__ __device__ constexpr int chunk_probe(int c, int i) { return c * (kStage * 16) + i * (kStage * 16 - 1) / 7; }
