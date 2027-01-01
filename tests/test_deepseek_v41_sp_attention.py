@@ -100,7 +100,7 @@ def _layer(kind, g):
 
 def _patch_kernels(monkeypatch, seen):
     """Pass-through stand-ins for the GPU kernels around the projections; each records what it receives."""
-    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq
+    from providerone.families.deepseek_v4.cuda.kernels import mu_packed, quant_rope, rope_qdq, rotor_rope
 
     local = threading.local()
     seen.local = local
@@ -119,6 +119,7 @@ def _patch_kernels(monkeypatch, seen):
 
     monkeypatch.setattr(rope_qdq, "rope_qdq", rope)
     monkeypatch.setattr(quant_rope, "apply_rope", lambda x, *_, **__: x)
+    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
     monkeypatch.setattr(mu_packed, "insert_rows", lambda *_, **__: None)
     monkeypatch.setattr(mu_packed, "insert_ring", lambda *_, **__: None)
     monkeypatch.setattr(mu_packed, "select_positions", select)
@@ -167,12 +168,9 @@ def _step(tokens):
                        prefill=[(0, 0, tokens, tokens - 1)], decode_index=None)
 
 
-def _cold(monkeypatch, t, ly, tokens, record):
+def _cold(t, ly, tokens, record):
     """``t`` with RotorQuant rows, and the shared state ``begin`` makes for a cold prompt below ``COLD_MAX`` rows, whose
     attention reads an FP8 window and its own pages of FP16 latents."""
-    from providerone.families.deepseek_v4.cuda.kernels import rotor_rope
-
-    monkeypatch.setattr(rotor_rope, "rope_cs", lambda positions, table: (table, len(positions)))
     t.rotor_cache = SimpleNamespace(status=None, pack_window=lambda x, *_, **__: record("packed", x) or x,
                                     pack=lambda x, *_: record("pages", x) or x, turn_back=lambda output, *_: output,
                                     turn=lambda x, *_, fp8=None: x if fp8 is None else record("window", x) or x)
@@ -204,7 +202,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         sums = SimpleNamespace(part_dtype=lambda *_: torch.float16, sum_parts=lambda partial, dtype: partial.clone(),
                                world=SimpleNamespace(all_gather=None))
         owner = _owner(ly, rank, record, sums)
-        shared = _cold(monkeypatch, owner, ly, tokens, record) if cold else {"topk": "previous"}
+        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, x, step, "table", shared)
         return seen.local.log, out
 
@@ -213,7 +211,7 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         shard = target.Shard.of(tokens, rank, WORLD)
         c.scatter_sum = lambda padded, sh: padded[sh.first:sh.first + sh.rows].clone()
         owner = _owner(ly, rank, record, c)
-        shared = _cold(monkeypatch, owner, ly, tokens, record) if cold else {"topk": "previous"}
+        shared = _cold(owner, ly, tokens, record) if cold else {"topk": "previous"}
         out = target.Target.attention(owner, ly, shard.take(x), step, "table", shared, shard)
         return shard, seen.local.log, out
 
@@ -272,7 +270,7 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
                                                       sum_parts=lambda partial, dtype: partial))
         shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
         if cold:
-            shared = _cold(monkeypatch, owner, ly, tokens, record)
+            shared = _cold(owner, ly, tokens, record)
         owner.rotor_cache = SimpleNamespace(
             status="status", pack_window=lambda x, *_, **__: x,
             rope_rotate=lambda query, *more: calls.append(("query", more[-1])) or query,
