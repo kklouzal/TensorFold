@@ -257,8 +257,8 @@ What a layer reads and writes:
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
 expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
-decode rounds of 3 to 64 rows project the Engram rows ahead, and read them ahead while they are few, on a second stream beside
-earlier layers' attention (`Target._engram_ahead`). `Target.engram_rows_of` takes that part, or makes the rows where there is none.
+decode rounds of 3 to 6 rows read and project the Engram rows ahead, and those of 24 to 64 rows project them ahead, on a second
+stream beside earlier layers' attention (`Target._engram_ahead`, `ENGRAM_AHEAD_ROWS`). `Target.engram_rows_of` takes that part, or makes the rows where there is none.
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).

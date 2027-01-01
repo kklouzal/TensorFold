@@ -521,7 +521,8 @@ unset and remove the container's CPU and memory limits as well ([memory budget](
 ## Context, RoPE and YaRN
 
 The context is **prompt plus reply**. A request that names a reply limit reserves it before its prompt runs; one that names none
-gets what is left. The start refuses a `--context` that does not fit. Clients should compact at the **context that the server
+gets what is left. DeepSeek-V4.1 on V100 takes pages for the prompt and the next 16,384 reply tokens only, and more as the reply
+grows ([pages for replies](recipes/deepseek-v41-v100.md#pages-for-replies)). The start refuses a `--context` that does not fit. Clients should compact at the **context that the server
 reports** (`/v1/models`, `/stats`), not at the model card's.
 
 | Model | Native positions | Without `--context` | `--yarn-factor` |

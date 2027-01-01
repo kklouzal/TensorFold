@@ -125,7 +125,7 @@ rank 0's ends with `decoder`, where the loaded chats are entered into the prefix
 thread, one garbage collection, HTTP listener) is not in that line. Startup times that were measured:
 [diary](../records/deepseek-v41-v100-diary.md#startup-and-host-pinning).
 
-A first start compiles the native kernels, 24 of them in parallel (`startup.EXTENSIONS`).
+A first start compiles the native kernels, 25 of them in parallel (`startup.EXTENSIONS`).
 [`kernels.sh`](../../deploy/v100/ds41/kernels.sh) does that before the start, without a GPU. Two more (`ds41_gate`, `ds41_rotor_rope`)
 are built alone when startup first uses them. Builds are stored under the hash of their source, so an image with unchanged sources uses
 them again.
@@ -359,8 +359,8 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
   uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
   rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
-  limit (one address translation a row). In the graphs of decode rounds of 3 rows and more every GPU reads up to 8 rows of the first
-  table and 16 of the second itself, beside earlier layers' attention ([Decode](#decode)), and only more rows are shared.
+  limit (one address translation a row). In the graphs of decode rounds of 3 to 6 rows every GPU reads the rows of both tables
+  itself, beside earlier layers' attention ([Decode](#decode)); from 7 rows on they are shared.
   `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
@@ -476,6 +476,7 @@ full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores
 scan's scores bit for bit on the indexer's FP4 operands. It holds eight blocks of a row's pool in the registers of 32 threads and
 multiplies them with the row's 32 query heads on the tensor cores. Each of the eight GPUs spends 1.46 ms on the selection of such a
 layer when 2,033 rows of the prompt run there, and 0.47 ms when 509 do, gathers between the GPUs not counted (one V100, 2027-01-01).
+More than 640 rows run there only while prompt tokens are scored.
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so

@@ -112,7 +112,7 @@ parts.
 * **The query launch's window rows before its second meeting** (`d4313f9d`, `85c9d64d`). **Adopted** (2026-12-31, same bits). The launch's last phase waited for
   the few blocks that also make the window's row. They now do so while the others come to the second meeting. Alone on eight GPUs, cold: 40.8 to 39.3 us at
   6 rows, 50.4 to 48.6 at 12, 71.4 to 69.9 at 32. The first commit alone (up to 8 rows) loses 0.6 us at 12 and 16 rows; both together lose nowhere. In the
-  same server: -0.90% (0.18), -0.48% (0.13), -0.31% (0.20), -0.25% (0.05) at 1, 2, 4, 8 streams.
+  same server: -0.90% (0.36), -0.48% (0.26), -0.31% (0.41), -0.25% (0.10) at 1, 2, 4, 8 streams.
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
 
@@ -162,8 +162,8 @@ parts.
 
 ### Did not work
 
-* **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.04), +0.03% (0.06), +0.01% (0.08) and
-  -0.02% (0.08) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
+* **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.08), +0.03% (0.12), +0.01% (0.17) and
+  -0.02% (0.15) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
 * **Another order of loads in the transition that carries the sum** (`c045b43d` (a), `e46265ab` (a)): a poll pass loads all its lines together, and the weights come
   behind the second hop. **Rejected.** Alone it was 1.7 to 2.9 us faster at every row count. Whole rounds: -1.23% (0.50) and -0.52% (0.30) at 1 and 2 streams, **+0.52%
   (0.20) at 4**, -0.21% (0.13) at 8; by rows -1.7% at 3, -1.1% at 6, +0.85% (0.08) at 16, 0 at 24. Not traced. Its third commit stays: the sums are read by strong loads
@@ -214,7 +214,8 @@ launches for this, scores and values (`ds41_sparse_attention`), then two dense l
   thread asked for a key's scale word, waited, asked for the second half of the key's scores, waited again, and went on to the next key: ptxas gave
   them all one register. Now all addresses, then all scale words and scores, then the codes leave together, each to a register of its own, within the
   same 64 registers. Alone, 6 rows: 22.0 to 19.3 us a layer with warm code, 30.2 to 28.4 cold; 32 rows 60.0 to 54.8. One server with the variants in
-  turn, three copies of each, time of a round: -1.15% (0.18), -0.75% (0.13), -0.32% (0.20), -0.74% (0.05) at 1, 2, 4, 8 streams.
+  turn, three copies of each, time of a round: -1.15% (0.36), -0.75% (0.26), -0.32% (0.41), -0.74% (0.10) at 1, 2, 4, 8 streams.
+  In one copy with the later arrivals of the query launch (above) and the drafter's taps in another order (which changed nothing alone): -1.69%, -1.39%, -1.18%, -1.05%.
   * **Rejected:** the same for the split sums of `ds41_dense` from 9 rows on (`0288941d` (a)): 0.2 to 0.7 us slower when the weights come from L2. And for the
     first reads of `ds41_draft_attention` (`8ecf99e1` (a)): 0.3 to 1.1 us faster up to 8 rows, but 1.3 us slower at 16.
   * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's token
@@ -329,7 +330,8 @@ candidates. The compressor makes new index keys and compressed values as tokens 
   | before | 0.198 | 0.499 | 0.631 | 1.036 | 1.465 | 1.972 |
   | after | 0.148 | 0.367 | 0.471 | 0.777 | 1.098 | 1.459 |
 
-  Layers that rank block maxima score their best 512 blocks with it too: 1.7 to 4.6% less. Added up over a chunk's layers, and as a share of its time in a
+  Layers that rank block maxima score their best 512 blocks with it too: 1.7 to 4.6% less. The sums that follow were made before the last 20 layers ran at most
+  640 rows (the same day): since then the four layers that read the pool save about 0.7 ms together (between the table's columns), no longer up to 1.3. Added up over a chunk's layers, and as a share of its time in a
   profile: 0.53 to 2.04 ms of a prompt's last chunk of 399 to 6,777 rows (0.13 to 0.40%), 1.5 ms of a full chunk that ends at 123K or 172K tokens (0.2%). Four short last
   chunks behind a long context, 66 to 1,360 rows, gain 0.20 to 1.32 ms. Chunks that do not call it stay within two standard errors. Not
   measured in a server.
@@ -836,7 +838,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   +0.00017], 128 + 24 rows a layer +0.00010 [-0.00020, +0.00037]. First token of new rows behind a 20K chat, prompt by prompt in one server, ms, exact
   / at most 1,024 rows / at most 640 rows: 450 rows 176 / 177 / 176, 800 rows 218 / 220 / 208, 1,045 rows 248 / 251 / 223, 1,500 rows 300 / 277 / 254,
   2,400 rows 390 / 344 / 323, 4,000 rows 519 / 467 / 443, 8,300 rows 925 / 872 / 852, 16,000 rows 1458 / 1385 / 1349. Mean gain over 1,045 to 16,000
-  rows: at most 1,024 rows 38.1 ms (standard error 1.9), at most 640 rows 64.0 ms (standard error 2.5).
+  rows, prompt by prompt: at most 1,024 rows 38.1 ms (standard error 1.9), at most 640 rows 64.0 ms (standard error 2.5); at 16,000 rows alone 96 ms (14).
 
 * **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
@@ -933,7 +935,7 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   them. Products from the packed weights change bits and were rejected before.
 * **Prompt chunks wait for the host.** **Refuted** (2026-12-30): behind a GPU delay the layers take the served time within about 5%.
 * **A new prompt's first group of layers before the next decode round, not behind it** (`f5856bbf`). **Adopted** (2026-12-31, one server by turns,
-  prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies: 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
+  prompts of 300 to 3,000 tokens behind a 20K chat). First token beside 1 / 3 / 8 replies (one standard error in brackets): 15.9 (6.3), 19.4 (4.7) and 37.4 (5.0) ms sooner, of 400 to
   446 ms. The 99th percentile gap went from 148 to 142, 155 to 156 and 221 to 225 ms; rounds a second changed by +0.6 (0.9), +1.5 (1.0) and
   -0.4% (0.7). At most one group runs between two rounds, as before.
 * **Prompt sums in FP16 instead of FP32** (`e9fbcf21`, `b14245f4`; `Collectives.scatter_sum_pair`, now `sum_experts`). **Adopted** (2026-12-31); output bits change. GPU time of a prompt's new rows behind

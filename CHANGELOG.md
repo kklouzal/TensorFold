@@ -39,7 +39,8 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: long prompts take slightly less time.** Four layers of a prompt choose among candidates that a layer before them
   published, and take 23 to 31% less time for it. Layers that search very long contexts score their best finds with the same kernel. Together that
   is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
-  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
+  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. The next entry's limit lowers the
+  upper ends, because fewer rows are left to choose for. Same results bit for bit.
   [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1 on V100: the first token comes 25 to 96 ms sooner after about 1,000 or more new tokens.** The last 20 layers compute at most 640
   of a prompt's rows and leave out those that reach the reply only over several layers. 1,045 new tokens 248 to 223 ms, 2,400 new tokens 390 to

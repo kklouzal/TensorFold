@@ -118,7 +118,7 @@ variables are needed: a launch that names only the model gets the same speed set
   its own request, up to 31 tokens at a time.
 - KV: long-term pages in RotorQuant 4-bit, the last 128 rows of each layer in
   [8-bit](docs/recipes/deepseek-v41-v100.md#the-sliding-windows-rows).
-- Prompts pass the upper 20 layers only where a later step reads the result
+- Prompts pass the upper 20 layers only where a later step reads the result, with at most 640 rows
   ([prompt rows](docs/records/deepseek-v41-v100-diary.md#prompt-rows-of-the-decoder-layers-2026-12-24)).
 - Idle chats move to host memory (128 GiB) and to disk on a stop.
 - The host needs the [settings below](#required-host-settings-for-deepseek-v41-on-v100).

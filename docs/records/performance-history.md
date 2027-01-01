@@ -189,16 +189,18 @@ the release before.
 | the first 64 tokens of each, 59,456 | 4.3066 | 4.3042 | -0.0006 [-0.0022, +0.0011] | +0.010 |
 | 624,094 prompt tokens of 332 documents | 8.7778 | 8.7778 | 0.0000 [-0.0016, +0.0017] | +0.002 |
 
-Of the 15 kinds of prompt text, prose rose by 0.0072 [+0.0001, +0.0149] and mathematics fell by 0.0046 [-0.0075, -0.0018]; the other intervals hold 0.
+Of the 14 kinds of prompt text, the smaller of two kinds of prose (17,279 tokens) rose by 0.0072 [+0.0001, +0.0149] and one of two kinds of mathematics
+(13,416 tokens) fell by 0.0046 [-0.0075, -0.0018]; the other intervals hold 0.
 
 *First token*, from an earlier state of the same work (`b7160107`, before the 640 rows of the last 20 layers, the shared state between the layers, the tiles of four heights and the
-host's shorter preparation). Two servers of each version in turns, one request at a time, standard errors of the ratio 0.002 to 0.017:
+host's shorter preparation). Two servers of each version in turns, one request at a time; 8 of the 14 sizes, up to 444 tokens
+behind a chat of 8K. The ratio is the median of each prompt's own ratio, with a standard error of 0.002 to 0.014, and 0.017 at 76 tokens, where no gain is shown:
 
-| New tokens | 94 | 215 | 444 | 1,045 | 4,058 | 15,826 | 66,024 |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| `da50f0e0`, ms | 120.5 | 145.9 | 200.9 | 266.1 | 565.1 | 1,535.5 | 6,138.6 |
-| `b7160107`, ms | 112.3 | 133.6 | 188.9 | 252.9 | 519.1 | 1,426.1 | 5,665.9 |
-| ratio | 0.944 | 0.915 | 0.923 | 0.951 | 0.912 | 0.921 | 0.927 |
+| New tokens | 76 | 94 | 215 | 444 | 1,045 | 4,058 | 15,826 | 66,024 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `da50f0e0`, ms | 108.1 | 120.5 | 145.9 | 200.9 | 266.1 | 565.1 | 1,535.5 | 6,138.6 |
+| `b7160107`, ms | 105.8 | 112.3 | 133.6 | 188.9 | 252.9 | 519.1 | 1,426.1 | 5,665.9 |
+| ratio | 0.985 | 0.944 | 0.915 | 0.923 | 0.951 | 0.912 | 0.921 | 0.927 |
 
 ### The DeepSeek-V4.1 deployment on 2026-12-24
 
@@ -266,10 +268,10 @@ close observed or verified on GPU yet; coding/maths calibration pending).
 On eight V100s, DeepSeek-V4.1, Gemma 4 and Flash Next (unique GPU histories with MTP drafting, its production
 path) keep retained conversation prefix KV across a graceful restart with `--kv-persist-dir DIR` (and
 `--kv-persist-max-bytes`, below which DeepSeek-V4.1 keeps the most recently used conversations and Gemma 4
-the most valuable; [flags](../reference.md#configuration)). DeepSeek-V4.1 can also keep idle long
-conversations in its host tier for a window (`--prefix-host-retain SECONDS`, off by default; from kered59's
-production, CPU-tested here, not measured on the V100s; replaced on 2026-12-31 by
-[another order](../development/experiments.md#which-chats-stay-in-host-memory)), and hold that tier as one copy all eight ranks map instead
+the most valuable; [flags](../reference.md#configuration)). DeepSeek-V4.1 could also keep idle long
+conversations in its host tier for a window until 2026-12-31 (`--prefix-host-retain SECONDS`, off by default; from kered59's
+production, CPU-tested here, not measured on the V100s; replaced by
+[another order](../development/experiments.md#which-chats-stay-in-host-memory)), and it can hold that tier as one copy all eight ranks map instead
 of eight identical copies (`--prefix-host-shared`, off by default; from kered59's production, CPU-tested here, speed
 not measured on the V100s; `tools/ds41_kv_image_to_shared.py` converts a per-rank KV image). Gemma 4's restart
 ran on the V100s (2026-12-09, image of d1f4d294: 4 conversations, replies identical to a no-restart reference, 402 MiB/rank restored

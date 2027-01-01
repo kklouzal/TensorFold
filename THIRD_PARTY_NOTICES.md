@@ -51,7 +51,7 @@ Git blob or SHA-256, accompany the component. Inclusion does not qualify or sele
 `4d57473db67eb77a13018d179e4d95169e82044f` (TurboMind/LMDeploy, Copyright (c) OpenMMLab, Apache License 2.0, with
 1Cat's GGUF lattice quant types; `lattice_codebooks.h` carries GGML tables under the
 [GGML MIT notice](LICENSES/GGML-MIT.txt)) and the tile-variant op of a 1Cat overlay
-snapshot (patch 340, Apache-2.0 SPDX). `ds41_lattice_moe.cu` ports the SwiGLU and the sum of overlay patch 140. ProviderOne
+snapshot (patch 340, Apache-2.0 SPDX). `ds41_lattice/ds41kern_tiles.cuh` ports the SwiGLU and `ds41_lattice_moe.cu` the sum of overlay patch 140. ProviderOne
 rewrites the quoted include paths relative to each file, replaces the `TORCH_LIBRARY` registration with plain
 entry points, replaces the weight operand by an exact decode of the GGUF fields in registers and builds only its variants (the notice lists each modified file). The [license](src/providerone/cuda/sm70/ds41_lattice/LICENSE.txt) and
 [provenance notice](src/providerone/cuda/sm70/ds41_lattice/NOTICE.txt), with each file's upstream SHA-256,

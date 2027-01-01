@@ -136,12 +136,13 @@ seconds. So a chat stays as many times longer as it has more tokens: a steady st
 
 | Class | Copies | Why there |
 |---|---|---|
-| 1 | older copies of a chat: another copy holds their longest point as the start of a longer one, or as an equal one spilled later | every turn leaves one behind, and as a rule the newest copy serves the chat ([not always](#limits-of-the-order)) |
+| 1 | older copies of a chat without a pinned point: another copy holds their longest point as the start of a longer one, or as an equal one spilled later | every turn leaves one behind, and as a rule the newest copy serves the chat ([not always](#limits-of-the-order)) |
 | 2 | other copies of a chat that is on the GPUs: *partial* ones (spilled while the slot kept a longer point, until that point is gone) and *stale* ones (a restore gave their points back to the GPUs) | nobody needs them while the chat stays there, but their rows save writing them again |
 | 3 | copies as in 2 that hold a [pinned](#session-pins-prefix_pinspins) point | |
 | 4 | the newest copy of a chat that is not on the GPUs | the only thing its next turn can start from |
 | 5 | as in 4, pinned | |
 
+An older copy with a pinned point counts as class 3 if it is partial or stale, and as class 5 otherwise.
 A partial spill (its own chat stays on the GPUs) takes of class 4 only copies worth less than itself, and none of class 5.
 Copies of other principals never make a copy older. At most `--prefix-pin-slots` chats are pinned at a time, and those of them that have left
 the GPUs hold at most `--prefix-pin-fraction` of the tier.
