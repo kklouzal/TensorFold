@@ -197,10 +197,8 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
 #pragma unroll 1
     for (int k = solver; 8 * k < a.tokens; k += solvers) {
       if (k != solver) logits = load_logits(a, 8 * k);
-      solve(8 * k, a.tokens, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float4& comb) {
-        reinterpret_cast<float*>(&mixes[t].pre)[r] = pre;
-        reinterpret_cast<float*>(&mixes[t].post)[r] = post;
-        mixes[t].comb[r] = comb;
+      solve(8 * k, a.tokens, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float (&comb)[4]) {
+        store_mixes(mixes[t], r, pre, post, comb);
       });
     }
   if constexpr (kSum) {
@@ -318,10 +316,11 @@ __global__ __launch_bounds__(kThreads, 1) void transition(Args a, Hier128Params 
 
 // Into `next`, one after another: pre [M][4], post [M][4], comb [M][4][4].
 __global__ __launch_bounds__(32) void solve_only(Args a) {
-  solve(8 * blockIdx.x, a.tokens, a.hc_eps, a.iters, load_logits(a, 8 * blockIdx.x), [&](int t, int r, float pre, float post, const float4& comb) {
+  solve(8 * blockIdx.x, a.tokens, a.hc_eps, a.iters, load_logits(a, 8 * blockIdx.x), [&](int t, int r, float pre, float post, const float (&comb)[4]) {
     a.next[t * 4 + r] = pre;
     a.next[(a.tokens + t) * 4 + r] = post;
-    reinterpret_cast<float4*>(a.next)[2 * a.tokens + t * 4 + r] = comb;
+#pragma unroll
+    for (int k = 0; k < 4; ++k) a.next[8 * a.tokens + t * 16 + (r ^ k) * 4 + r] = comb[k];
   });
 }
 

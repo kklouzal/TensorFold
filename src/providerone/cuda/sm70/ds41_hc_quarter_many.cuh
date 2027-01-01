@@ -1,0 +1,408 @@
+// SPDX-License-Identifier: Apache-2.0
+// The HC transition of a shared residual (ds41_hc_quarter.cu) for more than kFewTokens rows: the same arithmetic, bits and lines.
+//
+// The CTAs. kPairs x kGroups of them have a line pair (60 columns) of every kGroups-th row, as in ds41_query's shares: a warp
+// takes four rows' pairs through the two hops and expands them. Up to two such units a CTA, other warps send the units' first
+// lines. Warps without lines solve the CTA's mixes meanwhile. Then all threads form the 24 dots of the CTA's rows from shared
+// memory, a warp three fn rows; the last CTA of a row group adds them up and sends the lines of logits, and before that, where an
+// Engram layer follows, those of gates. All kBlocks CTAs finish rows: a CTA a part of one row, whose lines it takes as they arrive.
+//
+// Progress: a CTA waits for lines of logits, sent by launches that are over or wait for no later one; then for its units' peers, whose
+// units wait for no CTA of their own GPU; then, before an Engram layer, for gates, which a row group's last CTA sends when all of the
+// group have passed those waits; then for stage-3 lines, which every CTA sends before it waits for any.
+#pragma once
+#include "ds41_hc_quarter_lines.cuh"
+
+namespace ds41_hc_quarter {
+namespace many {
+namespace {
+
+constexpr int kUnitRows = 4;      // a unit: a pair of each of four rows, a warp's
+constexpr int kTile = 8, kFnWarp = kFnRows / kWarps, kPitch = 33;         // rows a pass of the dots; fn rows of a warp
+static_assert(kTile * kFnRows <= ds41_hc_quarter::kThreads);
+constexpr int kLeaves = kTile * kFnRows * kPitch;
+
+// ---- a row's partials, from a group's CTAs to its last
+
+// The first kValues values of row `row` of Args::dots, added up by one warp in a fixed tree, as line `line` of those mailboxes.
+template <int kValues>
+__device__ __forceinline__ void send_row(const Args& a, const Hier128Params& q, To to, int line, uint64_t generation, int row) {
+  constexpr int kDeep = (kPairs + 3) / 4, kEighths = (kValues + 3) / 4;
+  const int lane = threadIdx.x & 31, quarter = lane >> 3, eighth = lane & 7;       // values 4 eighth .. + 3
+  float4 part[kDeep];
+#pragma unroll
+  for (int j = 0; j < kDeep; ++j) {
+    const int c = quarter + 4 * j;
+    part[j] = c < kPairs && eighth < kEighths
+                  ? __ldcs(reinterpret_cast<const float4*>(a.dots + (row * kPairs + c) * kWords) + eighth)
+                  : make_float4(0.f, 0.f, 0.f, 0.f);
+  }
+  float4 sum = part[0];
+#pragma unroll
+  for (int j = 1; j < kDeep; ++j) sum = added(sum, part[j]);
+#pragma unroll
+  for (int step = 16; step > 4; step >>= 1)
+    sum = added(sum, make_float4(__shfl_xor_sync(kAll, sum.x, step), __shfl_xor_sync(kAll, sum.y, step),
+                                 __shfl_xor_sync(kAll, sum.z, step), __shfl_xor_sync(kAll, sum.w, step)));
+  send_sums(q, to, line, generation, sum, kValues);
+}
+
+// Whether this CTA is the last of its group to come, for thread 0: the stores that any of them made before are then visible.
+__device__ __forceinline__ bool last_of_group(const Args& a, int group, int pair) {
+  const unsigned one = pair ? 1u : unsigned(kTurn) - (kPairs - 1);
+  return (ds41_meeting::add_acq_rel(a.arrived + group, one) + one) % unsigned(kTurn) == 0u;
+}
+
+// ---- the sum's first two hops
+
+// A thread's place in unit u of a CTA: group g of eight threads has the pair of the unit's row g.
+__device__ __forceinline__ UnitPlace row_pairs(int tokens, int group, int pair, int u) {
+  const int g = threadIdx.x >> 3 & 3, t = threadIdx.x & 7, token = group + kGroups * (kUnitRows * u + g);
+  const int c0 = pair * kPairColumns + 4 * t, c1 = c0 + 32;
+  const bool tail = t == 7, live = token < tokens;
+  const long long index = token * kPairs + pair;
+  return {t, tail, live, live && c0 < kPart, live && !tail && c1 < kPart, 2 * index, 2 * index + 1, index, token, c0, c1};
+}
+
+// Half-member j's part of this rank's partial, as its stage-1 lines.
+template <int Terms, class Generation>
+__device__ __forceinline__ void send_part(const Hier128Params& q, const UnitPlace& here, int j, Generation next) {
+  const int member = member_of(q);
+  const unsigned used = used_terms<Terms>(q, here);
+  const Partial<Terms> v = load_partial<Terms>(q, here, j, true);
+  const uint64_t generation = next();
+  float4 x, y;
+  partial_value<Terms>(q, here, v, used, x, y);
+  if (here.live) send_pair(q, here, generation, q.rank - member + j, parity_line(q, generation) + member * q.slot, x, y);
+}
+
+// This rank's columns of the unit's rows, summed over the ranks: sum_unit's first two hops and their sums, from this rank's own
+// partial (sa, sb). False once the communicator aborts.
+__device__ __forceinline__ bool take_sums(const Hier128Params& q, const UnitPlace& here, uint64_t generation, float4& sa, float4& sb,
+                                          uint32_t& released) {
+  const int member = member_of(q), partner = (q.rank + kMembers) % q.world, t = here.t;
+  const unsigned char* const box = q.box[q.rank];
+  const long long first = parity_line(q, generation), second = first + kMembers * q.slot;
+  // Stage 1. Lane t of a pair's eight watches line t % 2 of the peer t / 2 after this rank.
+  const auto peer = [&](int i) { return (member + 1 + i) % kMembers; };
+  const int watched = t < 6 ? t : 0;
+  const unsigned char* flag = box + (first + peer(watched >> 1) * q.slot + here.l0 + (watched & 1)) * kLineBytes + kLineBytes - 8;
+  if (!await_flag(q, flag, load8(flag), here.live && t < 6, generation, q.rank - member + peer(watched >> 1))) return false;
+  ulonglong2 v[kMembers][2] = {}, w[2] = {};
+#pragma unroll
+  for (int j = 0; j < kMembers; ++j)
+#pragma unroll
+    for (int l = 0; l < 2; ++l)
+      if (here.live && j != member) v[j][l] = load16(box + (first + j * q.slot + here.l0 + l) * kLineBytes + t * 16);
+  const float4 a = sa, b = sb;
+#pragma unroll
+  for (int j = 0; j < kMembers; ++j) {  // member order
+    const float4 x = j == member ? a : quad_of(v[j][0]), y = j == member ? b : quad_of(v[j][1]);
+    sa = j ? plus(sa, x) : x;
+    sb = j ? plus(sb, y) : y;
+  }
+  // Stage 2; half 0 first
+  if (here.live) send_pair(q, here, generation, partner, second, sa, sb);
+  flag = box + (second + here.l0 + (t & 1)) * kLineBytes + kLineBytes - 8;
+  if (!await_flag(q, flag, load8(flag), here.live && t < 2, generation, partner)) return false;
+#pragma unroll
+  for (int l = 0; l < 2; ++l)
+    if (here.live) w[l] = load16(box + (second + here.l0 + l) * kLineBytes + t * 16);
+  const bool low = q.rank < kMembers;
+  const float4 x = quad_of(w[0]), y = quad_of(w[1]);
+  sa = low ? plus(sa, x) : plus(x, sa);
+  sb = low ? plus(sb, y) : plus(y, sb);
+  if (here.live && here.tail)
+#pragma unroll
+    for (int l = 0; l < 2; ++l) {
+      released |= release_line(box + (second + here.l0 + l) * kLineBytes);
+#pragma unroll
+      for (int j = 0; j < kMembers; ++j)
+        if (j != member) released |= release_line(box + (first + j * q.slot + here.l0 + l) * kLineBytes);
+    }
+  return true;
+}
+
+// A thread's columns of the residual: the pair's quad `low` (thread 7: columns 28 .. 31) and `high`.
+struct Residual {
+  float4 low[kStreams], high[kStreams];
+};
+
+__device__ __forceinline__ void load_residual(const Args& a, const UnitPlace& here, Residual& r) {
+#pragma unroll
+  for (int s = 0; s < kStreams; ++s) {
+    const float* const row = a.residual + (int64_t(here.token) * kStreams + s) * kPart;
+    r.low[s] = here.in0 && a.base ? __ldcs(reinterpret_cast<const float4*>(row + here.c0)) : make_float4(0.f, 0.f, 0.f, 0.f);
+    r.high[s] = here.in1 && a.base ? __ldcs(reinterpret_cast<const float4*>(row + here.c1)) : make_float4(0.f, 0.f, 0.f, 0.f);
+  }
+}
+
+// ----
+
+// The launch's shared memory, for `most` rows in a CTA.
+struct Shared {
+  float* states;        // [most][4][60] the new residual
+  float* leaves;        // [8][24][33] the lanes' dots
+  ulonglong2* lines;    // [most][8] the stage-3 lines
+  Mixes* mixes;         // [most]
+  int* last;            // whether this CTA is its group's last
+  float* factor;        // the finished row's
+
+  static __host__ __device__ __forceinline__ int64_t bytes(int most) {
+    return (int64_t(most) * kStreams * kPairColumns + kLeaves) * sizeof(float) + most * (kLineEights * sizeof(ulonglong2) + sizeof(Mixes)) + 16;
+  }
+  __device__ __forceinline__ Shared(float* at, int most) {
+    states = at;
+    leaves = states + most * kStreams * kPairColumns;
+    lines = reinterpret_cast<ulonglong2*>(leaves + kLeaves);
+    mixes = reinterpret_cast<Mixes*>(lines + most * kLineEights);
+    last = reinterpret_cast<int*>(mixes + most);
+    factor = reinterpret_cast<float*>(last + 1);
+  }
+};
+
+template <Form kForm>
+__global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args a, Hier128Params q) {
+  extern __shared__ __align__(16) float smem[];
+  constexpr bool kGated = kForm == Form::kEngram, kLast = kForm == Form::kLast;
+  const Shared local(smem, rows_of(a.tokens, 0));
+  const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, block = blockIdx.x;
+  const int group = block / kPairs, pair = block % kPairs, rows = group < kGroups ? rows_of(a.tokens, group) : 0;
+  const int member = member_of(q);
+
+  // Warps: units' first, then, for up to two units (split), those that send the units' stage-1 lines to the three peers. The
+  // last ones solve, eight rows each.
+  const int units = (rows + kUnitRows - 1) / kUnitRows;
+  const bool split = units * kMembers <= kWarps;
+  const int busy = split ? units * kMembers : units;
+  const int solvers = max(1, min((rows + 7) / 8, kWarps - busy)), solver = kWarps - 1 - warp;
+  const bool solves = a.base && solver < solvers && 8 * solver < rows;
+  const uint64_t taken = *const_cast<const volatile uint64_t*>(q.state + 2);
+  uint64_t generation = 0;
+  const auto next = [&] { return generation = next_generation(q.state); };
+  bool aborted = false;
+  uint32_t released = 0u;
+
+  // Before the weights, which only the dots need, comes what the rows wait for: an SM's loads come back in the order of their issue.
+  Logits logits;
+  const bool early = solves && warp >= busy;
+  if (early) aborted = !load_logits(a, q, taken, group, rows, 8 * solver, logits);
+
+  const UnitPlace here = row_pairs(a.tokens, group, pair, split && units == 2 ? warp & 1 : split ? 0 : warp);
+  const int away = split ? units == 2 ? warp >> 1 : warp : 0;       // 0: this rank's own part
+  float4 sa = {}, sb = {};
+  if (warp >= busy) next();
+  else if (away == 0) {
+    if (q.weights) first_lines<kTerms>(q, here, next, split, generation, sa, sb);
+    else first_lines<0>(q, here, next, split, generation, sa, sb);
+  } else {
+    if (q.weights) send_part<kTerms>(q, here, (member + away) % kMembers, next);
+    else send_part<0>(q, here, (member + away) % kMembers, next);
+  }
+  __syncthreads();  // the CTA's first lines are sent: its weights would hold up their partials, and with them every rank
+
+  if (solves && !early) aborted = !load_logits(a, q, taken, group, rows, 8 * solver, logits);
+  Residual r;
+  if (warp < units) load_residual(a, here, r);
+  Engram engram[2];      // of the thread's quads
+  if (kGated && warp < units) {
+    load_engram(a, int(here.token), member * kPart + here.c0, here.in0, engram[0]);
+    load_engram(a, int(here.token), member * kPart + here.c1, here.in1, engram[1]);
+  }
+  const Finish finish = finish_of(a);
+  Eight eight = eight_of(finish.share + warp * finish.shares);
+  Weights weights = {};
+  if (warp < finish.quads) load_weights<kForm>(a, eight, weights);
+  float2 w[kFnWarp][kStreams];
+  const int column = pair * kPairColumns + 2 * lane;
+  const bool dots = !kLast && rows && lane < kPairColumns / 2 && column < kPart;
+#pragma unroll
+  for (int f = 0; f < kFnWarp; ++f)
+#pragma unroll
+    for (int s = 0; s < kStreams; ++s)
+      w[f][s] = dots ? __ldcs(reinterpret_cast<const float2*>(a.fn + (int64_t(warp * kFnWarp + f) * kStreams + s) * kHidden +
+                                                              member * kPart + column))
+                     : make_float2(0.f, 0.f);
+
+  if (solves)
+#pragma unroll 1
+    for (int k = solver; 8 * k < rows; k += solvers) {
+      if (k != solver) aborted = aborted || !load_logits(a, q, taken, group, rows, 8 * k, logits);
+      ds41_hc::solve(8 * k, rows, a.hc_eps, a.iters, logits, [&](int t, int r, float pre, float post, const float (&comb)[4]) {
+        ds41_hc::store_mixes(local.mixes[t], r, pre, post, comb);
+      });
+    }
+  if (warp < units) aborted = aborted || !take_sums(q, here, generation, sa, sb, released);
+  __syncthreads();
+
+  Mixes m = {make_float4(1.f, 0.f, 0.f, 0.f), make_float4(1.f, 1.f, 1.f, 1.f), {}};
+  const int unit_row = kUnitRows * warp + (lane >> 3);
+  if (warp < units && a.base && here.live) m = local.mixes[unit_row];
+  const float4 y[2] = {here.tail ? make_float4(sa.x, sa.y, sb.x, sb.y) : sa, sb};
+  const auto updated = [&](int h, int o) {      // stream o of the thread's quad h
+    const float4* const from = h ? r.high : r.low;
+    float4 n = times(from[0], at(m.comb[0], o));
+#pragma unroll
+    for (int s = 1; s < kStreams; ++s) n = madd(n, from[s], at(m.comb[s], o));
+    n = madd(n, y[h], at(m.post, o));
+    return (h ? here.in1 : here.in0) ? n : make_float4(0.f, 0.f, 0.f, 0.f);
+  };
+  float4 gated[2][kStreams];
+  if (kGated && rows) {
+    if (warp < units) {
+      float sums[kGateValues] = {};
+#pragma unroll
+      for (int h = 0; h < 2; ++h) {
+#pragma unroll
+        for (int o = 0; o < kStreams; ++o) gated[h][o] = updated(h, o);
+        add_gates(sums, engram[h], gated[h]);
+      }
+#pragma unroll
+      for (int i = 0; i < kGateValues; ++i) sums[i] = line_sum(sums[i]);
+#pragma unroll
+      for (int i = 0; i < kGateValues; i += 4)
+        if (here.live && 4 * here.t == i)
+          *reinterpret_cast<float4*>(a.dots + ((kMaxTokens + here.token) * kPairs + pair) * kWords + i) =
+              make_float4(sums[i], sums[i + 1], sums[i + 2], sums[i + 3]);
+    }
+    __syncthreads();
+    if (tid == 0) *local.last = last_of_group(a, group, pair);
+    __syncthreads();
+    if (*local.last)
+#pragma unroll 1
+      for (int own = 0; own < 2; ++own)         // up to four rows, by warps whose release waits for no stores to the peers
+#pragma unroll 1
+        for (int row = (warp + own * kWarps / 2) % kWarps; row < rows; row += kWarps) {
+          const int token = group + kGroups * row;
+          send_row<kGateValues>(a, q, own ? To::kHere : To::kPeers, gate_line(a, member, token), generation, kMaxTokens + token);
+        }
+    if (warp < units) {
+      float gate[kStreams] = {};
+      aborted = aborted || !load_gates(a, q, generation, int(here.token), here.live, gate);
+#pragma unroll
+      for (int h = 0; h < 2; ++h)
+#pragma unroll
+        for (int o = 0; o < kStreams; ++o) gated[h][o] = madd(gated[h][o], widened4(engram[h].value), gate[o]);
+    }
+  }
+
+  if (warp < units) {     // the new residual of the unit's rows, and their stage-3 lines
+    const int row = unit_row, t = here.t;
+    float4 c[2];
+    float squares = 0.f, all = 0.f;
+#pragma unroll
+    for (int h = 0; h < 2; ++h) {
+      const bool in = h ? here.in1 : here.in0;
+      float4 streams;
+#pragma unroll
+      for (int o = 0; o < kStreams; ++o) {
+        const float4 n = kGated ? gated[h][o] : updated(h, o);
+        c[h] = o ? madd(c[h], n, at(m.pre, o)) : times(n, m.pre.x);
+        streams = o ? added(streams, n) : n;
+        all = add_squares(all, n);
+        if (in) __stcs(reinterpret_cast<float4*>(a.residual + (int64_t(here.token) * kStreams + o) * kPart + (h ? here.c1 : here.c0)), n);
+        if (here.live && !(h && here.tail))
+          *reinterpret_cast<float4*>(local.states + (row * kStreams + o) * kPairColumns + 4 * t + 32 * h) = n;
+      }
+      if (a.tap && in) leave_tap(a, int(here.token), h ? here.c1 : here.c0, streams);
+      squares = add_squares(squares, c[h]);
+    }
+#pragma unroll
+    for (int step = 1; step < kLineEights; step <<= 1) {
+      squares = __fadd_rn(squares, __shfl_xor_sync(kAll, squares, step));
+      all = __fadd_rn(all, __shfl_xor_sync(kAll, all, step));
+    }
+    const float scale = line_scale(squares, false);
+    const unsigned long long x0 = halves(times(c[0], scale));
+    const unsigned long long x1 = here.tail ? uint32_t(generation) | (unsigned long long)__float_as_uint(squares) << 32
+                                            : halves(times(c[1], scale));
+    if (here.live) {
+      const int line = row_line(q, generation, member, int(here.token), pair);
+#pragma unroll
+      for (int j = 1; j < kMembers; ++j)
+        store16(part_of(q.box[q.rank - member + (member + j) % kMembers], line, t), x0, x1);
+      local.lines[row * kLineEights + t] = {x0, x1};
+      if (!kLast && t == 0) a.dots[(here.token * kPairs + pair) * kWords + kFnRows] = all;
+    }
+  }
+  __syncthreads();
+
+  // This GPU's own stage-3 lines, which no single store makes visible at once, get their flag by a release behind the rest, from
+  // warps without a unit: a release also waits for a thread's stores to the peers, and theirs arrived long ago.
+#pragma unroll 1
+  for (int u = warp - units; u >= 0 && u < units; u += kWarps - units) {
+    const UnitPlace own = row_pairs(a.tokens, group, pair, u);
+    unsigned char* const at = part_of(q.box[q.rank], row_line(q, generation, member, int(own.token), pair), own.t);
+    const ulonglong2 v = own.live ? local.lines[(kUnitRows * u + (lane >> 3)) * kLineEights + own.t] : ulonglong2{0ull, 0ull};
+    if (own.live && !own.tail) store16(at, v.x, v.y);
+    if (own.live && own.tail) store8(at, v.x);
+    __syncwarp();
+    if (own.live && own.tail) ds41_meeting::store_release(reinterpret_cast<uint64_t*>(at + 8), v.y);
+  }
+
+  for (int first = 0; !kLast && first < rows; first += kTile) {     // the dots of the CTA's rows
+    const int count = min(kTile, rows - first);
+#pragma unroll
+    for (int k = 0; k < kTile; ++k) {
+      if (k >= count) break;
+      float2 n[kStreams];
+#pragma unroll
+      for (int s = 0; s < kStreams; ++s)
+        n[s] = lane < kPairColumns / 2
+                   ? *reinterpret_cast<const float2*>(local.states + ((first + k) * kStreams + s) * kPairColumns + 2 * lane)
+                   : make_float2(0.f, 0.f);
+#pragma unroll
+      for (int f = 0; f < kFnWarp; ++f) {
+        float d = __fmaf_rn(n[0].y, w[f][0].y, __fmul_rn(n[0].x, w[f][0].x));
+#pragma unroll
+        for (int s = 1; s < kStreams; ++s) d = __fmaf_rn(n[s].y, w[f][s].y, __fmaf_rn(n[s].x, w[f][s].x, d));
+        local.leaves[(k * kFnRows + warp * kFnWarp + f) * kPitch + lane] = d;
+      }
+    }
+    __syncthreads();
+    if (tid < count * kFnRows)
+      __stcs(a.dots + ((group + kGroups * (first + tid / kFnRows)) * kPairs + pair) * kWords + tid % kFnRows,
+             ds41_hc::leaf_tree(local.leaves + tid * kPitch));
+    __syncthreads();
+  }
+
+  // Every CTA has read both generations once all have counted, which the last one acquires. After an abort there are no more calls.
+  if (tid == ds41_hc_quarter::kThreads - 1) {
+    const unsigned long long one = block ? 1ull : kTurn - (kBlocks - 1);
+    if ((ds41_meeting::add_acq_rel(a.gate, one) + one) % kTurn == 0 && !aborted) {
+      q.state[0] = generation;
+      if (!kLast) q.state[2] = taken + 1;
+    }
+  }
+  // The group's last CTA adds up its rows' dots, a warp a row, the last warps first: the first ones finish rows.
+  const int adders = kLast ? 0 : min(rows, kWarps);
+  if (solver < adders) {
+    if (solver == 0 && lane == 0) *local.last = last_of_group(a, group, pair);
+    __barrier_sync_count(1u, 32u * adders);
+    if (*local.last)
+#pragma unroll 1
+      for (int row = solver; row < rows; row += kWarps) {
+        const int token = group + kGroups * row;
+        send_row<kFnRows + 1>(a, q, To::kAll, logit_line(a, taken + 1, member, token), taken + 1, token);
+      }
+  }
+
+  finish_rows<kQuads, kForm>(a, q, generation, finish, eight, weights, local.factor, aborted, released);
+  if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;      // never: it keeps the loads
+}
+
+int64_t shared_bytes(int tokens) { return Shared::bytes(rows_of(tokens, 0)); }
+
+template <Form kForm>
+cudaError_t start(const Args& a, const Hier128Params& sum, cudaStream_t stream) {
+  static const cudaError_t attribute = cudaFuncSetAttribute(transition<kForm>, cudaFuncAttributeMaxDynamicSharedMemorySize,
+                                                            static_cast<int>(shared_bytes(kMaxTokens)));
+  if (attribute != cudaSuccess) return attribute;
+  const dim3 grid(kBlocks), block(ds41_hc_quarter::kThreads);
+  transition<kForm><<<grid, block, static_cast<size_t>(shared_bytes(a.tokens)), stream>>>(a, sum);
+  return cudaGetLastError();
+}
+
+}  // namespace
+}  // namespace many
+}  // namespace ds41_hc_quarter

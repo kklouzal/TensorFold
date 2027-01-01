@@ -681,6 +681,8 @@ GPUs.
   ETP1 and ETP2 keep. On eight GPUs 41 such updates end as near to 64-bit arithmetic as before in the rows that the layers read (error
   2.9e-4) and nearer in the residual (5e-7 instead of 2.1e-4). One update takes 2.5, 5.2, 10.6 and 10.9 us less at 3, 6, 16 and 32 rows
   (about 88 a round). Whole rounds and the model's loss: not yet measured.
+  Steps of up to 12 rows have a kernel of their own, in which the mixing factors, the sum and the dot products no longer wait for each other. Alone it
+  took 2.1, 1.5 and 2.0 us less at 3, 6 and 12 rows than the kernel before it, with the same bits. Whole rounds with it: not yet measured.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
   ([how](../records/deepseek-v41-v100-diary.md#hierarchical-decode-sums-2026-12-21)): at ETP4 16-byte lines up to 6 rows and 128-byte
   lines for 7 to 80 (FP32 sums from 9); 16-byte lines up to 16 rows at ETP2 and 11 at ETP1. Otherwise a low-latency row sum takes up to

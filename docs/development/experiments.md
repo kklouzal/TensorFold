@@ -169,6 +169,34 @@ parts.
     Where one GPU of a half starts late it is 3.0, 4.5 and 9.1 us less at 3, 6 and 16 rows. The rule, fixed before the run, asked for 1.5 us at 6 and at 16 rows and no count that loses 0.2.
     Another order of the sum's loads in the whole form saved 1.8 us at 1 row and 1.7 to 3.0 at 3 to 24 in the same run: more than the shared form at 1 row, less at all others. In whole
     rounds that order then lost at 4 streams and was rejected (above), so these single launches do not decide for the shared form either. The shared form with that order: not tried.
+  * *A faster kernel for up to 12 rows* (`70d3b252`, `98b15d55`, `bd79ec7e`). **In the source, whole rounds and loss not yet measured** (2027-01-01). The first kernel (`5e32caff`) read a fourth of the data but
+    still did in turn what does not depend on each other. What changed: the solver of the mixing factors exchanges 6 values an iteration instead of 12, and does not wait for the sums; a warp adds up two rows, not
+    four; the collapsed row leaves before the residual is stored; the partial dot products reach the warp that adds them up as words that carry the launch's number, instead of behind two counters one after the other.
+    Rule, fixed before its run: at least 0.3 us less than `5e32caff` at 3 and at 6 rows, no row count up to 32 that loses more than 0.2, the same bits.
+  * *Its run* (`1c41838a`, plain transitions only, eight GPUs, behind cold weights, mean of FP32 and weighted rows; us less than `5e32caff`, minus: more). Same bits:
+
+    | Rows | 1 | 2 | 3 | 4 | 6 | 8 | 12 | 13 | 16 | 22 | 24 | 32 |
+    |---|---|---|---|---|---|---|---|---|---|---|---|---|
+    | new kernel | 3.7 | 3.2 | 2.1 | 1.8 | 1.5 | 0.9 | 2.0 | -1.4 | -1.3 | -0.4 | -0.1 | -0.9 |
+    | first kernel, new solver | 1.2 | 1.1 | 1.0 | 0.8 | 0.7 | 0.2 | 0.0 | 0.4 | 0.7 | 0.5 | 0.3 | -0.4 |
+
+    **The rule does not hold for one kernel at all row counts.** So the source has two: the new one up to 12 rows, the first one with the new solver from 13 on. By this table the pair still loses 0.4 us at 32 rows. Two
+    copies of the same machine code at other addresses differ by up to 1.4 us here, so differences of a few tenths are no finding. The transition of whole residuals has the same solver: 0.1 to 0.5 us less
+    at 6 to 24 rows, 0 to 0.4 more at 1 to 4, within that scatter.
+  * *All its forms in both kernels.* The run above had neither Engram gates, draft taps, a last transition nor a probe. They were added for the model and are not yet measured. Up to 12 rows the gates' partial sums are
+    words too, and two warps of a CTA without rows add a row's 22 up: one sends the line to the three other GPUs, one writes this GPU's own line, whose flag follows its numbers by a release. So no CTA waits for
+    another GPU before it has left its own sums, and the line's place needs no second copy.
+  * *Registers and code.* Up to 12 rows 140 registers and 4,236 instructions (first kernel: 179 and 6,899), before an Engram layer 192 and 6,078 (218 and 8,502), the last one 110 and 3,241 (164 and 6,418). From 13 rows
+    on 176, 220 and 168 registers and 6,960, 8,374 and 6,492 instructions, about as before. Together 563 KB of code instead of 351, of which a step of up to 12 rows runs 222 and a larger one 351.
+  * *What could cost time in whole rounds and does not show alone.* More code in all: a server that changes between steps of up to 12 rows and larger ones keeps two sets of kernels in the instruction caches. And the
+    order of loads: the new kernel asks for its weights when it has sent the second hop, the first one right behind its first lines. In the transition of whole residuals a similar change (`c045b43d`) won alone at every
+    row count and then lost in whole rounds at 16 rows and 4 streams; at 3 and 6 rows it won there too.
+  * *Checked on eight emulated GPUs:* under way; 1 to 4 and 61 to 64 rows have passed, with the same bits as the first kernel in every form.
+  * *Found while it was checked.* The last CTA of a launch raised the mailbox's generations after the others had counted, but without an acquire, so by the PTX memory model its stores were not ordered behind their
+    loads; no wrong result was seen. The words of the partial dots carried the communicator's launch number, which starts again with a new communicator: with the GPU's old words that gave wrong rows without an error on
+    the emulator. They carry the number of the GPU's own counter now.
+  * *Left out, on paper.* GPUs that are early send solved factors to late ones: a hop costs more than it saves. 22 partial lines a row to each peer instead of one sum: 22 times the lines for one addition less. One
+    row a warp at up to 3 rows: some 0.1 us, for a third layout of the lanes.
   * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. After 41 transitions on the GPUs the normalized rows are as near to FP64 as with whole residuals (rms error 2.9e-4, the
     rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change, so the model's loss needs a check.
   * *Who else read whole residual rows.* Two Engram layers' gates: now part of the transition before the layer, with one more exchange inside it (a line a row: the four streams' dot products and squares) in
