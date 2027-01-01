@@ -120,6 +120,12 @@ parts.
 
 * **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.04), +0.03% (0.06), +0.01% (0.08) and
   -0.02% (0.08) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
+* **Another order of loads in the transition that carries the sum** (`c045b43d` (a), `e46265ab` (a)): a poll pass loads all its lines together, and the weights come
+  behind the second hop. **Rejected.** Alone it was 1.7 to 2.9 us faster at every row count. Whole rounds: -1.23% (0.50) and -0.52% (0.30) at 1 and 2 streams, **+0.52%
+  (0.20) at 4**, -0.21% (0.13) at 8; by rows -1.7% at 3, -1.1% at 6, +0.85% (0.08) at 16, 0 at 24. Not traced. Its third commit stays: the sums are read by strong loads
+  (ptxas had made the relaxed evict-first load a weak one, so a sum's freshness rested on an L1 miss).
+* **Captured forks without the 42 dependency edges that say nothing new, of 668** (`31a6312b` (a), `7d52add8` (a)). **Unproven.** A graph of empty launches takes 77 us
+  less a replay, 0.13 us a launch. Whole rounds: -0.17% (0.13), -0.05%, -0.06%, -0.05% at 1, 2, 4, 8 streams, -0.08% (0.07) on average.
 * **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
   faster at every size: 6 rows 33.4 to 31.0 us, 22 rows 56.5 to 49.1, 32 rows 66.3 to 60.8. Whole rounds were slower:
   +0.62% (0.13), +1.00% (0.10) and +0.36% (0.07) at 1, 2 and 4 streams. Hypothesis, not traced: the variant needed its
@@ -169,13 +175,15 @@ launches for this, scores and values (`ds41_sparse_attention`), then two dense l
     first reads of `ds41_draft_attention` (`8ecf99e1` (a)): 0.3 to 1.1 us faster up to 8 rows, but 1.3 us slower at 16.
   * Chains of the same kind that are left, from the machine code, with an upper bound a round at 0.2 us a read from L2 and 0.5 from DRAM: the compressor's
     token blocks behind the sums (4 to 10 us), the draft tokens' first step (1 to 3 us), the staging of the draft experts' inputs (1 to 2 us).
-* **The same permutes in the two decode launches** (`ea5ebf80`), **and their waits side by side** (`b7c6770f`). Built, **not yet timed**. `split_scores` and
+* **The same permutes in the two decode launches** (`ea5ebf80`), **and their waits side by side** (`b7c6770f`). **Adopted** (2027-01-01, same bits). `split_scores` and
   `split_values` filled a table of 256 value pairs in shared memory in every block and read it 64 times a warp, with conflicts between its 32 banks. Now four constant
   words hold the eight magnitudes, and `rotor_values` picks eight values of a word of codes at a time. Shared-memory reads in the machine code: 113 to 49 in
   `split_values`, 114 to 50 in `split_scores`. The second change is about waits. ptxas had moved some of `split_scores`' read-only loads behind the
   block's first barrier, so that a tile went to memory twice, one after the other; and a warp's two maxima and two sums ran one behind the other, five shuffles each.
-  64 registers at most, as before, and no spill any more. Model of the machine code, not a measurement: 0.6 to 1.0 us less a layer at 6 rows by the first
-  change, 1.3 to 1.6 by both.
+  64 registers at most, as before, and no spill any more. One server with the variants in turn, three copies of each, time of a round: -0.95% (0.50), -0.95% (0.30),
+  -0.70% (0.20), -0.67% (0.13) at 1, 2, 4, 8 streams; shorter at every row count from 3 to 32.
+  * Alone the two launches had not shown this: 0.55 us less a layer at 6 rows with the operands in L2, 5.8 at 32, but 0.25 slower up to 12 rows with everything cold. By
+    the limit set for that bench the change would have been dropped.
   * Compiled for the CPU, both kernels give the same bits before and after: requests of 1 to 9 rows, with and without pages, unused keys of every kind, zero scales.
   * **Rejected** before any run, as they need more than 64 registers and spill: the scale and code reads of `split_values` before its softmax; plain loads of the
     window's codes, or all eight of them before the barrier, in `split_scores`.
@@ -658,6 +666,10 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
 * **The native turn of prompt rows from 65 rows instead of 256** (`PROMPT_ROWS` in `kernels/rotor_rope.py`). **Adopted** (2026-12-31, same bits).
   One query launch, Triton / native, us: 65 rows 15.4 / 12.3, 127 23.5 / 11.8, 255 38.9 / 13.8. From these times, not measured in a server:
   0.1 to 0.5 ms of a prompt with 65 to 127 new tokens (one launch a layer) and 1 to 2 ms with 128 to 255 (two).
+* **Engram rows of a decode round beside earlier layers** (`296fc89b`, `a6edb522`). **Adopted** (2027-01-01, same bits). Layers 1 and 14 add rows of a table in host memory; their
+  projection now runs beside the attention of layers 0 and 9, and up to 6 rows their reads beside layers 0 and 8. One server by turns, ahead against not: -0.21% (0.13) at 1 stream,
+  +0.04%, -0.02% and -0.17% (0.14) at 2, 4 and 8. By rows: 3 to 6 rows -0.55 to -0.8%, 24 and 32 rows -0.05 to -0.27%, but 8 to 16 rows +0.1 to +0.4% in an earlier run, so those keep
+  today's place (`target.ENGRAM_AHEAD_ROWS`).
 * **Engram rows shared by the GPUs.** **Adopted** (2026-12-30, same bits). A step's rows lie at random places of a 103 GiB table in 4 KiB pages.
   Past about 500 rows the V100 reads 5.3 of them a microsecond, alone or with the seven others: the limit is one address translation a
   row, not the PCIe link. All ranks used to read all rows, 10% of a full chunk's time. Us a table, in graphs, all rows / shared: 6 rows
