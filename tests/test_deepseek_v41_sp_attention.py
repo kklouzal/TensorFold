@@ -228,11 +228,26 @@ def test_shard_projections_feed_every_consumer_the_gathered_input_paths_tensors(
         assert torch.equal(out, shard.take(want_out).float()), f"{kind} rank {rank}: output rows differ"
 
 
+class _NoHostCopies(torch.overrides.TorchFunctionMode):
+    """Fails on a tensor made from host values and on a host read: on the GPU each waits for the whole stream."""
+
+    WAITS = {torch.tensor, torch.as_tensor, torch.from_numpy, torch.Tensor.new_tensor, torch.Tensor.tolist,
+             torch.Tensor.item, torch.Tensor.cpu, torch.Tensor.numpy, torch.Tensor.__int__, torch.Tensor.__bool__,
+             torch.Tensor.nonzero}
+
+    def __torch_function__(self, func, types, args=(), kwargs=None):
+        assert func not in self.WAITS, f"{func} waits for the stream"
+        # a number assigned to one element is copied from the host as well
+        assert func is not torch.Tensor.__setitem__ or isinstance(args[2], torch.Tensor), "an element set from the host"
+        return func(*args, **(kwargs or {}))
+
+
 @pytest.mark.parametrize("tokens, left", ((8192, 2541), (2700, 1030), (2541, 2033), (1525, 1017), (1025, 128),
                                           (8192, 0), (700, 509), (576, 509), (1152, 576), (577, 300)))
 def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
     """Target._trim, from and to every kind of shard: this rank's part of the last ``left`` rows, bit for bit, and the
-    step and shared state of those rows, after layer 20 stored the compressed KV of all of them."""
+    step and shared state of those rows, after layer 20 stored the compressed KV of all of them, without a wait for the
+    device."""
     from dataclasses import replace
 
     from providerone.families.deepseek_v4.cuda import target
@@ -256,7 +271,9 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
                   ("rope_cs", 0): "of every row"}
         st = {"step": step, "shard": shard, "shared": shared, "skipped": 0, "image": step.image, "hidden": None, "mix": None}
         mine = (lambda x: x) if shard is None else shard.take
-        out = t._trim(st, SimpleNamespace(owns_kv=True), mine(hidden), mine(inputs), tuple(map(mine, mix)), left)
+        parts = mine(hidden), mine(inputs), tuple(map(mine, mix))
+        with _NoHostCopies():
+            out = t._trim(st, SimpleNamespace(owns_kv=True), *parts, left)
         return st, stored, out
 
     for rank, (st, stored, (residual, rows, mixes)) in enumerate(_on_ranks(run)):
@@ -273,7 +290,8 @@ def test_a_chunk_goes_on_with_its_last_rows(tokens, left):
         now, last = st["step"], first + tokens
         assert now.positions.tolist() == list(range(last - left, last)) and now.prefill == [(0, 0, left, last - 1)]
         assert len(now.ids) == len(now.valid) == len(now.token_req) == left and st["skipped"] == tokens - left
-        assert now.qsl.tolist() == now.qsl_cpu == [0, left] and now.kv_stored and now.features is now.image_rows is None
+        assert torch.equal(now.qsl, step.qsl.new_tensor([0, left])) and now.qsl.dtype == step.qsl.dtype
+        assert now.qsl_cpu == [0, left] and now.kv_stored and now.features is now.image_rows is None
         assert torch.equal(now.image, step.image[tokens - left:]) and st["image"] is now.image
         assert set(st["shared"]) == {"topk", "rotor_valid", "index_candidates"}
         assert st["shared"]["rotor_valid"].tolist() == list(range(tokens - left, tokens))

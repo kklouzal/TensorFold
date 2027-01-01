@@ -622,10 +622,12 @@ class Target:
             if name in kept:
                 kept[name] = kept[name][cut:]
         last = step.prefill[0][3]
+        # [0, left], made on the device: a copy from the host would wait for everything launched before it
+        qsl = torch.arange(0, 2 * left, left, dtype=step.qsl.dtype, device=step.qsl.device)
         st["skipped"] += cut
         st["shared"] = kept
         st["step"] = replace(step, ids=step.ids[cut:], positions=step.positions[cut:], valid=step.valid[cut:],
-                             token_req=step.token_req[cut:], qsl=step.qsl.new_tensor([0, left]), qsl_cpu=[0, left],
+                             token_req=step.token_req[cut:], qsl=qsl, qsl_cpu=[0, left],
                              prefill=[(0, 0, left, last)], kv_stored=True, image_rows=None, features=None,
                              image=None if step.image is None else step.image[cut:])
         st["image"], st["shard"] = st["step"].image, after
