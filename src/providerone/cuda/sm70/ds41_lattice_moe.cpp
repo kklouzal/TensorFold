@@ -24,37 +24,43 @@ void same_device(const torch::Tensor& a, const torch::Tensor& b) {
 
 }  // namespace
 
-void ds41_lattice_rows(const torch::Tensor& order, torch::Tensor rows, torch::Tensor inverse, int64_t top) {
-  same_device(order, rows);
-  same_device(order, inverse);
-  TORCH_CHECK(order.scalar_type() == torch::kLong && rows.scalar_type() == torch::kInt &&
-                  inverse.scalar_type() == torch::kInt && order.is_contiguous() && rows.numel() == order.numel() &&
-                  inverse.numel() == order.numel() && top > 0,
-              "ds41 lattice MoE rows: int64 order, int32 rows/inverse of equal length");
-  const int64_t routes = order.numel();
-  if (!routes) return;
-  const c10::cuda::CUDAGuard guard(order.device());
-  C10_CUDA_CHECK(launch::rows(order.data_ptr<int64_t>(), rows.data_ptr<int32_t>(), inverse.data_ptr<int32_t>(), routes,
-                              int(top), at::cuda::getCurrentCUDAStream()));
+void ds41_lattice_group(const torch::Tensor& ids, const torch::Tensor& probabilities, torch::Tensor offsets, torch::Tensor rows,
+                        torch::Tensor weights, torch::Tensor inverse) {
+  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&probabilities, &offsets, &rows, &weights, &inverse}) {
+    same_device(ids, *t);
+    TORCH_CHECK(t->is_contiguous(), "ds41 lattice MoE grouping: contiguous tensors");
+  }
+  const int64_t routes = ids.numel(), experts = offsets.numel() - 1;
+  TORCH_CHECK(ids.dim() == 2 && ids.size(1) == launch::kTop && ids.size(0) >= 1 && ids.size(0) <= launch::kMaxTokens &&
+                  ids.scalar_type() == torch::kInt && ids.is_contiguous() && probabilities.sizes() == ids.sizes() &&
+                  probabilities.scalar_type() == torch::kFloat && experts >= 1 && experts < 1 << 16 &&
+                  offsets.scalar_type() == torch::kInt && rows.scalar_type() == torch::kInt &&
+                  inverse.scalar_type() == torch::kInt && weights.scalar_type() == torch::kFloat && rows.numel() == routes &&
+                  weights.numel() == routes && inverse.numel() == routes,
+              "ds41 lattice MoE grouping: int32 ids and FP32 probabilities [1..16384, 6], int32 offsets [E + 1], and for every "
+              "route an int32 row, an FP32 weight and an int32 place");
+  const c10::cuda::CUDAGuard guard(ids.device());
+  C10_CUDA_CHECK(launch::group(ids.data_ptr<int32_t>(), probabilities.data_ptr<float>(), int(ids.size(0)), int(experts),
+                               offsets.data_ptr<int32_t>(), rows.data_ptr<int32_t>(), weights.data_ptr<float>(),
+                               inverse.data_ptr<int32_t>(), at::cuda::getCurrentCUDAStream()));
 }
 
-void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights, const torch::Tensor& order,
-                         const torch::Tensor& valid, torch::Tensor hidden, double limit) {
-  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&weights, &order, &valid, &hidden})
+void ds41_lattice_swiglu(const torch::Tensor& proj, const torch::Tensor& weights, const torch::Tensor& valid,
+                         torch::Tensor hidden, double limit) {
+  for (const torch::Tensor* t : std::initializer_list<const torch::Tensor*>{&weights, &valid, &hidden})
     same_device(proj, *t);
   const int64_t routes = proj.size(0), width = hidden.size(1);
   TORCH_CHECK(proj.scalar_type() == torch::kFloat && hidden.scalar_type() == torch::kHalf &&
-                  weights.scalar_type() == torch::kFloat && order.scalar_type() == torch::kLong &&
-                  valid.scalar_type() == torch::kInt && proj.is_contiguous() && hidden.is_contiguous() &&
-                  weights.is_contiguous() && order.numel() == routes && weights.numel() == routes &&
+                  weights.scalar_type() == torch::kFloat && valid.scalar_type() == torch::kInt && proj.is_contiguous() &&
+                  hidden.is_contiguous() && weights.is_contiguous() && weights.numel() == routes &&
                   hidden.size(0) == routes && proj.size(1) == 2 * width,
-              "ds41 lattice MoE SwiGLU: FP32 [R, 2W] -> FP16 [R, W], FP32 weights, int64 order");
+              "ds41 lattice MoE SwiGLU: FP32 [R, 2W] -> FP16 [R, W], FP32 weights [R]");
   if (!routes) return;
   const c10::cuda::CUDAGuard guard(proj.device());
   const auto stream = at::cuda::getCurrentCUDAStream();
   half* out = reinterpret_cast<half*>(hidden.data_ptr<at::Half>());
-  C10_CUDA_CHECK(launch::swiglu(proj.data_ptr<float>(), weights.data_ptr<float>(), order.data_ptr<int64_t>(),
-                                valid.data_ptr<int32_t>(), out, routes, int(width), float(limit), stream));
+  C10_CUDA_CHECK(launch::swiglu(proj.data_ptr<float>(), weights.data_ptr<float>(), valid.data_ptr<int32_t>(), out, routes,
+                                int(width), float(limit), stream));
 }
 
 void ds41_lattice_combine(const torch::Tensor& down, const torch::Tensor& inverse, const torch::Tensor& valid,
@@ -134,7 +140,7 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("gemm_gate_up", &ds41kern::gemm_gate_up);
   m.def("gemm_down", &ds41kern::gemm_down);
   m.def("check", &ds41_lattice_check);
-  m.def("rows", &ds41_lattice_rows);
+  m.def("group", &ds41_lattice_group);
   m.def("swiglu", &ds41_lattice_swiglu);
   m.def("combine", &ds41_lattice_combine);
   m.def("combine_fp32_sp", &ds41_lattice_combine_fp32_sp);
