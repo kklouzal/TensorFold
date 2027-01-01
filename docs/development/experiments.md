@@ -116,41 +116,17 @@ parts.
 * How much the place of the code alone moves a round, from copies of equal kernels in that server: standard deviation 0.24, 0.17, 0.27 and 0.07% at 1, 2, 4, 8
   streams. A comparison of one copy against one copy cannot show gains below about half a percent.
 
-### Did not work
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Adopted** (2027-01-01) for decode and verify
+  steps of up to 64 rows. The largest single gain of a decode round since the one-launch stages.
+  * *In one server, three copies of each form by turns* (time of a round, standard errors in brackets; tokens a second follow):
 
-* **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.04), +0.03% (0.06), +0.01% (0.08) and
-  -0.02% (0.08) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
-* **Another order of loads in the transition that carries the sum** (`c045b43d` (a), `e46265ab` (a)): a poll pass loads all its lines together, and the weights come
-  behind the second hop. **Rejected.** Alone it was 1.7 to 2.9 us faster at every row count. Whole rounds: -1.23% (0.50) and -0.52% (0.30) at 1 and 2 streams, **+0.52%
-  (0.20) at 4**, -0.21% (0.13) at 8; by rows -1.7% at 3, -1.1% at 6, +0.85% (0.08) at 16, 0 at 24. Not traced. Its third commit stays: the sums are read by strong loads
-  (ptxas had made the relaxed evict-first load a weak one, so a sum's freshness rested on an L1 miss).
-* **Captured forks without the 42 dependency edges that say nothing new, of 668** (`31a6312b` (a), `7d52add8` (a)). **Unproven.** A graph of empty launches takes 77 us
-  less a replay, 0.13 us a launch. Whole rounds: -0.17% (0.13), -0.05%, -0.06%, -0.05% at 1, 2, 4, 8 streams, -0.08% (0.07) on average.
-* **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
-  faster at every size: 6 rows 33.4 to 31.0 us, 22 rows 56.5 to 49.1, 32 rows 66.3 to 60.8. Whole rounds were slower:
-  +0.62% (0.13), +1.00% (0.10) and +0.36% (0.07) at 1, 2 and 4 streams. Hypothesis, not traced: the variant needed its
-  own kernel instance, so its machine code was cold. Try again only if it can share an instance that already runs in
-  the layer.
-* **Move part of the shared expert's work from the busier expert group to the other** (`0f51ce66` (a)). **Rejected.**
-  Round time x0.998 to 1.010 at 1 to 8 streams, x1.019 to 1.022 at 12. It cost 288 MB a GPU. A model had promised
-  about 2%. Two copies of the busiest experts (below) do this job better.
-* **The transition's mixes on a side stream** (`a5be5732` (a), `1f291806` (a)). **Rejected.** +0.3 to +0.7%, one cell
-  +1.4%. The fork, the join and the extra kernel cost more than the shorter main kernel saved.
-* **NCCL sums of the drafter's first stage in row pieces over the own path** (`f2266319` (a)). **Unproven.** -0.4 to
-  +0.15% at 2 to 12 streams. Those sums were not on the critical path.
-* **Drafter sums of 26 to 60 rows over the own path.** **Ruled out.** The fastest tenth of NCCL's calls in the server
-  took 45.8 us, the isolated time is 41 us. The rest of their time is waiting for other GPUs.
-* **ETP8, one expert group, so that no group waits for the other.** **Not measured**, project decision. An estimate
-  gives 4 to 5% at best. `4dcfb2a6` (a) holds a switch that measures speed only (its outputs are wrong).
-* **End the transition's Sinkhorn iterations early, or start them from the last result.** **Ruled out.** After its 20
-  iterations the solve has not converged (distance 4e-3 to 5e-2), so either changes the model's result. All iterations
-  together cost 4.8 us at one row.
-* **Hyper-connection matrices in 16 bits.** **Ruled out.** All 80 matrices use their full 32 bits.
+    | Streams | 1 | 2 | 4 | 8 |
+    |---|---|---|---|---|
+    | round | -0.9% (0.5) | -5.2% (0.4) | -7.9% (0.1) | -6.6% (0.1) |
+    | tokens a second | +1.1% (2.1) | +5.0% (1.2) | +8.5% (0.8) | +6.9% (0.6) |
 
-### Open
-
-* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2027-01-01): decode and verify steps of up to 64
-  rows use it in this source, and its kernel passed its rule on the GPUs. Whole rounds and the loss are not yet measured; both decide.
+    By rows: 3 and 5 rows 0, 6 -1.7 to -2.0%, 8 -4%, 12, 16 and 24 -8 to -9%, 32 -5%. The gain is larger than the single launches had promised from 8 rows on and smaller below.
+  * *Loss* on 133,884 tokens of known texts in rounds of 32, 12 and 6 rows: +0.0005 nats a token [-0.0003, +0.0012], the first 64 tokens +0.0013 [+0.0001, +0.0026] (limits +0.002 and +0.010).
   * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
     launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
     A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
@@ -198,7 +174,7 @@ parts.
   * *Left out, on paper.* GPUs that are early send solved factors to late ones: a hop costs more than it saves. 22 partial lines a row to each peer instead of one sum: 22 times the lines for one addition less. One
     row a warp at up to 3 rows: some 0.1 us, for a third layout of the lanes.
   * *Numbers.* The sum is no longer rounded to FP16 before it is added to the residual. After 41 transitions on the GPUs the normalized rows are as near to FP64 as with whole residuals (rms error 2.9e-4, the
-    rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change, so the model's loss needs a check.
+    rounding of FP16), the residual's error is 5e-7 instead of 2.1e-4. The bits change.
   * *Who else read whole residual rows.* Two Engram layers' gates: now part of the transition before the layer, with one more exchange inside it (a line a row: the four streams' dot products and squares) in
     place of five launches. The draft taps of the last three layers: each GPU writes its columns in the transition, and one launch beside the head gathers all three. The drafter's confidences, a
     product with its last collapse: summed in its last transition, 22 partial sums a row. Router, query and heads read the normalized row. Nothing of a residual outlives a round.
@@ -207,13 +183,41 @@ parts.
   * *On eight emulated GPUs* (a CPU runs the kernel sources as they are, launches start apart, GPUs run at different speeds): chains of seven transitions with an Engram layer, draft taps and a probe.
     With equal speeds 1 to 64 rows passed. With unequal ones a fault showed: a GPU reads its own line of gate sums in the launch that writes it, and saw the line's flag before its numbers, so one GPU's
     gate was wrong and every later row with it (6 rows: 97 wrong results). That line's flag now follows by a release, as in the GPU's own stage-3 lines. Since then, at unequal speeds: the same bits on every
-    GPU at 17 row counts from 1 to 64 (31, 32, 63 and 64 among them), and where one GPU leaves out a launch (seven cases) every wait ends by the abort. Not yet run on GPUs.
+    GPU at 17 row counts from 1 to 64 (31, 32, 63 and 64 among them), and where one GPU leaves out a launch (seven cases) every wait ends by the abort.
   * *With the Engram rows made ahead* (`ENGRAM_AHEAD_ROWS`, adopted the same day): steps of 3 to 6 and from 24 rows on hand the projection that an earlier layer made to the gather before the transition; the
     others look up and project there. The row counts come from rounds with whole residuals. Not yet measured with a shared one.
-  * *Expected, not measured.* 81 transitions of the model and 7 of the drafter at the kernel's times, and some 20 us less for each Engram layer (estimated from the launches that go): 3 to 4% of a round
-    at 1 stream, 5 to 6% at 2 and 4, 4 to 5% at 8. Less if the GPUs then wait elsewhere.
-  * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them. Keep the whole residual everywhere and
-    split only the 24 dot products: on paper half the gain, and simpler; the form to try if the shared one fails.
+  * *Not tried.* The Engram projections still go to all eight GPUs, although each needs a quarter of their columns: cut the other way at load, two GPUs would exchange them.
+
+### Did not work
+
+* **The drafter's taps projected beside layer 39 and gathered before the head** (`720ce0eb` (a), `7cacd5e4` (a)). **No gain.** -0.06% (0.04), +0.03% (0.06), +0.01% (0.08) and
+  -0.02% (0.08) at 1, 2, 4 and 8 streams. A model had promised 0.35 to 0.5% at one stream.
+* **Another order of loads in the transition that carries the sum** (`c045b43d` (a), `e46265ab` (a)): a poll pass loads all its lines together, and the weights come
+  behind the second hop. **Rejected.** Alone it was 1.7 to 2.9 us faster at every row count. Whole rounds: -1.23% (0.50) and -0.52% (0.30) at 1 and 2 streams, **+0.52%
+  (0.20) at 4**, -0.21% (0.13) at 8; by rows -1.7% at 3, -1.1% at 6, +0.85% (0.08) at 16, 0 at 24. Not traced. Its third commit stays: the sums are read by strong loads
+  (ptxas had made the relaxed evict-first load a weak one, so a sum's freshness rested on an L1 miss).
+* **Captured forks without the 42 dependency edges that say nothing new, of 668** (`31a6312b` (a), `7d52add8` (a)). **Unproven.** A graph of empty launches takes 77 us
+  less a replay, 0.13 us a launch. Whole rounds: -0.17% (0.13), -0.05%, -0.06%, -0.05% at 1, 2, 4, 8 streams, -0.08% (0.07) on average.
+* **The attention's last projection sends the sum's first hop itself** (`0f0d9d7f` (a)). **Rejected.** Alone it was
+  faster at every size: 6 rows 33.4 to 31.0 us, 22 rows 56.5 to 49.1, 32 rows 66.3 to 60.8. Whole rounds were slower:
+  +0.62% (0.13), +1.00% (0.10) and +0.36% (0.07) at 1, 2 and 4 streams. Hypothesis, not traced: the variant needed its
+  own kernel instance, so its machine code was cold. Try again only if it can share an instance that already runs in
+  the layer.
+* **Move part of the shared expert's work from the busier expert group to the other** (`0f51ce66` (a)). **Rejected.**
+  Round time x0.998 to 1.010 at 1 to 8 streams, x1.019 to 1.022 at 12. It cost 288 MB a GPU. A model had promised
+  about 2%. Two copies of the busiest experts (below) do this job better.
+* **The transition's mixes on a side stream** (`a5be5732` (a), `1f291806` (a)). **Rejected.** +0.3 to +0.7%, one cell
+  +1.4%. The fork, the join and the extra kernel cost more than the shorter main kernel saved.
+* **NCCL sums of the drafter's first stage in row pieces over the own path** (`f2266319` (a)). **Unproven.** -0.4 to
+  +0.15% at 2 to 12 streams. Those sums were not on the critical path.
+* **Drafter sums of 26 to 60 rows over the own path.** **Ruled out.** The fastest tenth of NCCL's calls in the server
+  took 45.8 us, the isolated time is 41 us. The rest of their time is waiting for other GPUs.
+* **ETP8, one expert group, so that no group waits for the other.** **Not measured**, project decision. An estimate
+  gives 4 to 5% at best. `4dcfb2a6` (a) holds a switch that measures speed only (its outputs are wrong).
+* **End the transition's Sinkhorn iterations early, or start them from the last result.** **Ruled out.** After its 20
+  iterations the solve has not converged (distance 4e-3 to 5e-2), so either changes the model's result. All iterations
+  together cost 4.8 us at one row.
+* **Hyper-connection matrices in 16 bits.** **Ruled out.** All 80 matrices use their full 32 bits.
 
 ## Attention
 

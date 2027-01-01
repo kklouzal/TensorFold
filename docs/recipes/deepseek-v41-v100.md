@@ -680,7 +680,8 @@ GPUs.
   next row in place of the sum (`ds41_hc_quarter`). Results differ in their last bits from whole residuals on every GPU, which prompts and
   ETP1 and ETP2 keep. On eight GPUs 41 such updates end as near to 64-bit arithmetic as before in the rows that the layers read (error
   2.9e-4) and nearer in the residual (5e-7 instead of 2.1e-4). One update takes 2.5, 5.2, 10.6 and 10.9 us less at 3, 6, 16 and 32 rows
-  (about 88 a round). Whole rounds and the model's loss: not yet measured.
+  (about 88 a round). A round is 0.9, 5.2, 7.9 and 6.6% shorter with 1, 2, 4 and 8 streams; the model's loss stays (+0.0005 nats a token, 95% range
+  -0.0003 to +0.0012).
   Steps of up to 12 rows have a kernel of their own, in which the mixing factors, the sum and the dot products no longer wait for each other. Alone it
   took 2.1, 1.5 and 2.0 us less at 3, 6 and 12 rows than the kernel before it, with the same bits. Whole rounds with it: not yet measured.
 - **Sums over the GPUs.** Small gathers go through NVLink mailboxes. On the V100's hybrid cube mesh sums take a hierarchical path
