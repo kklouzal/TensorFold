@@ -19,8 +19,8 @@ of its first h tokens only (patch 85's slot semantics; every kernel resolves its
     state); DeepSeek-V4.1's compress ratios are 0/1/2 (no ratio 4 / 128 groups to align to).
 
 So the state at any forward boundary of a slot is exact, and a point may be kept wherever a forward ends, provided its
-decoder layers ran the rows the point needs (``target.prompt_rows``: about 2,500 rows before it in layer 20, fewer in
-each later one; a forward whose end keeps no point leaves them to the next).
+decoder layers ran the rows the point needs (``target.prompt_rows``: the last ones before it, fewer in later layers; a
+forward whose end keeps no point leaves them to the next).
 Where chunks end is a cost choice: a prompt forward costs about 0.21 s plus 0.45 ms per row at TP8 (pfx2-a), so a
 prompt is split only where a later request is likely to resume (``chunk_splits``, ``wanted_points``), and every
 such split keeps a point: the first EARLY_POINTS message points within the first EARLY_ROWS tokens (the system prompt's end
@@ -28,7 +28,7 @@ and a shared preamble's boundaries: agent sub-sessions share tens of thousands o
 instructions, and fork at the last shared message), the last TAIL_POINTS message points (a regenerated or
 re-rendered turn resumes there), every eighth of the ``prompt_rows`` (8192) chunk caps in a row (``POINT_ROWS``: what a
 prompt diverging inside a long message, or cancelled in one and sent again, recomputes at most; a point at every cap
-makes every chunk run the decoder layers for the 2,541 rows below it) and, for a thinking prompt without tools, n - 1
+makes every chunk run the decoder layers for the rows below it) and, for a thinking prompt without tools, n - 1
 (``prompts_v41.rerendered_header``: its next turn re-renders the generation header's ``<think>`` as ``</think>``, so
 it shares n - 1 ids, not the exact end; without that split it resumed at the last split below, recomputing its last
 message's rows: 3,927 of a 20,312-token first turn). A next turn that extends the prompt resumes at its exact end

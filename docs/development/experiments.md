@@ -591,6 +591,14 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   | 256 | +0.00121 [+0.00044, +0.00201] | fails |
   | 128 | +0.00184 [+0.00082, +0.00284] | fails; first 64 reply tokens +0.0045 |
 
+  By prompt size the same run says more. 512 rows: +0.0021 [+0.0007, +0.0035] at prompts of 1,000 to 3,000 tokens, -0.0003 [-0.0014, +0.0008]
+  at 3,000 to 9,000. 1,024 rows: +0.0009 [-0.0002, +0.0020] and +0.0003. That is 15,500 and 22,700 tokens, too few to judge a size alone.
+* **A shorter halo, judged by prompt size** (`HALO_STEP`, `HALO_MOST` in `target.py`). **Open, not yet measured.** Most of the rows that layers 20
+  to 39 run serve windows of windows: a row reads 127 rows back in each layer, so what a row 640 before the end had after layer 20 reaches
+  the last row over six layers' windows at least. All rows stay in the compressed KV, which every one of these layers reads. To be compared in
+  one engine with the exact number: at most 1,024 rows, at most 640, and 128 + 24 rows a layer, each alone at 1,160 to 3,000, 3,000 to
+  9,000 and more new rows and in the later turns of a chat.
+
 * **Split the index scan of 33 to 127 rows over the ranks, and a chunk's rows evenly** (`65535d7a`, `02ed7c6c`, `a5d9089f`). **Adopted.**
   GPU time of a prompt's new rows behind a long chat, before and after (eight GPUs at 150 W, 2026-12-26; before: 15 prompts
   of the faster of two sessions, after: 45 prompts of one session in a later window): 40 rows 60 to 37 ms,
