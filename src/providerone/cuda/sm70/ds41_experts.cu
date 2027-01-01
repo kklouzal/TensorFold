@@ -696,8 +696,13 @@ __global__ __launch_bounds__(kThreads, 1) void experts(Args a) {
 #pragma unroll 1
   for (int t = me; t < units * kTiles; t = next(a.count + 1, warps))
     gate_up_tile<G, S>(a, shared, t / kTiles, t % kTiles, units <= kFewUnits);
+  // With more units the last 8 or 16 CTAs leave before the down tiles: the shared expert's last launch gets their SMs
+  // sooner. The CTAs that stay take their first tiles by their place in the grid, because the order of arrival would
+  // free single warps, not SMs.
+  const int stay = gridDim.x - (units > 2 * kFewUnits ? 16 : units > kFewUnits ? 8 : 0);
+  if (blockIdx.x >= stay) return;
 #pragma unroll 1
-  for (int t = me; t < units * kDownItems; t = next(a.count + 2, warps))
+  for (int t = blockIdx.x * kWarps + warp; t < units * kDownItems; t = next(a.count + 2, stay * kWarps))
     down_tiles<D, S>(a, shared, t / kDownItems, t % kDownItems);
 }
 
