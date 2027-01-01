@@ -407,35 +407,27 @@ errors 0.8 to 4.4), and the grouping alone:
 | saved, us | 75 | 65 | 66 | 69 | 77 | 74 | 81 | 65 |
 | the grouping alone, before / after | 57 / 8 | 53 / 8 | 54 / 9 | 58 / 10 | 78 / 13 | 83 / 25 | 92 / 39 | 105 / 74 |
 
-The host sends a call in 80 to 114 us instead of 181 to 275. At 8,192 rows the launch takes three times its estimate of 20 to 25 us; the next entry is about
-that. Not built, by estimates:
+The host sends a call in 80 to 114 us instead of 181 to 275. **Open:** at 8,192 rows the launch takes three times its estimate of 20 to 25 us, so up to 2 ms of a full chunk of 750 are left
+in it. Not built, by estimates:
 
 * a comparison of every route with every other: 590,000 at 128 rows against this launch's 200,000, and it grows with the square of the
   routes;
 * keys of one byte written by a launch before: at most 10 us of a call of 13 to 33 ms at 8,192 rows, for 4 to 5 us more at small sizes;
 * the sort for large chunks: above 682 rows it takes several launches, which read and write the routes more often than this one.
 
-**The launch that groups the routes waits less** (2027-01-01, same bits). **Built, not yet measured.** The machine code shows what it waited for. Its second pass
-went through the words of 32 routes one after another, for each of a block's three experts, and asked for a word's probabilities only
-when it got there: a wait for the memory at every word that holds a route of the expert, longest in the block with the busiest expert. Its first pass asked for
-the next words only after it had used up the last four. Now the first pass asks for eight words at once; in the second each lane takes a word of its
-own, so 32 words go on together, and asks for up to four probabilities at once. 976 instructions instead of 1,104, and 32 registers
-a thread instead of 40. Estimate: 20 to 25 us instead of 74 at 8,192 rows, about the time in which the L2 cache can deliver what the 65 blocks
-read (393 KB each), and no change at 128 to 1,000 rows. The kernel's text, run on a CPU, gave the places of a stable sort in 40 chosen and 1,200 random cases of
-1 to 16,384 rows. What the compiler taught on the way: loads under a condition share their registers and go out one by one; the same loads
-without the condition go out together. So whole rounds of eight words load unconditionally, and the last, partial one has code of its own.
+**The launch that groups the routes asks for more at once** (`990d58c2`, 2027-01-01, same bits). **Rejected.** By its machine code it waited for the memory at every word of 32 routes
+that holds one of the expert. A form that asked for eight words at once in its first pass and read up to four probabilities at once in its second, with 976 instructions instead of 1,104, was
+slower at every size: 73.6 to 84.0 us at 8,192 rows, 13.2 to 17.3 at 1,000. Two estimates from the machine code have now been wrong for this launch.
 
-**One pass from the products to the links** (2027-01-01, same bits by construction). **Built, not yet measured.** The gate and up product used to
+**One pass from the products to the links** (2027-01-01, same bits). **Adopted.** The gate and up product used to
 write its FP32 sums, a launch turned them into the activation, and another one added a token's six routes into rows that a third added to the shared
 expert's. Now the product's last step is the activation (SwiGLU) and writes its FP16 values; the shared expert's product writes into
 the buffer that crosses the links, and the sum of the routes is added there and rounded once. At 8,192 rows that saves 113 MB written and as much read for the
 activation, 168 MB for the sum, and two launches. The buffer of 226 MB for the FP32 sums is gone too, but the peak lies in the next product and stays. Every operation and rounding is the one of before, in the
-same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Estimate: 0.35 to
-0.5 ms a layer at 8,192 rows, which is the time for 310 to 390 MB at 800 to 900 GB/s, the memory's peak (the low figure leaves out what the product itself
-writes less, which may cost it nothing). Only layers 0 to 19 run all rows of a full chunk, so
-that is 7 to 10 ms of about 750, 0.9 to 1.3%.
+same order. The machine code of the product shrinks: 2,744 instructions instead of 3,728 at 48 rows (IQ2_XXS), and no more registers. Measured with the next entry: 0.34 ms less of a layer's 14.2 at
+8,192 rows, 0.05 at 1,000, nothing beyond the noise at 2,500 (-0.09 to +0.16 by layer).
 
-**Tiles of four heights in one launch** (2027-01-01, same bits by construction). **Built, not yet measured.** A tile multiplies rows of one expert, so an expert's last
+**Tiles of four heights in one launch** (2027-01-01, same bits). **Adopted.** A tile multiplies rows of one expert, so an expert's last
 tile is padded. With one height for a whole chunk the padding is large, because most experts of a prompt get few rows. Counted from a server's recorded
 routes, with the times of every height as measured on 2026-12-30 (a model: a tile's time by its height, a row's, a launch's; it is off by 4 to 5% on average and by up to 24%):
 
@@ -454,14 +446,21 @@ where short tiles alone would fit five or six times. Three such blocks also take
 64 or 96 KB for that, nothing between ([NVIDIA's guide for Volta](https://docs.nvidia.com/cuda/volta-tuning-guide/index.html)), so at most 32 of its 128 KB are left for the L1 cache. What that costs is the open question of this entry. In the stored times of 30 kernels with two to six
 blocks an SM, the time follows a block's instructions (4% off for gate and up, 6% for down), and adding the number of blocks to the fit does not improve it. But the fitted effect of that
 number is not zero: an 8-row tile would take about 5% longer in gate and up and 11% in down. And low tiles always had few registers in these data, so the two cannot be
-told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could even lose.
+told apart well. The table above leaves this cost out. It matters most at 128 to 1,000 rows, where 84 to 45% of the tiles have 8 rows; there the change could have lost; it did not.
 Nothing depends on the chunk's rows any more, so the table of heights
 is gone, with TurboMind's scheduler and launcher. An older entry rejected a lower last tile ([decode kernels](experiments-before-1214.md)); that was
 another kernel, with one to sixteen rows a pass.
 
-Not built, by the same model: a 24-row tile as a fifth height would save another 0.3% of both products at 8,192 rows and about 1% at 320 to 1,000, for one more kernel in each launch;
-worth a try if the four heights win. Tiles of 8, 16 and 32 rows only, whose blocks fit four times an SM for two of the three formats, would take 1 to 4% longer at 128 to 1,000 rows
-and 6 to 8% at 8,192. The benchmark measures them up to 1,000 rows all the same, because the model leaves the number of blocks out.
+Measured on one V100 with the recorded routes and the real weights of four layers, each state compiled twice, ms of a layer's whole experts call (grouping, both products, sums):
+
+| Rows | 128 | 320 | 575 | 1,000 | 2,500 | 4,000 | 8,192 |
+|---|---|---|---|---|---|---|---|
+| saved by the four heights, % | 13.0 | 24.6 | 19.2 | 19.2 | 20.4 | 18.6 | 12.2 |
+| with one pass, ms | 0.73 to 0.62 | 1.33 to 0.98 | 1.84 to 1.48 | 2.62 to 2.08 | 4.94 to 3.94 | 7.56 to 6.13 | 14.20 to 12.18 |
+
+That is more than the model said from 1,000 rows on, and less at 128 and 320. Host time of a call 235 to 123 us at 8,192 rows, buffers 644 to 561 MB.
+Tiles of 8, 16 and 32 rows only, whose blocks fit more often on an SM, save 1 to 3% more at 128 and 320 rows, the same at 575 and 2.7% less at 1,000: not worth a second
+launch form. By the model a 24-row tile as a fifth height would save another 0.3% of both products at 8,192 rows and about 1% at 320 to 1,000. Not built.
 
 ### Copies and placement
 

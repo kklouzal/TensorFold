@@ -28,9 +28,7 @@ using providerone::ds41_lattice_moe::kTop;
 // index. Each block places the routes of kKeys keys by itself: it reads every route, a word of 32 at a time (one a lane, so
 // that a vote gives the places within the word), and a warp takes consecutive words. Nothing is exchanged between blocks.
 constexpr int kKeys = 3, kWarps = 16;
-constexpr int kAhead = 8;  // words that a warp asks for at once: one by one their latency would bound the scan
-constexpr int kHits = 4;   // routes that a lane places at once: each waits for its probability
-constexpr unsigned kAll = 0xffffffffu;
+constexpr int kAhead = 4;  // words that a warp asks for at once: one by one their latency would bound the scan
 
 __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __restrict__ probabilities, int routes, int words,
                              int experts, int32_t* __restrict__ offsets, int32_t* __restrict__ rows, float* __restrict__ weights,
@@ -38,90 +36,54 @@ __global__ void group_kernel(const int32_t* __restrict__ ids, const float* __res
   extern __shared__ uint32_t marks[];           // [kKeys][words]: the routes of a word that have the key
   __shared__ int counts[(1 + kKeys) * kWarps];  // routes of a warp: with a key below the block's first, then with each key
   static_assert((1 + kKeys) * kWarps == 64);    // two a lane
+  constexpr unsigned kAll = 0xffffffffu;
   const int lane = threadIdx.x % 32, warp = threadIdx.x / 32, first = int(blockIdx.x) * kKeys;
   const int each = (words / kAhead + kWarps - 1) / kWarps * kAhead;
   const int begin = min(warp * each, words), end = min(begin + each, words);
 
-  int found[1 + kKeys] = {};  // this lane's share of counts
+  int found[1 + kKeys] = {};
   for (int at = begin; at < end; at += kAhead) {
-    const int from = at * 32 + lane;
     int key[kAhead];
-    if ((at + kAhead) * 32 <= routes) {
-      int id[kAhead];
-      float probability[kAhead];
 #pragma unroll
-      for (int i = 0; i < kAhead; ++i) id[i] = ids[from + 32 * i], probability[i] = probabilities[from + 32 * i];
-#pragma unroll
-      for (int i = 0; i < kAhead; ++i) key[i] = probability[i] != 0.0f ? id[i] : experts;
-    } else {  // apart: loads under a condition share registers, and so wait for each other
-#pragma unroll
-      for (int i = 0; i < kAhead; ++i) {
-        const int route = from + 32 * i;
-        key[i] = route >= routes ? INT_MAX : probabilities[route] != 0.0f ? ids[route] : experts;
-      }
+    for (int i = 0; i < kAhead; ++i) {
+      const int route = (at + i) * 32 + lane, from = route < routes ? route : 0;
+      const int id = ids[from];
+      const float probability = probabilities[from];
+      key[i] = route >= routes ? INT_MAX : probability != 0.0f ? id : experts;
     }
 #pragma unroll
     for (int i = 0; i < kAhead; ++i) {
-      found[0] += key[i] < first;
+      found[0] += __popc(__ballot_sync(kAll, key[i] < first));
 #pragma unroll
       for (int k = 0; k < kKeys; ++k) {
         const unsigned mark = __ballot_sync(kAll, key[i] == first + k);
         if (lane == 0) marks[k * words + at + i] = mark;
+        found[1 + k] += __popc(mark);
       }
     }
   }
-  __syncwarp();
-#pragma unroll 1
-  for (int word = begin + lane; word < end; word += 32) {
+  if (lane == 0) {
 #pragma unroll
-    for (int k = 0; k < kKeys; ++k) found[1 + k] += __popc(marks[k * words + word]);
-  }
-#pragma unroll
-  for (int k = 0; k <= kKeys; ++k) {
-#pragma unroll
-    for (int bit = 16; bit; bit >>= 1) found[k] += __shfl_xor_sync(kAll, found[k], bit);
-    if (lane == 0) counts[k * kWarps + warp] = found[k];
+    for (int k = 0; k <= kKeys; ++k) counts[k * kWarps + warp] = found[k];
   }
   __syncthreads();
 
   const int low = counts[lane], high = counts[32 + lane];
-#pragma unroll 1
+#pragma unroll
   for (int k = 0; k < kKeys; ++k) {
     // before the warp's first route of this key: all with a smaller key, and those of this key in the warps before
     const int before = (1 + k) * kWarps + warp, key = first + k;
     int place = (lane < before ? low : 0) + (32 + lane < before ? high : 0);
-#pragma unroll
     for (int bit = 16; bit; bit >>= 1) place += __shfl_xor_sync(kAll, place, bit);
     if (threadIdx.x == 0 && key <= experts) offsets[key] = place;
-#pragma unroll 1
-    for (int start = begin; start < end; start += 32) {  // a word a lane
-      const int word = start + lane;
-      unsigned mark = word < end ? marks[k * words + word] : 0;
-      int upto = __popc(mark);
-      const int own = upto;
-#pragma unroll
-      for (int by = 1; by < 32; by *= 2) {
-        const int less = __shfl_up_sync(kAll, upto, by);
-        if (lane >= by) upto += less;
+    for (int word = begin; word < end; ++word) {
+      const unsigned mark = marks[k * words + word];
+      if (mark >> lane & 1) {
+        const int route = word * 32 + lane, p = place + __popc(mark & ((1u << lane) - 1));
+        inverse[route] = p;
+        if (key < experts) rows[p] = route / kTop, weights[p] = probabilities[route];
       }
-#pragma unroll 1
-      for (int p = place + upto - own; mark; p += kHits) {
-        int route[kHits];
-        float probability[kHits];
-#pragma unroll
-        for (int i = 0; i < kHits; ++i) {
-          route[i] = mark ? word * 32 + __ffs(mark) - 1 : -1;
-          mark &= mark - 1;
-          if (route[i] >= 0 && key < experts) probability[i] = probabilities[route[i]];
-        }
-#pragma unroll
-        for (int i = 0; i < kHits; ++i) {
-          if (route[i] < 0) continue;
-          inverse[route[i]] = p + i;
-          if (key < experts) rows[p + i] = route[i] / kTop, weights[p + i] = probability[i];
-        }
-      }
-      place += __shfl_sync(kAll, upto, 31);
+      place += __popc(mark);
     }
   }
 }

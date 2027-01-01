@@ -21,9 +21,10 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: a prompt's experts are grouped in one step.** From 128 new tokens on, every layer sorts its tokens by expert before it multiplies.
   One small GPU program now does this instead of a general sort and five others around it. That saves 65 to 81 us a layer, 2.6 to 3.2 ms
   a chunk: 8% of the experts' time at 128 new tokens, 4% at 575, 0.5% at 8,192 (one V100). Same results bit for bit.
-- **DeepSeek-V4.1 on V100: a prompt's experts write fewer intermediate results.** The activation is part of the product before it, and the experts'
-  outputs are added up in the buffer that goes to the other GPUs. The last few tokens of an expert take a smaller kernel instead of a padded one. Same
-  results bit for bit. Not yet measured.
+- **DeepSeek-V4.1 on V100: a prompt's experts take 14 to 26% less time.** An expert's tokens are multiplied in tiles, and the last, half-empty one is now the lowest of four
+  heights that holds them, where a whole prompt used to share one height. The activation is part of the product before it, and the experts' outputs are added up in
+  the buffer that goes to the other GPUs. A layer's experts take 1.33 to 0.98 ms at 320 new tokens, 2.62 to 2.08 at 1,000, 7.56 to 6.13 at 4,000 and 14.20 to 12.18 at 8,192 (one
+  V100): added up over the layers about 14, 18, 36 and 48 ms of a prompt's step. Same results bit for bit, 83 MB less memory for buffers.
 - **DeepSeek-V4.1: long chats that pause stay in host memory.** When the host tier is full, older copies of a chat go first, then the chats with the
   fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens. Before, many quick
   turns of short chats outweighed a long chat that paused. In replays of stored request logs, without a GPU, a busy day computes 3.2M
