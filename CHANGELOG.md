@@ -30,8 +30,9 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: a new prompt starts sooner beside running replies.** Its first group of layers goes before their next round instead of
   behind it. The first token comes 16, 19 and 37 ms sooner beside 1, 3 and 8 replies (of 400 to 446 ms; standard errors 5 to 6); the replies' speed and
   longest pauses stay. [Prompts](docs/recipes/deepseek-v41-v100.md#what-runs)
-- **DeepSeek-V4.1 on V100: prompts are computed faster.** The step that carries a prompt's rows from one layer to the next takes 42 to 49% less time:
-  eight rows now share one read of its weights. That is about 4% of a prompt of 320 to 575 new tokens and of a full chunk. Same results bit for bit.
+- **DeepSeek-V4.1 on V100: prompts are computed faster.** The attention of a prompt takes 23 to 49% less time: it rounds each stored key's eight possible values once
+  instead of every value by itself. And the step that carries a prompt's rows from one layer to the next takes 42 to 49% less: eight rows share one read of its weights.
+  Each is about 4% of a long prompt. Same results bit for bit.
 - **DeepSeek-V4.1 on V100: short messages start sooner.** The attention of 65 to 127 new prompt tokens uses the kernels of the replies, and the
   turn into the KV pages' basis runs natively from 65 rows: 2 ms less to the first token of a short message behind a chat.
 - **DeepSeek-V4.1 on V100: replies beside arriving prompts are about 1.5% faster.** A long prompt makes some rounds of the streams beside it
