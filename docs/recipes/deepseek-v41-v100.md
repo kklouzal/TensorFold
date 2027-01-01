@@ -753,11 +753,11 @@ reply without calls. On one CPU core of the V100 host (2026-12-24, synthetic age
 
 **A long new message** is encoded in up to eight pieces at once, each from the start of a line to the end of one. The tokenizer's rules make
 the ids those of the whole text. A file of 17,000 tokens took 26 ms instead of 57 on eight busy CPU cores, one of 70,000 tokens 87 instead of 220
-(2027-01-01); the first token of a server is not yet measured.
+(2027-01-01). In a server a message of 16,000 tokens was ready after 25 ms instead of 45, one of 64,000 after 64 instead of 172.
 
 **The body of a long chat** holds the whole chat with every turn, and twice where the client counts the prompt first. The server keeps the parsed messages
 of the last 8 chats whose bodies have 128 KiB to 8 MiB (32 MiB together) and parses only what stands behind them. At 300,000 tokens a turn that is counted first is prepared
-in 5 ms instead of 19 (2027-01-01, the real HTTP server without GPUs). Bodies with images inline are read whole.
+in 2 ms instead of 16 (2027-01-01). Bodies with images inline are read whole.
 
 ## Quality gate
 

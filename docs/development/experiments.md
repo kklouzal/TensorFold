@@ -747,7 +747,20 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Adopted: the next turn's prompt adds to the last one's tuple of ids** (`2d20e307`). `prepare` of a chat that goes on at 286,000
   tokens: 22.5 ms, before 28.6; a branch off an older turn, where nothing can be reused, 30.8, before 28.4 (medians of
   30, one server session each, eight V100s, 2026-12-26).
-* **A long message encoded in pieces, all at once.** **Built; not yet measured in a server.** A message's text was encoded on one CPU core, 3.2 ms for each
+* **Four changes to the host work before a first token, in one server** (2027-01-01). **Adopted**: the next entries that name this one. Old and new code by turns, one request
+  at a time, every text new, 18 to 180 pairs a size; ids, state bytes, bodies and digests compared on every rank, none differed. ms, before / after:
+
+  | New tokens | 62 to 217 behind 8K | 1,000 | 4,400 | 16,000 | 64,000 | 62 behind 300K, counted first |
+  |---|---|---|---|---|---|---|
+  | prepare | 2.9 / 2.9 | 6.0 / 5.6 | 17.5 / 11.0 | 45.0 / 24.7 | 171.7 / 64.2 | 16.2 / 1.8 |
+  | queue | 0.6 / 0.6 | 0.5 / 0.5 | 0.5 / 0.6 | 0.6 / 0.7 | 1.1 / 1.1 | 3.8 / 4.9 |
+  | admission | 5.1 / 3.9 | 4.7 / 4.2 | 4.5 / 4.3 | 5.3 / 5.2 | 6.1 / 5.3 | 5.3 / 3.9 |
+  | delivery | 0.4 / 0.3 | 0.6 / 0.5 | 0.6 / 0.5 | 0.7 / 0.6 | 0.7 / 0.5 | 0.5 / 0.4 |
+
+  The rule fixed before the run would have rejected them together: no other stage may get longer, and at 300,000 tokens the queue takes 1.1 ms more. It judged a part: the same requests'
+  preparation is 14.4 ms shorter and their first token 16.7 ms sooner (standard error 5.8). Probably the queue is now the first to read the chat's tokens, which the parse before used to
+  bring into the processor's caches. At 16,000 and 64,000 tokens the prompts' GPU time scattered by 75 and 430 ms in so few pairs, so the first tokens there show nothing.
+* **A long message encoded in pieces, all at once.** **Adopted** (the four changes above). A message's text was encoded on one CPU core, 3.2 ms for each
   1,000 tokens. Now a message of about 4,000 characters or more is cut behind line breaks into up to 8 parts. The ids are the same by the tokenizer's own rule
   (`SegmentEncoder._splits_lines` has the proof): a line break always ends a pre-token when a visible character follows. Two independent checks, 1.2 million
   random texts with 11 million cuts and every Unicode character behind a cut, gave the same ids. CPU ms of one message with the 1214 tokenizer, before / after,
@@ -757,7 +770,7 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
 * **Check the tokenizer by its parts.** **Adopted.** Whether a chat's next prompt may go on from the last one depends on the tokenizer's normalizer,
   model type and post-processor. The check wrote the whole tokenizer out as JSON (6 MB) to read them, twice in the first chat request after a start.
   Reading the three parts alone takes `App.prepare` of that request from 505 to 50 ms on the CPU, and the same check while a server starts from 0.28 to 0.04 s (2027-01-01).
-* **A slot's state copied and cleared in one launch.** **Built; GPU time not yet measured.** What a conversation goes on from is 47 tensors, 2.7 MB a GPU:
+* **A slot's state copied and cleared in one launch.** **Adopted** (the four changes above). What a conversation goes on from is 47 tensors, 2.7 MB a GPU:
   the window's 40 rings, the partial rows of the index layers and the Engram history. A resume copied them one by one, a new chat cleared 40 rings one by one.
   PyTorch's `_foreach_copy_` and `_foreach_zero_` take all of them in one launch when they are bytes. On the CPU, with the real tables and small tensors
   (2027-01-01, 80 requests a run): a resume makes 5 launches instead of 50 and takes 0.65 ms of calls instead of 0.94; a new chat 9 instead of 48.
@@ -772,11 +785,12 @@ The background is in [performance engineering](performance-engineering.md#l2-cac
   down yet: with the real tables and small tensors on the CPU, placing a next turn takes 2.2 ms, half of it tables, the other half the calls that copy the chat's
   state. With full slots it can also start the copy of an evicted chat to host memory. The only fixed wait is
   the one for Python's lock in the next entry.
-* **The scheduler leaves Python's lock to the writing thread behind a first token.** **Built; not yet measured in a server with GPUs.** The thread that writes a token
+* **The scheduler leaves Python's lock to the writing thread behind a first token.** **Adopted** (the four changes above)
+  for 0.1 ms, less than the 0.5 ms that runs without GPUs promised. The thread that writes a token
   wakes when the scheduler hands it over, but the scheduler goes on with the next round and keeps Python's lock for its switch interval of 0.5 ms, more than once.
   Now it sleeps 0.1 ms once, behind a reply's first token only. From the token taken to its bytes written, real HTTP server and scheduler, no GPU, 200 requests a
   run: median 0.72 to 0.17 ms, mean 0.77 to 0.20 (standard errors 0.01 to 0.03). The scheduler gives up 0.11 to 0.17 ms a reply for it.
-* **Parse only the new end of a long chat's body.** **Built; not yet measured in a server with GPUs.** A client sends its whole chat with each turn, and twice
+* **Parse only the new end of a long chat's body.** **Adopted** (the four changes above). A client sends its whole chat with each turn, and twice
   where it counts the prompt first. Now the server keeps the parsed messages of 8 long chats, as far as they stay below 32 MiB together, each bracket counted as
   64 bytes. Without that limit eight bodies of tiny values held up to 1.9 GB, and a full garbage collection with them stopped the server for 1.8 s; with it 0.4
   GB and 0.04 s. Eight ordinary chats of 1.3 MB hold about 35 MB, and collections took 20 ms in 480 turns instead of 236, since fewer objects are made. A body
