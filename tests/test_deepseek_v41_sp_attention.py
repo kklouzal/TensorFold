@@ -263,7 +263,9 @@ def test_short_prompt_steps_turn_their_output_in_the_attentions_launch(monkeypat
         seen, calls = SimpleNamespace(), []
         record = _patch_kernels(monkeypatch, seen)
         seen.local.log = {}
-        owner = _owner(ly, 0, record, SimpleNamespace(sum=lambda partial, dtype=None: partial))
+        owner = _owner(ly, 0, record, SimpleNamespace(sum=lambda partial, dtype=None: partial,
+                                                      part_dtype=lambda *_: torch.float16,
+                                                      sum_parts=lambda partial, dtype: partial))
         shared = {"topk": "previous", "rotor_valid": torch.ones(tokens, dtype=torch.bool)}
         if cold:
             shared = _cold(owner, ly, tokens, record)

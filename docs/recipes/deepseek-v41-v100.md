@@ -682,8 +682,11 @@ GPUs.
 
 - **Sums over the GPUs.** From 81 rows on (65 at ETP2 and ETP1) NCCL sums a layer's partial results in FP16, half the bytes of FP32: up to
   575 rows on every GPU, from 576 each GPU gets the sum of its own eighth of the rows. Each GPU rounds its part once and each of the seven
-  additions rounds again, so a sum is about 2.4 times less exact than an FP32 sum rounded once. A part or a sum beyond FP16's 65,504
-  would overflow.
+  additions rounds again, so a sum is 2.0 (experts) to 2.4 times (attention) less exact than an FP32 sum rounded once. Parts and running
+  sums must stay below FP16's 65,504. In 117,523 rows of texts, markup, rare characters and images attention's reached 797 and the
+  experts' 22,604, so the experts' parts cross the links divided by 8 (`EXPERT_SCALE` in `collectives.py`) and the sum is multiplied by 8.
+  That costs precision only below 0.0005, at most 2.4e-7 a rounding. A sum that still overflowed would stop the server in the next layer,
+  whose kernels refuse values that are not finite; after the last layer it would fail its request.
 - **Chunks and units.** A prompt runs in chunks of up to 8,192 rows. Each chunk is cut into groups of half layers, and decoding
   continues between the groups. The scheduler aims at gaps of at most 160 ms between a stream's tokens. A prompt that arrives beside
   replies has its first group launched before their next round, unless another prompt's group just ran; there is one group at most

@@ -25,6 +25,7 @@ def _local_bank(ids, weights, first, count):
 def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=False, tokens=1025):
     from providerone.cuda.sm70 import ds41_lattice_moe, onecat_ds41
     from providerone.families.deepseek_v4.cuda import target, vision
+    from providerone.families.deepseek_v4.cuda.collectives import EXPERT_SCALE, Collectives
     from providerone.families.deepseek_v4.cuda.kernels import band, mhc, router
 
     experts, width = 384, 4
@@ -53,8 +54,11 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
         patch.setattr(band, "route_local", local_router)
     patch.setattr(mhc, "fp32_projection", lambda rows, gate, shift: shard.take(logits))
     patch.setattr(onecat_ds41, "shared_swiglu", lambda gate, up: gate)
-    if device == "cpu":         # the Triton kernel's sums (Shard.padded_sum), restated for CPU rows
-        patch.setattr(band, "add_halves", lambda a, b, out: out.copy_(a.float() + b.float()))
+    if device == "cpu":         # the Triton kernel's sums (Collectives.scatter_sum_pair), restated for CPU rows
+        def add_halves(a, b, out, scale):
+            out.zero_()[:len(a)] = (a.float() + b.float()) * scale
+
+        patch.setattr(band, "add_halves", add_halves)
 
     def invoke(image):
         retained = fp32_sp and moved and image is None
@@ -72,18 +76,12 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
             parts = [part.half().float() for part in parts]
         result = (4 * (parts[0] + parts[1])).half()
         calls = []
-        sends = []
 
-        def experts(values, local, weights, *_, fp32_sp_rows=None):
-            assert fp32_sp_rows == (shard.size * 8 if retained else None)
+        def experts(values, local, weights, *_, fp32=False):
+            assert fp32 is retained
             calls.append((local, weights))
             routed = weights.sum(-1, keepdim=True).expand_as(values)
-            if not retained:
-                return routed.half().contiguous()
-            send = torch.zeros(fp32_sp_rows, width, dtype=torch.float32, device=device)
-            send[:tokens].copy_(routed)
-            sends.append(send)
-            return send
+            return (routed if retained else routed.half()).contiguous()
 
         patch.setattr(ds41_lattice_moe, "experts", experts)
         if comm is None:
@@ -96,16 +94,14 @@ def _exercise_sp_routes(patch, rank, device, comm=None, *, fp32_sp=False, moved=
 
             def scatter_sum(part, sh):
                 assert part.dtype == torch.float16 and part.shape == (8 * sh.size, width)
-                if retained:
-                    (send,) = sends
-                    assert not torch.count_nonzero(part[tokens:])
-                    wanted = expected_p.sum(-1, keepdim=True).expand(tokens, width)
-                    assert torch.equal(send[:tokens], wanted) and torch.equal(part[:tokens], wanted.half())
-                else:
-                    assert not sends
-                return sh.take(result[:, None]).expand(sh.rows, width)
+                assert not torch.count_nonzero(part[tokens:])
+                wanted = expected_p.sum(-1, keepdim=True).expand(tokens, width)
+                wanted = wanted if retained else wanted.half()
+                assert torch.equal(part[:tokens], (wanted * EXPERT_SCALE).half())
+                return sh.take(result[:, None] * EXPERT_SCALE).repeat(1, width)
 
-            collectives = SimpleNamespace(gather_rows=gather_rows, scatter_sum=scatter_sum)
+            collectives = Collectives(SimpleNamespace())
+            collectives.gather_rows, collectives.scatter_sum = gather_rows, scatter_sum
         else:
             collectives = comm
         owner = SimpleNamespace(c=collectives, g=geometry, local=range(first, first + count),
@@ -130,7 +126,7 @@ def test_sequence_shard_gathers_before_expert_localization(monkeypatch, rank, to
 
 @pytest.mark.parametrize("tokens", (577, 1025))
 @pytest.mark.parametrize("moved", (False, True))
-def test_retained_sp_adds_up_fp32_rows_only_for_moved_text_layers(monkeypatch, moved, tokens):
+def test_retained_sp_takes_fp32_rows_only_for_moved_text_layers(monkeypatch, moved, tokens):
     _exercise_sp_routes(monkeypatch, 7, "cpu", fp32_sp=True, moved=moved, tokens=tokens)
 
 
