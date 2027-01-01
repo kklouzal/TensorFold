@@ -82,6 +82,11 @@ struct Hier128Params {
   int rank, world;
 };
 
+// Its mailbox's lines: two parities of stage-1, -2 and -3 slots, and behind them, for sm70/ds41_hc_quarter.cu, two parities of a
+// line for each row of each half-member, with a generation of their own in state[2].
+constexpr long long hier128_lines(int half, long long slot) { return 2 * ((half + 1) * slot + half * (slot / 2)); }
+constexpr long long hier128_row_lines(long long slot, int row_pairs) { return slot / (2 * row_pairs); }
+
 // gather128_kernel's parameters (layout: small_gather.cu).
 constexpr int kLinePayload = 120, kMaxGatherRows = kThreads;
 struct Gather128Params {

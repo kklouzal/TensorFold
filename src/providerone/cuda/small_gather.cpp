@@ -322,9 +322,9 @@ class SmallGather {
     return py::bytes(reinterpret_cast<const char*>(&p), sizeof(p));
   }
 
-  // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: per parity half
-  // stage-1 slots, one stage-2 slot and half stage-3 slots of half the lines, then the 64-bit generation and the
-  // ticket. Returns this rank's IPC handle; connect_hier128 maps the half-members' and the partner's.
+  // Mailbox of 128-byte lines (hier128_kernel) for FP32 partials [rows, dims], after connect_hier: hier128_lines, a line a
+  // row of each half-member (small_gather_launch.h), then the 64-bit generation, the ticket and the row lines' generation.
+  // Returns this rank's IPC handle; connect_hier128 maps the half-members' and the partner's.
   py::bytes open_hier128(int64_t rows, int64_t dims) {
     const int half = world_ / 2;
     TORCH_CHECK(hier_connected_ && h128_own_ == nullptr && rows > 0 && dims > 0 && dims % (4 * half) == 0
@@ -332,8 +332,9 @@ class SmallGather {
                 "hierarchical 128-byte-line all-reduce opens once after connect_hier with positive rows and columns up "
                 "to ", kMaxBulkBytes, " FP32 bytes");
     h128_slot_ = 8 * h128_units(rows, dims);
-    const size_t lines = size_t(2) * (size_t(half + 1) * h128_slot_ + half * (h128_slot_ / 2));
-    const size_t total = lines * kLineBytes + 2 * sizeof(uint64_t);
+    const int row_pairs = int((dims / half + kPairColumns - 1) / kPairColumns);
+    const size_t lines = hier128_lines(half, h128_slot_) + 2 * half * hier128_row_lines(h128_slot_, row_pairs);
+    const size_t total = lines * kLineBytes + 3 * sizeof(uint64_t);
     check(cudaMalloc(&h128_own_, total), "128-byte-line mailbox allocation");
     check(cudaMemset(h128_own_, 0, total), "128-byte-line mailbox clear");
     check(cudaDeviceSynchronize(), "128-byte-line mailbox clear");  // Zeroed before the handle is published.
