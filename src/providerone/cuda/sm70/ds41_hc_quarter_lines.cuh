@@ -347,7 +347,7 @@ __device__ __forceinline__ void finish_rows(const Args& a, const Hier128Params& 
   if (!finish.quads || warp > factors) return;
   const auto line = [&](const Eight& e) { return part_of(q.box[q.rank], row_line(q, generation, e.member, finish.token, e.pair), 0); };
   Eight eight[kDeep];
-  Weights weights[kDeep];
+  Weights weights[kDeep] = {};      // the probe multiplies those beyond a row by 0
   bool mine[kDeep];
   eight[0] = first;
   weights[0] = first_weights;
