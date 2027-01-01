@@ -186,6 +186,7 @@ def test_a_captured_steps_residual_takes_every_sum_engram_layer_and_tap(monkeypa
     t.join_draft_taps(st)
     (_, joined, box, whole), = native.calls
     assert joined is part and whole is out and box == b"box" and st["taps"] is None
+    assert st["joined"] is part                             # a launch beside the head may still read it
     t.join_draft_taps(st)                                   # nothing is left to join
     assert len(native.calls) == 1 and t.end(st, None) is None
 

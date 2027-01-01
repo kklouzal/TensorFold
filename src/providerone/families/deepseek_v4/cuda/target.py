@@ -1232,13 +1232,15 @@ class Target:
 
     def join_draft_taps(self, st: dict) -> None:
         """Fill ``layers_with_draft_taps``' out where the GPUs of a half still have their own columns of it: one launch on the
-        current stream, which waits for the same launch of the other GPUs. Elsewhere out is filled already."""
+        current stream, which waits for the same launch of the other GPUs. Elsewhere out is filled already. ``st`` keeps the
+        columns: on another stream than theirs the launch may still read them when this returns, and a caller drops ``st``
+        only after their stream waited for that one."""
         if st["taps"] is not None:
             from providerone.cuda.sm70 import ds41_hc_quarter
 
             part, out = st["taps"]
             ds41_hc_quarter.joined(part, out, st["residual"].state, self.c.world)
-            st["taps"] = None
+            st["taps"], st["joined"] = None, part
 
     def end(self, st: dict, logits_rows: torch.Tensor | slice | None, out: torch.Tensor | None = None):
         """This rank's vocabulary-shard logits of ``logits_rows`` (int64 indices, ``slice(None)``: every row in order,
