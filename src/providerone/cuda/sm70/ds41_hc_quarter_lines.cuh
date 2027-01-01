@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // What the two kernels of the HC transition of a shared residual have in common (ds41_hc_quarter.cu, whose comment describes the form
-// and its lines, and ds41_hc_quarter_many.cu): the lines' places and waits, the logits that a launch solves from, the finished rows.
+// and its lines, and ds41_hc_quarter_many.cuh): the lines' places and waits, the logits that a launch solves from, the finished rows.
 #pragma once
 #include "../small_gather_lines128.cuh"
 #include "ds41_hc_mixes.cuh"

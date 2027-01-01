@@ -9,6 +9,7 @@
 //
 // Progress: a CTA waits for lines of logits, sent by launches that are over or wait for no later one; then for its units' peers, whose
 // units wait for no CTA of their own GPU; then for stage-3 lines, which every CTA sends before it waits for any.
+#pragma once
 #include "ds41_hc_quarter_lines.cuh"
 
 namespace ds41_hc_quarter {
@@ -335,8 +336,6 @@ __global__ __launch_bounds__(ds41_hc_quarter::kThreads, 1) void transition(Args 
   if (q.units < 0) *reinterpret_cast<volatile uint32_t*>(q.box[q.rank]) = released;      // never: it keeps the loads
 }
 
-}  // namespace
-
 int64_t shared_bytes(int tokens) { return Shared::bytes(rows_of(tokens, 0)); }
 
 cudaError_t launch(const Args& a, const Hier128Params& sum, cudaStream_t stream) {
@@ -348,5 +347,6 @@ cudaError_t launch(const Args& a, const Hier128Params& sum, cudaStream_t stream)
   return cudaGetLastError();
 }
 
+}  // namespace
 }  // namespace many
 }  // namespace ds41_hc_quarter

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// What DeepSeek-V4.1's HC transitions (ds41_hc.cu, ds41_hc_quarter*.cu) share: a token's mixes from its 24 logits, sigmoids and
+// What DeepSeek-V4.1's HC transitions (ds41_hc.cu, ds41_hc_quarter.cu) share: a token's mixes from its 24 logits, sigmoids and
 // Sinkhorn normalizations, and the fixed trees of their sums. Compiled with --fmad=false.
 #pragma once
 #include <cuda_runtime.h>

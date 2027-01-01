@@ -1,4 +1,4 @@
-"""DeepSeek-V4.1 HC transition on SM70 of a residual that four linked GPUs share (``ds41_hc_quarter*.cu``): each GPU keeps 1,280
+"""DeepSeek-V4.1 HC transition on SM70 of a residual that four linked GPUs share (``ds41_hc_quarter.cu``): each GPU keeps 1,280
 of the 5,120 columns of its four streams, updates them between the sum's second and third hop, and the third hop carries the
 collapsed rows instead of the sum, so that every GPU gets the whole normalized rows. The next boundary's logits stay in the
 communicator's mailbox, as four partial sums a row, for the next ``transition``.
@@ -24,9 +24,9 @@ def extension():
     if torch.cuda.get_device_capability() != (7, 0) or "sm_70" not in torch.cuda.get_arch_list():
         raise RuntimeError("the DeepSeek-V4.1 HC transition requires a Volta-enabled PyTorch build and SM70")
     here = Path(__file__).parent
-    sources = [here / f"ds41_hc_quarter{name}" for name in (".cpp", ".cu", "_many.cu")]
-    headers = [here / "ds41_hc_quarter_launch.h", here / "ds41_hc_quarter_lines.cuh", here / "ds41_hc_mixes.cuh",
-               here / "ds41_meeting.cuh", here / "ds41_meeting.h",
+    sources = [here / "ds41_hc_quarter.cpp", here / "ds41_hc_quarter.cu"]
+    headers = [*(here / f"ds41_hc_quarter_{name}" for name in ("launch.h", "lines.cuh", "many.cuh")),
+               here / "ds41_hc_mixes.cuh", here / "ds41_meeting.cuh", here / "ds41_meeting.h",
                *(here.parent / name for name in ("small_gather_launch.h", "small_gather_lines.cuh", "small_gather_lines128.cuh"))]
     return load_extension("p1_ds41_hc_quarter_", sources, headers, seed=repr(CUDA_FLAGS).encode(), cuda_flags=CUDA_FLAGS)
 

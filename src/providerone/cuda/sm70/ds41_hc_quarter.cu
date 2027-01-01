@@ -12,7 +12,7 @@
 // So each GPU reads a quarter of the fn rows and of the residual, and no CTA meets all the others.
 //
 // The CTAs. kPairs x kGroups of them have a line pair (60 columns) of every kGroups-th row, as in ds41_query's shares. This kernel
-// is for up to kFewTokens rows, four a CTA; ds41_hc_quarter_many.cu has more, where it is the faster one. The launch is as long as its
+// is for up to kFewTokens rows, four a CTA; ds41_hc_quarter_many.cuh has more, where it is the faster one. The launch is as long as its
 // longest chain of waits, so a CTA's warps do side by side what does not wait for each other:
 //   own warps    the partials, the first two hops and the update of the CTA's rows, two rows each: 16 lanes a row, a quad of columns a
 //                lane
@@ -44,6 +44,7 @@
 // or wait for no later one; then for its units' peers, whose units wait for no CTA of their own GPU; then for its GPU's words and
 // for stage-3 lines, all of which every CTA leaves before it waits for any. An abort ends the waits; the outputs are then undefined.
 #include "ds41_hc_quarter_lines.cuh"
+#include "ds41_hc_quarter_many.cuh"
 
 namespace ds41_hc_quarter {
 namespace {

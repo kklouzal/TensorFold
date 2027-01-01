@@ -308,7 +308,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | Kernel files (`cuda/sm70/…`) | Used for |
 | --- | --- |
 | `ds41_hc`, `ds41_hc_prompt` | Residual transition between units; its first launch for prompt rows |
-| `ds41_hc_quarter`, `ds41_hc_quarter_many` | The transition of decode rows when four linked GPUs each keep a quarter of the residual's columns, up to 12 rows; `_many`: of more; not used by the product. `ds41_hc_mixes.cuh`: the solver of the mixing factors, for both |
+| `ds41_hc_quarter` | The transition of decode rows when four linked GPUs each keep a quarter of the residual's columns, with a kernel for up to 12 rows and one for more (`ds41_hc_quarter_many.cuh`); not used by the product. `ds41_hc_mixes.cuh`: the solver of the mixing factors, for both |
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX_*` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |

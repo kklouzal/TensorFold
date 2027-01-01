@@ -53,10 +53,6 @@ __host__ __device__
 int over(int n, uint32_t inverse) { return static_cast<int>(n * inverse >> 16); }
 
 int64_t shared_bytes(int tokens);
-namespace many {     // what it and `launch` are of more than kFewTokens rows (ds41_hc_quarter_many.cu)
-int64_t shared_bytes(int tokens);
-cudaError_t launch(const Args& a, const providerone::small_gather::Hier128Params& sum, cudaStream_t stream);
-}  // namespace many
 // The launch holds every SM until the peers have made theirs: no kernel on another stream may wait for one of their later launches.
 cudaError_t launch(const Args& a, const providerone::small_gather::Hier128Params& sum, cudaStream_t stream);
 
