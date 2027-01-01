@@ -718,7 +718,7 @@ void launch(const Args& a, int tokens, cudaStream_t stream) {
 }
 
 // ================ split attention: steps of few rows over RotorQuant H64 rings and pages, decode rows and a prompt's up to
-// target.py's SPLIT_MAX_COMPRESSED and SPLIT_MAX_WINDOW (attend's contract, two launches)
+// target.py's SPLIT_MAX (attend's contract, two launches)
 //
 // attend_kernel gives a token one CTA of four warps, so a step of fewer rows than the GPU has CTAs leaves most of it
 // idle and takes a CTA's latency however few the rows. Here a token spreads over W / 32 + 8 CTAs:
