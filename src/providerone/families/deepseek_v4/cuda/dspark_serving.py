@@ -145,7 +145,24 @@ def prepare_verifier(engine, weights: dw.DSparkWeights, shapes: tuple[tuple, ...
                   menu=menu, copies=copies, posted=posted, rejection=rejection, recorder=recorder)
         for bucket, depth, tokens, menu in widths
         for index_context in verify_classes(engine.context))
-    return FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+    owner = FixedVerifyOwner(*build(shapes), copies=copies, plain=build(plain), recorder=recorder)
+    # Experiment only: each variant's own shapes, at one index class of each of its widths.
+    from . import ab
+    from .graphs import smallest_class
+
+    def by_key(made):
+        return {(s.bucket, s.index_context): s for s in made
+                if s.index_context == smallest_class(owner.classes[s.bucket], ab.END)}
+
+    ab.install()
+    for number, variant in enumerate(ab.VARIANTS[1:], 1):
+        ab.choose(variant)
+        chosen = [shape for shape in shapes if shape[0] in ab.WIDTHS and shape[0] in owner.classes]
+        own = tuple((bucket, depth, *rows) for bucket, depth, tokens, menu in chosen
+                    if (rows := own_rows(bucket, depth, tokens, menu)) is not None)
+        owner.alternates[number] = by_key(build(chosen)), by_key(build(own))
+    ab.choose(ab.VARIANTS[0])
+    return owner
 
 
 def decide(choices, anchor, proposed, room, eos):
