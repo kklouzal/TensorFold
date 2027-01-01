@@ -96,7 +96,6 @@ Kept prompts (how they work: [kept prompts](#kept-prompts) and the [prefix cache
 | --- | --- |
 | `--prefix-host-bytes B` | pinned host memory, over all ranks, for kept prompts that leave the GPUs. `0` turns it off; without the flag it is 128 GiB, at most three fifths of the memory that the Engram table leaves. Each rank pins its whole share at startup, in chunks of at least 256 MiB that double the pinned total. If one rank cannot pin a chunk, all ranks give it back and the tier stays at what is pinned (a warning at startup) |
 | `--prefix-pin-ttl S`, `--prefix-pin-slots N`, `--prefix-pin-fraction F` | session pins: the kept chain of a finished request is evicted last for S seconds (default 300; `0` turns it off). The session's next turn renews it (`user` or `X-Session-Id`, else the same chain). At most N pins (default: 16). Pinned chains stay within F of the KV budget, and pins that live only in host memory within F of the host tier (default 0.25). Past a limit the least valuable pin goes. Pins only change the order of eviction |
-| `--prefix-host-retain S`, `--prefix-host-retain-tokens T` | off by default. Host copies of whole conversations with T or more tokens (default 25000) that were used in the last S seconds are evicted after everything else that is not pinned. Not measured on this host. [Details](../components/deepseek-v41-prefix-cache.md#idle-retention-of-host-tier-conversations---prefix-host-retain) |
 | `--prefix-host-shared` | off by default. One copy of the host tier for all eight ranks instead of one in each, so the same memory holds eight times the conversations. `--prefix-host-bytes` is then the size of that copy, and `--kv-persist-max-bytes` limits the whole image. Its speed is **not measured on this host**. [Details, and how to convert a saved image](../components/deepseek-v41-prefix-cache.md#one-copy-host-tier---prefix-host-shared) |
 | `--kv-persist-dir DIR` | off by default. Saves the kept prompts on a graceful stop and loads them at the next start: [below](#saved-chats---kv-persist-dir) |
 | `--kv-persist-max-bytes B` | the most bytes each rank writes to that image (default: the host tier's size, which holds everything). Whole conversations go first, live ones before stale ones, the most recently used first |
@@ -349,7 +348,9 @@ python tools/launch_cuda_tp.py --gpus 0,1,2,3,4,5,6,7 -- /models/ds41-tf --backe
 - **Engram table:** IQ4_NL, 103 GiB. It stays in **host memory only** and is registered read-only with every GPU. Only the rows a step
   uses reach the GPU: steps of fewer than 128 rows through a buffer of 1.5 MiB, prompt rows through the prompt's scratch. From 6
   rows on each GPU reads an eighth of them and the rows' bytes go around over NVLink, because the reads and not the links are the
-  limit (one address translation a row). `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
+  limit (one address translation a row). In the graphs of decode rounds of 3 rows and more every GPU reads up to 8 rows of the first
+  table and 16 of the second itself, beside earlier layers' attention ([Decode](#decode)), and only more rows are shared.
+  `Engram-Q2_K` and `Engram-Q3_K` builds are refused at startup.
 - **Two file layouts.** The 1214 builds of AtomicChat follow llama.cpp (`deepseek41`, ggml-org/llama.cpp#31086): seven shards, the
   first with metadata only, the Engram table inside one of them. `engram_file` then names any shard of the backbone. The 1017 build has
   four shards and a separate Engram file. Shards that repeat a metadata key must agree on its value.
@@ -461,13 +462,15 @@ In decode rounds the scan is split by position over the ranks, for single rows t
 
 A prompt chunk of 9 rows or more that ends past the pool cutoff bounds the four pool layers by the pool, with the
 full scan's selections (a shorter one runs as decode rows do). `ds41_pool_scores` gives the full
-scan's scores bit for bit on the indexer's FP4 operands.
+scan's scores bit for bit on the indexer's FP4 operands. It holds eight blocks of a row's pool in the registers of 32 threads and
+multiplies them with the row's 32 query heads on the tensor cores. Each of the eight GPUs spends 1.46 ms on the selection of such a
+layer when 2,033 rows of the prompt run there, and 0.47 ms when 509 do, gathers between the GPUs not counted (one V100, 2027-01-01).
 
 Layers 2, 8, 14 and 20 still score every visible key. One SM70 kernel (`ds41_index_scan`) multiplies a row's 32 query
 heads with the keys on the tensor cores, combines the heads in registers and stops at each row's own visible length, so
 no per-head score reaches memory. Up to 49,152 visible keys (131,072 for a tile of at most 64
 rows) the kernel writes every score and the Top-512 ranks them. Above, it writes only the largest score of each block
-of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again and ranked: at most 511
+of 8 keys, the 512 best blocks are found from those, and only their 4,096 keys are scored again (`ds41_pool_scores`) and ranked: at most 511
 blocks can rank ahead of a selected position's block, so all 512 positions lie in them. Layer 20 also takes its
 published pool from the block maxima. Selections and pools equal those of a full scan, ties included
 (`tests/cuda/deepseek_v41/test_ds41_index_scan.py`). A rank's prompt tile holds at most 64 MiB of block maxima or scores.
@@ -666,7 +669,9 @@ GPUs.
 - **Kernels.** Up to 64 rows each stage of a layer is one launch
   ([list](../records/deepseek-v41-v100-diary.md#one-launch-per-stage-of-a-decode-layer-2026-12-22)). Larger decode batches below 128
   rows, and decoding at ETP2 and ETP1, use adopted kernels that work expert by expert ([origin](../../THIRD_PARTY_NOTICES.md)). From
-  three rows on the shared expert runs beside the router and the routed experts.
+  three rows on the shared expert runs beside the router and the routed experts. In steps of 3 to 6 and of 24 to 64 rows the Engram rows
+  are projected beside the attention of an earlier layer: layer 0 for layer 1, layer 9 for layer 14. Up to 6 rows every GPU reads them
+  itself, there or beside layer 8 (`target.ENGRAM_AHEAD`).
 - **Shared projections.** Every GPU needs the same query and window products of a layer's rows. On the cube mesh each of a half's
   four fully linked GPUs computes a quarter of their tiles and stores the sums into the other three's memory inside the launch
   (`ds41_query.Shares`); the launch goes on as they arrive. The values are the bits that one GPU alone computes.
@@ -742,7 +747,8 @@ the 60K prompt beside an endless flow of 2K prompts takes 41.4 s instead of 19.5
   writes `</think>` where the prompt ended in `<think>`, so the exact end does not fit it.
 
 The points of the newest turn, and those that another conversation started from, are evicted last. Evicted points move to host memory
-and come back byte for byte. The whole contract: [prefix cache notes](../components/deepseek-v41-prefix-cache.md). Measured:
+and come back byte for byte. There a chat stays as many times longer as it has more tokens, and older copies of a chat go before any
+other chat ([the order](../components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)). The whole contract: [prefix cache notes](../components/deepseek-v41-prefix-cache.md). Measured:
 [an agent session, and the thinking point](../records/deepseek-v41-v100-diary.md#kept-points).
 
 **Drafting after a cached turn.** The drafter needs the last 128 hidden rows of layers 37 to 39, which kept prompts do not store. A

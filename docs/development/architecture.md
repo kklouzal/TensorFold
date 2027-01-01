@@ -253,7 +253,9 @@ What a layer reads and writes:
 - **Position encoding.** Window rows use plain RoPE. Compressed rows use YaRN (`Geometry.rope_parameters`).
 
 A forward is 80 *units*: for each layer the attention unit (with Engram and the residual transition) and then the
-expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit.
+expert unit. `Target.begin`, `Target.layers` and `Target.end` run it; `Target.layers` can stop after any unit. The graphs of
+decode rounds of 3 to 64 rows project the Engram rows ahead, and read them ahead while they are few, on a second stream beside
+earlier layers' attention (`Target._engram_ahead`). `Target.engram_rows_of` takes that part, or makes the rows where there is none.
 
 More detail: [The model](../recipes/deepseek-v41-v100.md#the-model) and
 [Decoder indexing](../recipes/deepseek-v41-v100.md#decoder-indexing).
@@ -311,7 +313,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_query`, `ds41_sparse_attention` | Decode query and window row, whose input projections four linked GPUs share inside the launch; the attention itself, in one form for small steps (decode and up to `SPLIT_MAX_*` prompt rows) and one for larger ones |
 | `ds41_compress` | Compressed KV row and index key of a source layer |
 | `ds41_indexer`, `ds41_index_scores`, `ds41_index_select` | Decode index: score all keys, keep the best |
-| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
+| `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows: the scores of every visible key, or the largest of each block of 8; only the blocks of a row's candidate pool. Both give a key the same bits, so a ranking may find its blocks with the one and score their keys with the other |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
 | `ds41_gate`, `ds41_route` | Router projection; router of decode rows in one launch |
 | `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
@@ -322,7 +324,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_round` | Work between two verify frames: finish, commit, prepare |
 
 `Target` picks a kernel by the number of rows. The limits are named constants with their measurements beside them, for
-example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED` and `SP_MIN` in `target.py`.
+example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `ENGRAM_AHEAD_ROWS` and `SP_MIN` in `target.py`.
 
 ### 3.3 Tensor and expert parallelism
 
@@ -695,7 +697,7 @@ This rule is different for each part. Read the docstring of the kernel before yo
 - **Watch:** `geometry.py` and the prefix policy are shared with Flash Next and Gemma 4. Run their tests too:
   `test_flashnext_layer_groups_host.py`, `test_gemma4_sm70_split.py`, `test_prefix_index.py`, `test_prefix_pins.py`.
 - **Tests:** `test_deepseek_v41_sched.py`, `test_deepseek_v41_prefix.py`, `test_deepseek_v41_prompt_rows.py`,
-  `test_ds41_prefix_regressions.py`, `test_ds41_host_retain.py`, `gpu:test_ds41_prefix_stream.py`.
+  `test_ds41_prefix_regressions.py`, `test_ds41_host_order.py`, `gpu:test_ds41_prefix_stream.py`.
 - **Docs:** recipe, "What runs"; [prefix cache](../components/deepseek-v41-prefix-cache.md).
 
 ### 5.5 Add a field to the API

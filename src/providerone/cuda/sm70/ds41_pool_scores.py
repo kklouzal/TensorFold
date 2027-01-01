@@ -10,11 +10,12 @@ synchronization and no state across calls. The caller retains operands until cur
 """
 
 from functools import lru_cache
+import math
 from pathlib import Path
 
 import torch
 
-CUDA_FLAGS = ("-O3",)
+CUDA_FLAGS = ("-O3", "--fmad=false")
 
 
 @lru_cache(maxsize=1)
@@ -35,10 +36,25 @@ def prepare():
     return extension()
 
 
+@lru_cache(maxsize=8)
+def _sms(device):
+    return torch.cuda.get_device_properties(device).multi_processor_count
+
+
+def rounds(rows, blocks, sms):
+    """64-key tiles per warp of a program, a power of two as a pool's blocks are: about sqrt(0.6 n) of the n that each
+    warp of an SM gets. Longer programs stage a row's queries less often, shorter ones let the SMs end together; the
+    scan's best rounds, which were measured, lie on that curve (``ds41_index_scan``)."""
+    n = rows * -(-blocks // 64) / sms
+    return 1 << max(0, min(4, round(math.log2(0.6 * n) / 2)))
+
+
 def scores(q, weights, keys, candidates, block, positions, ratio):
-    """FP16 [R, C * block]: row r's score at slot j, position candidates[r, j // block] * block + j % block. Slots
-    of a negative block or at or past the row's (positions[r] + 1) // ratio visible positions stay uninitialized
-    (``index_topk.candidate_topk`` ranks a row's visible slots only)."""
+    """FP16 [R, C * block]: row r's score at slot j, position candidates[r, j // block] * block + j % block; ``block``
+    must be 8. Slots of a negative block or at or past the row's (positions[r] + 1) // ratio visible positions stay
+    uninitialized (``index_topk.candidate_topk`` ranks a row's visible slots only)."""
     out = torch.empty(q.shape[0], candidates.shape[1] * block, dtype=torch.float16, device=q.device)
-    extension().scores(q, weights, keys, candidates, block, positions, ratio, out)
+    if out.numel():
+        extension().scores(q, weights, keys, candidates, block, positions, ratio,
+                           rounds(q.shape[0], candidates.shape[1], _sms(q.device)), out)
     return out

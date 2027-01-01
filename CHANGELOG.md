@@ -18,12 +18,29 @@ Newest first within each part.
 
 ### DeepSeek-V4.1
 
+- **DeepSeek-V4.1: long chats that pause stay in host memory.** When the host tier is full, older copies of a chat go first, then the chats with the
+  fewest tokens for each second since their last use. A chat therefore stays as many times longer as it has more tokens. Before, many quick
+  turns of short chats outweighed a long chat that paused. In replays of stored request logs, without a GPU, a busy day computes 3.2M
+  instead of 13.2M lost tokens again (mean of seven cache sizes). On a server with an eighth of the usual host memory two chats of 150,000 tokens paused beside 40 short
+  ones for three minutes: before, both were computed again in full and answered after 14 and 16 s, now nothing is and they answer after 0.7 s. Chats that an
+  earlier version saved still load.
+  **The options `--prefix-host-retain` and `--prefix-host-retain-tokens`, which were only in
+  development versions, are gone:** the new order keeps more. A server does not start with them, so remove them from its command.
+  [What leaves host memory first](docs/components/deepseek-v41-prefix-cache.md#what-leaves-host-memory-first)
+- **DeepSeek-V4.1 on V100: long prompts take slightly less time.** Four layers of a prompt choose among candidates that a layer before them
+  published, and take 23 to 31% less time for it. Layers that search very long contexts score their best finds with the same kernel. Together that
+  is 0.5 to 2 ms of a prompt's last chunk of 400 tokens or more behind a context of more than 16,384, and 1.5 ms of each full chunk that ends past about
+  100,000: 0.13 to 0.40%, added up from one GPU's times and not measured in a server. Same results bit for bit.
+  [Prompt index scans](docs/recipes/deepseek-v41-v100.md#prompt-index-scans-at-long-context)
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,
   which each of them used to compute in full, and exchange the sums inside the same kernel. A round takes 1.2% less time with one greedy
   stream, 1.8% with one sampled, 1.5 and 2.1% with two, 0.8 to 1.5% greedy with four and eight. Same results bit for bit; 0.5 MiB a GPU.
 - **DeepSeek-V4.1 on V100: replies are a further 1 to 1.7% faster.** Two steps of every layer's attention ask for their data at once instead of one piece
   behind the other, and no longer wait for a few late blocks. A round takes 1.7% less time with one stream, 1.4% with two, 1.2% with four and 1.0% with
   eight. Same results bit for bit, no memory.
+- **DeepSeek-V4.1 on V100: replies are about 0.8% faster again.** The attention over stored keys takes their values out of a few constants instead of a table in shared memory, and no
+  longer waits for the same memory twice. A round takes 0.95% less time with one and two streams and 0.7% less with four and eight. With one stream another 0.2% comes from the Engram rows, which
+  the GPUs fetch beside earlier layers. Same results bit for bit, no memory.
 - **DeepSeek-V4.1 on V100: four linked GPUs share the running state between the layers of a reply's steps.** Each keeps a quarter of it instead of all. The step
   from one layer half to the next, about 88 a round, takes 2.5 us less with 3 rows, 5.2 with 6, 10.6 with 16 and 10.9 with 32 (18.8 to 53 us before). The last bits
   of the results change. Whole rounds and the loss are not yet measured.
@@ -255,14 +272,6 @@ Newest first within each part.
   left; a refused unregistration is reported). `/stats` `prefix_cache.host` adds `shared: true` with its byte keys
   without `_per_rank`; Prometheus adds `prefix_host_shared 1`. From kered59's DeepSeek production (PR #86, with
   review fixes); CPU-tested here, its speed not measured on the V100s.
-- **DeepSeek-V4.1: idle retention of host-tier conversations (`--prefix-host-retain SECONDS`,
-  `--prefix-host-retain-tokens TOKENS`).** Off by default. A conversation's newest whole host copy of at least TOKENS
-  (default 25000) used within the window is evicted only after every unretained entry, the least recently used first,
-  and only a spill that would itself be retained displaces one. Use is the prefix index's last use of the copy's
-  longest point, kept across a `--kv-persist-dir` restart; of a conversation's equal copies exactly the newest is
-  retained, also after a restart. `/stats` `prefix_cache.host` adds `retain*`/`retained*` readings while it is on.
-  From kered59's DeepSeek production (PR #86: idle 540K-token conversations had lost their only host copy after
-  12-15 minutes); CPU-tested here, not measured on the V100s.
 - **DeepSeek-V4.1: a bounded KV image keeps the most recently used conversations.** With `--kv-persist-max-bytes`
   below the host tier, the shutdown image keeps whole chains first, then live before stale, each most recently used
   first (the longest point's last use; a preamble other conversations share does not count), instead of the most

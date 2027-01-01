@@ -158,7 +158,7 @@ def target(monkeypatch, c):
     t.embed_terms = embed_terms
     t.attention = lambda ly, x, step, table, shared: branch(("attention", ly.index, float(x[0, 0])), len(x))
     t.moe = lambda ly, x, step=None: branch(("experts", ly.index, float(x[0, 0])), len(x))
-    t.engram_rows_of = lambda ly, hashes: (ly.index, hashes)
+    t.engram_rows_of = lambda ly, hashes, shared: (ly.index, hashes)
     t.store_windows = lambda step, shared: sums.append(("windows", None))
     return t, made, sums
 
