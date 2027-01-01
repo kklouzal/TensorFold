@@ -439,7 +439,7 @@ beside the router and the routed experts. The routed experts are the largest par
 * **A router with 80 registers a thread for up to 16 rows**, so that the shared expert's first blocks find room beside it on the same SM. **Rejected**
   (2027-01-01). On one GPU 6 to 10 us a layer slower than the adopted form at 3 to 16 rows.
 
-* **One kernel for the nine pairs of weight formats** (`ccca0f8b` (a)), because eight variants are 1.65 MB of the 2.9 MB of machine
+* **One kernel for the nine pairs of weight formats** (`ccca0f8b`), because eight variants are 1.65 MB of the 2.9 MB of machine
   code that a round loads. **Rejected** (2026-12-30): with formats as run-time values the code is 0.5 MB, but every cell was slower,
   +0.3 to +1.4% of a round against copies of the old kernels at other addresses.
 
