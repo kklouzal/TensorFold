@@ -131,12 +131,13 @@ class Engine:
 
 def owner(policy, host_bytes, clock):
     from providerone.families.deepseek_v4.cuda import prefix
-    from providerone.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE, PrefixIndex
+    from providerone.families.deepseek_v4.cuda.tier_index import TierIndex
+    from providerone.families.qwen4_exp.cuda.prefix_index import HOST_HALFLIFE
 
     in_vram, in_host, pin_ttl = POLICIES[policy.removesuffix("-nofork")]
     halflife = in_vram[1]
 
-    class Index(PrefixIndex):
+    class Index(TierIndex):
         def weight(self, ids, *, host=False):
             kind, h = in_host if host else in_vram
             if kind == "exp" and h == (HOST_HALFLIFE if host else self.halflife):
