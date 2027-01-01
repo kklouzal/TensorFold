@@ -99,11 +99,11 @@ def test_a_route_does_not_depend_on_the_others(lane, kind):
     _, one, _ = lane
     generator = torch.Generator().manual_seed(kind)
     banks, _ = operands(lane, kind, kind, 1)
-    for m in (6, 33, 64):
+    for m in (6, 33, 64, 65, 127):                  # from 65 rows on, in two launches
         x = torch.randn(m, 5120, generator=generator).half().cuda()
         ids, p = routing(m, generator, hot=True, local_share=0.8)
         together = every(one, x, ids, p, banks).view(m, 6, 5120).clone()
-        for token in (0, m // 2, m - 1):
+        for token in (0, m // 2, m - 1, min(m, 64) - 1):
             alone = every(one, *(t[token:token + 1].clone() for t in (x, ids, p)), banks)
             live = p[token] != 0
             assert bits_equal(alone[live], together[token][live]), (kind, m, token)
@@ -162,7 +162,7 @@ def test_two_groups_compute_each_route_once_in_the_best_split(lane, twice):
     held = [names[:split[0]], names[split[0]:]]
     copied = [held[1][:(twice + 1) // 2], held[0][:twice // 2]]
     both = [*copied[0], *copied[1]]
-    for m in (1, 2, 3, 6, 16, 40, 64):
+    for m in (1, 2, 3, 6, 16, 40, 64, 96):           # 96: in two launches, each with a split of its own
         for hot in (False, True):
             x = torch.randn(m, 5120, generator=generator).half().cuda()
             slots, p = routing(m, generator, hot=hot, local_share=0.9)
@@ -182,10 +182,10 @@ def test_two_groups_compute_each_route_once_in_the_best_split(lane, twice):
                 assert bits_equal(rows[(took != 0).flatten()], whole[(took != 0).flatten()]), (m, hot, group)
                 kept.append(took.clone())
                 counts = torch.bincount(ids[took != 0].long(), minlength=384).tolist()
-                assert all(n in (0, routes[expert]) for expert, n in enumerate(counts))     # an expert is one group's
+                assert m > 64 or all(n in (0, routes[expert]) for expert, n in enumerate(counts))   # an expert is one group's
                 seen.append(sum(map(work, counts)))
             assert torch.equal(kept[0] + kept[1], p) and not ((kept[0] != 0) & (kept[1] != 0)).any()
-            assert max(seen) == best, (m, hot, seen, best)
+            assert m > 64 or max(seen) == best, (m, hot, seen, best)
 
 
 def test_refusals(lane):

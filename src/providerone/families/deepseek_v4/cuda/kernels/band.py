@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """ProviderOne-owned DeepSeek-V4.1 decode-band kernels (SM70 Triton 3.2): the MoE step's small pieces in one launch
-each (``route_local``, ``place_routes``, ``add_halves``), and the row-band bounds of the row kernels in ``mhc`` /
+each (``route_local``, ``place_routes``, ``add_halves``, ``add_terms``), and the row-band bounds of the row kernels in ``mhc`` /
 ``mhc_fused`` / ``norm``.
 
 ``route_local``: the vendored router epilogue (``router._route``, arithmetic copied verbatim: sqrt(softplus) scores,
@@ -14,6 +14,8 @@ same bits: the probabilities are the same FP32 expression, the mapping is intege
 ``add_halves``: FP32 ``a.float() + b.float()`` of two FP16 [rows, cols] tensors (the routed + shared expert sum
 before the cross-rank sum): one launch for two converting copies and an add, the same FP32 add. For prompt rows, whose
 partials cross the links in FP16, the launch also scales the sum, rounds it once and zeroes the rows behind it.
+
+``add_terms``: the same sum where the routed experts' part is still one row a route (``ds41_experts``), for prompt rows.
 
 ``spec_valid``: a speculative step's live rows, ``valid & (0 <= req < num_reqs) & (0 <= req_slot[clamp(req)] <
 scratch)`` (graph padding may fill whole requests at the scratch slot): one launch for ten (clamp, index_select, four
@@ -186,6 +188,35 @@ def add_halves(a, b, out=None, scale=1.0):
         raise ValueError("add_halves writes contiguous FP32 or FP16 rows, at least as many as the operands have")
     size = out.numel()
     _add_halves[(triton.cdiv(size, 1024),)](a, b, out, a.numel(), size, SCALE=float(scale), BLOCK=1024, num_warps=4)
+    return out
+
+
+@jit
+def _add_terms(terms, weights, shared, out, TERMS: tl.constexpr, DIMS: tl.constexpr, SCALE: tl.constexpr,
+               BLOCK: tl.constexpr):
+    row = tl.program_id(0)
+    at = tl.program_id(1) * BLOCK + tl.arange(0, BLOCK)
+    mask = at < DIMS
+    total = tl.zeros([BLOCK], tl.float32)
+    for k in tl.static_range(0, TERMS):
+        term = row * TERMS + k
+        columns = tl.where(tl.load(weights + term) != 0.0, DIMS, 0)     # without a weight, the stored words mean nothing
+        total += tl.load(terms + term * DIMS + at, at < columns, 0.0).to(tl.float32)
+    total += tl.load(shared + row * DIMS + at, mask, 0.0).to(tl.float32)
+    tl.store(out + row * DIMS + at, (total * SCALE).to(tl.float16), mask)
+
+
+def add_terms(terms, weights, shared, scale):
+    """FP16 [rows, dims], rounded once: ``scale`` (a power of two) times the FP32 sum of row t's terms, the rows K t + k of FP16
+    ``terms`` [rows * K, dims] with a nonzero FP32 ``weights[t, k]`` in the order of k, and of FP16 ``shared`` [rows, dims]."""
+    (rows, dims), count = shared.shape, weights.shape[1]
+    if (weights.shape[0] != rows or terms.shape != (rows * count, dims) or weights.dtype != torch.float32
+            or terms.dtype != torch.float16 or shared.dtype != torch.float16
+            or not (terms.is_contiguous() and weights.is_contiguous() and shared.is_contiguous())):
+        raise ValueError("add_terms requires contiguous FP16 terms [rows * K, dims], FP32 weights [rows, K] and FP16 [rows, dims]")
+    out = torch.empty_like(shared)
+    _add_terms[(rows, triton.cdiv(dims, 1024))](terms, weights, shared, out, TERMS=count, DIMS=dims, SCALE=float(scale),
+                                                BLOCK=1024, num_warps=4)
     return out
 
 

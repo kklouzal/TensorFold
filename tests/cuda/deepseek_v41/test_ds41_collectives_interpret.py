@@ -155,9 +155,9 @@ def test_sum_half_pair_fuses_the_add_only_on_the_hier_path(monkeypatch):
 
 
 def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
-    """sum_parts and sum_parts_pair: on the NCCL path the operand is the partial rounded once to FP16 (in place when it
-    is FP16 already; the experts' pair times 1/8) and the FP16 result is what NCCL left (the pair's times 8); on the
-    mailbox paths they are sum and sum_half_pair."""
+    """sum_parts, sum_parts_pair and sum_terms_pair: on the NCCL path the operand is the partial rounded once to FP16 (in
+    place when it is FP16 already; the experts' times 1/8) and the FP16 result is what NCCL left (the experts' times 8); on
+    the mailbox paths they are sum, sum_half_pair and the all-reduce that adds the terms itself."""
     from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
 
     generator = torch.Generator().manual_seed(13)
@@ -174,6 +174,12 @@ def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
     pair = c.sum_parts_pair(a.half(), b.half())
     assert sent[2].dtype == pair.dtype == torch.float16
     assert torch.equal(sent[2], ((a.half().float() + b.half().float()) / 8).half()) and torch.equal(pair, sent[2] * 64)
+    weights = torch.zeros(96, 6)
+    weights[:, 4] = 0.5                                                             # one route a row: a's rows are its terms
+    terms = torch.full((96, 6, 5120), float("nan")).half()
+    terms[:, 4] = a.half()
+    routes = c.sum_terms_pair(terms.view(-1, 5120), weights, b.half())
+    assert torch.equal(sent[3], sent[2]) and torch.equal(routes, pair)
 
     boxes = type("_World", (_Comm,), {"small_gather": type("_H", (_Small,), {"hier": True, "lines128": True})()})
     c = C.Collectives(boxes())
@@ -183,6 +189,8 @@ def test_prompt_partials_cross_nccl_in_fp16(monkeypatch):
     assert torch.equal(c.sum_parts(a[:80], torch.float16), c.sum(a[:80], torch.float16))
     few = a[:80].half(), b[:80].half()
     assert torch.equal(c.sum_parts_pair(*few), c.sum_half_pair(*few))
+    monkeypatch.setattr(c, "_reduce", lambda path, send, recv, *more: (path, send, *more))
+    assert c.sum_terms_pair("terms", "weights", few[0]) == ("hier128", "terms", few[0], "weights")
 
 
 def test_scatter_sum_reduces_fp16_rows_into_the_shard(monkeypatch):

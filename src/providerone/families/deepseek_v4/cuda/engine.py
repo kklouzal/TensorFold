@@ -1046,8 +1046,10 @@ class DS41Engine:
         rows = max(ds41_lattice_moe.MIN_TOKENS, DECODE_MAX + 1) * 2
         with torch.inference_mode():
             warm_rank_in_blocks(self.target.device)
-            self._attach(0, SP_MIN + 1)         # the smallest shards: the decode rows' kernels on a prompt's rows
-            self._step([(0, 0, SP_MIN)], [self.geometry.bos] * SP_MIN, [SP_MIN - 1])
+            # the smallest shards: the decode rows' kernels on a prompt's rows; and the longest chunk below the lattice's
+            for few in (SP_MIN, ds41_lattice_moe.MIN_TOKENS - 1):
+                self._attach(0, few + 1)
+                self._step([(0, 0, few)], [self.geometry.bos] * few, [few - 1])
             self._attach(0, rows + 1)
             self._step([(0, 0, rows)], [self.geometry.bos] * rows, [rows - 1])
             self._attach(0, rows + 1)

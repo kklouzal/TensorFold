@@ -1,6 +1,6 @@
 """ProviderOne-owned DS41 decode fusions are bitwise their unfused compositions (CUDA, or CPU under TRITON_INTERPRET=1):
 rope_qdq == attention_qdq(apply_rope), route_local == route_topk + Target.moe's former EP mapping, add_halves ==
-a.float() + b.float(), draft_tap == the former tap expression (CUDA ATen's mean)."""
+a.float() + b.float(), add_terms == NumPy's FP32 sum in order, rounded once, draft_tap == the former tap expression (CUDA ATen's mean)."""
 
 import pytest
 import torch
@@ -223,6 +223,29 @@ def test_add_halves_is_the_fp32_sum():
                     dict(out=torch.empty(33, 5120, dtype=torch.float64, device=DEVICE))):
         with pytest.raises(ValueError, match="add_halves writes"):
             band.add_halves(a, b, **refused)
+
+
+@pytest.mark.parametrize("rows", (81, 127))
+def test_add_terms_sums_the_rows_with_a_weight_in_order(rows):
+    """Against NumPy: the FP32 sum of a row's terms in the order of k, then of the shared row, an eighth of it rounded once.
+    The other terms' rows are not read into it (here NaN and infinities), and rows without a route are the shared ones."""
+    import numpy as np
+
+    g = torch.Generator().manual_seed(rows)
+    terms = (torch.randn(rows * 6, 5120, generator=g) * torch.logspace(-6, 4, 5120)).clamp(-60000, 60000).half()
+    shared = torch.randn(rows, 5120, generator=g).half()
+    weights = torch.rand(rows, 6, generator=g) * (torch.rand(rows, 6, generator=g) < 0.5)
+    weights[0], weights[1] = 0, 1
+    unused = (weights == 0).flatten()
+    terms[unused] = torch.tensor([float("nan"), float("inf"), float("-inf"), 7.0]).half().repeat(1280)
+    total = np.zeros((rows, 5120), np.float32)
+    for k in range(6):
+        total += np.where((weights[:, k:k + 1] != 0).numpy(), terms.view(rows, 6, 5120)[:, k].numpy(), np.float32(0))
+    total += shared.numpy()
+    got = band.add_terms(terms.to(DEVICE), weights.to(DEVICE), shared.to(DEVICE), 1 / 8)
+    assert got.dtype == torch.float16 and np.array_equal(got.cpu().numpy(), (total / np.float32(8)).astype(np.float16))
+    with pytest.raises(ValueError, match="add_terms requires"):
+        band.add_terms(terms[1:].to(DEVICE), weights.to(DEVICE), shared.to(DEVICE), 1)
 
 
 @pytest.mark.skipif(INTERPRET, reason="the contract is CUDA ATen's mean reduction")

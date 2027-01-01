@@ -199,9 +199,9 @@ def test_graph_moe_retains_original_round_flag_only_for_moved_layers(monkeypatch
 
 @pytest.mark.parametrize("rows", (1, 2, 3, 96, 127))
 def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
-    """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream:
-    forked before the router, joined before the pair sum (sum_half_pair, or sum_parts_pair for more rows than a decode
-    round has; here add_halves then the sum), which still takes (routed, shared) in that order."""
+    """From SHARED_FORK_MIN rows below the lattice threshold the shared expert runs on the target's side stream: forked before
+    the router, joined before the sum, which takes (routed, shared) in that order: sum_half_pair (here add_halves, then the
+    sum), or for more rows than a decode round has sum_terms_pair of the routes' own rows."""
     from providerone.cuda.sm70 import onecat_ds41
     from providerone.families.deepseek_v4.cuda import target
     from providerone.families.deepseek_v4.cuda.kernels import band, mhc
@@ -243,12 +243,15 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                             gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: on("sh_gu", (y, y)),
                             sh_down=None,
                             expert_groups_changed=False)
-    pair = "sum_half_pair" if rows <= 64 else "sum_parts_pair"
-    owner = SimpleNamespace(c=SimpleNamespace(sums_terms=lambda *_: False,
-                                              **{pair: lambda a, b: on("sum", band.add_halves(a, b).half())}),
-                            g=SimpleNamespace(top_k=6, routed_scale=1.5), local=range(192),
-                            w=SimpleNamespace(compact_expert_down=True), shared_stream=side,
-                            decode_moe=SimpleNamespace(experts=lambda y, *_, **__: on("experts", y)),
+    terms = lambda routed, weights, b: on("sum", band.add_halves(routed, b).half()) if weights == "weights" else None
+    layer.exp_place, layer.exp_banks = None, (None, None, None)
+    owner = SimpleNamespace(c=SimpleNamespace(sums_terms=lambda *_: False, **(
+                                {"sum_half_pair": lambda a, b: on("sum", band.add_halves(a, b).half())} if rows <= 64 else
+                                {"sum_terms_pair": terms})),
+                            g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=384), local=range(192),
+                            w=SimpleNamespace(compact_expert_down=True, group=0), shared_stream=side,
+                            **({"decode_moe": SimpleNamespace(experts=lambda y, *_, **__: on("experts", y))} if rows <= 64 else
+                               {"route_experts": SimpleNamespace(partials=lambda y, *_: (on("experts", y), "weights"))}),
                             _linear=lambda y, _: on("sh_down", shared))
     actual = target.Target.moe(owner, layer, x)
     assert torch.equal(actual, (x.float() * 2 + 0.5).half())
@@ -263,10 +266,11 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
 
 @pytest.mark.parametrize("rank", (0, 7))
 @pytest.mark.parametrize("image", (False, True))
-@pytest.mark.parametrize("rows", (72, 80, 81, 127, 128, 312, 575))
-def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, rank):
+@pytest.mark.parametrize("rows, etp4", ((72, False), (72, True), (80, True), (81, False), (81, True), (127, True), (128, True),
+                                        (312, True), (575, False)))
+def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, etp4, image, rank):
     """More than one launch's rows: each rank routes its eighth, to every expert, and the gathered routes are mapped to this
-    rank's experts and all counted once. Up to 80: one launch for all rows, which counts them itself. The router goes before
+    rank's experts (ds41_experts, at ETP4 up to 127 rows, does that itself) and all counted once. Up to 80: one launch for all rows, which counts them itself. The router goes before
     the shared expert's fork. Image rows: the separate kernels, on every row."""
     from providerone.cuda.sm70 import ds41_lattice_moe, ds41_route, onecat_ds41
     from providerone.families.deepseek_v4.cuda import target, vision
@@ -283,9 +287,9 @@ def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, ran
         at = rows_[:, 0].long()
         if expert_counts is not None:
             counted.append(ids[at])
-        assert expert_to_local is None and (start, count) == ((first, experts) if rows <= 80 else (0, 384))
+        assert expert_to_local is None and (start, count) == (0, 384) if rows > 80 or added else (first, experts)
         assert len(at) == (rows if rows <= 80 else target.Shard.of(rows, rank, 8).rows)
-        return (ids[at].int(), weights[at]) if rows > 80 else _local_bank(ids[at], weights[at], start, count)
+        return (ids[at].int(), weights[at]) if rows > 80 or added else _local_bank(ids[at], weights[at], start, count)
 
     def gather(part, shard):
         whole = (weights if part.dtype.is_floating_point else ids).to(part.dtype)
@@ -297,12 +301,17 @@ def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, ran
         assert torch.equal(local, want[0]) and torch.equal(w, want[1])
         return y
 
+    def partials(y, got, w, place, group, *_):
+        events.append("experts")
+        assert torch.equal(got, ids.int()) and torch.equal(w, weights) and (place, group) == ("places", rank // 4)
+        return "terms", "weights"
+
     def vision_route(logits, bias, image_bias, mask, top_k, scale):
         events.append("router")
         assert image and len(logits) == len(mask) == rows
         return weights, ids
 
-    want = _local_bank(ids, weights, first, experts)
+    want, added = _local_bank(ids, weights, first, experts), etp4 and rows < 128
     stream = SimpleNamespace(wait_stream=lambda other: None)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda: stream)
     monkeypatch.setattr(torch.cuda, "stream", lambda s: pytest.MonkeyPatch.context())
@@ -313,12 +322,15 @@ def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, ran
     monkeypatch.setattr(ds41_lattice_moe, "experts", routed)
     monkeypatch.setattr(onecat_ds41, "shared_swiglu", lambda a, b: events.append("shared expert") or a)
     layer = SimpleNamespace(index=0, gate=None, gate_shift=0, gate_bias=None, exp_gate=None, exp_up=None, exp_down=None,
-                            gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: (y, y), sh_down=None)
+                            gate_up_type=16, down_type=16, down_left=0, sh_gu=lambda y: (y, y), sh_down=None,
+                            exp_place="places", exp_banks=(None, None, None))
     usage = SimpleNamespace(counts=torch.zeros(2, 1, 384), count_routes=lambda got, *, layer, phase: counted.append(got))
     owner = SimpleNamespace(c=SimpleNamespace(gather_rows=gather, sums_terms=lambda *_: False,
-                                              sum_parts_pair=lambda a, b: a), bias_vl=torch.zeros(1, 384), slots=2,
+                                              sum_parts_pair=lambda a, b: a,
+                                              sum_terms_pair=lambda a, w, b: b if (a, w) == ("terms", "weights") else None),
+                            bias_vl=torch.zeros(1, 384), slots=2, route_experts=SimpleNamespace(partials=partials),
                             g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=384), local=range(first, first + experts),
-                            w=SimpleNamespace(compact_expert_down=False, rank=rank), shared_stream=stream, lattice=None,
+                            w=SimpleNamespace(compact_expert_down=etp4, rank=rank, group=rank // 4), shared_stream=stream, lattice=None,
                             fp32_sp=False, meeting=None, expert_usage=usage, _linear=lambda y, _: y,
                             decode_moe=SimpleNamespace(experts=routed))
     owner._route = lambda *a: target.Target._route(owner, *a)
@@ -331,6 +343,31 @@ def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, image, ran
     assert torch.equal(count, routes)
     order = ["shared expert", "router", "experts"] if image else ["router", "shared expert", "experts"]
     assert events == (order if rows < 128 else ["router", "experts", "shared expert"])
+
+
+def test_more_than_64_rows_take_the_experts_in_launches_of_64(monkeypatch):
+    """Up to 64 rows lie in the workspace; more come in new tensors, as the next launch writes over the workspace's."""
+    from providerone.cuda.sm70 import ds41_experts
+
+    launches = []
+
+    def native(x, ids, p, place, group, kept, out, *more):
+        assert len(x) == len(ids) == len(p) == len(kept) <= 64 and len(out) == 6 * len(x)
+        launches.append(len(x))
+        kept.copy_(p), out.copy_(x.repeat_interleave(6, 0) + ids.view(-1, 1))
+
+    monkeypatch.setattr(ds41_experts, "extension", lambda: SimpleNamespace(experts=native))
+    monkeypatch.setattr(ds41_experts, "HIDDEN", 2)
+    one = object.__new__(ds41_experts.Workspace)
+    one.tables, one.signs, one.scratch = {16: None}, None, None
+    one.rows, one.kept = torch.zeros(64 * 6, 2, dtype=torch.float16), torch.zeros(64, 6)
+    for rows, want in ((1, [1]), (64, [64]), (65, [64, 1]), (127, [64, 63])):
+        launches.clear()
+        x = torch.arange(rows, dtype=torch.float16)[:, None].repeat(1, 2)
+        ids, p = torch.arange(rows * 6, dtype=torch.int32).view(rows, 6), torch.rand(rows, 6)
+        out, kept = one.partials(x, ids, p, None, 0, None, None, None, 16, 16, 0)
+        assert launches == want and torch.equal(kept, p) and torch.equal(out, x.repeat_interleave(6, 0) + ids.view(-1, 1))
+        assert (out.data_ptr() == one.rows.data_ptr()) == (kept.data_ptr() == one.kept.data_ptr()) == (rows <= 64)
 
 
 def test_the_router_takes_a_shards_rows_in_several_launches(monkeypatch):

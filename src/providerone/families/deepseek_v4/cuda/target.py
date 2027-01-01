@@ -5,7 +5,8 @@ Order and arithmetic follow 1Cat-vLLM 4d57473d ``vllm/models/deepseek_v41/model.
 VLLM_V41_HC_FUSED=1, VLLM_V41_ROUTER_FUSED=1) with patch 87's ``attention_forward`` (packed FP4 KV rows on the
 GPU, per-slot window rings, row-wise decode indexer, single-request prefill indexer). Kernels are the vendored
 1Cat/overlay Triton kernels (``.kernels``), the 1Cat SM70 GGUF expert ops (``providerone.cuda.sm70.onecat_ds41``) and,
-below the grouped-prefill threshold, the friend's expert-major decode experts (``ds41_decode_moe``, patch 240 EM3).
+below the grouped-prefill threshold, ``ds41_experts`` at ETP4 and the friend's expert-major decode experts at ETP2 and ETP1
+(``ds41_decode_moe``, patch 240 EM3).
 
 ProviderOne changes, recorded: TP8 attention/dense (8 query heads, 1 output group, 4 indexer heads per rank)
 and routed experts in ETP4 x EP2, ETP2 x EP4 or ETP1 x EP8. A layer's routed and shared partials form one 8-rank sum.
@@ -857,10 +858,11 @@ class Target:
         g = self.g
         round_routed = step.round_w576_routed if step is not None else None
         fused_shared = round_routed is not None and ly.expert_groups_changed
-        # Up to 64 rows whose cross-rank sum adds up the routes' rows itself: ds41_experts takes the routes to all experts
-        # (``local`` keeps the global ids) and finds this group's.
-        added = (not fused_shared and shard is None and self.w.compact_expert_down and x.shape[0] <= 64
-                 and self.c.sums_terms(*x.shape))
+        # Fewer rows than the lattice takes, whose cross-rank sum adds up the routes' rows itself: ds41_experts takes the routes
+        # to all experts (``local`` keeps the global ids) and finds this group's.
+        decode = x.shape[0] <= ROWS_BAND
+        added = (not fused_shared and shard is None and self.w.compact_expert_down
+                 and (self.c.sums_terms(*x.shape) if decode else x.shape[0] < lattice_moe.MIN_TOKENS))
         first, count, expert_to_local = ((0, g.experts, None) if added else
                                          (self.local.start, len(self.local), getattr(ly, "expert_to_local", None)))
         own = shard         # whose routes this rank finds for all of them
@@ -879,7 +881,6 @@ class Target:
 
         # Each block of the router's launch needs a whole SM. A prompt's goes before the shared expert's fork, which ends
         # about half a millisecond before the routed experts there; decode rows' beside it.
-        decode = x.shape[0] <= ROWS_BAND
         routed = None if decode else launched()
         # Decode rows: the shared expert (independent of routing until the final add) runs on shared_stream, forked
         # here and joined before the cross-rank sum, so the kernels and the FP32 sum are the inline path's. Ownership
@@ -937,7 +938,9 @@ class Target:
                 probabilities = self.c.gather_rows(probabilities, own)
             if step is not None and step.expert_prefill_phase is not None:
                 self.expert_usage.count_routes(ids, layer=ly.index, phase=step.expert_prefill_phase)
-            if expert_to_local is None:
+            if added:
+                local, weights = ids.contiguous(), probabilities.float().contiguous()
+            elif expert_to_local is None:
                 local = ids - first
                 mine = (local >= 0) & (local < count)
                 local = torch.where(mine, local, torch.zeros_like(local)).contiguous()
@@ -971,7 +974,7 @@ class Target:
                 main.wait_stream(side)
             else:
                 shared_out = self._linear(native.shared_swiglu(*ly.sh_gu(x)), ly.sh_down)
-            return self._branch_sum(terms, shared_out, weights)
+            return self._branch_sum(terms, shared_out, weights) if decode else self.c.sum_terms_pair(terms, weights, shared_out)
         else:  # EM3 expert-major decode is graph-capturable.
             out = self.decode_moe.experts(x.contiguous(), local, weights, ly.exp_gate, ly.exp_up, ly.exp_down,
                                           ly.gate_up_type, ly.down_type, ly.down_left)

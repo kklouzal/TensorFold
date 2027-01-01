@@ -35,8 +35,8 @@ element count ``n`` per rank (measured in CUDA graphs, 8x V100-SXM2, 180 W; ledg
 - larger (wide indexer scores, decode rows at ETP2 and ETP1): the NCCL FP32 all-reduce in place, rounded once.
 
 More than ``ds41_dense.ROWS_BAND`` rows (a prompt's) beyond the mailboxes send FP16 partials, half the bytes:
-``sum_parts`` and ``sum_parts_pair`` (NCCL all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum`` and
-``scatter_sum_pair`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
+``sum_parts``, ``sum_parts_pair`` and ``sum_terms_pair`` (NCCL all-reduces) below ``target.SP_MIN`` rows, ``scatter_sum``
+and ``scatter_sum_pair`` (its reduce-scatter) from there on. Each rank rounds its partial once, and NCCL adds two FP16
 values and rounds at each of the seven hops (``__hadd2`` on a V100): 15 roundings instead of one, about 2.4 times the
 rounding error for partials of equal size. Adding the FP16 parts in FP32 would give 1.4 times, but each rank would need
 all eight parts of its rows, and three of its peers have no NVLink to it. Partials and running sums, in any order, must
@@ -261,15 +261,22 @@ class Collectives:
         return total.mul_(1 / EXPERT_SCALE)
 
     def sums_terms(self, rows: int, dims: int) -> bool:
-        """Whether ``sum_terms_pair`` serves [rows, dims]. It does where hier alone is a little faster too: adding up
-        the routes' rows is a launch of its own there (3 us)."""
+        """Whether ``sum_terms_pair`` adds up [rows, dims] in the all-reduce's own launch. It does where hier alone is a
+        little faster too: adding up the routes' rows is a launch of its own there (3 us)."""
         return bool(self.reduce and self.world.small_gather.hier128_units(rows, dims) > 0)
 
     def sum_terms_pair(self, terms: torch.Tensor, weights: torch.Tensor, shared: torch.Tensor) -> torch.Tensor:
         """The cross-rank FP16 sum of the routed experts' rows (``Workspace.partials`` [rows * 6, dims], those with a
-        nonzero ``weights`` [rows, 6]) and the shared expert's [rows, dims], in one launch. Each rank's partial is one
-        FP32 sum: ``sum_half_pair``'s also rounds the routed rows' sum to FP16. Where ``sums_terms``."""
-        return self._reduce("hier128", terms, torch.empty_like(shared), shared, weights)
+        nonzero ``weights`` [rows, 6]) and the shared expert's [rows, dims]. Each rank's partial is one FP32 sum:
+        ``sum_half_pair``'s also rounds the routed rows' sum to FP16. In one launch where ``sums_terms``; else, for prompt
+        rows, NCCL adds the partials in FP16, times ``EXPERT_SCALE``, as in ``sum_parts_pair``."""
+        if self.sums_terms(*shared.shape):
+            return self._reduce("hier128", terms, torch.empty_like(shared), shared, weights)
+        from .kernels.band import add_terms
+
+        total = add_terms(terms, weights, shared, EXPERT_SCALE)
+        self._all_reduce(total)
+        return total.mul_(1 / EXPERT_SCALE)
 
     def pending(self, partial: torch.Tensor, *more) -> PendingSum | None:
         """The sum of FP32 ``partial`` [rows, dims], of ``sum_half_pair(partial, b)`` or of ``sum_terms_pair(partial, shared,

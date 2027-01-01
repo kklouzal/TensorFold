@@ -1,11 +1,11 @@
-"""DeepSeek-V4.1 routed experts of up to 64 decode rows in one launch on SM70 (``ds41_experts.cu``), ETP4: the routes' rows
-that ``ds41_decode_moe.Workspace.experts`` sums, without its launch boundaries, reloaded activations and per-block table
-copies. INT8 activations and dots as there; the gate / up sums and the activation scales stay FP32 (rounded to FP16
+"""DeepSeek-V4.1 routed experts of decode rows and short prompts, 64 rows a launch, on SM70 (``ds41_experts.cu``), ETP4: the
+routes' rows that ``ds41_decode_moe.Workspace.experts`` sums, without its launch boundaries, reloaded activations and
+per-block table copies. INT8 activations and dots as there; the gate / up sums and the activation scales stay FP32 (rounded to FP16
 there), so the rows are not its bits. A route's row does not depend on the rows and routes beside it.
 
-``Workspace`` owns the scratch and uses the codebook tables of the lane's ``ds41_decode_moe.Workspace``. A call enqueues one
-kernel, allocates nothing and is graph-capturable; calls on one workspace are stream-ordered. The kernel's CTAs wait for
-each other (``ds41_meeting.cuh``): no other such launch may be in flight on the device.
+``Workspace`` owns the scratch and uses the codebook tables of the lane's ``ds41_decode_moe.Workspace``. A call of up to
+``MAX_ROWS`` rows enqueues one kernel, allocates nothing and is graph-capturable; calls on one workspace are stream-ordered.
+The kernel's CTAs wait for each other (``ds41_meeting.cuh``): no other such launch may be in flight on the device.
 
 The model's experts are split between two EP groups of ranks. Some may be in both groups' banks (``place``): the launch
 gives each of those to one group, for this batch, so that the busier group has the least work. Every rank that sees the same
@@ -50,12 +50,18 @@ class Workspace:
     def partials(self, x, ids, probabilities, place, group, gate, up, down, gate_type, down_type, left):
         """The routes' FP16 rows [M * 6, 5120] of FP16 ``x`` [M, 5120], INT32 ``ids`` of the model's experts and FP32
         ``probabilities`` [M, 6] (0: no route), and the probabilities of the routes that EP group ``group`` computes ([M, 6],
-        0 for the others: their rows hold whatever was there). ``place``: ``placed``. Views valid until the next call."""
+        0 for the others: their rows hold whatever was there). ``place``: ``placed``. Views valid until the next call; more
+        than ``MAX_ROWS`` rows take a launch for every ``MAX_ROWS`` of them and come in new tensors."""
         tokens = x.shape[0]
         out, kept = self.rows[:tokens * TOP], self.kept[:tokens]
-        extension().experts(x, ids, probabilities, place, int(group), kept, out, gate, up, down, int(gate_type),
-                            int(down_type), int(left), self.tables[int(gate_type)], self.tables[int(down_type)], self.signs,
-                            self.scratch)
+        if tokens > MAX_ROWS:
+            out = torch.empty(tokens * TOP, HIDDEN, dtype=torch.float16, device=x.device)
+            kept = torch.empty(tokens, TOP, dtype=torch.float32, device=x.device)
+        for at in range(0, tokens, MAX_ROWS):
+            end = min(at + MAX_ROWS, tokens)
+            extension().experts(x[at:end], ids[at:end], probabilities[at:end], place, int(group), kept[at:end],
+                                out[at * TOP:end * TOP], gate, up, down, int(gate_type), int(down_type), int(left),
+                                self.tables[int(gate_type)], self.tables[int(down_type)], self.signs, self.scratch)
         return out, kept
 
 

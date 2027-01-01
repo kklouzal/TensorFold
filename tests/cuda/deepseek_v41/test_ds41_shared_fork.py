@@ -1,7 +1,7 @@
 """Target.moe's forked shared expert (decode rows from SHARED_FORK_MIN below the lattice threshold) on one V100.
 
 Contract: the forked branch returns the inline path's bits (same kernels and sum), eagerly and from a captured CUDA graph
-replayed with new inputs and routes: up to 64 rows with the routes' own rows in the sum, above with their total. Synthetic weights at the lane's ETP4 x EP2 rank
+replayed with new inputs and routes, with the routes' own rows in the sum. Synthetic weights at the lane's ETP4 x EP2 rank
 shapes: random Q5_K shared rows (288 gate/up rows, a 288-column down slice), IQ2_XXS routed banks with compact
 down fragments, a BF16 router with a 384 -> 192 local placement. The cross-rank sum is the identity (one GPU).
 """
@@ -32,7 +32,6 @@ def layer_and_owner():
     from providerone.cuda.sm70 import ds41_dense as dense
     from providerone.cuda.sm70 import ds41_experts, onecat_ds41
     from providerone.cuda.sm70.ds41_expert_planes import store
-    from providerone.families.deepseek_v4.cuda.kernels.band import add_halves
     from providerone.families.deepseek_v4.cuda.target import Target
 
     dense.prepare()
@@ -69,8 +68,7 @@ def layer_and_owner():
     owner.__dict__.update(
         g=SimpleNamespace(top_k=6, routed_scale=1.5, experts=EXPERTS), local=range(LOCAL), decode_moe=decode_moe, native_hc=False,
         route_experts=ds41_experts.Workspace(decode_moe), w=SimpleNamespace(compact_expert_down=True, group=0),
-        c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair, sum_half_pair=add_halves,
-                          sum_parts_pair=add_halves),
+        c=SimpleNamespace(sums_terms=lambda rows, dims: rows <= 64, sum_terms_pair=sum_terms_pair),
         shared_stream=torch.cuda.Stream(), lattice=None, fp32_sp=False)
     return layer, owner
 

@@ -314,7 +314,7 @@ says what was changed. The native kernels are in `cuda/sm70/`:
 | `ds41_index_scan`, `ds41_pool_scores` | The same for prompt rows; scores inside the candidate pool |
 | `ds41_rotor_rope` | RoPE and rotation of prompt rows |
 | `ds41_gate`, `ds41_route` | Router projection; router of up to 80 rows in one launch, for decode rows and for a rank's part of a prompt's (up to `ROUTE_ROWS_MAX`) |
-| `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 64 rows; expert-major path |
+| `ds41_experts`, `ds41_decode_moe` | Routed experts of up to 127 rows at ETP4, 64 a launch; expert-major path of ETP2 and ETP1 |
 | `ds41_lattice_moe` with `ds41_lattice/` | Routed experts of prompt rows |
 | `ds41_dense`, `onecat_ds41` | Quantized dense projections; shared adopted expert code |
 | `ds41_engram` | Engram rows read from host memory |
@@ -346,7 +346,7 @@ example `ROUTE_MIN`, `SHARED_FORK_MIN`, `SPLIT_MAX_COMPRESSED`, `SP_MIN` and `EM
   routes on sampled frames, plans a better placement, and applies it at a *fence* between rounds (`Decoder.fence`,
   `LiveExpertPlacement`). Captured graphs read the banks and maps in place, so they stay valid.
 - **Second copies.** At ETP4 with live balance, each rank also holds the `COPIES` busiest experts of its partner in the
-  other group. For batches of up to 64 rows, `ds41_experts` gives each doubled expert to one group, so that both groups
+  other group. In each launch of up to 64 rows, `ds41_experts` gives each doubled expert to one group, so that both groups
   have equal work.
 
 More detail: [Routed expert placement](../recipes/deepseek-v41-v100.md#routed-expert-placement).
