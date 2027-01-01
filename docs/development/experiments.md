@@ -650,8 +650,9 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   added up with the shared expert's in one launch, and activations are INT8 in both kernels. The old kernel takes 718, 805, 1,095 and
   1,345 us a layer at 66, 75, 96 and 123 rows in a profile with stamps; the new one's fitted price (15.5 us, 1.45 an expert, 1.74 a route) gives
   560, 620, 770 and 950. The form that lost 0.0021 [-0.0012, +0.0053] before (`e97e2143`, above) also moved the Q5_K products to rounded
-  coefficients; these stay as they are. The decision needs 150 us a layer at 96 rows, and on about 12,000 texts a loss under +0.002 nats a
-  token. From 128 rows on the lattice kernel stays: it reads FP16 activations.
+  coefficients; these stay as they are. The decision needs 150 us a layer at 96 rows and the same loss limits, on 6,400 prompt steps of 66 to 126
+  rows. Three of four of them stand behind other text, where a text's difference has a standard deviation of 0.016 nats a token instead of
+  0.071 at position 0, so they say as much as about 12,000 texts from there. From 128 rows on the lattice kernel stays: it reads FP16 activations.
 * **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
   rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
   256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,
