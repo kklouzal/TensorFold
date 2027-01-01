@@ -77,7 +77,7 @@ def test_what_is_not_a_plain_chat_is_read_whole_with_its_own_refusal():
     chats = LongChats(least=0)
     for raw in (first + b"]}", first + b',{"role":"assistant"}]}', first + b"]", first + b",]}", first + b"]}x", first + b',{"a":\xff}]}',
                 first + b'],"messages":[{"role":"user","content":"other"}]}', first + b'],"messages":3}', first + b',1,"s",null]}',
-                first + b'],"a":NaN}', first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}",
+                *(first + tail + b"]}" for tail in (b".5", b"e5", b'.5,{"role":"user"}', b"5", b'"', b'""', b"[]", b"null")), first + b'],"a":NaN}', first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}", first + b',{"content":"\\ud83d"}]}', first + b"," + image + b"]}",
                 *(first + b"," + b"[" * deep + b"]" * deep + b"]}" for deep in (9998, 9999, 10001)),
                 first + b'],"deep":' + b"[" * 10001 + b"]" * 10001 + b"}",
                 b'{"messages":[{"role":"user","content":"data:image/png;base64,AA"}]}', b'{"messages":[]}', b'{"messages":"[1]"}', b'{"a":{"messages":[{"b":1}]}}', b'{"a":"\\"messages\\":[1]"}',

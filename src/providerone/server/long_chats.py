@@ -70,7 +70,8 @@ class LongChats:
         with self._lock:
             kept = max((chat for chat in self._chats if raw.startswith(chat.raw, start)), key=lambda chat: len(chat.raw),
                        default=None)
-        first, at = (b"[0,", start + 1) if kept is None else (b"[0", start + len(kept.raw))
+        # a string stands for the messages before: no byte behind it can be read as more of it
+        first, at = (b'["",', start + 1) if kept is None else (b'[""', start + len(kept.raw))
         text = (first + raw[at:]).decode("utf-8", "surrogatepass")          # as ``json.loads``
         json_nesting.check("{" + text)              # as deep as in the whole body
         new, end = _array(text)
