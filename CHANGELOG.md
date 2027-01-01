@@ -24,8 +24,8 @@ Newest first within each part.
 - **DeepSeek-V4.1 on V100: replies are a further 1 to 1.7% faster.** Two steps of every layer's attention ask for their data at once instead of one piece
   behind the other, and no longer wait for a few late blocks. A round takes 1.7% less time with one stream, 1.4% with two, 1.2% with four and 1.0% with
   eight. Same results bit for bit, no memory.
-- **DeepSeek-V4.1 on V100: the kernel between two layer halves makes its mixing factors with half as many exchanges between threads.** Same results bit for bit; its time is
-  not yet measured.
+- **DeepSeek-V4.1 on V100: the kernel between two layer halves makes its mixing factors with half as many exchanges between threads.** Same results bit for bit. By
+  itself it takes 0.1 to 0.5 us less at 6 to 24 rows and 0 to 0.4 us more at 1 to 4 (of 18 to 46 us); two copies of the same code differ by as much. A round's time is not yet measured.
 - **DeepSeek-V4.1 on V100: no more pauses of a quarter second with many sessions.** With 16 agent sessions the 99th percentile pause between
   two tokens falls from 252 to 180 ms, and pauses above 200 ms from 2.8 to 0.3% of all. A prompt that drops rows it no longer needs made the
   host wait for all queued GPU work, while finished rounds lay uncollected. Same results, same total speed.

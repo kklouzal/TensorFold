@@ -143,8 +143,8 @@ parts.
 
 ### Open
 
-* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2026-12-31): the kernel
-  is faster than the present one on eight GPUs by itself, a faster one of the same form is written but not measured, and the product uses neither.
+* **Each GPU of a linked group keeps only its own 1,280 of the 5,120 residual columns** (`ds41_hc_quarter`). **Open** (2027-01-01): the kernel
+  is faster than the present one on eight GPUs by itself, up to 12 rows have a faster one still, and the product uses neither.
   * *Where a transition's time goes.* Behind cold weights, with its sum, FP32 rows: 17.3, 18.9, 23.4, 29.1, 36.4 and 53.0 us at 1, 3, 6, 11, 16 and 32 rows. The sum's own
     launch takes 14.1, 15.7, 21.0 and 35.8 us at 1, 6, 16 and 32 rows, so the update, the next boundary's 24 dot products and the normalized row cost 3.2, 7.7, 15.4 and 17.2 us on top.
     A GPU reads and writes 82 KB of residual a row and reads 1.97 MB of mixing matrix a launch. Waiting for the slowest GPU, which no form of this kernel changes, is in
@@ -166,15 +166,22 @@ parts.
   * *Measured* (`5e32caff`, eight GPUs, behind cold weights, mean of FP32 and weighted rows; 2026-12-31). The rule holds: the present form takes 17.4, 19.3, 23.3, 30.6, 36.3 and 53.2 us at 1, 3, 6,
     12, 16 and 32 rows, the quarters 16.4, 16.7, 18.0, 22.3, 25.7 and 42.3. After 41 transitions the rows are as near to FP64 as the present ones (rms error 2.9e-4 both), the
     residual's error is 5e-7 instead of 2e-4, and every replay repeats its bits. The other change, the sums' loads sent together, saved 1.8 us at 1 row, where the quarters save 1.1.
-  * *A faster kernel of the same form* (`70d3b252`, `98b15d55`, `bd79ec7e`). **Not yet measured.** The quarters' kernel read a fourth of the data but still did in turn what does not depend on each
-    other. Counted in its machine code, the 20 iterations that make a row's mixing factors take at least 3.3 us, and their warp first waited for the block's first lines; the two hops
-    of the sum beside them take less. What changed:
-    the solver exchanges 6 values an iteration instead of 12, 3 before each of its two normalizations, which are now the same code (at least 2.0 us by the same count) and starts with the launch's
-    first load; a warp adds up two rows, not four, so each instruction carries half as much; the collapsed row leaves before the residual is stored; the partial dot products reach the warp that
-    adds them up as words that carry the launch's number, instead of behind two counters one after the other; up to 12 rows have a kernel of their own without the branches of larger steps. The
-    solver is the present form's too. Same bits as `5e32caff` and the same lines between the GPUs, on eight emulated GPUs at 1 to 64 rows, also with old and new kernels mixed.
+  * *A faster kernel of the same form* (`70d3b252`, `98b15d55`, `bd79ec7e`). **Kept for up to 12 rows** (2027-01-01). The quarters' kernel read a fourth of the data but still did in turn what
+    does not depend on each other. What changed: the solver of the mixing factors exchanges 6 values an iteration instead of 12, 3 before each of its two normalizations, which are now the same code (at least
+    2.0 us for 20 iterations instead of 3.3, counted in the machine code), and does not wait for the sums; a warp adds up two rows, not four, so each instruction carries half as much; the collapsed row
+    leaves before the residual is stored; the partial dot products reach the warp that adds them up as words that carry the launch's number, instead of behind two counters one after the other.
     Rule, fixed before its run: it goes on if it takes at least 0.3 us less than `5e32caff` at 3 and at 6 rows behind cold weights (mean of FP32 and weighted rows), loses more than 0.2 us at no row
     count up to 32, and has the same bits.
+  * *Its run* (`1c41838a`, eight GPUs, behind cold weights, mean of FP32 and weighted rows, 2027-01-01). The bits are the same. **The rule does not hold**: it saves 3.7, 3.2, 2.1, 1.8, 1.5, 0.9 and 2.0 us a transition at
+    1, 2, 3, 4, 6, 8 and 12 rows and loses 1.4, 1.3, 0.4, 0.1 and 0.9 at 13, 16, 22, 24 and 32. From 13 rows on it was a second instance of the kernel, in which the warps that add up also make dot products.
+    `5e32caff` with the new solver alone, in the same run, saves 1.2, 1.1, 1.0, 0.8, 0.7, 0.2 and 0.0 us at 1 to 12 rows and 0.4, 0.7, 0.5 and 0.3 at 13, 16, 22 and 24, and loses 0.4 at 32. Two copies of the
+    same machine code at other addresses differ by up to 1.4 us (`5e32caff` at 13 rows), by up to 1.0 in the other forms: differences of a few tenths are no finding.
+  * *What the source has now* (`fbe5fa21`). **Not yet timed as a whole.** Up to 12 rows the new kernel, from 13 on `5e32caff`'s with the new solver. Rule as before. If each part keeps its time, it fails by 0.2 us at 32 rows and holds everywhere else.
+    The machine code showed one more wait in the new kernel: its solver asked for its part of the mixing matrix beside the logits and then waited for both before its first step, and behind it loaded the
+    call's number, which the other warps waited for. Now it has the logits before it asks for the matrix, and the first wait is behind a third of its work.
+  * *Found while it was checked.* The last CTA of a launch raised the mailbox's generations after the others had counted, but without an acquire, so by the PTX memory model its stores were not ordered
+    behind their loads; no wrong result was seen. The words of the partial dots carried the communicator's launch number, which starts again with a new communicator: with the GPU's old words that gave wrong rows
+    without an error on the emulator. They carry the number of the GPU's own counter now.
   * *Considered for it and left out, on paper.* GPUs that are early send solved factors to late ones: a hop costs more than it saves. 22 partial lines a row to each peer instead of one sum: 22 times the lines
     for one addition less. One row a warp at up to 3 rows: some 0.1 us, for a third layout of the lanes.
   * *Cheaper forms, on paper.* Send only the finished row while every GPU keeps the whole residual: impossible, the others need the sum to update theirs. Keep the whole
