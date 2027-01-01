@@ -638,21 +638,24 @@ between two groups. The goal is a gap between a stream's tokens of at most 200 m
   change: 220 short texts behind other text, 164,728 tokens, loss -0.0014 [-0.0041, +0.0011] nats a token (limit +0.002). Above 127 rows
   the layers with ratio 2 gain nothing. Measured with both limits at 127; layers 0 and 1 then went back to one block from 81 rows.
 * **An eighth of the rows a GPU for the attention's first projections and the routing of short prompts** (`Target._eighth`, `LATENT_ROWS_MAX`,
-  `ROUTE_ROWS_MAX` in `target.py`). **Built, not yet measured in a server.** In a chunk of 65 to 575 rows every rank computed both for all
-  rows, in the prompt rows' kernels: at 66 to 189 rows a profile with a stamp at each operation has 107 to 148 us a layer for the router's product
-  and 17 to 30 for its choice. Now each rank takes an eighth in the decode rows' kernels (the one for routing: 38 us at 64 rows) and gathers;
-  65 to 80 rows are one routing launch without an exchange. Shards of 73 to 192 rows project in passes of 64 rows, those of 73 to 128
-  route in launches of 80. Expected before the measurement: 4 to 9 ms of about 100 at 65 to 127 new rows, 6 to 12 of 108 to 119 at 129 to
-  217, 10 to 16 of 147 to 170 at 300 to 411, 6 to 7 of 184 to 217 at 577 to 1,024 and 2 to 3 of 240 to 300 up to 1,536. Last bits change. The
-  decision needs at least 2 ms at 216 rows and the loss limits of +0.002 nats a token (first 64 reply tokens +0.010).
+  `ROUTE_ROWS_MAX` in `target.py`). **Built, not yet measured in a server.** In a chunk of 65 to 575 rows every rank computed both for all rows, in
+  the prompt rows' kernels: at 66 to 189 rows a profile with a stamp at each operation has 107 to 148 us a layer for the router's product and 17 to
+  30 for its choice. Now each rank takes an eighth in the decode rows' kernels (the one for routing: 38 us at 64 rows) and gathers; 65 to 80 rows
+  are one routing launch without an exchange. Shards of 73 to 192 rows project in passes of 64 rows, those of 73 to 128 route in launches of 80.
+  This reaches longer prompts too: whatever a prompt's length, its last chunk runs at most 1,525, 1,017 and 509 rows from layers 28, 32 and 36 on,
+  so the projections change in the last twelve layers and the routing in the last eight. Expected before the measurement: 4 to 9 ms of about 100 at
+  65 to 127 new rows, 6 to 12 of 108 to 119 at 129 to 217, 10 to 16 of 147 to 170 at 300 to 411, 6 to 7 of 184 to 217 at 577 to 1,024 and 2 to 3 of
+  240 to 300 up to 1,536. Last bits change. The decision needs at least 2 ms at 216 rows, no size from 72 to 4,000 rows slower, and the loss limits
+  of +0.002 nats a token (first 64 reply tokens +0.010).
 * **The routed experts of 65 to 127 prompt rows in two launches of `ds41_experts`** instead of `ds41_decode_moe` (ETP4). **Built, not yet
   measured in a server.** The kernel plans one route a thread, so 64 rows is its limit; the second launch has the rest. The routes' rows are
   added up with the shared expert's in one launch, and activations are INT8 in both kernels. The old kernel takes 718, 805, 1,095 and
   1,345 us a layer at 66, 75, 96 and 123 rows in a profile with stamps; the new one's fitted price (15.5 us, 1.45 an expert, 1.74 a route) gives
   560, 620, 770 and 950. The form that lost 0.0021 [-0.0012, +0.0053] before (`e97e2143`, above) also moved the Q5_K products to rounded
   coefficients; these stay as they are. The decision needs 150 us a layer at 96 rows and the same loss limits, on 6,400 prompt steps of 66 to 126
-  rows. Three of four of them stand behind other text, where a text's difference has a standard deviation of 0.016 nats a token instead of
-  0.071 at position 0, so they say as much as about 12,000 texts from there. From 128 rows on the lattice kernel stays: it reads FP16 activations.
+  rows, three of four behind other text. Scatter of a step's difference, from stored runs of two other changes: 0.014 to 0.020 nats a token for
+  code and documents behind other text (split attention, above), about 0.09 for texts at position 0 (`e97e2143`). By these the interval should be
+  about +-0.0012. From 128 rows on the lattice kernel stays: it reads FP16 activations.
 * **Prompt rows share the reads of the transition's mixing matrix** (`31c489fb`, `ds41_hc_prompt`). **Adopted** (2026-12-31, same bits). Above 64
   rows each program of the residual transition read its part of the 24 x 20,480 mixing matrix for one row. Now a block holds 8 rows of
   256 columns in registers and reads that part once. One V100, real weights, us a transition, before / after: 65 rows 92 / 52, 128 134 / 75,

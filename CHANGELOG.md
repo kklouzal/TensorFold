@@ -20,8 +20,8 @@ Newest first within each part.
 
 - **DeepSeek-V4.1 on V100: prompts of 65 to 1,536 new tokens do less work on each GPU.** The first projections of the attention and the choice of
   experts are computed for an eighth of the rows on each GPU and exchanged, where every GPU used to compute them for all rows (up to 575), and
-  run in the kernels of the replies. With up to 127 new tokens the routed experts run in the replies' kernel too (ETP4). The gain and the loss on
-  known texts are not yet measured. [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
+  run in the kernels of the replies. Longer prompts do the same in their last eight to twelve layers. With up to 127 new tokens the routed experts run in
+  the replies' kernel too (ETP4). The gain and the loss on known texts are not yet measured. [Prompts](docs/recipes/deepseek-v41-v100.md#prompts)
 - **DeepSeek-V4.1 on V100: a long prompt's Engram step needs 350 MiB less of a GPU for a moment.** Each GPU puts together only its own rows of the
   projections that the eight of them gather. Same results bit for bit.
 - **DeepSeek-V4.1 on V100: replies are 1 to 2% faster.** The four linked GPUs of a half share the first projections of every layer's attention,

@@ -698,7 +698,8 @@ GPUs.
 - **Shorter prompts** of 65 to 575 rows keep all rows on each GPU, except for two steps of a layer: the first projections of the
   attention and the choice of the experts. Each GPU computes them for an eighth of the rows, in the kernels of the replies, and the
   GPUs exchange the results. For up to 80 rows one launch chooses the experts of all rows on each GPU. Rows with images choose
-  theirs on every GPU.
+  theirs on every GPU. Split prompts use the same kernels for up to 1,536 rows (projections) and 1,024 rows (experts). A longer prompt
+  runs no more rows than that in its last twelve (projections) and eight layers (experts).
 - **Routed experts.** From 128 rows on they are matrix products grouped by expert, on 1Cat's fork of TurboMind. ProviderOne's
   kernels decode the stored weights exactly in the registers of the threads that multiply them, with FP32 gate and up. Tiles are 8 to 48
   rows high, by the rows of the chunk; the height does not change a bit of the result. At ETP4, 65 to 127 rows run in the replies'

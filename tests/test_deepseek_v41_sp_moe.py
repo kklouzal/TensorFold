@@ -263,15 +263,15 @@ def test_decode_moe_forks_shared_expert_beside_routing(monkeypatch, rows):
                           "main waits side", "add@main", "sum@main"]
 
 
-
 @pytest.mark.parametrize("rank", (0, 7))
 @pytest.mark.parametrize("image", (False, True))
 @pytest.mark.parametrize("rows, etp4", ((72, False), (72, True), (80, True), (81, False), (81, True), (127, True), (128, True),
                                         (312, True), (575, False)))
 def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, etp4, image, rank):
     """More than one launch's rows: each rank routes its eighth, to every expert, and the gathered routes are mapped to this
-    rank's experts (ds41_experts, at ETP4 up to 127 rows, does that itself) and all counted once. Up to 80: one launch for all rows, which counts them itself. The router goes before
-    the shared expert's fork. Image rows: the separate kernels, on every row."""
+    rank's experts (ds41_experts, at ETP4 up to 127 rows, does that itself) and all counted once. Up to 80: one launch for all
+    rows, which counts them itself. The router goes before the shared expert's fork. Image rows: the separate kernels, on
+    every row."""
     from providerone.cuda.sm70 import ds41_lattice_moe, ds41_route, onecat_ds41
     from providerone.families.deepseek_v4.cuda import target, vision
     from providerone.families.deepseek_v4.cuda.kernels import band, mhc
@@ -339,8 +339,8 @@ def test_an_unsplit_chunks_ranks_share_its_routing(monkeypatch, rows, etp4, imag
     mask = torch.arange(rows) % 2 == 0 if image else None
     out = target.Target.moe(owner, layer, x, mask, None, target.Shard.of(rows, rank, 8).take(x), step=step)
     assert torch.equal(out, x)
-    (count,), routes = counted, ids
-    assert torch.equal(count, routes)
+    (count,) = counted
+    assert torch.equal(count, ids)
     order = ["shared expert", "router", "experts"] if image else ["router", "shared expert", "experts"]
     assert events == (order if rows < 128 else ["router", "experts", "shared expert"])
 

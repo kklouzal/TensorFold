@@ -65,16 +65,15 @@ FP32_GRID_ROWS, FP32_TREE_ROWS = 2, 16
 # transitions, the Engram gate and routing on 1/8 of the rows per rank; decode rows and graphs never take it. Above
 # ``ds41_dense.ROWS_BAND``, whose output projection does not write the scattered sum.
 SP_MIN = 576
-# Most rows a rank of the shards whose own rows run in the decode rows' kernels (``Shard.small``): the transition
-# (``ds41_hc``), the input projections (``dense_rows``, which multiplies the same weights: both are Q8_0), all heads' index
-# weights in one launch, and routing (``ds41_route``). 72: chunks of up to 576 rows; at most the two meeting kernels' 80.
-# One V100, us a launch at 64 rows, decode rows' kernel / prompt rows': transition 43 / 52, input projections 66 / 146 (at
-# 80 to 90 rows, in serving), routing 38 / 58.
+# Most rows a rank of the shards whose own rows run in the decode rows' transition (``ds41_hc``), with all heads' index
+# weights in one launch (``Shard.small``). 72: chunks of up to 576 rows; at most the transition's 80. One V100, us a launch at
+# 64 rows, decode rows' kernel / prompt rows': 43 / 52.
 SMALL_SHARD = 72
-# Most rows a rank whose input projections run in passes of ``dense_rows`` (64 rows each) and whose routing runs in launches of
-# ``ds41_route`` (80 rows each), in a shard as in an unsplit prompt chunk, whose ranks share these two (``Target._eighth``).
-# Estimates from one pass and one launch above, not yet measured: at 73 to 128 rows two passes should take about 120 us, where
-# the GEMM took 257 in serving.
+# The most rows of a rank for which the input projections run in passes of ``dense_rows`` (64 rows each) and the routing in
+# launches of ``ds41_route`` (80 rows each): in a shard, and in an unsplit prompt chunk, whose ranks share these two
+# (``Target._eighth``). Longer prompts come here too, where the decoder layers run their last rows only (``prompt_rows``). One
+# V100, us, decode rows' kernel / prompt rows': projections 66 at 64 rows / 146 at 80 to 90 (in serving), routing 38 / 58 at 64
+# rows. Estimated from these, not yet measured: two passes for 73 to 128 rows about 120, where the GEMM took 257 in serving.
 LATENT_ROWS_MAX, ROUTE_ROWS_MAX = 192, 128
 # Rows from which a cold prompt (one chunk from position 0) leaves the FP8 window and E2M1 compact operands of
 # ``Target.begin``'s ``rotor_cold_legacy`` for the stored RotorQuant ones, sharded or not.
@@ -333,7 +332,7 @@ class Target:
         # Routed experts below the grouped-prefill threshold.
         self.decode_moe = (ds41_decode_moe.Workspace(device) if w.expert_tensor_parallel_size == ETP
                            else ds41_decode_moe.Workspace(device, intermediate=g.moe_inter // w.expert_tensor_parallel_size))
-        if w.compact_expert_down:       # decode rows whose cross-rank sum adds up the routes' rows itself
+        if w.compact_expert_down:       # rows whose routes are added up with the shared expert's rows (``moe``)
             from providerone.cuda.sm70 import ds41_experts
 
             self.route_experts = ds41_experts.Workspace(self.decode_moe)
@@ -601,10 +600,11 @@ class Target:
         copies; 1792 instead of 5120 FP16 per row in most layers): the q_a / kv projections after their RMS
         norms (``_latents``); in indexer layers the head weights of all 8 ranks' heads (then this rank's heads of every row are
         kept); in KV-source layers the compressor projection (ratio 1: the normalized latent; ratio 2: FP32 values
-        and scores, the band the whole forward takes). A small shard's rows take the decode rows' kernels
-        (``SMALL_SHARD``). A larger one's exceed every row-count band (rms_norm 64, head_weights 64; of 577 rows the
-        last rank has 66), so each operation runs the full-row path's kernel, the head weights one product for each
-        rank's heads; cuBLAS may pick another tiling for the smaller M (the only possible bit difference). Returns
+        and scores, the band the whole forward takes). A small shard's head weights take the decode rows' kernel
+        (``SMALL_SHARD``). A larger one's rows exceed every row-count band (rms_norm 64, head_weights 64; of 577 rows the
+        last rank has 66), so but for the q_a / kv projections of up to ``LATENT_ROWS_MAX`` rows each operation runs the
+        full-row path's kernel, the head weights one product for each rank's heads; cuBLAS may pick another tiling for the
+        smaller M (the only other possible bit difference). Returns
         (normalized q_a, normalized kv, head weights or None, compressor projection or None), every tensor
         [shard.tokens, ...]."""
         qr, kv = self._latents(ly, x, shard)
