@@ -44,6 +44,7 @@ PIPE_TIMEOUT = 600.0
 # An idle follower with outstanding RotorQuant work must surface a device trap
 # even while the leader is blocked on a cross-rank GPU operation.
 ROTOR_ERROR_POLL_S = 1.0
+F_GAP = 1 << 18            # OP_STEP: a prompt chunk behind one that left rows out of the decoder layers (``Step.gap``)
 F_SCORE, F_LAST = 1 << 20, 1 << 21  # OP_STEP d flags (low bits: the stop layer): score every row; and the last row
 # graph decode flags: return the compact greedy packet (``round_sampling``); and also gather the full rows
 F_COMPACT, F_FULL = 1 << 22, 1 << 23
@@ -1266,7 +1267,7 @@ class DS41Engine:
                     valid=torch.ones(len(ids), dtype=torch.bool, device=device), token_req=t(token_req, torch.int32),
                     qsl=t(qsl, torch.int32), qsl_cpu=qsl, num_reqs=len(entries), req_slot=t(req_slot, torch.int32),
                     block_table=t(table, torch.int32), prefill=prefill, decode_index=decode_index,
-                    image=image, image_rows=image_rows, features=features)
+                    image=image, image_rows=image_rows, features=features, gap=bool(flags & F_GAP))
         if expert_sample:
             step.expert_sample = observer.eager_flags[expert_sample]
             step.expert_prefill_phase = expert_sample - 1
@@ -2408,6 +2409,7 @@ class Decoder(PrefixOwner):
         # the rows up to the next state that is read: a kept point's or the prompt end's (scores read every row)
         from .target import unit_rows
         after = None if sink is not None else next((p for p in s.whole if p >= stop), n) - stop
+        gap = 0 if start == s.cached or start in s.whole else F_GAP     # the state there need not serve: rows are missing
         timing = (unit_rows(stop - start, after, e.units), [], s)
         e.layer_marks = timing[1]
         s.prefill_marks.append(timing[1])          # its GPU prompt time, read from these marks (Stream.prefill_chunk)
@@ -2421,7 +2423,7 @@ class Decoder(PrefixOwner):
             out = e.step([(s.slot, start, stop - start)], s.prompt[start:stop], [*s.prompt[start + 1:stop], following],
                          layer | F_SCORE | (F_LAST if last else 0))
         else:
-            out = self._text_chunk(s, start, stop, last, layer | image, after=after)
+            out = self._text_chunk(s, start, stop, last, layer | image | gap, after=after)
         s.prefill_s += time.perf_counter() - t0
         self._launched(s, (start, stop, last, sink, True), 0, unit, timing, out)
         return []
